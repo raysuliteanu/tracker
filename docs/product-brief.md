@@ -1,6 +1,6 @@
 # Tracker — Product Direction Brief
 
-**Status:** Working draft; summary of product discussions, not an approved PRD or technical spec.  
+**Status:** Working draft; summary of product discussions, not an approved PRD or technical spec.
 **Purpose:** Capture the emerging direction before revisiting the existing design documents and relaunching the project.
 
 ## 1. Product idea
@@ -27,10 +27,11 @@ The small-team case is a growth path, not a reason to make every solo user deal 
 
 A user should be able to:
 
-1. Capture a task with little ceremony.
+1. Capture a task with little ceremony. CLI or web UI or TUI. Maybe iOS/Andriod
+   down the line.
 2. Organize work into a small number of understandable contexts.
 3. Get a useful view of what is active, due, important, or ready to do next.
-4. Keep enough detail and history to act on tasks without turning each task into a heavyweight issue record.
+4. Keep enough detail and history to act on tasks without turning each task into a heavyweight issue record (at least initially).
 5. Add collaborators later, make ownership clear, and share the relevant work without exposing unrelated private tasks by accident.
 
 These are intended outcomes, not yet formal acceptance criteria or metrics.
@@ -46,7 +47,7 @@ These are intended outcomes, not yet formal acceptance criteria or metrics.
 - **Make sharing intentional.** A user must understand what becomes visible when another person is invited.
 - **Local by default; sync by choice.** Tracker must be useful without an account or network connection. If the user never enables sync or sharing, Tracker data stays on their machine.
 - **Sync without trusting the server with task contents.** Whether syncing across personal devices or collaborating, encrypt shared task contents end to end so only authorized devices and collaborators can read them. The sync service should not hold the keys needed to decrypt that content.
-- **Build for automation as well as people.** Following Rex's example, nearly everything a user can do in Tracker should also be possible through the CLI and/or API. Make those interfaces discoverable and reliable for scripts and agents, with non-interactive operation and structured output where applicable. This does not make agent-specific workflows or MCP launch requirements.
+- **Build for automation as well as people.** Following Rex's example, nearly everything a user can do in Tracker should also be possible through the CLI and/or API. Make those interfaces discoverable and reliable for scripts and agents, with non-interactive operation and structured output where applicable. This does not make agent-specific workflows or MCP launch requirements. (MCP at some point or just a skill file? KISS says good skill file; see rex)
 
 ## 5. Conceptual model to explore
 
@@ -54,9 +55,9 @@ A promising model is a **workspace** that starts with one member and can later i
 
 - **Workspace:** A user's or team's working area. It may begin as personal and later become shared, or a shared workspace may be created alongside a personal one.
 - **Project:** Optional context for a body of work, such as “YouTube channel.” It should group tasks without implying a particular board or workflow process.
-- **Task:** The core unit of work. Candidate attributes include title, description/context, status, due date, priority, labels, and an optional assignee. Notes or activity may help preserve task context.
+- **Task:** The core unit of work. Candidate attributes include title, description/context, status, due date, priority, labels, and an optional assignee. Notes or activity may help preserve task context. Sub-tasks and/or task dependencies should be supported.
 
-Important open question: when collaborators are added, is sharing workspace-wide, project-scoped, or explicitly chosen during an upgrade/share flow? A creator may want to share channel work while keeping personal tasks private.
+Important open question: when collaborators are added, is sharing workspace-wide, project-scoped, or explicitly chosen during an upgrade/share flow? A creator may want to share channel work while keeping personal tasks private. Initial take is sharing decided case-by-case when adding collaborators. Also original/initial user who is adding collaborators should be able to decide if a mew collaborator can create a mew (possibly private) project for his/her own use.
 
 ## 6. Candidate experience and capabilities
 
@@ -72,7 +73,7 @@ These are candidates to validate and scope—not a committed MVP checklist.
 - Task descriptions or notes for context.
 - A default “next” or actionable list, plus project and all-task views.
 - Archive or history behavior that keeps completed work from cluttering active work.
-- The CLI and API are first-class interfaces. The launch scope and priority of the web UI remain open.
+- The CLI and API are first-class interfaces. The launch scope and priority of the web UI and TUI remain open. TUI before web UI probably.
 
 ### Small-team collaboration
 
@@ -102,9 +103,10 @@ These are candidates to defer, not permanent prohibitions. Add them only when a 
 ## 8. Positioning relative to reference tools
 
 | Reference | Useful lesson | Desired distinction |
-|---|---|---|
+| --- | --- | --- |
 | **Taskline** | Boards, notes, and straightforward terminal task handling can be approachable. | Tracker may offer a more capable task model and growth path, without making boards the point. |
 | **Taskwarrior** | Rich task metadata, filtering, and command-line efficiency can support serious personal task management. | Reduce the learning curve and make useful defaults discoverable; depth should not require mastering a dense command grammar. |
+| **Pivotal Tracker** | A simple web interface can make it easy to see what's in progress and what comes next. | Borrow the clarity without requiring an Agile workflow, estimates, or iterations. |
 | **Linear / Jira** | Shared work and team coordination can be polished and powerful. | Avoid the breadth, process overhead, and configuration burden of a full project-management platform. |
 
 The goal is not feature parity with any of these tools. The opportunity is in the combination of capability, ease, and gradual growth.
@@ -125,7 +127,7 @@ The transition should preserve existing tasks and project context without requir
 
 Atuin is the reference for the opt-in model: start on one machine, then optionally sync through a server so the same work is available on other devices. Personal sync is useful on its own, even if the user never invites anyone. Tracker should make adding collaborators feel as seamless as adding another device: everyone works on the same tasks using the same core workflow. Unlike adding one's own device, inviting someone grants a different person access, so the shared scope must be explicit and unrelated work must stay private.
 
-This sets the product direction, not the sync protocol or release scope. The existing [`design-local-first.md`](design-local-first.md) proposes an operation log and deterministic merge semantics. That is one candidate, not a commitment. The design still needs to address what gets synced, how local work becomes shared, and how identity, invitations, permissions, and concurrent edits work.
+This sets the product direction, not the sync protocol or release scope. The existing [`design-local-first.md`](old/design-local-first.md) proposes an operation log and deterministic merge semantics. That is one candidate, not a commitment. The design still needs to address what gets synced, how local work becomes shared, and how identity, invitations, permissions, and concurrent edits work.
 
 ### Open architecture question: encrypted sync and sharing
 
@@ -133,21 +135,21 @@ Atuin's user-held encryption key is a reference for personal sync, not a key-sha
 
 ## 11. Existing design documents and relaunch implications
 
-- [`design.md`](design.md) currently describes a Kanban-first, agent-enabled, multi-tenant tool with configurable workflows and types, WIP limits, reporting, and a server/CLI/web MVP. That scope is broader and more workflow-centric than the direction captured here.
-- [`design-local-first.md`](design-local-first.md) better reflects a solo-first experience, but explicitly drops membership and collaboration from the initial model and defers network transport.
+- [`design.md`](old/design.md) currently describes a Kanban-first, agent-enabled, multi-tenant tool with configurable workflows and types, WIP limits, reporting, and a server/CLI/web MVP. That scope is broader and more workflow-centric than the direction captured here.
+- [`design-local-first.md`](old/design-local-first.md) better reflects a solo-first experience, but explicitly drops membership and collaboration from the initial model and defers network transport.
 - Neither document should be treated as the final product spec without reconciling it against this brief. This document does not yet supersede either architecture proposal.
 
 ## 12. Questions for the PRD/spec phase
 
-1. Who is the first target user beyond the founder's own use? Are small creators/independent operators a specific beachhead or only an illustrative story?
+1. Who is the first target user beyond the founder's own use? Are small creators/independent operators a specific beachhead or only an illustrative story? Answer: illustrative story, but a good one
 2. When should optional sync ship, and what offline behavior should synced devices support?
-3. What exactly is shared when a solo user invites someone: a whole workspace, selected projects, or both?
+3. What exactly is shared when a solo user invites someone: a whole workspace, selected projects, or both? Answer: both, decided by user doing the sharing
 4. What is the smallest useful team-collaboration set: assignee, comments/activity, notifications, and/or something else?
-5. What are the exact task fields and lifecycle for the first version? Are dependencies, recurrence, time tracking, or saved filters essential?
-6. What CLI and API capabilities should ship first, and what role should the web UI play at launch?
+5. What are the exact task fields and lifecycle for the first version? Are dependencies, recurrence, time tracking, or saved filters essential? Answer: dependencies and recurrence.
+6. What CLI and API capabilities should ship first, and what role should the web UI/TUI play at launch?
 7. What data export/import, backup, privacy, and account expectations are required?
 8. What observable measures would show that Tracker is easier than Taskwarrior for newcomers while remaining useful over time?
-9. Which existing technical decisions should be retained, revised, or discarded before implementation resumes?
+9. Which existing technical decisions should be retained, revised, or discarded before implementation resumes? Answer: start from scratch
 
 ## 13. Suggested next artifact
 
