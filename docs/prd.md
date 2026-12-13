@@ -64,6 +64,7 @@ Tracker is a local-first task manager for one person that is easier to start wit
 | --- | --- |
 | **Task** | The unit of work. Has title, notes, project, status, due date, priority, labels, optional assignee, and recurrence rule. |
 | **Project** | Groups tasks. Each task belongs to exactly one project. Has an owner. |
+| **Access grant** | A standing grant from an owner to a member covering all projects the owner owns, current and future. Member-level access. Sharing phase only. |
 | **Dependency** | A task can depend on other tasks in the same project. |
 | **Recurrence** | A rule attached to a task. On completion, the next occurrence is created. |
 | **Activity** | An append-only record of changes. Stored for each project. |
@@ -226,19 +227,23 @@ The first release does not ship sharing. The data model and key structure must s
 - Every project has an owner, and the owner's identity is stored on the project.
 - Every project has its own content key. Task content is encrypted under its project's key.
 - Membership is stored per project, even though only the owner exists in v1.
+- Standing access grants can be represented per owner, so a member can be added automatically to projects created later.
 - Activity records carry an actor identity.
 - Dependencies are limited to a single project, so they never cross a sharing boundary.
 
 ### 10.2 Decided behavior (for the later release)
 
 - Owners share their own projects, by project. A member can be given a private project only if the owner allows it.
+- An owner can give a member a standing grant covering all projects the owner owns, current and future. New projects automatically include that member, and the project's key is shared with them at creation. The grant covers only projects the grantor owns.
+- The grant gives member-level access: read and edit tasks. It does not allow inviting or removing members, changing project settings, or deleting projects.
+- Revoking a standing grant stops automatic membership in future projects. Existing memberships remain and are removed per project, with the usual key rotation.
 - A member who owns a private project can share that project with others. The original owner's permissions do not extend to it.
 - The original sharer sees nothing about a member's private project: not its name, existence, or contents. A shared task cannot depend on a private task.
 - Withdrawing a member's allowance to create private projects leaves existing private projects with the member, and blocks new ones.
 - Removing a member rotates that project's key and re-encrypts going forward. The removed member keeps what they already received.
 - Members see the project's activity log for the project's whole life.
 - Assignees are project members. Assigning a task to a non-member is not allowed.
-- Roles are owner and member. There are no read-only roles in the first sharing release.
+- Roles are owner and member. There are no read-only roles in the first sharing release. An owner-equivalent grant tier may be added later based on feedback.
 - A member's private project is stored on the member's own server or locally, never on the owner's server.
 - When an owner deletes their account, ownership of each shared project transfers to a designated member. Members keep their copies.
 - When a member loses access to the owner's server, they have a 30-day window to export their data. After the window, the owner's server deletes its copy only. The member's local copies and devices remain. The window length is set by the platform default, and the owner can adjust it within a platform-defined range. **[Open]** The range.
@@ -311,7 +316,7 @@ Measured only for users who opt in to telemetry (§11).
 1. **[Open] Same-field merge rule.** When two devices change the same field offline, what decides the result? Options: last writer wins by timestamp with device ID as tie-break; or prompt the user, as Aven does. The rule must be deterministic and documented.
 2. **[Open] Explicit-to-computed score mapping.** How does an explicit position in an explicit-mode project map onto the cross-project score?
 3. **[Open] Encryption and key format.** Primitives, key derivation from the recovery phrase, and key rotation format. Requires a separate security review before sync ships.
-4. **[Open] Whole-workspace sharing.** The brief's answer was "both workspace and project." Ownership is now per project. The PRD assumes project-level sharing only. Confirm.
+4. **Whole-workspace sharing (resolved).** Sharing is always per project. "Whole workspace" is a standing access grant covering all projects the owner owns, current and future, with member-level access. See §10.2.
 
 ### Blocking the PRD
 

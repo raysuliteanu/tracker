@@ -57,9 +57,10 @@ The model below reflects decisions in §12. Items marked *open* are resolved in 
 - **Task:** The core unit of work. Fields: title, notes, project, status, due date, priority, labels, and an optional assignee. Tasks can depend on other tasks in the same project and can recur.
 - **Activity:** An append-only record of changes to a shared project, visible to its members.
 - **Membership:** Who may read and edit a shared project. Membership is per project, not per workspace.
+- **Access grant:** A standing grant from an owner to a member covering every project the owner owns, current and future. It gives member-level access and exists so a co-founder doesn't have to be added to each new project. Revoking it stops automatic membership in future projects; existing memberships remain.
 - **Private project:** A project owned by a member, created because the owner allowed it. The original sharer sees nothing about it, and shared tasks cannot depend on it.
 
-*Open:* whether a workspace-level share exists alongside project shares. The original answer was "both," but ownership and membership are now per project. The PRD assumes project-level sharing only. Also open: whether a top-level grouping (such as "work" and "personal" collections, as in Aven) is needed. The PRD assumes it is not.
+*Open:* whether a top-level grouping (such as "work" and "personal" collections, as in Aven) is needed above projects. The PRD assumes it is not.
 
 ## 6. Candidate experience and capabilities
 
@@ -136,7 +137,7 @@ Atuin is the reference for the opt-in model: start on one machine, then optional
 Decisions that shape the design:
 
 - **Release sequencing:** v1 ships personal sync. Sharing is not built in v1, but its architecture is designed now so v1 does not require rework.
-- **Keys:** one content key per project, shared only with that project's members. Removing a member rotates the key and re-encrypts going forward. A removed member keeps what they already received; the brief accepts this.
+- **Keys:** one content key per project, shared only with that project's members. Removing a member rotates the key and re-encrypts going forward. A removed member keeps what they already received; the brief accepts this. When a project is created, its key is also shared with members holding a standing access grant from the owner.
 - **Device enrollment:** a recovery phrase unlocks personal data on a new device. Losing the phrase and every device loses the data. The server never holds keys.
 - **Merge:** an operation log with per-field merge, as in the local-first design. *Open:* the deterministic rule for two devices editing the same field. Aven instead asks the user to choose.
 - **Offline:** devices work fully offline. On reconnect they catch up, including fetching a rotated key.
@@ -158,7 +159,7 @@ Each original question from the earlier draft is listed with its recorded answer
 
 1. **First target user beyond the founder?** Illustrative story (the creator), not a beachhead.
 2. **When should optional sync ship, and what offline behavior?** Personal sync is in v1. Offline work is fully supported. Changes merge through an operation log with per-field merge. *Deferred:* the same-field conflict rule.
-3. **What is shared when a solo user invites someone?** **Answer:** both a whole workspace and selected projects, decided by the person doing the sharing. *Clarified later:* ownership and membership are per project, so whole-workspace sharing is an open question for the PRD.
+3. **What is shared when a solo user invites someone?** **Answer:** both a whole workspace and selected projects, decided by the person doing the sharing. *Clarified:* sharing is always per project. "Whole workspace" means a standing access grant covering all projects the owner owns, current and future — a convenience for co-founders, not a separate sharing unit.
 4. **Smallest useful team-collaboration set?** Single assignee and activity log. Comments and notifications are deferred.
 5. **Exact task fields and lifecycle?** Fields: title, notes, project, status, due date, priority (low/medium/high), labels, assignee. Statuses: pending, active, waiting, done, cancelled. Dependencies and recurrence are in v1. Recurrence is reschedule-on-complete. Blocked tasks can be completed with a warning.
 6. **CLI and API capabilities first, and the role of web and TUI?** CLI with stable JSON output first, then the TUI, then the full web UI. No local HTTP API or SDK in v1.
@@ -171,6 +172,7 @@ Each original question from the earlier draft is listed with its recorded answer
 - **"Next" list:** a computed score by default, with explicit picks, chosen per project. The cross-project view is one merged score. Blocked tasks are shown and marked blocked.
 - **Dependencies:** same project only. A task can't depend on one the viewer can't see, which also rules out cross-project dependencies on private work.
 - **Ownership and re-sharing:** owners share their own projects. A member who owns a private project can share it.
+- **Standing access grants:** an owner can grant a member access to all projects they own, current and future. Access is member-level only. Revoking the grant stops automatic membership in future projects; existing memberships remain and are removed per project. An owner-equivalent grant tier may be added later based on feedback.
 - **Private-project visibility:** the sharer sees nothing about a member's private project.
 - **Allowance withdrawn:** the member keeps existing private projects and can't create new ones.
 - **Owner account deletion:** ownership transfers to a member. Members keep their copies.
