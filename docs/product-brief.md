@@ -60,7 +60,7 @@ The model below reflects decisions in §12. Items marked *open* are resolved in 
 - **Access grant:** A standing grant from an owner to a member covering every project the owner owns, current and future. It gives member-level access and exists so a co-founder doesn't have to be added to each new project. Revoking it stops automatic membership in future projects; existing memberships remain.
 - **Private project:** A project owned by a member, created because the owner allowed it. The original sharer sees nothing about it, and shared tasks cannot depend on it.
 
-*Open:* whether a top-level grouping (such as "work" and "personal" collections, as in Aven) is needed above projects. The PRD assumes it is not.
+There is no grouping above projects in v1. Labels cut across projects.
 
 ## 6. Candidate experience and capabilities
 
@@ -139,13 +139,13 @@ Decisions that shape the design:
 - **Release sequencing:** v1 ships personal sync. Sharing is not built in v1, but its architecture is designed now so v1 does not require rework.
 - **Keys:** one content key per project, shared only with that project's members. Removing a member rotates the key and re-encrypts going forward. A removed member keeps what they already received; the brief accepts this. When a project is created, its key is also shared with members holding a standing access grant from the owner.
 - **Device enrollment:** a recovery phrase unlocks personal data on a new device. Losing the phrase and every device loses the data. The server never holds keys.
-- **Merge:** an operation log with per-field merge, as in the local-first design. *Open:* the deterministic rule for two devices editing the same field. Aven instead asks the user to choose.
+- **Merge:** an operation log with per-field merge, as in the local-first design. Same-field conflicts resolve by last writer wins (newest timestamp, device ID tie-break), and the losing value is preserved in the activity log.
 - **Offline:** devices work fully offline. On reconnect they catch up, including fetching a rotated key.
 - **Hosting:** a hosted service and a self-hostable server. The server sees encrypted blobs, identifiers, sizes, timestamps, and project membership.
 - **Identity:** email plus device keys for v1. atproto (DIDs and handles) was investigated. It fits identity well, but its repositories are public by default and private data is not yet standardized. It is revisited at the sharing phase, and task content never goes into public repositories.
 - **Private storage:** a member's private projects live on their own server or locally, never on the owner's server.
 
-Still open: encryption primitives, key format, and the sync protocol. These belong in the technical design, not this brief.
+Encryption direction: audited standard primitives, no custom cryptography, and post-quantum-safe key establishment. Exact algorithms, libraries, key formats, and the sync protocol belong in the technical design. Sync does not ship until an independent security review is complete.
 
 ## 11. Existing design documents and relaunch implications
 
@@ -155,10 +155,10 @@ Still open: encryption primitives, key format, and the sync protocol. These belo
 
 ## 12. Questions and decisions
 
-Each original question from the earlier draft is listed with its recorded answer. Items marked *Deferred* are carried into the PRD's open questions.
+Each original question from the earlier draft is listed with its recorded answer. All product questions are resolved; the PRD's §14 lists the remaining non-product work.
 
 1. **First target user beyond the founder?** Illustrative story (the creator), not a beachhead.
-2. **When should optional sync ship, and what offline behavior?** Personal sync is in v1. Offline work is fully supported. Changes merge through an operation log with per-field merge. *Deferred:* the same-field conflict rule.
+2. **When should optional sync ship, and what offline behavior?** Personal sync is in v1. Offline work is fully supported. Changes merge through an operation log with per-field merge. Same-field conflicts resolve by last writer wins, with the losing value kept in the activity log.
 3. **What is shared when a solo user invites someone?** **Answer:** both a whole workspace and selected projects, decided by the person doing the sharing. *Clarified:* sharing is always per project. "Whole workspace" means a standing access grant covering all projects the owner owns, current and future — a convenience for co-founders, not a separate sharing unit.
 4. **Smallest useful team-collaboration set?** Single assignee and activity log. Comments and notifications are deferred.
 5. **Exact task fields and lifecycle?** Fields: title, notes, project, status, due date, priority (low/medium/high), labels, assignee. Statuses: pending, active, waiting, done, cancelled. Dependencies and recurrence are in v1. Recurrence is reschedule-on-complete. Blocked tasks can be completed with a warning.
@@ -179,6 +179,7 @@ Each original question from the earlier draft is listed with its recorded answer
 - **Activity log:** all members see it, and it is kept for the life of the project.
 - **Automation:** stable, documented JSON from the CLI. No local HTTP API in v1.
 - **Migration:** Taskwarrior import is post-v1.
+- **Further decisions:** normalized explicit-to-computed score mapping, no grouping above projects, export window adjustable within 14–60 days (default 30), macOS and Linux first, fixed priority names, and no automatic clearing of active tasks. Details are in the PRD.
 
 ## 13. Suggested next artifact
 

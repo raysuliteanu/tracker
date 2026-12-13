@@ -4,7 +4,7 @@
 **Working name:** "Tracker." The CLI binary is shown as `tracker` in examples and may be renamed.
 **Scope of this document:** product requirements and acceptance criteria for the first release. Architecture, cryptographic choices, and the sync protocol belong to the technical design.
 
-Items marked **[Assumption]** were not decided in discussion. They are proposed defaults that need confirmation. Items marked **[Open]** are unresolved and listed in §14.
+All product questions from the brief are decided. The remaining open items are non-product work and are listed in §14.
 
 ---
 
@@ -78,7 +78,7 @@ Tracker is a local-first task manager for one person that is easier to start wit
 | Notes | No | Free text, multi-line. Edited in `$EDITOR` when requested. |
 | Project | Yes | Defaults to the user's inbox project if none is given. |
 | Status | Yes | One of the statuses in §6.2. Defaults to pending. |
-| Due date | No | Date only in v1. **[Assumption]** No time-of-day. |
+| Due date | No | Date only in v1. No time-of-day. |
 | Priority | No | low, medium, or high. Defaults to none. Fixed scale; not customizable. |
 | Labels | No | Free-form strings. Multiple per task. |
 | Assignee | No | Shared projects only. One person. |
@@ -101,9 +101,9 @@ Transitions:
 - any open state → done or cancelled
 - done or cancelled → pending (reopen)
 
-"Blocked" is not a status. A task is blocked when at least one of its dependencies is open (pending, active, or waiting). **[Assumption]** A cancelled dependency no longer blocks.
+"Blocked" is not a status. A task is blocked when at least one of its dependencies is open (pending, active, or waiting). A cancelled dependency no longer blocks.
 
-**[Assumption]** `active` records a start timestamp. Starting a task that is already active does nothing.
+`active` records a start timestamp. Starting a task that is already active does nothing. Active tasks never return to pending automatically; the next list can show how long a task has been active.
 
 ### 6.3 Dependencies
 
@@ -114,9 +114,9 @@ Transitions:
 
 ### 6.4 Recurrence
 
-- A recurring task has a rule. Rules in v1 cover daily, weekly (chosen weekdays), monthly (day of month), and every N days. **[Assumption]** Rules are no more complex than this.
+- A recurring task has a rule. Rules in v1 cover daily, weekly (chosen weekdays), monthly (day of month), and every N days. Rules are no more complex than this.
 - Recurrence is reschedule-on-complete. Completing a recurring task marks it done and creates the next occurrence with the next due date.
-- The next occurrence copies title, notes, project, priority, labels, and recurrence. **[Assumption]** It does not copy dependencies or assignee, and it starts as pending.
+- The next occurrence copies title, notes, project, priority, labels, and recurrence. It does not copy dependencies or assignee, and it starts as pending.
 - Missed occurrences are not created in bulk. Only one next occurrence exists at a time.
 
 ## 7. The "next" list
@@ -136,12 +136,12 @@ Each project chooses one mode. **Default: computed.**
   - Priority: high over medium over low over none.
   - Active over pending.
   - Unblocked over blocked.
-  - **[Assumption]** Ties are broken by creation time, oldest first.
+  - Ties are broken by creation time, oldest first.
 - **Explicit:** the user orders the tasks in the project. The explicit order is used as that project's rank. Tasks added without an explicit position go at the end.
 
 ### 7.3 Cross-project view
 
-The default next view merges all projects into one list. Each task gets a score on one shared scale. Explicit-mode tasks map their position onto that scale. **[Open]** The exact mapping (see §14).
+The default next view merges all projects into one list. Each task gets a score on one shared scale. Explicit-mode tasks map their normalized position onto that scale: a project's explicit order is normalized onto the same score range, so position 1 sits at the top of the range.
 
 Filtering by project or label narrows the list without changing the ranking.
 
@@ -207,9 +207,10 @@ Personal sync is in the first release. Sharing is not.
 - S-2: A user enrolls a device with a recovery phrase generated on the first device. The phrase unlocks that person's data on a new device.
 - S-3: Every change is applied locally first. The network is never needed to make a change.
 - S-4: When devices reconnect, changes merge through an operation log with per-field merge.
-- S-5: **[Open]** When two devices change the same field, the merge rule must be deterministic (see §14). The chosen rule must be documented.
+- S-5: When two devices change the same field, the newest timestamp wins, with device ID as tie-break. The losing value is preserved in the activity log so nothing is silently lost.
 - S-6: The server stores only encrypted content and the metadata needed to route sync (§11).
 - S-7: Losing the recovery phrase and every enrolled device means the data cannot be recovered. The user is warned of this when the phrase is generated.
+- S-8: Encryption uses audited, standard primitives with no custom cryptography. Key establishment must be post-quantum safe (hybrid classical and post-quantum). Specific algorithms, libraries, and key formats are chosen in the technical design. Sync does not ship until an independent security review is complete.
 
 ### 9.2 Acceptance criteria
 
@@ -246,8 +247,8 @@ The first release does not ship sharing. The data model and key structure must s
 - Roles are owner and member. There are no read-only roles in the first sharing release. An owner-equivalent grant tier may be added later based on feedback.
 - A member's private project is stored on the member's own server or locally, never on the owner's server.
 - When an owner deletes their account, ownership of each shared project transfers to a designated member. Members keep their copies.
-- When a member loses access to the owner's server, they have a 30-day window to export their data. After the window, the owner's server deletes its copy only. The member's local copies and devices remain. The window length is set by the platform default, and the owner can adjust it within a platform-defined range. **[Open]** The range.
-- Invitations identify the invitee by email, and each device holds a keypair. **[Assumption]** The invitee must accept the invitation on an enrolled device.
+- When a member loses access to the owner's server, they have a 30-day window to export their data. After the window, the owner's server deletes its copy only. The member's local copies and devices remain. The window length defaults to 30 days, and the owner can adjust it within 14–60 days.
+- Invitations identify the invitee by email, and each device holds a keypair. The invitee must accept the invitation on an enrolled device.
 - Sharing activity (invite, accept, remove, rotate) is recorded in the project's activity log.
 
 ### 10.3 Identity and atproto
@@ -309,39 +310,20 @@ Measured only for users who opt in to telemetry (§11).
 - Because telemetry is opt-in, the measured population will be biased toward engaged users. The PRD treats the numbers as directional until the population is understood.
 - The founder's own use is the first baseline.
 
-## 14. Open questions and assumptions
+## 14. Open items
 
-### Blocking the technical design
+All product questions from the brief are resolved. What remains is non-product work:
 
-1. **[Open] Same-field merge rule.** When two devices change the same field offline, what decides the result? Options: last writer wins by timestamp with device ID as tie-break; or prompt the user, as Aven does. The rule must be deterministic and documented.
-2. **[Open] Explicit-to-computed score mapping.** How does an explicit position in an explicit-mode project map onto the cross-project score?
-3. **[Open] Encryption and key format.** Primitives, key derivation from the recovery phrase, and key rotation format. Requires a separate security review before sync ships.
-4. **Whole-workspace sharing (resolved).** Sharing is always per project. "Whole workspace" is a standing access grant covering all projects the owner owns, current and future, with member-level access. See §10.2.
-
-### Blocking the PRD
-
-5. **[Open] Top-level grouping.** Is a grouping above projects needed for solo users (for example, "work" and "personal")? The PRD assumes not.
-6. **[Open] Export window range.** The platform-defined range for owner-adjustable windows.
-7. **[Open] Platforms.** Which operating systems ship first? **[Assumption]** macOS and Linux. Windows is later.
-8. **[Open] Priority labels.** Are "low, medium, high" the right names, and must they be customizable? The PRD assumes fixed names.
-9. **[Open] "Active" definition.** Does "active" need to clear automatically after a period of inactivity? The PRD assumes no.
-
-### Assumptions to confirm
-
-- A cancelled dependency no longer blocks (§6.2).
-- Due dates are date-only in v1 (§6.1).
-- The recurrence rules listed in §6.4 are sufficient for v1.
-- Recurring tasks copy dependencies and assignee as shown in §6.4.
-- Ties in the computed score are broken by creation time (§7.2).
-- Blocked tasks rank below unblocked ones (§7.1).
-- The invitee must accept on an enrolled device (§10.2).
+1. **Encryption specification and review.** Direction is decided (S-8): audited standard primitives, no custom cryptography, post-quantum-safe key establishment. Exact algorithms, libraries, key formats, and rotation formats are specified in the technical design. Sync does not ship until an independent security review is complete.
+2. **Numeric success targets.** Set after a dogfooding and early-tester baseline (§13).
+3. **Competitor verification.** Entries marked *(partial)* in the brief's positioning table were checked from summary pages only. Verify them before relying on them for positioning decisions.
 
 ## 15. Release plan
 
-- **First release:** CLI with stable JSON output, personal sync across devices, export and local backup, and the next list with computed and explicit modes. Acceptance: AC-1 through AC-27. Gate: the encryption review in §14 item 3 must be complete before sync ships.
+- **First release:** CLI with stable JSON output, personal sync across devices, export and local backup, and the next list with computed and explicit modes. Acceptance: AC-1 through AC-27. Gate: the independent encryption security review (§14) must be complete before sync ships. Platforms: macOS and Linux; Windows follows.
 - **Next:** TUI.
 - **After the TUI:** full web UI.
-- **Later:** sharing, following §10. Its release gate is a security review of the sharing key model and the open questions in §14.
+- **Later:** sharing, following §10. Its release gate is a security review of the sharing key model.
 
 Each release is gated by its acceptance criteria. Sharing is not a v1 gate.
 
@@ -357,4 +339,4 @@ Each release is gated by its acceptance criteria. Sharing is not a v1 gate.
 | §8 positioning | §1, §2 (summary only; full comparison stays in the brief) |
 | §9 transition | §10 |
 | §10 architecture | §9, §10.3, §11 |
-| §12 questions | Recorded in the brief; carried into §14 where open |
+| §12 questions | Recorded in the brief; all resolved. Remaining non-product items are in §14 |
