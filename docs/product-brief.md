@@ -73,7 +73,8 @@ There is no grouping above projects in v1. Labels cut across projects.
 - A default "next" list, plus project and all-task views.
 - Done and cancelled work leaves active views without being lost.
 - Dependencies within a project. Recurrence by reschedule-on-complete.
-- CLI first with stable JSON output, then TUI, then full web UI.
+- CLI first with stable JSON output, then TUI, then full web UI. The CLI also provides shell completion (bash, zsh, fish) and a `tracker config` subcommand for the TOML config file.
+- The project's own work is tracked in Tracker once the local CLI is usable (the dogfood gate in the PRD).
 
 ### Small-team collaboration
 
@@ -141,6 +142,7 @@ Decisions that shape the design:
 - **Device enrollment:** a recovery phrase unlocks personal data on a new device. Losing the phrase and every device loses the data. The server never holds keys.
 - **Merge:** an operation log with per-field merge, as in the local-first design. Same-field conflicts resolve by last writer wins (newest timestamp, device ID tie-break), and the losing value is preserved in the activity log.
 - **Offline:** devices work fully offline. On reconnect they catch up, including fetching a rotated key.
+- **Sync is automatic.** Once enabled, sync runs in the background without user action. Users act only when sync fails, and failures are shown without blocking local work. Manual control is available through `tracker sync` (status, now, enable, disable).
 - **Hosting:** a hosted service and a self-hostable server. The server sees encrypted blobs, identifiers, sizes, timestamps, and project membership.
 - **Identity:** email plus device keys for v1. atproto (DIDs and handles) was investigated. It fits identity well, but its repositories are public by default and private data is not yet standardized. It is revisited at the sharing phase, and task content never goes into public repositories.
 - **Private storage:** a member's private projects live on their own server or locally, never on the owner's server.
@@ -180,6 +182,7 @@ Each original question from the earlier draft is listed with its recorded answer
 - **Automation:** stable, documented JSON from the CLI. No local HTTP API in v1.
 - **Migration:** Taskwarrior import is post-v1.
 - **Further decisions:** normalized explicit-to-computed score mapping, no grouping above projects, export window adjustable within 14–60 days (default 30), macOS and Linux first, fixed priority names, and no automatic clearing of active tasks. Details are in the PRD.
+- **Sync UX and tooling:** sync is automatic once enabled, with failures surfaced as a warning line and in `tracker sync status`. v1 has a TOML config file. The dogfood gate is the local CLI, before sync.
 
 ## 13. Suggested next artifact
 

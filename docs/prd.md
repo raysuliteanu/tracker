@@ -197,6 +197,11 @@ Each criterion is testable. "Shown" means present in CLI output, and in the TUI 
 - AC-22: Commands are non-interactive by default. Any command that would prompt has a flag to skip the prompt.
 - AC-23: Exit codes are documented. Success is 0. Usage errors, not-found, and conflict each have a distinct non-zero code.
 
+### 8.8 Shell completion and configuration
+
+- AC-33: `tracker completions <shell>` prints a completion script for bash, zsh, and fish. The script completes subcommands and flags.
+- AC-34: `tracker config show`, `get <key>`, `set <key> <value>`, `edit`, and `path` work. `config path` prints the config file path. `config edit` opens the file in `$EDITOR`. `config set` validates the value and rejects unknown keys.
+
 ## 9. Sync and devices (first release)
 
 Personal sync is in the first release. Sharing is not.
@@ -210,7 +215,11 @@ Personal sync is in the first release. Sharing is not.
 - S-5: When two devices change the same field, the newest timestamp wins, with device ID as tie-break. The losing value is preserved in the activity log so nothing is silently lost.
 - S-6: The server stores only encrypted content and the metadata needed to route sync (§11).
 - S-7: Losing the recovery phrase and every enrolled device means the data cannot be recovered. The user is warned of this when the phrase is generated.
-- S-8: Encryption uses audited, standard primitives with no custom cryptography. Key establishment must be post-quantum safe (hybrid classical and post-quantum). Specific algorithms, libraries, and key formats are chosen in the technical design. Sync does not ship until an independent security review is complete.
+- S-8: Encryption uses audited, standard primitives with no custom cryptography. Key establishment must be post-quantum safe (hybrid classical and post-quantum). Specific algorithms, libraries, and key formats are chosen in the technical design. Sync does not ship until an independent security review is complete (§14).
+- S-9: Once sync is enabled, it runs automatically without user action. It triggers after local changes, when the device reconnects, and periodically in the background.
+- S-10: Sync requires user action only when it fails. Failures are shown as described in AC-29. The user recovers by fixing the cause, then running `tracker sync now` if they want to retry immediately.
+- S-11: `tracker sync enable` starts enrollment: a new account with a recovery phrase, or joining an existing account with its phrase. `tracker sync disable` stops all network activity. Local data is kept, and pending changes wait until sync is re-enabled.
+- S-12: Sync failures never block or slow local commands. Warnings go to stderr, so `--json` stdout stays valid.
 
 ### 9.2 Acceptance criteria
 
@@ -218,6 +227,11 @@ Personal sync is in the first release. Sharing is not.
 - AC-25: Two devices that make offline changes to different fields of the same task have both changes after sync.
 - AC-26: A new device enrolled with the recovery phrase receives all of the user's projects and tasks.
 - AC-27: A server operator inspecting stored data cannot read task titles, notes, labels, or project names.
+- AC-28: With sync enabled and the device online, a local change reaches the server and other devices without any command from the user.
+- AC-29: While sync is failing, every command prints one warning line to stderr naming the problem, until a sync succeeds. Local commands still succeed.
+- AC-30: `tracker sync now` runs a sync immediately and exits non-zero if it fails.
+- AC-31: After `tracker sync disable`, the network is never contacted. After `tracker sync enable`, pending changes sync.
+- AC-32: `tracker sync status` reports enabled or disabled, last successful sync time, count of pending changes, and last error. It supports `--json`.
 
 ## 10. Sharing (designed in v1, shipped later)
 
@@ -275,7 +289,8 @@ Email plus device keys is the v1 identity model for sharing. atproto was evaluat
 
 ### 12.1 CLI (first release)
 
-- The primary interface. Commands are verb-first (`add`, `done`, `next`, `list`, `project`, `dep`, `export`, `sync`).
+- The primary interface. Commands are verb-first (`add`, `done`, `next`, `list`, `project`, `dep`, `export`, `sync`, `config`, `completions`).
+- v1 has a TOML config file. It holds at least the sync server address (for self-hosting) and the telemetry choice. It is managed with `tracker config` (AC-34).
 - Output is human-readable by default and structured with `--json`.
 - Non-interactive by default (AC-22).
 - Help is discoverable from `tracker help` and from every command.
@@ -314,18 +329,24 @@ Measured only for users who opt in to telemetry (§11).
 
 All product questions from the brief are resolved. What remains is non-product work:
 
-1. **Encryption specification and review.** Direction is decided (S-8): audited standard primitives, no custom cryptography, post-quantum-safe key establishment. Exact algorithms, libraries, key formats, and rotation formats are specified in the technical design. Sync does not ship until an independent security review is complete.
+1. **Encryption specification and review.** Direction is decided (S-8): audited standard primitives, no custom cryptography, post-quantum-safe key establishment. Exact algorithms, libraries, key formats, and rotation formats are specified in the technical design.
+   - **[Open] Define "independent security review."** A separate AI model or agent is not sufficient on its own. It shares blind spots with the model that wrote the design, and it can't be held accountable for a sign-off. It can be a useful extra pass, but not the review gate. To decide: who reviews (an external cryptography firm, an independent expert with no role in authorship, a public audit contest, or a combination); what is reviewed (the key hierarchy, recovery and rotation, the threat model, the sync and merge implementation, and dependencies); what testing is required (known-answer tests against the primitives, property-based and fuzz tests of sync and merge, negative tests for tampered, replayed, or wrong-key data, and a test that verifies AC-27); and what passing means (all findings closed or accepted in writing).
 2. **Numeric success targets.** Set after a dogfooding and early-tester baseline (§13).
 3. **Competitor verification.** Entries marked *(partial)* in the brief's positioning table were checked from summary pages only. Verify them before relying on them for positioning decisions.
 
 ## 15. Release plan
 
-- **First release:** CLI with stable JSON output, personal sync across devices, export and local backup, and the next list with computed and explicit modes. Acceptance: AC-1 through AC-27. Gate: the independent encryption security review (§14) must be complete before sync ships. Platforms: macOS and Linux; Windows follows.
-- **Next:** TUI.
-- **After the TUI:** full web UI.
-- **Later:** sharing, following §10. Its release gate is a security review of the sharing key model.
+Milestones:
 
-Each release is gated by its acceptance criteria. Sharing is not a v1 gate.
+- **M0 — Dogfood CLI (local only):** capture, next list, state changes, projects, labels, due dates, priority, notes, search, export, and JSON output on one machine (AC-1 to AC-15, AC-19 to AC-23, AC-33, AC-34). Dependencies, recurrence, and sync are not required yet. **Gate:** once M0 passes, the project's remaining deliverables are tracked in Tracker, not in other tools.
+- **M1 — Dependencies and recurrence:** AC-16 to AC-18, added while dogfooding.
+- **M2 — Personal sync (first release):** sync across devices (AC-24 to AC-32). Gate: the independent encryption security review (§14) is complete. Platforms: macOS and Linux; Windows follows.
+- **M3 — TUI:** §12.2. Ships after the CLI is stable.
+- **M4 — Full web UI:** §12.3. Ships after the TUI.
+
+M0 through M2 together are the first release. Each milestone is gated by its acceptance criteria.
+
+**Later:** sharing, following §10. Its release gate is a security review of the sharing key model. Sharing is not a v1 gate.
 
 ## 16. Traceability to the brief
 
