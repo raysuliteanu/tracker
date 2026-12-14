@@ -31,7 +31,7 @@ tracker next [--explain] [--project <name-or-id>] [--label <label>]
 tracker list [--project <name-or-id>] [--label <label>]
              [--status pending|active|waiting|done|cancelled]
              [--due YYYY-MM-DD] [--priority low|medium|high]
-tracker find <text>
+tracker find <text> [--project <name-or-id>]
 tracker project add <name>
 tracker project rename <name-or-id> <new-name>
 tracker project archive <name-or-id>
