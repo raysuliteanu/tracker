@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use tracker_core::{
-    AccountId, Project, ProjectId, RankFilter, RankingMode, Task, TaskId, TaskStatus, View,
-    parse_due_date, rank,
+    AccountId, FactorName, Project, ProjectId, RankFilter, RankingMode, Task, TaskId, TaskStatus,
+    View, parse_due_date, rank,
 };
 
 #[derive(Deserialize)]
@@ -124,6 +124,38 @@ fn computed_ranking_matches_golden_fixture() {
         .collect();
 
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn explanations_sum_to_the_score_and_include_every_factor() {
+    let fixture = fixture();
+    let view = view(&fixture);
+    let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
+    let ranked = rank(&view, today, &RankFilter::default());
+
+    for task in ranked {
+        assert_eq!(
+            task.factors
+                .iter()
+                .map(|factor| factor.contribution)
+                .sum::<i32>(),
+            task.score
+        );
+        assert_eq!(
+            task.factors
+                .iter()
+                .map(|factor| factor.name)
+                .collect::<Vec<_>>(),
+            vec![
+                FactorName::Due,
+                FactorName::Priority,
+                FactorName::Active,
+                FactorName::Blocked,
+                FactorName::Age,
+            ]
+        );
+        assert!(!task.factors.iter().any(|factor| factor.value.is_empty()));
+    }
 }
 
 #[test]
