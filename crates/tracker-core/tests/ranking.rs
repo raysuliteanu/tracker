@@ -204,6 +204,23 @@ fn explanations_sum_to_the_score_and_include_every_factor() {
 }
 
 #[test]
+fn blocked_factor_exists_and_contributes_zero_before_dependencies() {
+    let fixture = fixture();
+    let view = view(&fixture);
+    let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
+
+    for task in rank(&view, today, &RankFilter::default()) {
+        let blocked = task
+            .factors
+            .iter()
+            .find(|factor| factor.name == FactorName::Blocked)
+            .expect("computed score should include blocked factor");
+        assert_eq!(blocked.value, "false");
+        assert_eq!(blocked.contribution, 0);
+    }
+}
+
+#[test]
 fn project_and_label_filters_narrow_without_rescoring() {
     let fixture = fixture();
     let view = view(&fixture);
