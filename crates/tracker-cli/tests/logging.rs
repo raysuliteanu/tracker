@@ -14,7 +14,11 @@ fn logging_is_quiet_by_default() {
     let output = run_with_log_level(None).expect("tracker binary should run");
 
     assert!(output.status.success());
-    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stdout)
+            .expect("help should be UTF-8")
+            .contains("Usage:")
+    );
     assert!(output.stderr.is_empty());
 }
 
@@ -24,7 +28,11 @@ fn debug_logging_requires_debug_setting() {
     let stderr = String::from_utf8(output.stderr).expect("log output should be UTF-8");
 
     assert!(output.status.success());
-    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stdout)
+            .expect("help should be UTF-8")
+            .contains("Usage:")
+    );
     assert!(stderr.contains("DEBUG"));
     assert!(stderr.contains("tracker logging initialized"));
 }

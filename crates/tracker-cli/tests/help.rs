@@ -17,6 +17,17 @@ fn assert_cmd_runs_the_binary() {
 }
 
 #[test]
+fn bare_tracker_matches_help_subcommand() {
+    let bare = help(&[]);
+    let help = help(&["help"]);
+
+    assert!(bare.status.success());
+    assert!(help.status.success());
+    assert_eq!(bare.stdout, help.stdout);
+    assert_eq!(bare.stderr, help.stderr);
+}
+
+#[test]
 fn top_level_and_per_command_help_work() {
     for args in [
         &["help"][..],

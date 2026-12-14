@@ -20,7 +20,10 @@ use crate::{
 pub fn run(cli: Cli) -> anyhow::Result<()> {
     let json = cli.json;
     match cli.command {
-        None => Ok(()),
+        None => {
+            Cli::command().print_help()?;
+            Ok(())
+        }
         Some(Command::Add(args)) => add(args, json),
         Some(Command::Done(args)) => change(args, TaskStatus::Done, json),
         Some(Command::Start(args)) => change(args, TaskStatus::Active, json),
