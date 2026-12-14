@@ -3,10 +3,12 @@
 mod clock;
 mod id;
 mod op;
+mod view;
 
 pub use clock::{Hlc, HlcClock};
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use op::{Op, OpKind};
+pub use view::{Priority, Project, RankingMode, Task, TaskStatus, View};
 
 use thiserror::Error;
 
