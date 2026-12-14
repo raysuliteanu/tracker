@@ -53,19 +53,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
                 Ok(())
             }
         }
-        Some(Command::Config(ConfigCommand::Path)) => {
-            let paths = tracker_store::StorePaths::discover().context("discover Tracker paths")?;
-            if json {
-                print_json(ResultData::Paths(PathsJson {
-                    config: paths.config().display().to_string(),
-                    database: paths.database().display().to_string(),
-                }))
-            } else {
-                println!("config: {}", paths.config().display());
-                println!("database: {}", paths.database().display());
-                Ok(())
-            }
-        }
+        Some(Command::Config(command)) => config(command, json),
         Some(_) => anyhow::bail!("command is not implemented yet"),
     }
 }
@@ -343,6 +331,115 @@ fn find(text: &str, json: bool) -> anyhow::Result<()> {
         println!("{} {}", crate::ids::display_id(task.id, &view), task.title);
     }
     Ok(())
+}
+
+fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
+    let paths = tracker_store::StorePaths::discover().context("discover Tracker paths")?;
+    match command {
+        ConfigCommand::Path => {
+            if json {
+                print_json(ResultData::Paths(PathsJson {
+                    config: paths.config().display().to_string(),
+                    database: paths.database().display().to_string(),
+                }))
+            } else {
+                println!("config: {}", paths.config().display());
+                println!("database: {}", paths.database().display());
+                Ok(())
+            }
+        }
+        ConfigCommand::Show => {
+            let config = load_config(&paths)?;
+            if json {
+                print_json(ResultData::Config {
+                    values: config.values(),
+                })
+            } else {
+                for (key, value) in config.values() {
+                    println!("{key} = {value}");
+                }
+                Ok(())
+            }
+        }
+        ConfigCommand::Get { key } => {
+            let config = load_config(&paths)?;
+            print_config_value(&config, &key, json)
+        }
+        ConfigCommand::Set { key, value } => {
+            let mut config = load_config(&paths)?;
+            if key != "schema_version" {
+                return Err(
+                    crate::error::AppError::usage(format!("unknown config key {key:?}")).into(),
+                );
+            }
+            if value != "1" {
+                return Err(crate::error::AppError::usage(
+                    "schema_version must be 1 in config format v1",
+                )
+                .into());
+            }
+            config.schema_version = 1;
+            config.save(&paths)?;
+            print_config_value(&config, &key, json)
+        }
+        ConfigCommand::Edit => {
+            let config = load_config(&paths)?;
+            let original = std::fs::read_to_string(paths.config()).ok();
+            config.save(&paths)?;
+            let editor =
+                std::env::var_os("EDITOR").context("EDITOR must be set for config edit")?;
+            let status = std::process::Command::new(editor)
+                .arg(paths.config())
+                .status()
+                .context("launch EDITOR")?;
+            if !status.success() {
+                anyhow::bail!("EDITOR exited with {status}");
+            }
+            match crate::config::Config::load(&paths) {
+                Ok(config) => {
+                    if json {
+                        print_json(ResultData::Config {
+                            values: config.values(),
+                        })
+                    } else {
+                        println!("edited {}", paths.config().display());
+                        Ok(())
+                    }
+                }
+                Err(error) => {
+                    if let Some(original) = original {
+                        std::fs::write(paths.config(), original)?;
+                    } else if paths.config().exists() {
+                        std::fs::remove_file(paths.config())?;
+                    }
+                    Err(crate::error::AppError::usage(format!(
+                        "invalid configuration after editing: {error}"
+                    ))
+                    .into())
+                }
+            }
+        }
+    }
+}
+
+fn load_config(paths: &tracker_store::StorePaths) -> anyhow::Result<crate::config::Config> {
+    crate::config::Config::load(paths)
+        .map_err(|error| crate::error::AppError::usage(error.to_string()).into())
+}
+
+fn print_config_value(config: &crate::config::Config, key: &str, json: bool) -> anyhow::Result<()> {
+    let Some(value) = config.values().get(key).cloned() else {
+        return Err(crate::error::AppError::usage(format!("unknown config key {key:?}")).into());
+    };
+    if json {
+        print_json(ResultData::ConfigValue {
+            key: key.to_owned(),
+            value,
+        })
+    } else {
+        println!("{value}");
+        Ok(())
+    }
 }
 
 fn print_task(context: &Context, task: TaskId) -> anyhow::Result<()> {

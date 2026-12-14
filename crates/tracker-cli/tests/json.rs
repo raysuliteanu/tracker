@@ -7,6 +7,7 @@ fn run(home: &std::path::Path, args: &[&str]) -> Output {
         .arg("--json")
         .args(args)
         .env("TRACKER_HOME", home)
+        .env("EDITOR", "true")
         .output()
         .expect("tracker should run")
 }
@@ -78,5 +79,9 @@ fn every_implemented_data_command_matches_the_schema() {
     validate(temp.path(), &["project", "ranking", "Team", "explicit"]);
     validate(temp.path(), &["project", "archive", "Team"]);
     validate(temp.path(), &["admin", "rebuild"]);
+    validate(temp.path(), &["config", "show"]);
+    validate(temp.path(), &["config", "get", "schema_version"]);
+    validate(temp.path(), &["config", "set", "schema_version", "1"]);
+    validate(temp.path(), &["config", "edit"]);
     validate(temp.path(), &["config", "path"]);
 }

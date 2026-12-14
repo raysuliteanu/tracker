@@ -93,6 +93,7 @@ fn every_command_runs_with_stdin_closed() {
         let output = Command::new(env!("CARGO_BIN_EXE_tracker"))
             .args(&args)
             .env("TRACKER_HOME", temp.path())
+            .env("EDITOR", "true")
             .stdin(Stdio::null())
             .output()
             .expect("command should terminate with closed stdin");
