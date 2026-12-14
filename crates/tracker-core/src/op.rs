@@ -9,6 +9,8 @@ pub enum OpKind {
     TaskCreate,
     TaskSet,
     TaskLabel,
+    DepAdd,
+    DepRemove,
     Unknown(String),
 }
 
@@ -20,6 +22,8 @@ impl OpKind {
             Self::TaskCreate => "task.create",
             Self::TaskSet => "task.set",
             Self::TaskLabel => "task.label",
+            Self::DepAdd => "dep.add",
+            Self::DepRemove => "dep.remove",
             Self::Unknown(kind) => kind,
         }
     }
@@ -33,6 +37,8 @@ impl From<String> for OpKind {
             "task.create" => Self::TaskCreate,
             "task.set" => Self::TaskSet,
             "task.label" => Self::TaskLabel,
+            "dep.add" => Self::DepAdd,
+            "dep.remove" => Self::DepRemove,
             _ => Self::Unknown(kind),
         }
     }

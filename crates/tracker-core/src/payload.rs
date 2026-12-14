@@ -82,3 +82,9 @@ pub struct TaskLabel {
     pub label: String,
     pub change: LabelChange,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dependency {
+    pub task: TaskId,
+    pub blocker: TaskId,
+}

@@ -2,6 +2,7 @@
 
 mod clock;
 mod commands;
+mod dependency;
 mod fold;
 mod id;
 mod inbox;
@@ -17,17 +18,20 @@ pub use commands::{
     AddTask, OpMeta, TaskPatch, add_project, add_task, archive_project, change_status,
     rename_project, set_label, set_ranking_mode, set_task_fields,
 };
+pub use dependency::{add_dependency, remove_dependency};
 pub use fold::fold;
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use inbox::{INBOX_NAME, default_project, ensure_inbox};
 pub use op::{Op, OpKind, encode_body};
-pub use payload::{LabelChange, ProjectCreate, ProjectSet, TaskCreate, TaskLabel, TaskSet};
+pub use payload::{
+    Dependency, LabelChange, ProjectCreate, ProjectSet, TaskCreate, TaskLabel, TaskSet,
+};
 pub use ranking::{Factor, FactorName, RankFilter, RankedTask, rank};
 pub use transition::{TaskState, transition};
 pub use validation::{parse_due_date, validate_label, validate_title};
 pub use view::{
-    FieldMeta, FieldValue, LabelRegister, Priority, Project, ProjectField, RankingMode, Stamp,
-    Task, TaskField, TaskStatus, VersionedValue, View,
+    DependencyRegister, FieldMeta, FieldValue, LabelRegister, Priority, Project, ProjectField,
+    RankingMode, Stamp, Task, TaskField, TaskStatus, VersionedValue, View,
 };
 
 use thiserror::Error;
@@ -55,6 +59,8 @@ pub enum Error {
     TaskNotFound(TaskId),
     #[error("task {0} already exists")]
     TaskAlreadyExists(TaskId),
+    #[error("tasks {task} and {blocker} belong to different projects")]
+    CrossProjectDependency { task: TaskId, blocker: TaskId },
     #[error("invalid {field}: {reason}")]
     InvalidField { field: &'static str, reason: String },
 }

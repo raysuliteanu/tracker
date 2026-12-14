@@ -156,12 +156,29 @@ impl LabelRegister {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DependencyRegister {
+    pub added: Option<Stamp>,
+    pub removed: Option<Stamp>,
+}
+
+impl DependencyRegister {
+    pub fn is_present(&self) -> bool {
+        match (self.added, self.removed) {
+            (Some(added), Some(removed)) => added.hlc >= removed.hlc,
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct View {
     pub projects: BTreeMap<ProjectId, Project>,
     pub tasks: BTreeMap<TaskId, Task>,
     pub project_meta: BTreeMap<(ProjectId, ProjectField), FieldMeta>,
     pub task_meta: BTreeMap<(TaskId, TaskField), FieldMeta>,
     pub labels: BTreeMap<(TaskId, String), LabelRegister>,
+    pub dependencies: BTreeMap<(TaskId, TaskId), DependencyRegister>,
 }
 
 #[cfg(test)]

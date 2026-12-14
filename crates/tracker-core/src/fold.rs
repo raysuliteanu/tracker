@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    Error, FieldMeta, FieldValue, LabelChange, Op, OpKind, Project, ProjectCreate, ProjectField,
-    ProjectSet, RankingMode, Stamp, Task, TaskCreate, TaskField, TaskLabel, TaskSet, TaskStatus,
-    VersionedValue, View,
+    Dependency, Error, FieldMeta, FieldValue, LabelChange, Op, OpKind, Project, ProjectCreate,
+    ProjectField, ProjectSet, RankingMode, Stamp, Task, TaskCreate, TaskField, TaskLabel, TaskSet,
+    TaskStatus, VersionedValue, View,
 };
 
 pub fn fold(ops: &[Op]) -> Result<View, Error> {
@@ -25,6 +25,8 @@ pub fn fold(ops: &[Op]) -> Result<View, Error> {
             OpKind::TaskCreate => apply_task_create(&mut view, op)?,
             OpKind::TaskSet => apply_task_set(&mut view, op)?,
             OpKind::TaskLabel => apply_task_label(&mut view, op)?,
+            OpKind::DepAdd => apply_dependency(&mut view, op, true)?,
+            OpKind::DepRemove => apply_dependency(&mut view, op, false)?,
             OpKind::Unknown(_) => {}
         }
     }
@@ -348,6 +350,36 @@ fn apply_task_label(view: &mut View, op: &Op) -> Result<(), Error> {
     Ok(())
 }
 
+fn apply_dependency(view: &mut View, op: &Op, add: bool) -> Result<(), Error> {
+    let body: Dependency = decode_body(op)?;
+    let task_matches = view
+        .tasks
+        .get(&body.task)
+        .is_some_and(|task| task.project == op.project);
+    let blocker_matches = view
+        .tasks
+        .get(&body.blocker)
+        .is_some_and(|task| task.project == op.project);
+    if !task_matches || !blocker_matches {
+        return Ok(());
+    }
+
+    let stamp = stamp(op);
+    let register = view
+        .dependencies
+        .entry((body.task, body.blocker))
+        .or_default();
+    let previous = if add {
+        &mut register.added
+    } else {
+        &mut register.removed
+    };
+    if previous.is_none_or(|current| stamp > current) {
+        *previous = Some(stamp);
+    }
+    Ok(())
+}
+
 fn apply_label(view: &mut View, op: &Op, task: crate::TaskId, label: String, change: LabelChange) {
     let stamp = stamp(op);
     let register = view.labels.entry((task, label.clone())).or_default();
@@ -460,8 +492,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use crate::{
-        AccountId, ActorId, DeviceId, FieldValue, Hlc, LabelChange, Op, OpId, OpKind, Priority,
-        ProjectCreate, ProjectId, ProjectSet, RankingMode, TaskCreate, TaskField, TaskId,
+        AccountId, ActorId, Dependency, DeviceId, FieldValue, Hlc, LabelChange, Op, OpId, OpKind,
+        Priority, ProjectCreate, ProjectId, ProjectSet, RankingMode, TaskCreate, TaskField, TaskId,
         TaskLabel, TaskSet, TaskStatus, encode_body,
     };
 
@@ -469,6 +501,9 @@ mod tests {
 
     const PROJECT: ProjectId = ProjectId::from_bytes([1; 16]);
     const TASK: TaskId = TaskId::from_bytes([2; 16]);
+    const OTHER_TASK: TaskId = TaskId::from_bytes([9; 16]);
+    const OTHER_PROJECT: ProjectId = ProjectId::from_bytes([8; 16]);
+    const CROSS_TASK: TaskId = TaskId::from_bytes([10; 16]);
 
     fn op<T: serde::Serialize>(id: u8, wall_ms: u64, kind: OpKind, body: &T) -> Op {
         let device = DeviceId::from_bytes([0x90; 16]);
@@ -624,6 +659,96 @@ mod tests {
 
         let view = fold(&ops).expect("fold should succeed");
         assert!(view.tasks[&TASK].labels.contains("work"));
+    }
+
+    #[test]
+    fn dependency_edges_are_add_wins_and_project_scoped() {
+        let mut ops = base_ops();
+        ops.push(op(
+            12,
+            3,
+            OpKind::TaskCreate,
+            &TaskCreate {
+                task: OTHER_TASK,
+                title: "Blocker".to_owned(),
+                notes: None,
+                status: TaskStatus::Pending,
+                due: None,
+                priority: None,
+                labels: BTreeSet::new(),
+                assignee: None,
+                created: 3,
+                started: None,
+                completed: None,
+                explicit_position: None,
+            },
+        ));
+        for (id, wall, kind, expected) in [
+            (13, 4, OpKind::DepAdd, true),
+            (14, 4, OpKind::DepRemove, true),
+            (15, 5, OpKind::DepRemove, false),
+            (16, 6, OpKind::DepAdd, true),
+        ] {
+            ops.push(op(
+                id,
+                wall,
+                kind,
+                &Dependency {
+                    task: TASK,
+                    blocker: OTHER_TASK,
+                },
+            ));
+            let view = fold(&ops).expect("fold should succeed");
+            assert_eq!(
+                view.dependencies[&(TASK, OTHER_TASK)].is_present(),
+                expected
+            );
+        }
+
+        let mut other_project = op(
+            17,
+            7,
+            OpKind::ProjectCreate,
+            &ProjectCreate {
+                name: "Other".to_owned(),
+                owner: AccountId::from_bytes([3; 16]),
+            },
+        );
+        other_project.project = OTHER_PROJECT;
+        ops.push(other_project);
+        let mut other_task = op(
+            18,
+            8,
+            OpKind::TaskCreate,
+            &TaskCreate {
+                task: CROSS_TASK,
+                title: "Other project task".to_owned(),
+                notes: None,
+                status: TaskStatus::Pending,
+                due: None,
+                priority: None,
+                labels: BTreeSet::new(),
+                assignee: None,
+                created: 8,
+                started: None,
+                completed: None,
+                explicit_position: None,
+            },
+        );
+        other_task.project = OTHER_PROJECT;
+        ops.push(other_task);
+        ops.push(op(
+            19,
+            9,
+            OpKind::DepAdd,
+            &Dependency {
+                task: TASK,
+                blocker: CROSS_TASK,
+            },
+        ));
+
+        let view = fold(&ops).expect("fold should succeed");
+        assert!(!view.dependencies.contains_key(&(TASK, CROSS_TASK)));
     }
 
     #[test]

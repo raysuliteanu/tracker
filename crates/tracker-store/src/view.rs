@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use rusqlite::Connection;
 use tracker_core::{
-    AccountId, FieldMeta, LabelRegister, Op, Priority, Project, ProjectField, ProjectId,
-    RankingMode, Task, TaskField, TaskId, TaskStatus, View, fold, parse_due_date,
+    AccountId, DependencyRegister, FieldMeta, LabelRegister, Op, Priority, Project, ProjectField,
+    ProjectId, RankingMode, Task, TaskField, TaskId, TaskStatus, View, fold, parse_due_date,
 };
 use uuid::Uuid;
 
@@ -31,9 +31,10 @@ impl Store {
     pub fn rebuild(&mut self) -> Result<(), Error> {
         let transaction = self.connection_mut().transaction()?;
         transaction.execute_batch(
-            "DROP TABLE task_fts; DROP TABLE task_labels; DROP TABLE field_meta; DROP TABLE tasks; DROP TABLE projects;",
+            "DROP TABLE task_fts; DROP TABLE task_deps; DROP TABLE task_labels; DROP TABLE field_meta; DROP TABLE tasks; DROP TABLE projects;",
         )?;
         transaction.execute_batch(VIEW_SCHEMA)?;
+        transaction.execute_batch(DEPENDENCY_SCHEMA)?;
         transaction.execute_batch(FTS_SCHEMA)?;
         apply_op_to(&transaction)?;
         transaction.commit()?;
@@ -48,7 +49,7 @@ pub(crate) fn apply_op_to(connection: &Connection) -> Result<(), Error> {
 
 fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
     connection.execute_batch(
-        "DELETE FROM task_fts; DELETE FROM task_labels; DELETE FROM field_meta; DELETE FROM tasks; DELETE FROM projects;",
+        "DELETE FROM task_fts; DELETE FROM task_deps; DELETE FROM task_labels; DELETE FROM field_meta; DELETE FROM tasks; DELETE FROM projects;",
     )?;
     let mut project_statement = connection.prepare(
         "INSERT INTO projects (id, name, owner, ranking, archived) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -112,6 +113,18 @@ fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
         ])?;
     }
 
+    let mut dependency_statement = connection.prepare(
+        "INSERT INTO task_deps (task_id, blocker_id, present, register_json) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for ((task, blocker), register) in &view.dependencies {
+        dependency_statement.execute(rusqlite::params![
+            task.to_string(),
+            blocker.to_string(),
+            register.is_present(),
+            serde_json::to_string(register)?,
+        ])?;
+    }
+
     let mut meta_statement = connection.prepare(
         "INSERT INTO field_meta (entity_kind, entity_id, field, meta_json) VALUES (?1, ?2, ?3, ?4)",
     )?;
@@ -159,6 +172,26 @@ fn load_view(connection: &Connection, include_meta: bool) -> Result<View, Error>
             task_view.labels.insert(label.clone());
         }
         view.labels.insert((task, label), register);
+    }
+    let mut dependency_statement = connection.prepare(
+        "SELECT task_id, blocker_id, register_json FROM task_deps ORDER BY task_id, blocker_id",
+    )?;
+    let dependency_rows = dependency_statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in dependency_rows {
+        let (task, blocker, register) = row?;
+        view.dependencies.insert(
+            (
+                TaskId::from(Uuid::parse_str(&task)?),
+                TaskId::from(Uuid::parse_str(&blocker)?),
+            ),
+            serde_json::from_str::<DependencyRegister>(&register)?,
+        );
     }
     if include_meta {
         load_meta(connection, &mut view)?;
@@ -322,6 +355,17 @@ fn to_u64(value: i64, field: &'static str) -> Result<u64, Error> {
 pub(super) const FTS_SCHEMA: &str =
     "CREATE VIRTUAL TABLE task_fts USING fts5(id UNINDEXED, title, notes);";
 
+pub(super) const DEPENDENCY_SCHEMA: &str = r#"
+CREATE TABLE task_deps (
+    task_id TEXT NOT NULL,
+    blocker_id TEXT NOT NULL,
+    present INTEGER NOT NULL,
+    register_json TEXT NOT NULL,
+    PRIMARY KEY (task_id, blocker_id)
+);
+CREATE INDEX task_deps_task ON task_deps (task_id, present);
+"#;
+
 pub(super) const VIEW_SCHEMA: &str = r#"
 CREATE TABLE projects (
     id TEXT PRIMARY KEY,
@@ -372,8 +416,8 @@ mod tests {
     use proptest::prelude::*;
     use tracker_core::{
         AccountId, ActorId, DeviceId, Hlc, Op, OpId, OpKind, OpMeta, ProjectCreate, ProjectId,
-        TaskCreate, TaskId, TaskPatch, TaskSet, add_project, add_task, encode_body, fold,
-        set_task_fields,
+        TaskCreate, TaskId, TaskPatch, TaskSet, add_dependency, add_project, add_task, encode_body,
+        fold, set_task_fields,
     };
 
     use crate::{Origin, Store};
@@ -440,6 +484,37 @@ mod tests {
         .expect("patch command");
         store.append_op(&set, Origin::Local, 3).expect("append set");
         store.apply_op(&set).expect("apply set");
+        let second = add_task(
+            &store.load_view().expect("task view"),
+            tracker_core::AddTask {
+                project,
+                task: TaskId::from_bytes([3; 16]),
+                title: "Blocker".to_owned(),
+                notes: None,
+                due: None,
+                priority: None,
+                labels: BTreeSet::new(),
+                assignee: None,
+                created: 4,
+            },
+            meta(4),
+        )
+        .expect("second task command");
+        store
+            .append_op(&second, Origin::Local, 4)
+            .expect("append second");
+        store.apply_op(&second).expect("apply second");
+        let dependency = add_dependency(
+            &store.load_view().expect("tasks view"),
+            task,
+            TaskId::from_bytes([3; 16]),
+            meta(5),
+        )
+        .expect("dependency command");
+        store
+            .append_op(&dependency, Origin::Local, 5)
+            .expect("append dependency");
+        store.apply_op(&dependency).expect("apply dependency");
 
         let actual = store.load_view().expect("materialized view should load");
         let expected =
@@ -449,7 +524,7 @@ mod tests {
             .connection()
             .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
             .expect("task count");
-        assert_eq!(task_count, 1);
+        assert_eq!(task_count, 2);
     }
 
     proptest! {
