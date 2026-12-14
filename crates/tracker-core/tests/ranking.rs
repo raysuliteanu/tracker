@@ -1,0 +1,151 @@
+#![allow(clippy::expect_used)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
+use tracker_core::{
+    AccountId, Project, ProjectId, RankFilter, RankingMode, Task, TaskId, TaskStatus, View,
+    parse_due_date, rank,
+};
+
+#[derive(Deserialize)]
+struct Fixture {
+    today: String,
+    projects: Vec<FixtureProject>,
+    tasks: Vec<FixtureTask>,
+    expected: Vec<Expected>,
+}
+
+#[derive(Deserialize)]
+struct FixtureProject {
+    id: u8,
+    name: String,
+    archived: bool,
+}
+
+#[derive(Deserialize)]
+struct FixtureTask {
+    id: u8,
+    project: u8,
+    title: String,
+    status: String,
+    due: Option<String>,
+    priority: Option<String>,
+    labels: Vec<String>,
+    created: u64,
+}
+
+#[derive(Deserialize)]
+struct Expected {
+    id: u8,
+    score: i32,
+}
+
+fn fixture() -> Fixture {
+    serde_json::from_slice(include_bytes!("fixtures/ranking-computed.json"))
+        .expect("ranking fixture should be valid JSON")
+}
+
+fn view(fixture: &Fixture) -> View {
+    let projects = fixture
+        .projects
+        .iter()
+        .map(|project| {
+            let id = ProjectId::from_bytes([project.id; 16]);
+            (
+                id,
+                Project {
+                    id,
+                    name: project.name.clone(),
+                    owner: AccountId::from_bytes([255; 16]),
+                    ranking: RankingMode::Computed,
+                    archived: project.archived,
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let tasks = fixture
+        .tasks
+        .iter()
+        .map(|task| {
+            let id = TaskId::from_bytes([task.id; 16]);
+            (
+                id,
+                Task {
+                    id,
+                    project: ProjectId::from_bytes([task.project; 16]),
+                    title: task.title.clone(),
+                    notes: None,
+                    status: match task.status.as_str() {
+                        "pending" => TaskStatus::Pending,
+                        "active" => TaskStatus::Active,
+                        "waiting" => TaskStatus::Waiting,
+                        "done" => TaskStatus::Done,
+                        "cancelled" => TaskStatus::Cancelled,
+                        _ => panic!("invalid fixture status"),
+                    },
+                    due: task.due.as_deref().map(|date| {
+                        parse_due_date(date).expect("fixture due date should be valid")
+                    }),
+                    priority: task.priority.as_deref().map(|priority| {
+                        priority.parse().expect("fixture priority should be valid")
+                    }),
+                    labels: BTreeSet::from_iter(task.labels.iter().cloned()),
+                    assignee: None,
+                    created: task.created,
+                    started: None,
+                    completed: None,
+                    explicit_position: None,
+                },
+            )
+        })
+        .collect();
+    View {
+        projects,
+        tasks,
+        ..View::default()
+    }
+}
+
+#[test]
+fn computed_ranking_matches_golden_fixture() {
+    let fixture = fixture();
+    let view = view(&fixture);
+    let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
+
+    let actual: Vec<_> = rank(&view, today, &RankFilter::default())
+        .into_iter()
+        .map(|ranked| (ranked.task.id.as_bytes()[0], ranked.score))
+        .collect();
+    let expected: Vec<_> = fixture
+        .expected
+        .iter()
+        .map(|expected| (expected.id, expected.score))
+        .collect();
+
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn project_and_label_filters_narrow_without_rescoring() {
+    let fixture = fixture();
+    let view = view(&fixture);
+    let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
+    let all = rank(&view, today, &RankFilter::default());
+    let filtered = rank(
+        &view,
+        today,
+        &RankFilter {
+            project: Some(ProjectId::from_bytes([200; 16])),
+            label: Some("work".to_owned()),
+        },
+    );
+
+    assert_eq!(filtered.len(), 2);
+    assert_eq!(filtered[0].score, all[0].score);
+    assert!(
+        filtered
+            .iter()
+            .all(|task| task.task.labels.contains("work"))
+    );
+}

@@ -7,6 +7,7 @@ mod id;
 mod inbox;
 mod op;
 mod payload;
+mod ranking;
 mod transition;
 mod validation;
 mod view;
@@ -21,6 +22,7 @@ pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use inbox::{INBOX_NAME, default_project, ensure_inbox};
 pub use op::{Op, OpKind, encode_body};
 pub use payload::{LabelChange, ProjectCreate, ProjectSet, TaskCreate, TaskLabel, TaskSet};
+pub use ranking::{Factor, FactorName, RankFilter, RankedTask, rank};
 pub use transition::{TaskState, transition};
 pub use validation::{parse_due_date, validate_label, validate_title};
 pub use view::{

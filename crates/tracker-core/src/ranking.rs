@@ -1,0 +1,140 @@
+use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
+
+use crate::{Priority, ProjectId, Task, TaskStatus, View};
+
+const OVERDUE_BASE: i32 = 1_000;
+const DUE_TODAY: i32 = 1_000;
+const DUE_FUTURE_BASE: i32 = 100;
+const DUE_FUTURE_DECAY: i32 = 5;
+const ACTIVE_BONUS: i32 = 50;
+const BLOCKED_PENALTY: i32 = -10_000;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RankFilter {
+    pub project: Option<ProjectId>,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactorName {
+    Due,
+    Priority,
+    Active,
+    Blocked,
+    Age,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Factor {
+    pub name: FactorName,
+    pub value: String,
+    pub contribution: i32,
+}
+
+#[derive(Debug, Clone)]
+pub struct RankedTask<'a> {
+    pub task: &'a Task,
+    pub score: i32,
+    pub factors: Vec<Factor>,
+}
+
+pub fn rank<'a>(view: &'a View, today: Date, filter: &RankFilter) -> Vec<RankedTask<'a>> {
+    let mut ranked: Vec<_> = view
+        .tasks
+        .values()
+        .filter(|task| matches!(task.status, TaskStatus::Pending | TaskStatus::Active))
+        .filter(|task| filter.project.is_none_or(|project| project == task.project))
+        .filter(|task| {
+            filter
+                .label
+                .as_ref()
+                .is_none_or(|label| task.labels.contains(label))
+        })
+        .filter_map(|task| {
+            let project = view.projects.get(&task.project)?;
+            if project.archived {
+                return None;
+            }
+            Some(scored(task, today, false))
+        })
+        .collect();
+
+    ranked.sort_by(|left, right| {
+        right
+            .score
+            .cmp(&left.score)
+            .then_with(|| left.task.created.cmp(&right.task.created))
+            .then_with(|| left.task.id.cmp(&right.task.id))
+    });
+    ranked
+}
+
+fn scored(task: &Task, today: Date, blocked: bool) -> RankedTask<'_> {
+    let due_value = task
+        .due
+        .map_or_else(|| "none".to_owned(), |date| date.to_string());
+    let due = task
+        .due
+        .map_or(0, |date| due_score((date - today).get_days()));
+    let priority_value = task.priority.map_or("none", Priority::as_str).to_owned();
+    let priority = task.priority.map_or(0, priority_score);
+    let active = if task.status == TaskStatus::Active {
+        ACTIVE_BONUS
+    } else {
+        0
+    };
+    let blocked = if blocked { BLOCKED_PENALTY } else { 0 };
+    let factors = vec![
+        Factor {
+            name: FactorName::Due,
+            value: due_value,
+            contribution: due,
+        },
+        Factor {
+            name: FactorName::Priority,
+            value: priority_value,
+            contribution: priority,
+        },
+        Factor {
+            name: FactorName::Active,
+            value: (active != 0).to_string(),
+            contribution: active,
+        },
+        Factor {
+            name: FactorName::Blocked,
+            value: (blocked != 0).to_string(),
+            contribution: blocked,
+        },
+        Factor {
+            name: FactorName::Age,
+            value: task.created.to_string(),
+            contribution: 0,
+        },
+    ];
+    let score = factors.iter().map(|factor| factor.contribution).sum();
+    RankedTask {
+        task,
+        score,
+        factors,
+    }
+}
+
+const fn priority_score(priority: Priority) -> i32 {
+    match priority {
+        Priority::Low => 100,
+        Priority::Medium => 200,
+        Priority::High => 300,
+    }
+}
+
+fn due_score(days: i32) -> i32 {
+    if days < 0 {
+        OVERDUE_BASE + days.saturating_abs().min(365)
+    } else if days == 0 {
+        DUE_TODAY
+    } else {
+        (DUE_FUTURE_BASE - days.saturating_mul(DUE_FUTURE_DECAY)).max(0)
+    }
+}

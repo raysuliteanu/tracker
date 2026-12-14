@@ -1,0 +1,25 @@
+{
+  "today": "2026-12-13",
+  "projects": [
+    { "id": 200, "name": "Inbox", "archived": false },
+    { "id": 201, "name": "Archived", "archived": true }
+  ],
+  "tasks": [
+    { "id": 1, "project": 200, "title": "Overdue", "status": "active", "due": "2026-12-12", "priority": "high", "labels": ["work"], "created": 20 },
+    { "id": 2, "project": 200, "title": "Today", "status": "pending", "due": "2026-12-13", "priority": "medium", "labels": [], "created": 10 },
+    { "id": 3, "project": 200, "title": "Tomorrow", "status": "pending", "due": "2026-12-14", "priority": "low", "labels": [], "created": 30 },
+    { "id": 4, "project": 200, "title": "No due date", "status": "pending", "due": null, "priority": "high", "labels": [], "created": 40 },
+    { "id": 5, "project": 200, "title": "Older tie", "status": "pending", "due": null, "priority": "medium", "labels": [], "created": 5 },
+    { "id": 6, "project": 200, "title": "Newer tie", "status": "pending", "due": null, "priority": "medium", "labels": ["work"], "created": 6 },
+    { "id": 7, "project": 200, "title": "Waiting", "status": "waiting", "due": "2026-12-12", "priority": "high", "labels": [], "created": 1 },
+    { "id": 8, "project": 201, "title": "Archived", "status": "pending", "due": "2026-12-12", "priority": "high", "labels": [], "created": 1 }
+  ],
+  "expected": [
+    { "id": 1, "score": 1351 },
+    { "id": 2, "score": 1200 },
+    { "id": 4, "score": 300 },
+    { "id": 5, "score": 200 },
+    { "id": 6, "score": 200 },
+    { "id": 3, "score": 195 }
+  ]
+}
