@@ -26,4 +26,5 @@ tracker-store = { version = "0.1.0", path = "../tracker-store" }
 uuid = { version = "1.29.3", features = ["v4", "v7"] }
 
 [dev-dependencies]
+insta = { version = "1.49.0", features = ["filters"] }
 tempfile = "3.27.0"

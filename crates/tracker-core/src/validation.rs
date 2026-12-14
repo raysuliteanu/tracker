@@ -2,7 +2,7 @@ use std::str::FromStr;
 
 use jiff::civil::Date;
 
-use crate::{Error, Priority};
+use crate::{Error, Priority, TaskStatus};
 
 pub fn validate_title(title: &str) -> Result<(), Error> {
     let length = title.chars().count();
@@ -50,6 +50,24 @@ impl FromStr for Priority {
             "medium" => Ok(Self::Medium),
             "high" => Ok(Self::High),
             _ => Err(invalid("priority", "expected low, medium, or high")),
+        }
+    }
+}
+
+impl FromStr for TaskStatus {
+    type Err = Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "pending" => Ok(Self::Pending),
+            "active" => Ok(Self::Active),
+            "waiting" => Ok(Self::Waiting),
+            "done" => Ok(Self::Done),
+            "cancelled" => Ok(Self::Cancelled),
+            _ => Err(invalid(
+                "status",
+                "expected pending, active, waiting, done, or cancelled",
+            )),
         }
     }
 }

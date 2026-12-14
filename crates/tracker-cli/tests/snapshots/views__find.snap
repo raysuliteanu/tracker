@@ -1,0 +1,6 @@
+---
+source: crates/tracker-cli/tests/views.rs
+expression: "success(temp.path(), &[\"find\", \"needle\"])"
+---
+[id] Needle high
+[id] Other

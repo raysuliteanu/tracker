@@ -1,0 +1,16 @@
+---
+source: crates/tracker-cli/tests/views.rs
+expression: "success(temp.path(), &[\"next\", \"--explain\"])"
+---
+[id] Needle high score=300
+  Due: none (0)
+  Priority: high (300)
+  Active: false (0)
+  Blocked: false (0)
+  Age: [created] (0)
+[id] Other score=100
+  Due: none (0)
+  Priority: low (100)
+  Active: false (0)
+  Blocked: false (0)
+  Age: [created] (0)

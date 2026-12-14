@@ -9,7 +9,7 @@ use tracker_core::{
 
 use crate::{
     cli::{
-        AddArgs, AdminCommand, Cli, Command, ConfigCommand, EditArgs, IdArgs, NextArgs,
+        AddArgs, AdminCommand, Cli, Command, ConfigCommand, EditArgs, IdArgs, ListArgs, NextArgs,
         ProjectCommand, RankingModeArg,
     },
     context::Context,
@@ -26,6 +26,8 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Reopen(args)) => change(args, TaskStatus::Pending),
         Some(Command::Edit(args)) => edit(args),
         Some(Command::Next(args)) => next(args),
+        Some(Command::List(args)) => list(args),
+        Some(Command::Find { text }) => find(&text),
         Some(Command::Project(command)) => project(command),
         Some(Command::Admin(AdminCommand::Rebuild)) => {
             let mut store = tracker_store::Store::open_default().context("open Tracker store")?;
@@ -229,6 +231,46 @@ fn next(args: NextArgs) -> anyhow::Result<()> {
         } else {
             println!("{id} {}", task.task.title);
         }
+    }
+    Ok(())
+}
+
+fn list(args: ListArgs) -> anyhow::Result<()> {
+    let mut context = Context::open()?;
+    context.ensure_inbox()?;
+    let filter = tracker_store::ListFilter {
+        project: args
+            .project
+            .as_deref()
+            .map(|value| context.project(Some(value)))
+            .transpose()?,
+        label: args.label,
+        status: args.status.as_deref().map(str::parse).transpose()?,
+        due: args.due.as_deref().map(parse_due_date).transpose()?,
+        priority: args.priority.as_deref().map(str::parse).transpose()?,
+    };
+    let view = context.view()?;
+    for task in context.store.list(&filter)? {
+        println!(
+            "{} {} [{}] due={} priority={} labels={}",
+            crate::ids::display_id(task.id, &view),
+            task.title,
+            task.status,
+            task.due
+                .map_or_else(|| "none".to_owned(), |date| date.to_string()),
+            task.priority.map_or("none", tracker_core::Priority::as_str),
+            task.labels.into_iter().collect::<Vec<_>>().join(",")
+        );
+    }
+    Ok(())
+}
+
+fn find(text: &str) -> anyhow::Result<()> {
+    let mut context = Context::open()?;
+    context.ensure_inbox()?;
+    let view = context.view()?;
+    for task in context.store.find(text)? {
+        println!("{} {}", crate::ids::display_id(task.id, &view), task.title);
     }
     Ok(())
 }
