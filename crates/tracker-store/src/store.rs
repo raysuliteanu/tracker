@@ -5,9 +5,9 @@ use std::{
 
 use rusqlite::Connection;
 
-use crate::{Error, StorePaths, log::LOG_SCHEMA};
+use crate::{Error, StorePaths, log::LOG_SCHEMA, view::VIEW_SCHEMA};
 
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug)]
 pub struct Store {
@@ -63,6 +63,10 @@ fn migrate(connection: &Connection) -> Result<(), Error> {
         connection.execute_batch(LOG_SCHEMA)?;
         connection.pragma_update(None, "user_version", 2)?;
     }
+    if version < 3 {
+        connection.execute_batch(VIEW_SCHEMA)?;
+        connection.pragma_update(None, "user_version", 3)?;
+    }
     Ok(())
 }
 
@@ -92,7 +96,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
     }
 
     #[test]

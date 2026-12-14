@@ -1,4 +1,6 @@
-use tracker_core::Op;
+use rusqlite::Connection;
+use tracker_core::{ActorId, DeviceId, Hlc, Op, OpId, OpKind, ProjectId};
+use uuid::Uuid;
 
 use crate::{Error, Store};
 
@@ -18,6 +20,10 @@ impl Origin {
 }
 
 impl Store {
+    pub fn all_ops(&self) -> Result<Vec<Op>, Error> {
+        all_ops_from(self.connection())
+    }
+
     pub fn append_op(&self, op: &Op, origin: Origin, received_at: u64) -> Result<(), Error> {
         let wall_ms = to_i64(op.hlc.wall_ms(), "wall_ms")?;
         let received_at = to_i64(received_at, "received_at")?;
@@ -44,8 +50,45 @@ impl Store {
     }
 }
 
-fn to_i64(value: u64, field: &'static str) -> Result<i64, Error> {
+pub(crate) fn to_i64(value: u64, field: &'static str) -> Result<i64, Error> {
     i64::try_from(value).map_err(|_| Error::ValueOutOfRange(field))
+}
+
+pub(crate) fn all_ops_from(connection: &Connection) -> Result<Vec<Op>, Error> {
+    let mut statement = connection.prepare(
+        "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body
+         FROM ops ORDER BY wall_ms, counter, device, id",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, u32>(4)?,
+            row.get::<_, String>(5)?,
+            row.get::<_, String>(6)?,
+            row.get::<_, u16>(7)?,
+            row.get::<_, Vec<u8>>(8)?,
+        ))
+    })?;
+
+    rows.map(|row| {
+        let (id, device, actor, wall_ms, counter, project, kind, kind_ver, body) = row?;
+        let wall_ms = u64::try_from(wall_ms).map_err(|_| Error::ValueOutOfRange("wall_ms"))?;
+        let device = DeviceId::from(Uuid::parse_str(&device)?);
+        Ok(Op {
+            id: OpId::from(Uuid::parse_str(&id)?),
+            device,
+            actor: ActorId::from(Uuid::parse_str(&actor)?),
+            hlc: Hlc::new(wall_ms, counter, device),
+            project: ProjectId::from(Uuid::parse_str(&project)?),
+            kind: OpKind::from(kind),
+            kind_ver,
+            body,
+        })
+    })
+    .collect()
 }
 
 pub(super) const LOG_SCHEMA: &str = r#"

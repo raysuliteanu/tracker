@@ -3,6 +3,7 @@
 mod log;
 mod path;
 mod store;
+mod view;
 
 pub use log::Origin;
 pub use path::StorePaths;
@@ -14,12 +15,20 @@ use thiserror::Error;
 pub enum Error {
     #[error("could not determine the user's data directory")]
     HomeNotFound,
+    #[error("domain operation failed: {0}")]
+    Core(#[from] tracker_core::Error),
+    #[error("invalid stored ID: {0}")]
+    InvalidId(#[from] uuid::Error),
+    #[error("invalid stored JSON: {0}")]
+    Json(#[from] serde_json::Error),
     #[error("database operation failed: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("filesystem operation failed: {0}")]
     Io(#[from] std::io::Error),
     #[error("{0} is outside SQLite's integer range")]
     ValueOutOfRange(&'static str),
+    #[error("invalid stored view value for {0}")]
+    InvalidViewValue(&'static str),
     #[error("unsupported schema version {found}; latest supported version is {supported}")]
     UnsupportedSchemaVersion { found: u32, supported: u32 },
 }

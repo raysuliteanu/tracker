@@ -1,0 +1,424 @@
+use std::collections::BTreeMap;
+
+use rusqlite::Connection;
+use tracker_core::{
+    AccountId, FieldMeta, LabelRegister, Op, Priority, Project, ProjectField, ProjectId,
+    RankingMode, Task, TaskField, TaskId, TaskStatus, View, fold, parse_due_date,
+};
+use uuid::Uuid;
+
+use crate::{
+    Error, Store,
+    log::{all_ops_from, to_i64},
+};
+
+impl Store {
+    pub fn apply_op(&mut self, _op: &Op) -> Result<(), Error> {
+        let transaction = self.connection_mut().transaction()?;
+        apply_op_to(&transaction)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn load_view(&self) -> Result<View, Error> {
+        load_view(self.connection())
+    }
+}
+
+pub(crate) fn apply_op_to(connection: &Connection) -> Result<(), Error> {
+    let view = fold(&all_ops_from(connection)?)?;
+    replace_view(connection, &view)
+}
+
+fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
+    connection.execute_batch(
+        "DELETE FROM task_labels; DELETE FROM field_meta; DELETE FROM tasks; DELETE FROM projects;",
+    )?;
+    let mut project_statement = connection.prepare(
+        "INSERT INTO projects (id, name, owner, ranking, archived) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )?;
+    for project in view.projects.values() {
+        project_statement.execute(rusqlite::params![
+            project.id.to_string(),
+            project.name,
+            project.owner.to_string(),
+            match project.ranking {
+                RankingMode::Computed => "computed",
+                RankingMode::Explicit => "explicit",
+            },
+            project.archived,
+        ])?;
+    }
+
+    let mut task_statement = connection.prepare(
+        "INSERT INTO tasks (
+            id, project, title, notes, status, due, priority, assignee, created,
+            started, completed, explicit_position
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+    )?;
+    for task in view.tasks.values() {
+        task_statement.execute(rusqlite::params![
+            task.id.to_string(),
+            task.project.to_string(),
+            task.title,
+            task.notes,
+            task.status.as_str(),
+            task.due.map(|date| date.to_string()),
+            task.priority.map(Priority::as_str),
+            task.assignee.map(|id| id.to_string()),
+            to_i64(task.created, "created")?,
+            task.started
+                .map(|value| to_i64(value, "started"))
+                .transpose()?,
+            task.completed
+                .map(|value| to_i64(value, "completed"))
+                .transpose()?,
+            task.explicit_position,
+        ])?;
+    }
+
+    let mut label_statement = connection.prepare(
+        "INSERT INTO task_labels (task_id, label, present, register_json) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for ((task, label), register) in &view.labels {
+        label_statement.execute(rusqlite::params![
+            task.to_string(),
+            label,
+            register.is_present(),
+            serde_json::to_string(register)?,
+        ])?;
+    }
+
+    let mut meta_statement = connection.prepare(
+        "INSERT INTO field_meta (entity_kind, entity_id, field, meta_json) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for ((project, field), meta) in &view.project_meta {
+        meta_statement.execute(rusqlite::params![
+            "project",
+            project.to_string(),
+            serde_json::to_string(field)?,
+            serde_json::to_string(meta)?,
+        ])?;
+    }
+    for ((task, field), meta) in &view.task_meta {
+        meta_statement.execute(rusqlite::params![
+            "task",
+            task.to_string(),
+            serde_json::to_string(field)?,
+            serde_json::to_string(meta)?,
+        ])?;
+    }
+    Ok(())
+}
+
+fn load_view(connection: &Connection) -> Result<View, Error> {
+    let mut view = View {
+        projects: load_projects(connection)?,
+        tasks: load_tasks(connection)?,
+        ..View::default()
+    };
+    let mut statement = connection
+        .prepare("SELECT task_id, label, register_json FROM task_labels ORDER BY task_id, label")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (task, label, register) = row?;
+        let task = TaskId::from(Uuid::parse_str(&task)?);
+        let register: LabelRegister = serde_json::from_str(&register)?;
+        if register.is_present()
+            && let Some(task_view) = view.tasks.get_mut(&task)
+        {
+            task_view.labels.insert(label.clone());
+        }
+        view.labels.insert((task, label), register);
+    }
+    load_meta(connection, &mut view)?;
+    Ok(view)
+}
+
+fn load_projects(connection: &Connection) -> Result<BTreeMap<ProjectId, Project>, Error> {
+    let mut statement =
+        connection.prepare("SELECT id, name, owner, ranking, archived FROM projects")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, bool>(4)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (id, name, owner, ranking, archived) = row?;
+        let id = ProjectId::from(Uuid::parse_str(&id)?);
+        let ranking = match ranking.as_str() {
+            "computed" => RankingMode::Computed,
+            "explicit" => RankingMode::Explicit,
+            _ => return Err(Error::InvalidViewValue("ranking")),
+        };
+        Ok((
+            id,
+            Project {
+                id,
+                name,
+                owner: AccountId::from(Uuid::parse_str(&owner)?),
+                ranking,
+                archived,
+            },
+        ))
+    })
+    .collect()
+}
+
+fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> {
+    let mut statement = connection.prepare(
+        "SELECT id, project, title, notes, status, due, priority, assignee, created,
+                started, completed, explicit_position FROM tasks",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, Option<String>>(6)?,
+            row.get::<_, Option<String>>(7)?,
+            row.get::<_, i64>(8)?,
+            row.get::<_, Option<i64>>(9)?,
+            row.get::<_, Option<i64>>(10)?,
+            row.get::<_, Option<String>>(11)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (
+            id,
+            project,
+            title,
+            notes,
+            status,
+            due,
+            priority,
+            assignee,
+            created,
+            started,
+            completed,
+            explicit_position,
+        ) = row?;
+        let id = TaskId::from(Uuid::parse_str(&id)?);
+        let status = match status.as_str() {
+            "pending" => TaskStatus::Pending,
+            "active" => TaskStatus::Active,
+            "waiting" => TaskStatus::Waiting,
+            "done" => TaskStatus::Done,
+            "cancelled" => TaskStatus::Cancelled,
+            _ => return Err(Error::InvalidViewValue("status")),
+        };
+        Ok((
+            id,
+            Task {
+                id,
+                project: ProjectId::from(Uuid::parse_str(&project)?),
+                title,
+                notes,
+                status,
+                due: due.map(|date| parse_due_date(&date)).transpose()?,
+                priority: priority.map(|value| value.parse()).transpose()?,
+                assignee: assignee
+                    .map(|id| {
+                        Uuid::parse_str(&id)
+                            .map(AccountId::from)
+                            .map_err(Error::from)
+                    })
+                    .transpose()?,
+                created: to_u64(created, "created")?,
+                started: started.map(|value| to_u64(value, "started")).transpose()?,
+                completed: completed
+                    .map(|value| to_u64(value, "completed"))
+                    .transpose()?,
+                explicit_position,
+                labels: Default::default(),
+            },
+        ))
+    })
+    .collect()
+}
+
+fn load_meta(connection: &Connection, view: &mut View) -> Result<(), Error> {
+    let mut statement = connection.prepare(
+        "SELECT entity_kind, entity_id, field, meta_json FROM field_meta ORDER BY entity_kind, entity_id, field",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (kind, id, field, meta) = row?;
+        let meta: FieldMeta = serde_json::from_str(&meta)?;
+        match kind.as_str() {
+            "project" => {
+                view.project_meta.insert(
+                    (
+                        ProjectId::from(Uuid::parse_str(&id)?),
+                        serde_json::from_str::<ProjectField>(&field)?,
+                    ),
+                    meta,
+                );
+            }
+            "task" => {
+                view.task_meta.insert(
+                    (
+                        TaskId::from(Uuid::parse_str(&id)?),
+                        serde_json::from_str::<TaskField>(&field)?,
+                    ),
+                    meta,
+                );
+            }
+            _ => return Err(Error::InvalidViewValue("entity_kind")),
+        }
+    }
+    Ok(())
+}
+
+fn to_u64(value: i64, field: &'static str) -> Result<u64, Error> {
+    u64::try_from(value).map_err(|_| Error::ValueOutOfRange(field))
+}
+
+pub(super) const VIEW_SCHEMA: &str = r#"
+CREATE TABLE projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    ranking TEXT NOT NULL,
+    archived INTEGER NOT NULL
+);
+CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    title TEXT NOT NULL,
+    notes TEXT,
+    status TEXT NOT NULL,
+    due TEXT,
+    priority TEXT,
+    assignee TEXT,
+    created INTEGER NOT NULL,
+    started INTEGER,
+    completed INTEGER,
+    explicit_position TEXT
+);
+CREATE INDEX tasks_project ON tasks (project);
+CREATE INDEX tasks_status ON tasks (status);
+CREATE INDEX tasks_due ON tasks (due);
+CREATE INDEX tasks_priority ON tasks (priority);
+CREATE TABLE task_labels (
+    task_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    present INTEGER NOT NULL,
+    register_json TEXT NOT NULL,
+    PRIMARY KEY (task_id, label)
+);
+CREATE INDEX task_labels_present ON task_labels (label, present);
+CREATE TABLE field_meta (
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    field TEXT NOT NULL,
+    meta_json TEXT NOT NULL,
+    PRIMARY KEY (entity_kind, entity_id, field)
+);
+"#;
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use tracker_core::{
+        AccountId, ActorId, DeviceId, Hlc, OpId, OpMeta, ProjectId, TaskId, TaskPatch, add_project,
+        add_task, fold, set_task_fields,
+    };
+
+    use crate::{Origin, Store};
+
+    #[test]
+    fn materialized_view_equals_the_fold() {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let mut store =
+            Store::open(temp.path().join("tracker.sqlite3")).expect("store should open");
+        let project = ProjectId::from_bytes([1; 16]);
+        let task = TaskId::from_bytes([2; 16]);
+        let owner = AccountId::from_bytes([3; 16]);
+        let meta = |id: u8| {
+            let device = DeviceId::from_bytes([4; 16]);
+            OpMeta {
+                id: OpId::from_bytes([id; 16]),
+                device,
+                actor: ActorId::from_bytes([3; 16]),
+                hlc: Hlc::new(u64::from(id), 0, device),
+            }
+        };
+
+        let create_project = add_project(
+            &store.load_view().expect("empty view"),
+            project,
+            "Inbox".to_owned(),
+            owner,
+            meta(1),
+        )
+        .expect("project command");
+        store
+            .append_op(&create_project, Origin::Local, 1)
+            .expect("append project");
+        store.apply_op(&create_project).expect("apply project");
+        let create_task = add_task(
+            &store.load_view().expect("project view"),
+            tracker_core::AddTask {
+                project,
+                task,
+                title: "Test".to_owned(),
+                notes: None,
+                due: None,
+                priority: None,
+                labels: BTreeSet::from(["work".to_owned()]),
+                assignee: None,
+                created: 2,
+            },
+            meta(2),
+        )
+        .expect("task command");
+        store
+            .append_op(&create_task, Origin::Local, 2)
+            .expect("append task");
+        store.apply_op(&create_task).expect("apply task");
+        let set = set_task_fields(
+            &store.load_view().expect("task view"),
+            task,
+            TaskPatch {
+                title: Some("Changed".to_owned()),
+                ..TaskPatch::default()
+            },
+            meta(3),
+        )
+        .expect("patch command");
+        store.append_op(&set, Origin::Local, 3).expect("append set");
+        store.apply_op(&set).expect("apply set");
+
+        let actual = store.load_view().expect("materialized view should load");
+        let expected =
+            fold(&store.all_ops().expect("ops should load")).expect("fold should succeed");
+        assert_eq!(actual, expected);
+        let task_count: i64 = store
+            .connection()
+            .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
+            .expect("task count");
+        assert_eq!(task_count, 1);
+    }
+}

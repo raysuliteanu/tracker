@@ -798,9 +798,11 @@ version = "0.1.0"
 dependencies = [
  "directories",
  "rusqlite",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tracker-core",
+ "uuid",
 ]
 
 [[package]]
