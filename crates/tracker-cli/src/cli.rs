@@ -48,7 +48,7 @@ pub enum Command {
     #[command(subcommand)]
     Config(ConfigCommand),
     /// Generate shell completions.
-    Completions { shell: CompletionShell },
+    Completions { shell: Option<CompletionShell> },
     /// Export state or the full operation log.
     Export {
         #[arg(long, value_enum, default_value_t = ExportFormat::State)]

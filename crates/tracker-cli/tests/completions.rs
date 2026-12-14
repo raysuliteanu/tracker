@@ -3,6 +3,26 @@
 use std::process::{Command, Stdio};
 
 #[test]
+fn bare_completions_prints_help_with_supported_shells() {
+    let output = Command::new(env!("CARGO_BIN_EXE_tracker"))
+        .arg("completions")
+        .stdin(Stdio::null())
+        .output()
+        .expect("bare completions should run");
+    let stdout = String::from_utf8(output.stdout).expect("help should be UTF-8");
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("Usage:"));
+    for shell in ["bash", "zsh", "fish"] {
+        assert!(stdout.contains(shell), "help did not mention {shell}");
+    }
+}
+
+#[test]
 fn generated_completion_scripts_parse_in_each_shell() {
     let temp = tempfile::tempdir().expect("temp directory");
     for shell in ["bash", "zsh", "fish"] {

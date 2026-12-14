@@ -494,7 +494,15 @@ fn export(format: ExportFormat) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn completions(shell: crate::cli::CompletionShell) -> anyhow::Result<()> {
+fn completions(shell: Option<crate::cli::CompletionShell>) -> anyhow::Result<()> {
+    let Some(shell) = shell else {
+        let mut command = Cli::command();
+        if let Some(completions) = command.find_subcommand_mut("completions") {
+            completions.print_help()?;
+            println!();
+        }
+        return Ok(());
+    };
     let shell = match shell {
         crate::cli::CompletionShell::Bash => clap_complete::Shell::Bash,
         crate::cli::CompletionShell::Zsh => clap_complete::Shell::Zsh,
