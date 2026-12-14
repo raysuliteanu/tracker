@@ -1,0 +1,100 @@
+---
+name: tracker
+description: Use Tracker to capture and manage personal tasks and project work from any coding project. Use when asked to record work, inspect what is next, start a task, complete a task, or automate the Tracker CLI.
+---
+
+# Tracker CLI
+
+Tracker is an offline-first, non-interactive personal task CLI. Use it to record real project work without reading Tracker's implementation documents.
+
+## Rules
+
+- Do not prompt the user through Tracker; commands never ask for interactive input.
+- Notes open `$EDITOR` only when `--edit-notes` is explicitly requested. `config edit` opens it only on request.
+- Put `--json` before a data command when automation needs structured output, for example `tracker --json next`.
+- Data is written to stdout. Warnings go to stderr; JSON stdout remains valid when warnings exist.
+- Task IDs displayed to humans are shortest unique hexadecimal prefixes of at least 4 characters. Any unambiguous prefix is accepted. JSON always contains full UUIDs; save and reuse those IDs in scripts.
+- Never infer success from output text. Check the exit status.
+
+## Commands
+
+```text
+tracker add <title> [--project <name-or-id>] [--due YYYY-MM-DD]
+                    [--priority low|medium|high] [--label <label>]
+                    [--notes <text>] [--edit-notes]
+tracker done|start|wait|cancel|reopen <task-id-prefix>
+tracker edit <task-id-prefix> [--title <title>] [--notes <text>]
+                 [--due YYYY-MM-DD | --clear-due]
+                 [--priority low|medium|high | --clear-priority]
+                 [--label <label>] [--unlabel <label>] [--position <key>]
+tracker next [--explain] [--project <name-or-id>] [--label <label>]
+tracker list [--project <name-or-id>] [--label <label>]
+             [--status pending|active|waiting|done|cancelled]
+             [--due YYYY-MM-DD] [--priority low|medium|high]
+tracker find <text>
+tracker project add <name>
+tracker project rename <name-or-id> <new-name>
+tracker project archive <name-or-id>
+tracker project ranking <name-or-id> computed|explicit
+tracker admin rebuild
+tracker export [--format state|log]
+tracker import <path>
+tracker config show|get|set|edit|path
+tracker completions bash|zsh|fish
+```
+
+The first command creates an Inbox project and uses it as the default. Projects default to computed ranking. Archived projects are hidden from active views.
+
+## JSON and schema
+
+Every data command accepts `--json` and emits an object with `schema_version: 1` and a tagged `result`. Example:
+
+```json
+{
+  "schema_version": 1,
+  "result": {
+    "kind": "task",
+    "data": {
+      "id": "full-uuid",
+      "project": "project-uuid",
+      "title": "Example",
+      "status": "pending"
+    }
+  }
+}
+```
+
+`next` uses `kind: "tasks"`. Ranked results include `score` and `factors`; factor contributions sum to the score. `add`, status changes, and `edit` return `kind: "task"` with full task fields. Project commands return `kind: "project"`.
+
+The generated command schema is `/Users/raysuliteanu/src/tracker/docs/json-schema.json`. Export documents use the separate `/Users/raysuliteanu/src/tracker/docs/export-schema.json`.
+
+## Exit codes
+
+- `0`: success.
+- `1`: other error.
+- `2`: usage or invalid input.
+- `3`: task or project not found.
+- `4`: conflict, including invalid transitions and ambiguous ID prefixes.
+
+## Data path
+
+On macOS, Tracker uses `~/Library/Application Support/tracker/tracker.sqlite3`. On Linux it uses `${XDG_DATA_HOME:-~/.local/share}/tracker/tracker.sqlite3`. `TRACKER_HOME` overrides the directory. `tracker config path` prints config and database paths. Do not edit SQLite directly through Tracker workflows.
+
+## Short workflow
+
+```bash
+# Capture work and retain its full JSON ID.
+tracker --json add "Implement the requested change" --project contextus --label work
+
+# See what is next as JSON.
+tracker --json next --project contextus
+
+# Start the task using its full UUID or an unambiguous prefix.
+tracker start <task-id>
+
+# Re-read or edit when necessary, then complete it.
+tracker --json next --explain --project contextus
+tracker done <task-id>
+```
+
+If a task name is not recognized as a project, create it first with `tracker project add contextus`.
