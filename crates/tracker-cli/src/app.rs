@@ -13,39 +13,54 @@ use crate::{
         ProjectCommand, RankingModeArg,
     },
     context::Context,
+    output::{JsonResult, PathsJson, ProjectJson, RankedTaskJson, ResultData, TaskJson},
 };
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
+    let json = cli.json;
     match cli.command {
         None => Ok(()),
-        Some(Command::Add(args)) => add(args),
-        Some(Command::Done(args)) => change(args, TaskStatus::Done),
-        Some(Command::Start(args)) => change(args, TaskStatus::Active),
-        Some(Command::Wait(args)) => change(args, TaskStatus::Waiting),
-        Some(Command::Cancel(args)) => change(args, TaskStatus::Cancelled),
-        Some(Command::Reopen(args)) => change(args, TaskStatus::Pending),
-        Some(Command::Edit(args)) => edit(args),
-        Some(Command::Next(args)) => next(args),
-        Some(Command::List(args)) => list(args),
-        Some(Command::Find { text }) => find(&text),
-        Some(Command::Project(command)) => project(command),
+        Some(Command::Add(args)) => add(args, json),
+        Some(Command::Done(args)) => change(args, TaskStatus::Done, json),
+        Some(Command::Start(args)) => change(args, TaskStatus::Active, json),
+        Some(Command::Wait(args)) => change(args, TaskStatus::Waiting, json),
+        Some(Command::Cancel(args)) => change(args, TaskStatus::Cancelled, json),
+        Some(Command::Reopen(args)) => change(args, TaskStatus::Pending, json),
+        Some(Command::Edit(args)) => edit(args, json),
+        Some(Command::Next(args)) => next(args, json),
+        Some(Command::List(args)) => list(args, json),
+        Some(Command::Find { text }) => find(&text, json),
+        Some(Command::Project(command)) => project(command, json),
         Some(Command::Admin(AdminCommand::Rebuild)) => {
             let mut store = tracker_store::Store::open_default().context("open Tracker store")?;
             store.rebuild().context("rebuild Tracker view")?;
-            println!("rebuilt {}", store.path().display());
-            Ok(())
+            if json {
+                print_json(ResultData::Message {
+                    message: format!("rebuilt {}", store.path().display()),
+                })
+            } else {
+                println!("rebuilt {}", store.path().display());
+                Ok(())
+            }
         }
         Some(Command::Config(ConfigCommand::Path)) => {
             let paths = tracker_store::StorePaths::discover().context("discover Tracker paths")?;
-            println!("config: {}", paths.config().display());
-            println!("database: {}", paths.database().display());
-            Ok(())
+            if json {
+                print_json(ResultData::Paths(PathsJson {
+                    config: paths.config().display().to_string(),
+                    database: paths.database().display().to_string(),
+                }))
+            } else {
+                println!("config: {}", paths.config().display());
+                println!("database: {}", paths.database().display());
+                Ok(())
+            }
         }
         Some(_) => anyhow::bail!("command is not implemented yet"),
     }
 }
 
-fn add(args: AddArgs) -> anyhow::Result<()> {
+fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     let inbox = context.ensure_inbox()?;
     let project = match args.project.as_deref() {
@@ -85,11 +100,15 @@ fn add(args: AddArgs) -> anyhow::Result<()> {
     )?;
     context.commit(&op)?;
     let created: tracker_core::TaskCreate = decode_body(&op)?;
-    println!("added {}", context.display_task(created.task)?);
-    Ok(())
+    if json {
+        print_task(&context, created.task)
+    } else {
+        println!("added {}", context.display_task(created.task)?);
+        Ok(())
+    }
 }
 
-fn change(args: IdArgs, status: TaskStatus) -> anyhow::Result<()> {
+fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     let task = context.task(&args.id)?;
     let meta = context.next_meta()?;
@@ -97,11 +116,15 @@ fn change(args: IdArgs, status: TaskStatus) -> anyhow::Result<()> {
     for op in &ops {
         context.commit(op)?;
     }
-    println!("{} {}", status.as_str(), context.display_task(task)?);
-    Ok(())
+    if json {
+        print_task(&context, task)
+    } else {
+        println!("{} {}", status.as_str(), context.display_task(task)?);
+        Ok(())
+    }
 }
 
-fn edit(args: EditArgs) -> anyhow::Result<()> {
+fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     let task = context.task(&args.id)?;
     let notes = if args.edit_notes {
@@ -155,11 +178,15 @@ fn edit(args: EditArgs) -> anyhow::Result<()> {
         let op = set_label(&context.view()?, task, label, change, context.next_meta()?)?;
         context.commit(&op)?;
     }
-    println!("edited {}", context.display_task(task)?);
-    Ok(())
+    if json {
+        print_task(&context, task)
+    } else {
+        println!("edited {}", context.display_task(task)?);
+        Ok(())
+    }
 }
 
-fn project(command: ProjectCommand) -> anyhow::Result<()> {
+fn project(command: ProjectCommand, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     match command {
         ProjectCommand::Add { name } => {
@@ -173,19 +200,31 @@ fn project(command: ProjectCommand) -> anyhow::Result<()> {
                 context.next_meta()?,
             )?;
             context.commit(&op)?;
-            println!("added {project}");
+            if json {
+                print_project(&context, project)?;
+            } else {
+                println!("added {project}");
+            }
         }
         ProjectCommand::Rename { id, name } => {
             let project = context.project(Some(&id))?;
             let op = rename_project(&context.view()?, project, name, context.next_meta()?)?;
             context.commit(&op)?;
-            println!("renamed {project}");
+            if json {
+                print_project(&context, project)?;
+            } else {
+                println!("renamed {project}");
+            }
         }
         ProjectCommand::Archive { id } => {
             let project = context.project(Some(&id))?;
             let op = archive_project(&context.view()?, project, context.next_meta()?)?;
             context.commit(&op)?;
-            println!("archived {project}");
+            if json {
+                print_project(&context, project)?;
+            } else {
+                println!("archived {project}");
+            }
         }
         ProjectCommand::Ranking { id, mode } => {
             let project = context.project(Some(&id))?;
@@ -195,13 +234,17 @@ fn project(command: ProjectCommand) -> anyhow::Result<()> {
             };
             let op = set_ranking_mode(&context.view()?, project, mode, context.next_meta()?)?;
             context.commit(&op)?;
-            println!("ranking {} {}", mode_name(mode), project);
+            if json {
+                print_project(&context, project)?;
+            } else {
+                println!("ranking {} {}", mode_name(mode), project);
+            }
         }
     }
     Ok(())
 }
 
-fn next(args: NextArgs) -> anyhow::Result<()> {
+fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     context.ensure_inbox()?;
     let project = args
@@ -218,6 +261,11 @@ fn next(args: NextArgs) -> anyhow::Result<()> {
             label: args.label,
         },
     );
+    if json {
+        return print_json(ResultData::Tasks(
+            ranked.iter().map(RankedTaskJson::ranked).collect(),
+        ));
+    }
     for task in ranked {
         let id = crate::ids::display_id(task.task.id, &view);
         if args.explain {
@@ -235,7 +283,7 @@ fn next(args: NextArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn list(args: ListArgs) -> anyhow::Result<()> {
+fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     context.ensure_inbox()?;
     let filter = tracker_store::ListFilter {
@@ -250,7 +298,13 @@ fn list(args: ListArgs) -> anyhow::Result<()> {
         priority: args.priority.as_deref().map(str::parse).transpose()?,
     };
     let view = context.view()?;
-    for task in context.store.list(&filter)? {
+    let tasks = context.store.list(&filter)?;
+    if json {
+        return print_json(ResultData::Tasks(
+            tasks.iter().map(RankedTaskJson::plain).collect(),
+        ));
+    }
+    for task in tasks {
         println!(
             "{} {} [{}] due={} priority={} labels={}",
             crate::ids::display_id(task.id, &view),
@@ -265,13 +319,45 @@ fn list(args: ListArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn find(text: &str) -> anyhow::Result<()> {
+fn find(text: &str, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     context.ensure_inbox()?;
     let view = context.view()?;
-    for task in context.store.find(text)? {
+    let tasks = context.store.find(text)?;
+    if json {
+        return print_json(ResultData::Tasks(
+            tasks.iter().map(RankedTaskJson::plain).collect(),
+        ));
+    }
+    for task in tasks {
         println!("{} {}", crate::ids::display_id(task.id, &view), task.title);
     }
+    Ok(())
+}
+
+fn print_task(context: &Context, task: TaskId) -> anyhow::Result<()> {
+    let view = context.view()?;
+    let task = view
+        .tasks
+        .get(&task)
+        .context("task should exist after commit")?;
+    print_json(ResultData::Task(TaskJson::from(task)))
+}
+
+fn print_project(context: &Context, project: ProjectId) -> anyhow::Result<()> {
+    let view = context.view()?;
+    let project = view
+        .projects
+        .get(&project)
+        .context("project should exist after commit")?;
+    print_json(ResultData::Project(ProjectJson::from(project)))
+}
+
+fn print_json(data: ResultData) -> anyhow::Result<()> {
+    let stdout = std::io::stdout();
+    let mut writer = stdout.lock();
+    serde_json::to_writer_pretty(&mut writer, &JsonResult::new(data))?;
+    writer.write_all(b"\n")?;
     Ok(())
 }
 

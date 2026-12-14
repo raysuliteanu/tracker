@@ -1,0 +1,148 @@
+use std::collections::BTreeMap;
+
+use schemars::{JsonSchema, schema_for};
+use serde::Serialize;
+use tracker_core::{Project, RankedTask, Task};
+
+const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct JsonResult {
+    pub schema_version: u32,
+    pub result: ResultData,
+}
+
+impl JsonResult {
+    pub fn new(result: ResultData) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            result,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum ResultData {
+    Task(TaskJson),
+    Tasks(Vec<RankedTaskJson>),
+    Project(ProjectJson),
+    Paths(PathsJson),
+    Message { message: String },
+    Config { values: BTreeMap<String, String> },
+    ConfigValue { key: String, value: String },
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct TaskJson {
+    pub id: String,
+    pub project: String,
+    pub title: String,
+    pub notes: Option<String>,
+    pub status: String,
+    pub due: Option<String>,
+    pub priority: Option<String>,
+    pub labels: Vec<String>,
+    pub assignee: Option<String>,
+    pub created: u64,
+    pub started: Option<u64>,
+    pub completed: Option<u64>,
+    pub explicit_position: Option<String>,
+}
+
+impl From<&Task> for TaskJson {
+    fn from(task: &Task) -> Self {
+        Self {
+            id: task.id.to_string(),
+            project: task.project.to_string(),
+            title: task.title.clone(),
+            notes: task.notes.clone(),
+            status: task.status.as_str().to_owned(),
+            due: task.due.map(|date| date.to_string()),
+            priority: task.priority.map(|priority| priority.as_str().to_owned()),
+            labels: task.labels.iter().cloned().collect(),
+            assignee: task.assignee.map(|id| id.to_string()),
+            created: task.created,
+            started: task.started,
+            completed: task.completed,
+            explicit_position: task.explicit_position.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RankedTaskJson {
+    #[serde(flatten)]
+    pub task: TaskJson,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub factors: Vec<FactorJson>,
+}
+
+impl RankedTaskJson {
+    pub fn plain(task: &Task) -> Self {
+        Self {
+            task: TaskJson::from(task),
+            score: None,
+            factors: Vec::new(),
+        }
+    }
+
+    pub fn ranked(task: &RankedTask<'_>) -> Self {
+        Self {
+            task: TaskJson::from(task.task),
+            score: Some(task.score),
+            factors: task
+                .factors
+                .iter()
+                .map(|factor| FactorJson {
+                    name: format!("{:?}", factor.name).to_lowercase(),
+                    value: factor.value.clone(),
+                    contribution: factor.contribution,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FactorJson {
+    pub name: String,
+    pub value: String,
+    pub contribution: i32,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ProjectJson {
+    pub id: String,
+    pub name: String,
+    pub owner: String,
+    pub ranking: String,
+    pub archived: bool,
+}
+
+impl From<&Project> for ProjectJson {
+    fn from(project: &Project) -> Self {
+        Self {
+            id: project.id.to_string(),
+            name: project.name.clone(),
+            owner: project.owner.to_string(),
+            ranking: match project.ranking {
+                tracker_core::RankingMode::Computed => "computed".to_owned(),
+                tracker_core::RankingMode::Explicit => "explicit".to_owned(),
+            },
+            archived: project.archived,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PathsJson {
+    pub config: String,
+    pub database: String,
+}
+
+pub fn document_schema() -> schemars::Schema {
+    schema_for!(JsonResult)
+}

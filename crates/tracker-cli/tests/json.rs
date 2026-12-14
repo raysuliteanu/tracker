@@ -1,0 +1,82 @@
+#![allow(clippy::expect_used)]
+
+use std::process::{Command, Output};
+
+fn run(home: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tracker"))
+        .arg("--json")
+        .args(args)
+        .env("TRACKER_HOME", home)
+        .output()
+        .expect("tracker should run")
+}
+
+fn validate(home: &std::path::Path, args: &[&str]) -> serde_json::Value {
+    let schema: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../../../docs/json-schema.json"))
+            .expect("schema should be valid JSON");
+    let validator = jsonschema::validator_for(&schema).expect("schema should compile");
+    let output = run(home, args);
+    assert!(
+        output.status.success(),
+        "{} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "JSON stdout must be isolated from warnings"
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "{} produced invalid JSON: {error}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stdout)
+        )
+    });
+    let errors: Vec<_> = validator
+        .iter_errors(&value)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{} failed schema validation: {errors:?}",
+        args.join(" ")
+    );
+    assert_eq!(value["schema_version"], 1);
+    value
+}
+
+#[test]
+fn every_implemented_data_command_matches_the_schema() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let added = validate(temp.path(), &["add", "Test task"]);
+    let id = added["result"]["data"]["id"]
+        .as_str()
+        .expect("full task ID")
+        .to_owned();
+    validate(temp.path(), &["start", &id]);
+    validate(temp.path(), &["wait", &id]);
+    validate(temp.path(), &["reopen", &id]);
+    validate(temp.path(), &["done", &id]);
+    validate(temp.path(), &["reopen", &id]);
+    validate(
+        temp.path(),
+        &["edit", &id, "--title", "Changed", "--label", "work"],
+    );
+    validate(temp.path(), &["next"]);
+    validate(temp.path(), &["next", "--explain"]);
+    validate(temp.path(), &["list", "--label", "work"]);
+    validate(temp.path(), &["find", "Changed"]);
+    let other = validate(temp.path(), &["add", "Other"]);
+    let other_id = other["result"]["data"]["id"]
+        .as_str()
+        .expect("other task ID");
+    validate(temp.path(), &["cancel", other_id]);
+    validate(temp.path(), &["project", "add", "Work"]);
+    validate(temp.path(), &["project", "rename", "Work", "Team"]);
+    validate(temp.path(), &["project", "ranking", "Team", "explicit"]);
+    validate(temp.path(), &["project", "archive", "Team"]);
+    validate(temp.path(), &["admin", "rebuild"]);
+    validate(temp.path(), &["config", "path"]);
+}
