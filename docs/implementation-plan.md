@@ -14,7 +14,7 @@
   - New behavior has tests. Bug fixes get a test that fails before the fix.
   - Each task is its own commit or small set of commits, with a conventional commit message.
 - **Order:** tasks are listed in dependency order. Tasks marked (p) can run in parallel with the task before them.
-- **Tracking:** once M0 passes, this plan's remaining work is tracked in Tracker itself (the PRD M0 gate). Until then it is tracked here.
+- **Tracking:** once M0 passes, this plan's remaining work is tracked in Tracker itself (the PRD M0 gate). Until then it is tracked here. The first dogfood project is another project of the owner's (`~/src/contextus`), whose coding agent uses Tracker through an agent skill (M0-7.5).
 - **Architecture:** if a task needs a decision that `architecture.md` does not cover, record it as an ADR, because the architecture is the accepted baseline. No ADRs exist yet.
 - **Deviations from the PRD, agreed by the owner:**
   1. Ranking and the next list (AC-9 to AC-12) are in M0. PRD §15 leaves them out, but the M0 gate is dogfooding, and the next list is the default view.
@@ -115,7 +115,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M0-6.1 | `export --format state` and `export --format log` (§11). Versioned JSON with its own schema. | Snapshot tests of both formats. |
 | M0-6.2 | `import`: state and log imports into an empty store. IDs are preserved, and a second import is idempotent. | The round trip reproduces the same data (AC-19). |
 
-### Phase 7 — Hardening and dogfooding
+### Phase 7 — Hardening, agent skill, and dogfooding
 
 | Task | Work | Done when |
 | --- | --- | --- |
@@ -123,12 +123,14 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M0-7.2 | `cargo check --target wasm32-unknown-unknown -p tracker-core` in CI (§12). | The check fails if `tracker-core` gains a native dependency (prove it once). |
 | M0-7.3 | Docs: install and build instructions, the JSON schema reference, exit codes, and data paths. | A new machine can build and run `tracker add` by following the docs. |
 | M0-7.4 | Packaging: build and install on macOS and Linux. Decide the install method (cargo install, Homebrew tap, or a release binary) and record it. | The owner installs from the chosen method, not from `target/debug`. |
-| M0-7.5 | Dogfood: the owner tracks all real work in Tracker. Bugs are recorded in Tracker. | At least two weeks of daily use. No data loss. No blocking bug open. |
+| M0-7.5 | Agent skill: a `SKILL.md` that lets a coding agent working in another project use the Tracker CLI. Contents: when to use Tracker, the command list, the non-interactive rule, `--json` and the schema, exit codes, task ID prefixes, the data path, and a short workflow (capture, list what is next, start, done). Location: the owner's agent skills directory (`~/.agents/skills/tracker/`), so that agents in any project can load it. It is written against the M0 command surface and the generated JSON schema. | A coding agent in a fresh session, given only the skill, can add a task, list the next tasks as JSON, and complete one, without reading the full docs. Tried once with a real agent. |
+| M0-7.6 | Dogfood: the owner tracks all real work in Tracker, starting with another project the owner is working on (`~/src/contextus`). Bugs are recorded in Tracker. | At least two weeks of daily use. No data loss. No blocking bug open. |
 
 ### M0 exit criteria
 
 - [ ] AC-1 to AC-5, AC-7 to AC-15, AC-19 to AC-23, AC-33 and AC-34 pass, as automated tests.
 - [ ] The dogfood gate (PRD §15): the remaining work for M1, M2 and this plan is tracked in Tracker.
+- [ ] An agent skill for the CLI exists and has been used by a coding agent in another project (M0-7.5).
 - [ ] No network code exists in the dependency tree, checked with `cargo tree` against a list of network crates (no `reqwest`, `hyper`, `tokio` net features, `rustls`). This supports AC-24 before sync exists.
 - [ ] A crash during a write leaves the store consistent, and `admin rebuild` always succeeds.
 - [ ] Performance: `tracker next` and `tracker add` each take under 100 ms on the dogfood dataset (thousands of tasks) on the owner's machine.
