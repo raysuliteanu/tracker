@@ -66,11 +66,8 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
 
 fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
-    let inbox = context.ensure_inbox()?;
-    let project = match args.project.as_deref() {
-        Some(value) => context.project(Some(value))?,
-        None => inbox,
-    };
+    context.ensure_inbox()?;
+    let project = context.project(args.project.as_deref())?;
     let meta = context.next_meta()?;
     let notes = if args.edit_notes {
         Some(edit_notes(args.notes.as_deref().unwrap_or_default())?)
@@ -554,18 +551,28 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
         }
         ConfigCommand::Set { key, value } => {
             let mut config = load_config(&paths)?;
-            if key != "schema_version" {
-                return Err(
-                    crate::error::AppError::usage(format!("unknown config key {key:?}")).into(),
-                );
+            match key.as_str() {
+                "schema_version" => {
+                    if value != "1" {
+                        return Err(crate::error::AppError::usage(
+                            "schema_version must be 1 in config format v1",
+                        )
+                        .into());
+                    }
+                    config.schema_version = 1;
+                }
+                "default_project" => {
+                    let context = Context::open()?;
+                    let project = context.project(Some(&value))?;
+                    config.default_project = Some(project.to_string());
+                }
+                _ => {
+                    return Err(crate::error::AppError::usage(format!(
+                        "unknown config key {key:?}"
+                    ))
+                    .into());
+                }
             }
-            if value != "1" {
-                return Err(crate::error::AppError::usage(
-                    "schema_version must be 1 in config format v1",
-                )
-                .into());
-            }
-            config.schema_version = 1;
             config.save(&paths)?;
             print_config_value(&config, &key, json)
         }

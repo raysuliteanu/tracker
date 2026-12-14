@@ -90,6 +90,8 @@ fn every_implemented_data_command_matches_the_schema() {
     validate(temp.path(), &["config", "show"]);
     validate(temp.path(), &["config", "get", "schema_version"]);
     validate(temp.path(), &["config", "set", "schema_version", "1"]);
+    validate(temp.path(), &["config", "set", "default_project", "Inbox"]);
+    validate(temp.path(), &["config", "get", "default_project"]);
     validate(temp.path(), &["config", "edit"]);
     validate(temp.path(), &["config", "path"]);
 }

@@ -43,7 +43,7 @@ tracker config show|get|set|edit|path
 tracker completions bash|zsh|fish
 ```
 
-The first command creates an Inbox project and uses it as the default. Projects default to computed ranking. Archived projects are hidden from active views. Save the full project UUID returned by `project add`; use it instead of the name if a project name is ambiguous.
+The first command creates an Inbox project and uses it as the fallback default. Set `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands in another project without `--project`. Projects default to computed ranking. Archived projects are hidden from active views. Save the full project UUID returned by `project add`; use it instead of the name if a project name is ambiguous.
 
 ## JSON and schema
 

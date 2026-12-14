@@ -50,6 +50,38 @@ fn config_show_get_set_and_validation_work() {
 }
 
 #[test]
+fn default_project_controls_where_add_captures_tasks() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let created = run(temp.path(), &["project", "add", "contextus"]);
+    assert!(created.status.success());
+    let configured = run(
+        temp.path(),
+        &["config", "set", "default_project", "contextus"],
+    );
+    assert!(
+        configured.status.success(),
+        "{}",
+        String::from_utf8_lossy(&configured.stderr)
+    );
+
+    let added = run(temp.path(), &["add", "Uses the configured project"]);
+    assert!(added.status.success());
+    let state: serde_json::Value = serde_json::from_slice(&run(temp.path(), &["export"]).stdout)
+        .expect("state should be JSON");
+    let contextus = state["projects"]
+        .as_array()
+        .expect("projects")
+        .iter()
+        .find(|project| project["name"] == "contextus")
+        .expect("contextus project");
+    assert_eq!(state["tasks"][0]["project"], contextus["id"]);
+    assert_eq!(
+        run(temp.path(), &["config", "get", "default_project"]).stdout,
+        format!("{}\n", contextus["id"].as_str().expect("project ID")).as_bytes()
+    );
+}
+
+#[test]
 fn invalid_editor_changes_are_rejected_and_rolled_back() {
     let temp = tempfile::tempdir().expect("temp directory");
     let editor = temp.path().join("editor.sh");

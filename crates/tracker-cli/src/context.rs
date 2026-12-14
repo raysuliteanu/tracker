@@ -82,6 +82,10 @@ impl Context {
 
     pub fn project(&self, value: Option<&str>) -> anyhow::Result<ProjectId> {
         let Some(value) = value else {
+            let paths = tracker_store::StorePaths::discover()?;
+            if let Some(project) = crate::config::Config::load(&paths)?.default_project {
+                return self.project(Some(&project));
+            }
             return default_project(&self.view()?).ok_or_else(|| {
                 crate::error::AppError::not_found("inbox project was not found").into()
             });

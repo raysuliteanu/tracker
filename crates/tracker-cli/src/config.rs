@@ -10,12 +10,15 @@ const SCHEMA_VERSION: u32 = 1;
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_project: Option<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
+            default_project: None,
         }
     }
 }
@@ -46,7 +49,12 @@ impl Config {
     }
 
     pub fn values(&self) -> BTreeMap<String, String> {
-        BTreeMap::from([("schema_version".to_owned(), self.schema_version.to_string())])
+        let mut values =
+            BTreeMap::from([("schema_version".to_owned(), self.schema_version.to_string())]);
+        if let Some(project) = &self.default_project {
+            values.insert("default_project".to_owned(), project.clone());
+        }
+        values
     }
 
     fn validate(&self) -> anyhow::Result<()> {

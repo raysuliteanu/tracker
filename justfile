@@ -33,5 +33,6 @@ dogfood-reset:
     echo "backup: $backup"
     rm -f "$home/tracker.sqlite3" "$home/tracker.sqlite3-wal" "$home/tracker.sqlite3-shm"
     tracker project add contextus
+    tracker config set default_project contextus
 
 ci: fmt-check lint test deny audit wasm-check
