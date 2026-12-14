@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountId, Priority, RankingMode, TaskId, TaskStatus};
+use crate::{AccountId, Priority, RankingMode, RecurrenceRule, TaskId, TaskStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectCreate {
@@ -34,6 +34,8 @@ pub struct TaskCreate {
     pub started: Option<u64>,
     pub completed: Option<u64>,
     pub explicit_position: Option<String>,
+    #[serde(default)]
+    pub recurrence: Option<RecurrenceRule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

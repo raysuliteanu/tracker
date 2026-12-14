@@ -120,6 +120,7 @@ fn base_ops() -> Vec<Op> {
         started: None,
         completed: None,
         explicit_position: None,
+        recurrence: None,
     };
     vec![
         make_op(
@@ -225,6 +226,7 @@ proptest! {
             started: None,
             completed: None,
             explicit_position: None,
+            recurrence: None,
         };
         ops.push(make_op(
             100,

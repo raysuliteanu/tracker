@@ -34,6 +34,7 @@ impl Store {
             "DROP TABLE task_fts; DROP TABLE task_deps; DROP TABLE task_labels; DROP TABLE field_meta; DROP TABLE tasks; DROP TABLE projects;",
         )?;
         transaction.execute_batch(VIEW_SCHEMA)?;
+        transaction.execute_batch(RECURRENCE_SCHEMA)?;
         transaction.execute_batch(DEPENDENCY_SCHEMA)?;
         transaction.execute_batch(FTS_SCHEMA)?;
         apply_op_to(&transaction)?;
@@ -70,8 +71,8 @@ fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
     let mut task_statement = connection.prepare(
         "INSERT INTO tasks (
             id, project, title, notes, status, due, priority, assignee, created,
-            started, completed, explicit_position
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            started, completed, explicit_position, recurrence
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )?;
     let mut fts_statement =
         connection.prepare("INSERT INTO task_fts (id, title, notes) VALUES (?1, ?2, ?3)")?;
@@ -98,6 +99,10 @@ fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
                 .map(|value| to_i64(value, "completed"))
                 .transpose()?,
             task.explicit_position,
+            task.recurrence
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
         ])?;
     }
 
@@ -236,7 +241,7 @@ fn load_projects(connection: &Connection) -> Result<BTreeMap<ProjectId, Project>
 fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> {
     let mut statement = connection.prepare(
         "SELECT id, project, title, notes, status, due, priority, assignee, created,
-                started, completed, explicit_position FROM tasks",
+                started, completed, explicit_position, recurrence FROM tasks",
     )?;
     let rows = statement.query_map([], |row| {
         Ok((
@@ -252,6 +257,7 @@ fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> 
             row.get::<_, Option<i64>>(9)?,
             row.get::<_, Option<i64>>(10)?,
             row.get::<_, Option<String>>(11)?,
+            row.get::<_, Option<String>>(12)?,
         ))
     })?;
     rows.map(|row| {
@@ -268,6 +274,7 @@ fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> 
             started,
             completed,
             explicit_position,
+            recurrence,
         ) = row?;
         let id = TaskId::from(Uuid::parse_str(&id)?);
         let status = match status.as_str() {
@@ -301,6 +308,9 @@ fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> 
                     .map(|value| to_u64(value, "completed"))
                     .transpose()?,
                 explicit_position,
+                recurrence: recurrence
+                    .map(|rule| serde_json::from_str(&rule))
+                    .transpose()?,
                 labels: Default::default(),
             },
         ))
@@ -354,6 +364,8 @@ fn to_u64(value: i64, field: &'static str) -> Result<u64, Error> {
 
 pub(super) const FTS_SCHEMA: &str =
     "CREATE VIRTUAL TABLE task_fts USING fts5(id UNINDEXED, title, notes);";
+
+pub(super) const RECURRENCE_SCHEMA: &str = "ALTER TABLE tasks ADD COLUMN recurrence TEXT;";
 
 pub(super) const DEPENDENCY_SCHEMA: &str = r#"
 CREATE TABLE task_deps (
@@ -416,8 +428,8 @@ mod tests {
     use proptest::prelude::*;
     use tracker_core::{
         AccountId, ActorId, Dependency, DeviceId, Hlc, Op, OpId, OpKind, OpMeta, ProjectCreate,
-        ProjectId, TaskCreate, TaskId, TaskPatch, TaskSet, add_dependency, add_project, add_task,
-        encode_body, fold, set_task_fields,
+        ProjectId, RecurrenceRule, TaskCreate, TaskId, TaskPatch, TaskSet, add_dependency,
+        add_project, add_task, encode_body, fold, set_task_fields,
     };
 
     use crate::{Origin, Store};
@@ -464,6 +476,7 @@ mod tests {
                 labels: BTreeSet::from(["work".to_owned()]),
                 assignee: None,
                 created: 2,
+                recurrence: Some(RecurrenceRule::Daily),
             },
             meta(2),
         )
@@ -496,6 +509,7 @@ mod tests {
                 labels: BTreeSet::new(),
                 assignee: None,
                 created: 4,
+                recurrence: None,
             },
             meta(4),
         )
@@ -538,6 +552,7 @@ mod tests {
         let expected =
             fold(&store.all_ops().expect("ops should load")).expect("fold should succeed");
         assert_eq!(actual, expected);
+        assert_eq!(actual.tasks[&task].recurrence, Some(RecurrenceRule::Daily));
         assert!(
             actual.dependencies[&(TaskId::from_bytes([3; 16]), task)].is_dropped(),
             "dropped marker should survive the store round trip"
@@ -586,6 +601,7 @@ mod tests {
                     started: None,
                     completed: None,
                     explicit_position: None,
+                    recurrence: None,
                 }).expect("task should encode")),
             ];
             for (index, title) in titles.into_iter().enumerate() {

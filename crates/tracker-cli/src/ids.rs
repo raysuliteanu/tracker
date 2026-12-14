@@ -108,6 +108,7 @@ mod tests {
             started: None,
             completed: None,
             explicit_position: None,
+            recurrence: None,
         }
     }
 

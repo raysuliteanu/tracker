@@ -86,6 +86,7 @@ mod tests {
                     labels: BTreeSet::new(),
                     assignee: None,
                     created: u64::from(index),
+                    recurrence: None,
                 },
                 meta(index),
             )

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountId, Hlc, OpId, ProjectId, TaskId};
+use crate::{AccountId, Hlc, OpId, ProjectId, RecurrenceRule, TaskId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -86,6 +86,7 @@ pub struct Task {
     pub started: Option<u64>,
     pub completed: Option<u64>,
     pub explicit_position: Option<String>,
+    pub recurrence: Option<RecurrenceRule>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -102,6 +103,7 @@ pub enum FieldValue {
     Priority(Priority),
     Account(AccountId),
     Timestamp(u64),
+    Recurrence(RecurrenceRule),
     Ranking(RankingMode),
     Bool(bool),
     Null,
@@ -141,6 +143,7 @@ pub enum TaskField {
     Started,
     Completed,
     ExplicitPosition,
+    Recurrence,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +233,7 @@ mod tests {
             started: None,
             completed: None,
             explicit_position: None,
+            recurrence: None,
         };
 
         let view = View {

@@ -4,8 +4,8 @@ use anyhow::Context as _;
 use clap::CommandFactory as _;
 use tracker_core::{
     AddTask, LabelChange, ProjectId, RankFilter, RankingMode, TaskId, TaskPatch, TaskStatus,
-    add_project, add_task, archive_project, change_status, open_blockers, parse_due_date, rank,
-    rename_project, set_label, set_ranking_mode, set_task_fields,
+    add_project, add_task, archive_project, change_status, complete_task, open_blockers,
+    parse_due_date, rank, rename_project, set_label, set_ranking_mode, set_task_fields,
 };
 
 use crate::{
@@ -106,6 +106,7 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
             labels: BTreeSet::from_iter(args.labels),
             assignee: None,
             created: meta.hlc.wall_ms(),
+            recurrence: None,
         },
         meta,
     )?;
@@ -129,7 +130,20 @@ fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
     } else {
         Vec::new()
     };
-    let ops = change_status(&view, task, status, meta.hlc.wall_ms(), meta)?;
+    let ops = if status == TaskStatus::Done {
+        let occurrence_meta = context.next_meta()?;
+        complete_task(
+            &view,
+            task,
+            meta.hlc.wall_ms(),
+            jiff::ZonedDateTime::now().date(),
+            TaskId::from(uuid::Uuid::new_v4()),
+            meta,
+            occurrence_meta,
+        )?
+    } else {
+        change_status(&view, task, status, meta.hlc.wall_ms(), meta)?
+    };
     for op in &ops {
         context.commit(op)?;
     }
@@ -516,6 +530,7 @@ fn import_state(
                 started: task.started,
                 completed: task.completed,
                 explicit_position: task.explicit_position,
+                recurrence: task.recurrence,
             })?,
         };
         context.commit(&op)?;

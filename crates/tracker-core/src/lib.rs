@@ -17,7 +17,7 @@ mod view;
 pub use clock::{Hlc, HlcClock};
 pub use commands::{
     AddTask, OpMeta, TaskPatch, add_project, add_task, archive_project, change_status,
-    rename_project, set_label, set_ranking_mode, set_task_fields,
+    complete_task, rename_project, set_label, set_ranking_mode, set_task_fields,
 };
 pub use dependency::{add_dependency, open_blockers, remove_dependency};
 pub use fold::fold;

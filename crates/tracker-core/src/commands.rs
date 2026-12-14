@@ -5,8 +5,9 @@ use serde::Serialize;
 
 use crate::{
     AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, Op, OpId, OpKind, Priority,
-    ProjectCreate, ProjectId, ProjectSet, RankingMode, TaskCreate, TaskId, TaskLabel, TaskSet,
-    TaskState, TaskStatus, View, encode_body, transition, validate_label, validate_title,
+    ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceRule, TaskCreate, TaskId,
+    TaskLabel, TaskSet, TaskState, TaskStatus, View, encode_body, next_due_date, transition,
+    validate_label, validate_title,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -28,6 +29,7 @@ pub struct AddTask {
     pub labels: BTreeSet<String>,
     pub assignee: Option<AccountId>,
     pub created: u64,
+    pub recurrence: Option<RecurrenceRule>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -137,6 +139,7 @@ pub fn add_task(view: &View, command: AddTask, meta: OpMeta) -> Result<Op, Error
             started: None,
             completed: None,
             explicit_position: None,
+            recurrence: command.recurrence,
         },
     )
 }
@@ -204,6 +207,47 @@ pub fn change_status(
     )?])
 }
 
+pub fn complete_task(
+    view: &View,
+    task: TaskId,
+    now_ms: u64,
+    completion_date: Date,
+    occurrence: TaskId,
+    meta: OpMeta,
+    occurrence_meta: OpMeta,
+) -> Result<Vec<Op>, Error> {
+    let current = get_task(view, task)?;
+    let mut ops = change_status(view, task, TaskStatus::Done, now_ms, meta)?;
+    let Some(rule) = current.recurrence.clone() else {
+        return Ok(ops);
+    };
+    if view.tasks.contains_key(&occurrence) {
+        return Err(Error::TaskAlreadyExists(occurrence));
+    }
+    let due = next_due_date(&rule, completion_date)?;
+    ops.push(operation(
+        occurrence_meta,
+        current.project,
+        OpKind::TaskCreate,
+        &TaskCreate {
+            task: occurrence,
+            title: current.title.clone(),
+            notes: current.notes.clone(),
+            status: TaskStatus::Pending,
+            due: Some(due),
+            priority: current.priority,
+            labels: current.labels.clone(),
+            assignee: None,
+            created: now_ms,
+            started: None,
+            completed: None,
+            explicit_position: None,
+            recurrence: Some(rule),
+        },
+    )?);
+    Ok(ops)
+}
+
 pub fn set_label(
     view: &View,
     task: TaskId,
@@ -262,13 +306,13 @@ mod tests {
 
     use crate::{
         AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, OpId, OpKind, Priority, Project,
-        ProjectCreate, ProjectId, ProjectSet, RankingMode, Task, TaskCreate, TaskId, TaskLabel,
-        TaskSet, TaskStatus, View,
+        ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceRule, Task, TaskCreate,
+        TaskId, TaskLabel, TaskSet, TaskStatus, View,
     };
 
     use super::{
         AddTask, OpMeta, TaskPatch, add_project, add_task, archive_project, change_status,
-        rename_project, set_label, set_ranking_mode, set_task_fields,
+        complete_task, rename_project, set_label, set_ranking_mode, set_task_fields,
     };
 
     const PROJECT: ProjectId = ProjectId::from_bytes([1; 16]);
@@ -313,6 +357,7 @@ mod tests {
                     started: None,
                     completed: None,
                     explicit_position: None,
+                    recurrence: None,
                 },
             )]),
             ..View::default()
@@ -337,6 +382,7 @@ mod tests {
                 labels: BTreeSet::from(["work".to_owned()]),
                 assignee: None,
                 created: 100,
+                recurrence: None,
             },
             meta(),
         )
@@ -369,6 +415,7 @@ mod tests {
                 labels: BTreeSet::new(),
                 assignee: None,
                 created: 100,
+                recurrence: None,
             },
             meta(),
         );
@@ -433,6 +480,75 @@ mod tests {
             error.to_string(),
             "cannot change task status from done to active"
         );
+    }
+
+    #[test]
+    fn completing_recurring_task_creates_exactly_one_successor() {
+        let mut view = view();
+        let current = view.tasks.get_mut(&TASK).expect("task exists");
+        current.recurrence = Some(RecurrenceRule::Daily);
+        current.priority = Some(Priority::High);
+        current.labels = BTreeSet::from(["work".to_owned()]);
+        current.assignee = Some(AccountId::from_bytes([9; 16]));
+        current.explicit_position = Some("a0".to_owned());
+        let occurrence = TaskId::from_bytes([6; 16]);
+        let mut occurrence_meta = meta();
+        occurrence_meta.id = OpId::from_bytes([7; 16]);
+        occurrence_meta.hlc = Hlc::new(101, 0, occurrence_meta.device);
+
+        let ops = complete_task(
+            &view,
+            TASK,
+            100,
+            date(2026, 12, 13),
+            occurrence,
+            meta(),
+            occurrence_meta,
+        )
+        .expect("recurring task should complete");
+
+        assert_eq!(ops.len(), 2);
+        assert_eq!(
+            ops.iter()
+                .filter(|op| op.kind == OpKind::TaskCreate)
+                .count(),
+            1
+        );
+        let parent: TaskSet = body(&ops[0]);
+        assert_eq!(parent.status, Some(TaskStatus::Done));
+        let child: TaskCreate = body(&ops[1]);
+        assert_eq!(child.task, occurrence);
+        assert_eq!(child.title, "Initial");
+        assert_eq!(child.notes.as_deref(), Some("Keep"));
+        assert_eq!(child.status, TaskStatus::Pending);
+        assert_eq!(child.due, Some(date(2026, 12, 14)));
+        assert_eq!(child.priority, Some(Priority::High));
+        assert_eq!(child.labels, BTreeSet::from(["work".to_owned()]));
+        assert_eq!(child.recurrence, Some(RecurrenceRule::Daily));
+        assert_eq!(child.assignee, None);
+        assert_eq!(child.explicit_position, None);
+        assert_eq!(child.created, 100);
+        assert_eq!(child.started, None);
+        assert_eq!(child.completed, None);
+    }
+
+    #[test]
+    fn completing_non_recurring_task_does_not_create_a_successor() {
+        let mut occurrence_meta = meta();
+        occurrence_meta.id = OpId::from_bytes([7; 16]);
+        let ops = complete_task(
+            &view(),
+            TASK,
+            100,
+            date(2026, 12, 13),
+            TaskId::from_bytes([6; 16]),
+            meta(),
+            occurrence_meta,
+        )
+        .expect("ordinary task should complete");
+
+        assert_eq!(ops.len(), 1);
+        assert_eq!(ops[0].kind, OpKind::TaskSet);
     }
 
     #[test]

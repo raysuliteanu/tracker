@@ -46,6 +46,7 @@ fn fixture(home: &std::path::Path) {
                 started: None,
                 completed: None,
                 explicit_position: None,
+                recurrence: None,
             })
             .expect("task body"),
         ),

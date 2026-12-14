@@ -169,6 +169,7 @@ fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
         started: None,
         completed: None,
         explicit_position: None,
+        recurrence: None,
     });
 
     let id = body.task;
@@ -242,6 +243,13 @@ fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
         TaskField::ExplicitPosition,
         stamp,
         optional(body.explicit_position, FieldValue::Text),
+    );
+    update_task_field(
+        view,
+        id,
+        TaskField::Recurrence,
+        stamp,
+        optional(body.recurrence, FieldValue::Recurrence),
     );
     for label in body.labels {
         apply_label(view, op, id, label, LabelChange::Add);
@@ -439,6 +447,10 @@ fn update_task_field(
             (TaskField::ExplicitPosition, value) => {
                 task.explicit_position = optional_string(value);
             }
+            (TaskField::Recurrence, FieldValue::Recurrence(rule)) => {
+                task.recurrence = Some(rule);
+            }
+            (TaskField::Recurrence, FieldValue::Null) => task.recurrence = None,
             _ => {}
         }
     }
@@ -552,6 +564,7 @@ mod tests {
                     started: None,
                     completed: None,
                     explicit_position: None,
+                    recurrence: None,
                 },
             ),
         ]
@@ -686,6 +699,7 @@ mod tests {
                 started: None,
                 completed: None,
                 explicit_position: None,
+                recurrence: None,
             },
         ));
         for (id, wall, kind, expected) in [
@@ -738,6 +752,7 @@ mod tests {
                 started: None,
                 completed: None,
                 explicit_position: None,
+                recurrence: None,
             },
         );
         other_task.project = OTHER_PROJECT;
@@ -776,6 +791,7 @@ mod tests {
                 started: None,
                 completed: None,
                 explicit_position: None,
+                recurrence: None,
             },
         ));
         ops.push(op(
