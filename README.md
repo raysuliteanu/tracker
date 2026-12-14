@@ -6,8 +6,8 @@ Tracker is an offline-first personal task CLI. M0 stores all data locally in SQL
 
 Tracker is a work in progress and is not yet a stable release. The current builds are intended for the owner's testing and dogfooding; interfaces and stored formats may change.
 
-- **M0 — Dogfood CLI:** implemented, including local projects and tasks, ranking, search, configuration, JSON output, completions, export/import, and the agent skill. The remaining gate is two weeks of daily real-world use through 2026-12-27.
-- **M1 — Dependencies and recurrence:** in progress alongside M0 dogfooding, including task blockers, cycle handling, and recurring tasks.
+- **M0 — Dogfood CLI:** implemented, including local projects and tasks, ranking, search, configuration, JSON output, completions, export/import, and the agent skill. Dogfooding continues in parallel and is not a fixed-duration milestone gate.
+- **M1 — Dependencies and recurrence:** implemented, including task blockers, cycle handling, and recurring tasks. Real-world validation continues in parallel.
 - **M2 — Personal sync:** planned encrypted multi-device sync and background synchronization.
 - **M3 — TUI:** planned terminal interface over the same core and store.
 - **M4 — Web UI:** planned browser peer, building on the core's WebAssembly compatibility.

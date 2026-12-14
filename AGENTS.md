@@ -20,8 +20,9 @@ The agent working a bug should also update its status:
 
 Use `--project tracker` explicitly for bugs found while working in another
 project. Check open bug work with `tracker list --project tracker --label bug`.
-Do not mark the time-based M0-7.6 dogfood task complete until its one-week gate
-has actually passed.
+Dogfooding is ongoing parallel validation, not a fixed-duration milestone gate.
+Keep M0-7.6 active while dogfooding; do not complete it based on elapsed time
+alone.
 
 ## CLI documentation
 

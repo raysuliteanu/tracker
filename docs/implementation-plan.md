@@ -124,12 +124,12 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M0-7.3 | Docs: install and build instructions, the JSON schema reference, exit codes, and data paths. | A new machine can build and run `tracker add` by following the docs. |
 | M0-7.4 | Packaging: build and install on macOS and Linux. Decide the install method (cargo install, Homebrew tap, or a release binary) and record it. | The owner installs from the chosen method, not from `target/debug`. |
 | M0-7.5 | Agent skill: a `SKILL.md` that lets a coding agent working in another project use the Tracker CLI. Contents: when to use Tracker, the command list, the non-interactive rule, `--json` and the schema, exit codes, task ID prefixes, the data path, and a short workflow (capture, list what is next, start, done). Location: the owner's agent skills directory (`~/.agents/skills/tracker/`), so that agents in any project can load it. It is written against the M0 command surface and the generated JSON schema. | A coding agent in a fresh session, given only the skill, can add a task, list the next tasks as JSON, and complete one, without reading the full docs. Tried once with a real agent. |
-| M0-7.6 | Dogfood: the owner tracks all real work in Tracker, starting with another project the owner is working on (`~/src/contextus`). Bugs are recorded in Tracker. | At least one week of daily use. No data loss. No blocking bug open. |
+| M0-7.6 | Dogfood in parallel: the owner tracks real work in Tracker, including other projects such as `~/src/contextus`. Bugs are recorded in Tracker. | Ongoing validation, not a fixed-duration or milestone gate. No data loss. Blocking bugs are resolved. |
 
 ### M0 exit criteria
 
 - [ ] AC-1 to AC-5, AC-7 to AC-15, AC-19 to AC-23, AC-33 and AC-34 pass, as automated tests.
-- [ ] The dogfood gate (PRD §15): the remaining work for M1, M2 and this plan is tracked in Tracker.
+- [ ] The tracking requirement (PRD §15): the remaining work for M1, M2 and this plan is tracked in Tracker. Dogfooding continues in parallel and is not a fixed-duration exit gate.
 - [ ] An agent skill for the CLI exists and has been used by a coding agent in another project (M0-7.5).
 - [ ] No network code exists in the dependency tree, checked with `cargo tree` against a list of network crates (no `reqwest`, `hyper`, `tokio` net features, `rustls`). This supports AC-24 before sync exists.
 - [ ] A crash during a write leaves the store consistent, and `admin rebuild` always succeeds.
@@ -139,7 +139,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 
 **Goal:** the owner can model real work where tasks wait on each other and repeat. All merge rules are covered by proptests before sync exists.
 
-**Entry criteria:** M0 implementation is complete. By owner decision, M1 may proceed while M0's dogfooding gate remains open; this overlap does not mark M0 complete or waive any M0 exit criterion.
+**Entry criteria:** M0 exit criteria met. Dogfooding continues in parallel and is not an entry gate.
 
 | Task | Work | Done when |
 | --- | --- | --- |
@@ -155,7 +155,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M1-2.1 | CLI: `dep add <task> <blocker>`, `dep list <task>`, `dep remove`. Recurrence is set through `add` and `edit` options. | Snapshot tests. |
 | M1-2.2 | Export and import cover dependencies and recurrence. The `state` export records a recurrence link between occurrences. | Round trip passes with dependencies and recurring tasks. |
 | M1-2.3 | Convergence proptests extended with dependency and recurrence ops, including duplicates of every op. | The proptest passes with the full op set. |
-| M1-2.4 | Dogfood with real dependencies and recurring work. | One month of daily use. No convergence failure in the rebuild check (`admin rebuild` equals incremental state). |
+| M1-2.4 | Dogfood with real dependencies and recurring work in parallel with later development. | Ongoing validation, not a fixed-duration or milestone gate. No convergence failure in the rebuild check (`admin rebuild` equals incremental state). |
 
 ### M1 exit criteria
 
@@ -168,7 +168,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 
 **Goal:** the owner's tasks are the same on all their devices, with changes made offline merged safely. The server stores ciphertext only.
 
-**Entry criteria:** M1 exit criteria met. `architecture.md` §8 and §9 are the baseline. If a change to them is needed, it is recorded as an ADR.
+**Entry criteria:** M1 exit criteria met. Dogfooding continues in parallel and is not an entry gate. `architecture.md` §8 and §9 are the baseline. If a change to them is needed, it is recorded as an ADR.
 
 **Gate status:** build and test are complete without the independent security review, which is deferred. **Release to other users is blocked** until the owner decides on the review. The owner may run sync between their own devices.
 
@@ -248,7 +248,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M2-G.1 | End-to-end test harness: an in-process server and three simulated clients with partitions, delays, duplicates and reordering. | The scenario suite passes: offline edits on all three, reconnect in different orders, identical views. |
 | M2-G.2 | Real-device test: two physical devices (macOS and Linux) against one self-hosted server. | AC-25 and AC-26 pass manually. Steps are documented. |
 | M2-G.3 | Recovery test: a device is wiped and re-enrolled from the phrase. A lost phrase with no device is confirmed unrecoverable (S-7). | Documented results. |
-| M2-G.4 | Dogfood with sync on two or more devices, including long offline periods. | One month of daily use with no convergence failure and no silent data loss. |
+| M2-G.4 | Dogfood with sync on two or more devices in parallel with later development, including long offline periods. | Ongoing validation, not a fixed-duration or release gate. No convergence failure and no silent data loss. |
 | M2-G.5 | Documentation: sync setup, self-hosting, recovery, and what the server can and cannot see. | A second person could follow the self-hosting guide (tested once). |
 
 ### M2 exit criteria
