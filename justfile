@@ -13,4 +13,7 @@ deny:
 audit:
     cargo audit
 
-ci: fmt-check lint test deny audit
+wasm-check:
+    cargo check --target wasm32-unknown-unknown -p tracker-core
+
+ci: fmt-check lint test deny audit wasm-check
