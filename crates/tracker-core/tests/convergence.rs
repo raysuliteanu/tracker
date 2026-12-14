@@ -4,8 +4,8 @@ use proptest::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use tracker_core::{
     AccountId, ActorId, Dependency, DeviceId, Hlc, LabelChange, Op, OpId, OpKind, Priority,
-    ProjectCreate, ProjectId, TaskCreate, TaskId, TaskLabel, TaskSet, TaskStatus, encode_body,
-    fold,
+    ProjectCreate, ProjectId, RecurrenceChange, RecurrenceRule, TaskCreate, TaskId, TaskLabel,
+    TaskSet, TaskStatus, Weekday, encode_body, fold,
 };
 
 const PROJECT: ProjectId = ProjectId::from_bytes([1; 16]);
@@ -20,6 +20,9 @@ enum ChangeKind {
     Status(TaskStatus),
     ExplicitPosition(Option<String>),
     Label(String, LabelChange),
+    Dependency { reverse: bool, add: bool },
+    Recurrence(Option<RecurrenceRule>),
+    OccurrenceCreated(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +31,27 @@ struct Change {
     counter: u32,
     device: bool,
     kind: ChangeKind,
+}
+
+fn recurrence_strategy() -> impl Strategy<Value = RecurrenceRule> {
+    prop_oneof![
+        Just(RecurrenceRule::Daily),
+        prop::collection::btree_set(
+            prop_oneof![
+                Just(Weekday::Monday),
+                Just(Weekday::Tuesday),
+                Just(Weekday::Wednesday),
+                Just(Weekday::Thursday),
+                Just(Weekday::Friday),
+                Just(Weekday::Saturday),
+                Just(Weekday::Sunday),
+            ],
+            1..=3
+        )
+        .prop_map(|weekdays| RecurrenceRule::Weekly { weekdays }),
+        (1u8..=31).prop_map(|day| RecurrenceRule::Monthly { day }),
+        (1u32..=30).prop_map(|days| RecurrenceRule::EveryNDays { days }),
+    ]
 }
 
 fn change_strategy() -> impl Strategy<Value = Change> {
@@ -59,6 +83,10 @@ fn change_strategy() -> impl Strategy<Value = Change> {
                 },
             )
         }),
+        (any::<bool>(), any::<bool>())
+            .prop_map(|(reverse, add)| { ChangeKind::Dependency { reverse, add } }),
+        prop::option::of(recurrence_strategy()).prop_map(ChangeKind::Recurrence),
+        any::<bool>().prop_map(ChangeKind::OccurrenceCreated),
     ];
 
     (2u64..1_000, 0u32..4, any::<bool>(), kind).prop_map(|(wall_ms, counter, device, kind)| {
@@ -120,7 +148,7 @@ fn base_ops() -> Vec<Op> {
         started: None,
         completed: None,
         explicit_position: None,
-        recurrence: None,
+        recurrence: Some(RecurrenceRule::Daily),
     };
     vec![
         make_op(
@@ -145,6 +173,13 @@ fn base_ops() -> Vec<Op> {
 fn change_op(index: usize, change: &Change) -> Op {
     let kind = match change.kind {
         ChangeKind::Label(_, _) => OpKind::TaskLabel,
+        ChangeKind::Dependency { add, .. } => {
+            if add {
+                OpKind::DepAdd
+            } else {
+                OpKind::DepRemove
+            }
+        }
         _ => OpKind::TaskSet,
     };
     let body = match &change.kind {
@@ -152,6 +187,10 @@ fn change_op(index: usize, change: &Change) -> Op {
             task: TASK,
             label: label.clone(),
             change: *action,
+        }),
+        ChangeKind::Dependency { reverse, .. } => encode_body(&Dependency {
+            task: if *reverse { OTHER_TASK } else { TASK },
+            blocker: if *reverse { TASK } else { OTHER_TASK },
         }),
         change => {
             let mut set = TaskSet::new(TASK);
@@ -163,7 +202,20 @@ fn change_op(index: usize, change: &Change) -> Op {
                 ChangeKind::ExplicitPosition(position) => {
                     set.explicit_position = Some(position.clone());
                 }
-                ChangeKind::Label(_, _) => unreachable!("labels have a separate payload"),
+                ChangeKind::Recurrence(rule) => {
+                    set.recurrence = Some(match rule {
+                        Some(rule) => RecurrenceChange::Set(rule.clone()),
+                        None => RecurrenceChange::Clear,
+                    });
+                }
+                ChangeKind::OccurrenceCreated(present) => {
+                    if *present {
+                        set.occurrence_created = Some(OTHER_TASK);
+                    }
+                }
+                ChangeKind::Label(_, _) | ChangeKind::Dependency { .. } => {
+                    unreachable!("labels and dependencies have separate payloads")
+                }
             }
             encode_body(&set)
         }
@@ -187,19 +239,43 @@ proptest! {
         duplicate_count in 0usize..20,
     ) {
         let mut ops = base_ops();
-        ops.extend(changes.iter().enumerate().map(|(index, change)| change_op(index + 2, change)));
+        let other_task = TaskCreate {
+            task: OTHER_TASK,
+            title: "Other".to_owned(),
+            notes: None,
+            status: TaskStatus::Pending,
+            due: None,
+            priority: None,
+            labels: BTreeSet::new(),
+            assignee: None,
+            created: 1,
+            started: None,
+            completed: None,
+            explicit_position: None,
+            recurrence: Some(RecurrenceRule::EveryNDays { days: 7 }),
+        };
+        ops.push(make_op(
+            2,
+            1,
+            1,
+            false,
+            OpKind::TaskCreate,
+            encode_body(&other_task).expect("other task should encode"),
+        ));
+        ops.extend(changes.iter().enumerate().map(|(index, change)| change_op(index + 3, change)));
         let expected = fold(&ops).expect("original operation set should fold");
 
+        let mut shuffled: Vec<_> = ops.iter().cloned().chain(ops.clone()).collect();
         let mut rng = StdRng::seed_from_u64(seed);
-        ops.shuffle(&mut rng);
+        shuffled.shuffle(&mut rng);
         for _ in 0..duplicate_count {
-            let index = rng.random_range(0..ops.len());
-            let duplicate = ops[index].clone();
-            ops.push(duplicate);
+            let index = rng.random_range(0..shuffled.len());
+            let duplicate = shuffled[index].clone();
+            shuffled.push(duplicate);
         }
-        ops.shuffle(&mut rng);
+        shuffled.shuffle(&mut rng);
 
-        let actual = fold(&ops).expect("shuffled operation set should fold");
+        let actual = fold(&shuffled).expect("shuffled operation set should fold");
         prop_assert_eq!(actual, expected);
     }
 }
