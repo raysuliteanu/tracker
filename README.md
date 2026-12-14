@@ -2,6 +2,18 @@
 
 Tracker is an offline-first personal task CLI. M0 stores all data locally in SQLite and performs no network operations.
 
+## Project status
+
+Tracker is a work in progress and is not yet a stable release. The current builds are intended for the owner's testing and dogfooding; interfaces and stored formats may change.
+
+- **M0 — Dogfood CLI:** implemented, including local projects and tasks, ranking, search, configuration, JSON output, completions, export/import, and the agent skill. The remaining gate is two weeks of daily real-world use through 2026-12-27.
+- **M1 — Dependencies and recurrence:** planned next, including task blockers, cycle handling, and recurring tasks.
+- **M2 — Personal sync:** planned encrypted multi-device sync and background synchronization.
+- **M3 — TUI:** planned terminal interface over the same core and store.
+- **M4 — Web UI:** planned browser peer, building on the core's WebAssembly compatibility.
+
+M0, M1, and M2 make up the planned v1. See `docs/implementation-plan.md` for task-level details and `docs/dogfood.md` for the current dogfood checklist.
+
 ## Install
 
 Install Rust with `rustup`, then install Tracker from this checkout:
