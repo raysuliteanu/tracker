@@ -50,6 +50,10 @@ impl TaskStatus {
             Self::Cancelled => "cancelled",
         }
     }
+
+    pub const fn blocks_dependency(self) -> bool {
+        matches!(self, Self::Pending | Self::Active | Self::Waiting)
+    }
 }
 
 impl std::fmt::Display for TaskStatus {

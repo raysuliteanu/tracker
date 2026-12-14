@@ -1,5 +1,5 @@
 use jiff::civil::Date;
-use tracker_core::{Priority, ProjectId, Task, TaskStatus};
+use tracker_core::{Priority, ProjectId, Task, TaskId, TaskStatus};
 
 use crate::{Error, Store};
 
@@ -13,6 +13,22 @@ pub struct ListFilter {
 }
 
 impl Store {
+    pub fn is_blocked(&self, task: TaskId) -> Result<bool, Error> {
+        let mut statement = self.connection().prepare(
+            "SELECT tasks.status
+             FROM task_deps
+             JOIN tasks ON tasks.id = task_deps.blocker_id
+             WHERE task_deps.task_id = ?1 AND task_deps.present = 1",
+        )?;
+        let statuses = statement.query_map([task.to_string()], |row| row.get::<_, String>(0))?;
+        for status in statuses {
+            if status?.parse::<TaskStatus>()?.blocks_dependency() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn list(&self, filter: &ListFilter) -> Result<Vec<Task>, Error> {
         let view = self.load_summary()?;
         Ok(view
@@ -45,8 +61,9 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use tracker_core::{
-        AccountId, ActorId, DeviceId, Hlc, Op, OpId, OpKind, Priority, ProjectCreate, ProjectId,
-        TaskCreate, TaskId, TaskStatus, encode_body, parse_due_date,
+        AccountId, ActorId, DeviceId, Hlc, Op, OpId, OpKind, OpMeta, Priority, ProjectCreate,
+        ProjectId, TaskCreate, TaskId, TaskStatus, add_dependency, encode_body, parse_due_date,
+        remove_dependency,
     };
 
     use crate::{ListFilter, Store};
@@ -180,6 +197,86 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    #[test]
+    fn blocked_derivation_checks_each_blocker_status_on_demand() {
+        let (mut store, _, _) = store();
+        let task = TaskId::from_bytes([13; 16]);
+        let blocker = TaskId::from_bytes([12; 16]);
+        let device = DeviceId::from_bytes([4; 16]);
+        let meta = |id| OpMeta {
+            id: OpId::from_bytes([id; 16]),
+            device,
+            actor: ActorId::from_bytes([5; 16]),
+            hlc: Hlc::new(u64::from(id), 0, device),
+        };
+        let dependency = add_dependency(
+            &store.load_view().expect("tasks should load"),
+            task,
+            blocker,
+            meta(20),
+        )
+        .expect("dependency should be valid");
+        store
+            .commit_local(&dependency, 1)
+            .expect("dependency should commit");
+
+        for (status, expected) in [
+            (TaskStatus::Pending, true),
+            (TaskStatus::Active, true),
+            (TaskStatus::Waiting, true),
+            (TaskStatus::Done, false),
+            (TaskStatus::Cancelled, false),
+        ] {
+            store
+                .connection()
+                .execute(
+                    "UPDATE tasks SET status = ?1 WHERE id = ?2",
+                    rusqlite::params![status.as_str(), blocker.to_string()],
+                )
+                .expect("blocker status should update");
+            assert_eq!(
+                store
+                    .is_blocked(task)
+                    .expect("blocked query should succeed"),
+                expected,
+                "blocker status {status}"
+            );
+        }
+
+        let index: String = store
+            .connection()
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'task_deps_task'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("dependency lookup index should exist");
+        assert_eq!(index, "task_deps_task");
+
+        let removal = remove_dependency(
+            &store.load_view().expect("tasks should reload"),
+            task,
+            blocker,
+            meta(21),
+        )
+        .expect("removal should be valid");
+        store
+            .commit_local(&removal, 1)
+            .expect("removal should commit");
+        store
+            .connection()
+            .execute(
+                "UPDATE tasks SET status = 'pending' WHERE id = ?1",
+                [blocker.to_string()],
+            )
+            .expect("blocker should be open");
+        assert!(
+            !store
+                .is_blocked(task)
+                .expect("removed edge should not block")
+        );
     }
 
     #[test]
