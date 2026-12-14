@@ -267,6 +267,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 ### Future CLI enhancements (unscheduled)
 
 - **One-shot add with dependencies** (Tracker task `87f9abe4`): support a command such as `tracker add "Title" --deps fce8,fb5c` to create a task and its dependency edges without a separate `dep add`. Validate blocker IDs, same-project rules, and cycles before committing so invalid input does not leave a partial capture. Decide whether `--deps` is comma-separated, repeatable, or both during implementation.
+- **Pager for long result lists** (Tracker task `fcacf55d`): when human-readable views such as `list`, `next`, `find`, and `dep list` exceed the terminal height and stdout is a terminal, send them through `$PAGER`. Never invoke a pager for JSON, redirected output, completions, or non-interactive automation. Decide terminal-height fallbacks and explicit pager overrides during implementation, and test with a fake pager.
 
 ### M3 — TUI (outlined)
 
