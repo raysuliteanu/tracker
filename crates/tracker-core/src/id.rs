@@ -1,0 +1,77 @@
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+macro_rules! id_newtype {
+    ($name:ident) => {
+        #[derive(
+            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+        )]
+        #[serde(transparent)]
+        pub struct $name(Uuid);
+
+        impl $name {
+            pub const fn from_bytes(bytes: [u8; 16]) -> Self {
+                Self(Uuid::from_bytes(bytes))
+            }
+
+            pub const fn as_bytes(&self) -> &[u8; 16] {
+                self.0.as_bytes()
+            }
+
+            pub const fn into_uuid(self) -> Uuid {
+                self.0
+            }
+        }
+
+        impl From<Uuid> for $name {
+            fn from(value: Uuid) -> Self {
+                Self(value)
+            }
+        }
+
+        impl From<$name> for Uuid {
+            fn from(value: $name) -> Self {
+                value.0
+            }
+        }
+    };
+}
+
+id_newtype!(ProjectId);
+id_newtype!(TaskId);
+id_newtype!(OpId);
+id_newtype!(DeviceId);
+id_newtype!(AccountId);
+id_newtype!(ActorId);
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Debug;
+
+    use serde::{Serialize, de::DeserializeOwned};
+
+    use super::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
+
+    fn assert_cbor_round_trip<T>(value: &T)
+    where
+        T: Debug + Eq + Serialize + DeserializeOwned,
+    {
+        let mut encoded = Vec::new();
+        ciborium::ser::into_writer(value, &mut encoded).expect("ID should encode as CBOR");
+        let decoded: T = ciborium::de::from_reader(encoded.as_slice())
+            .expect("ID should decode from its CBOR representation");
+        assert_eq!(&decoded, value);
+    }
+
+    #[test]
+    fn ids_round_trip_through_cbor() {
+        let bytes = [0x42; 16];
+
+        assert_cbor_round_trip(&ProjectId::from_bytes(bytes));
+        assert_cbor_round_trip(&TaskId::from_bytes(bytes));
+        assert_cbor_round_trip(&OpId::from_bytes(bytes));
+        assert_cbor_round_trip(&DeviceId::from_bytes(bytes));
+        assert_cbor_round_trip(&AccountId::from_bytes(bytes));
+        assert_cbor_round_trip(&ActorId::from_bytes(bytes));
+    }
+}
