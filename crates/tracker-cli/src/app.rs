@@ -77,7 +77,7 @@ fn add(args: AddArgs) -> anyhow::Result<()> {
     )?;
     context.commit(&op)?;
     let created: tracker_core::TaskCreate = decode_body(&op)?;
-    println!("added {}", created.task);
+    println!("added {}", context.display_task(created.task)?);
     Ok(())
 }
 
@@ -89,7 +89,7 @@ fn change(args: IdArgs, status: TaskStatus) -> anyhow::Result<()> {
     for op in &ops {
         context.commit(op)?;
     }
-    println!("{} {}", status.as_str(), task);
+    println!("{} {}", status.as_str(), context.display_task(task)?);
     Ok(())
 }
 
@@ -147,7 +147,7 @@ fn edit(args: EditArgs) -> anyhow::Result<()> {
         let op = set_label(&context.view()?, task, label, change, context.next_meta()?)?;
         context.commit(&op)?;
     }
-    println!("edited {task}");
+    println!("edited {}", context.display_task(task)?);
     Ok(())
 }
 

@@ -103,11 +103,11 @@ impl Context {
     }
 
     pub fn task(&self, value: &str) -> anyhow::Result<TaskId> {
-        let id = TaskId::from(Uuid::parse_str(value).context("task ID must be a full UUID")?);
-        if !self.view()?.tasks.contains_key(&id) {
-            anyhow::bail!("task {value} was not found");
-        }
-        Ok(id)
+        crate::ids::resolve_id(value, &self.view()?)
+    }
+
+    pub fn display_task(&self, task: TaskId) -> anyhow::Result<String> {
+        Ok(crate::ids::display_id(task, &self.view()?))
     }
 }
 

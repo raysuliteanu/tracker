@@ -21,6 +21,10 @@ macro_rules! id_newtype {
             pub const fn into_uuid(self) -> Uuid {
                 self.0
             }
+
+            pub fn to_simple_string(self) -> String {
+                self.0.simple().to_string()
+            }
         }
 
         impl std::fmt::Display for $name {
