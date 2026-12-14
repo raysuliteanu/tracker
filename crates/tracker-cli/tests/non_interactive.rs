@@ -79,6 +79,7 @@ fn every_command_runs_with_stdin_closed() {
         ],
         vec!["config".to_owned(), "edit".to_owned()],
         vec!["config".to_owned(), "path".to_owned()],
+        vec!["version".to_owned()],
         vec!["completions".to_owned(), "bash".to_owned()],
         vec!["completions".to_owned(), "zsh".to_owned()],
         vec!["completions".to_owned(), "fish".to_owned()],

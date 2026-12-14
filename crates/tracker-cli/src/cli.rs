@@ -47,6 +47,8 @@ pub enum Command {
     /// Inspect or change configuration.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Print version and commit information.
+    Version,
     /// Generate shell completions.
     Completions { shell: Option<CompletionShell> },
     /// Export state or the full operation log.

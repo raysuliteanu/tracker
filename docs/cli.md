@@ -9,6 +9,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 - Projects: `project add`, `project rename`, `project archive`, `project ranking`.
 - Data: `export --format state|log`, `import <path>`, `admin rebuild`.
 - Configuration: `config show`, `config get`, `config set`, `config edit`, `config path`.
+- Version: `version`.
 
 Set `default_project` with `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands there without `--project`. The resolved UUID is stored in `config.toml`; the fallback is Inbox.
 - Shells: `completions bash|zsh|fish`.

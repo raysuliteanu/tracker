@@ -58,6 +58,16 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Some(Command::Config(command)) => config(command, json),
+        Some(Command::Version) => {
+            let version = env!("CARGO_PKG_VERSION");
+            let sha = env!("GIT_SHA");
+            if sha == "unknown" {
+                println!("tracker {version}");
+            } else {
+                println!("tracker {version} ({sha})");
+            }
+            Ok(())
+        }
         Some(Command::Completions { shell }) => completions(shell),
         Some(Command::Export { format }) => export(format),
         Some(Command::Import { path }) => import(&path, json),
