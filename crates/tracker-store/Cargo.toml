@@ -12,6 +12,7 @@ workspace = true
 directories = "6.0.0"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 thiserror = "2.0.21"
+tracker-core = { version = "0.1.0", path = "../tracker-core" }
 
 [dev-dependencies]
 tempfile = "3.27.0"

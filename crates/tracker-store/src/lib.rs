@@ -1,8 +1,10 @@
 //! SQLite persistence for Tracker.
 
+mod log;
 mod path;
 mod store;
 
+pub use log::Origin;
 pub use path::StorePaths;
 pub use store::Store;
 
@@ -16,6 +18,8 @@ pub enum Error {
     Database(#[from] rusqlite::Error),
     #[error("filesystem operation failed: {0}")]
     Io(#[from] std::io::Error),
+    #[error("{0} is outside SQLite's integer range")]
+    ValueOutOfRange(&'static str),
     #[error("unsupported schema version {found}; latest supported version is {supported}")]
     UnsupportedSchemaVersion { found: u32, supported: u32 },
 }
