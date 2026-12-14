@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, io::Write as _};
 
 use anyhow::Context as _;
+use clap::CommandFactory as _;
 use tracker_core::{
     AddTask, LabelChange, ProjectId, RankFilter, RankingMode, TaskId, TaskPatch, TaskStatus,
     add_project, add_task, archive_project, change_status, parse_due_date, rank, rename_project,
@@ -54,6 +55,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Some(Command::Config(command)) => config(command, json),
+        Some(Command::Completions { shell }) => completions(shell),
         Some(_) => anyhow::bail!("command is not implemented yet"),
     }
 }
@@ -330,6 +332,21 @@ fn find(text: &str, json: bool) -> anyhow::Result<()> {
     for task in tasks {
         println!("{} {}", crate::ids::display_id(task.id, &view), task.title);
     }
+    Ok(())
+}
+
+fn completions(shell: crate::cli::CompletionShell) -> anyhow::Result<()> {
+    let shell = match shell {
+        crate::cli::CompletionShell::Bash => clap_complete::Shell::Bash,
+        crate::cli::CompletionShell::Zsh => clap_complete::Shell::Zsh,
+        crate::cli::CompletionShell::Fish => clap_complete::Shell::Fish,
+    };
+    clap_complete::generate(
+        shell,
+        &mut Cli::command(),
+        "tracker",
+        &mut std::io::stdout(),
+    );
     Ok(())
 }
 
