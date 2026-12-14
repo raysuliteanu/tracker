@@ -43,4 +43,13 @@ dogfood-reset:
 dogfood-status:
     python3 scripts/dogfood-status.py --project contextus --start 2026-12-13 --days 7
 
+# Run the M0 latency check on the host using a synthetic dataset.
+test-scale:
+    cargo test --release --locked -p tracker-cli --test scale -- --ignored --nocapture
+
+# Run M0 latency and M1 historical replay in an isolated Linux container.
+docker-test:
+    docker build -f Dockerfile.test -t tracker-test:local .
+    docker run --rm --network none -e TRACKER_SCALE_TASKS tracker-test:local
+
 ci: fmt-check lint test deny audit wasm-check

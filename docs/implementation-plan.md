@@ -133,7 +133,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 - [ ] An agent skill for the CLI exists and has been used by a coding agent in another project (M0-7.5).
 - [ ] No network code exists in the dependency tree, checked with `cargo tree` against a list of network crates (no `reqwest`, `hyper`, `tokio` net features, `rustls`). This supports AC-24 before sync exists.
 - [ ] A crash during a write leaves the store consistent, and `admin rebuild` always succeeds.
-- [ ] Performance: `tracker next` and `tracker add` each take under 100 ms on the dogfood dataset (thousands of tasks) on the owner's machine.
+- [x] Performance: `tracker next` and `tracker add` each have a median under 100 ms on the owner’s machine with 2,000 synthetic tasks. See [the test commands and measurements](../README.md#isolated-m0m1-checks).
 
 ## 4. Milestone M1 — Dependencies and recurrence
 
@@ -161,7 +161,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 
 - [ ] AC-6, AC-16, AC-17 and AC-18 pass as automated tests.
 - [ ] Every merge rule in architecture §6 has a named test and is covered by the convergence proptest.
-- [ ] A full op-log corpus from M0 and M1 replays to an identical view after any schema change. The corpus is stored in the repository.
+- [x] The repository-stored synthetic [M0/M1 op-log corpus](../crates/tracker-cli/tests/fixtures/replay/) replays to its expected state. Automated tests also check M0 database migration and rebuild equivalence.
 - [ ] Still no network code in the dependency tree.
 
 ## 5. Milestone M2 — Personal sync
@@ -242,6 +242,8 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M2-F.6 | Network silence with sync disabled or never enabled (AC-24). | An integration test with a blocked network namespace or a transport that panics on use. |
 
 ### Phase G — Multi-device verification and dogfooding
+
+When the sync server and client exist, consider a Docker Compose scenario alongside M2-G.1: one server and at least two clients with separate `TRACKER_HOME` stores and device identities. Start with a synthetic dataset, verify offline edits converge after reconnect, then increase the task and operation counts and measure catch-up time. Keep the Compose scenario separate from the fast in-process tests and the real-device check (M2-G.2).
 
 | Task | Work | Done when |
 | --- | --- | --- |

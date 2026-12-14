@@ -37,6 +37,27 @@ just ci
 
 `just ci` runs formatting, Clippy with warnings denied, `nextest`, `cargo deny`, `cargo audit`, and the WebAssembly compatibility check for `tracker-core`.
 
+## Isolated M0/M1 checks
+
+With Docker running, use `just docker-test` to build a release test image and run
+historical replay plus the 2,000-task latency check. The test container runs
+without networking or host mounts and never reads the dogfood store. Building
+the image may download Rust dependencies. Replay also runs in the regular test
+suite; latency is opt-in because timings vary with hardware and load.
+
+- `just test-scale` runs the same latency workload natively, on the owner's machine.
+- `TRACKER_SCALE_TASKS=5000 just docker-test` runs a larger workload. The same
+  threshold applies, so larger runs may fail; this does not invalidate the
+  2,000-task result.
+
+The latency test measures five full CLI invocations of each command after
+warm-up, excluding setup, and reports the median and maximum. At 2,000 tasks,
+median `next` / `add` times were **6.5 / 60.6 ms** in Linux arm64 Docker and
+**10.8 / 79.3 ms** on native arm64 macOS (both below 100 ms).
+
+Once sync is available, the [M2 plan](docs/implementation-plan.md#phase-g--multi-device-verification-and-dogfooding)
+describes where a multi-container test can fit.
+
 ## First use
 
 ```sh
