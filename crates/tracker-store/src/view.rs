@@ -27,9 +27,10 @@ impl Store {
     pub fn rebuild(&mut self) -> Result<(), Error> {
         let transaction = self.connection_mut().transaction()?;
         transaction.execute_batch(
-            "DROP TABLE task_labels; DROP TABLE field_meta; DROP TABLE tasks; DROP TABLE projects;",
+            "DROP TABLE task_fts; DROP TABLE task_labels; DROP TABLE field_meta; DROP TABLE tasks; DROP TABLE projects;",
         )?;
         transaction.execute_batch(VIEW_SCHEMA)?;
+        transaction.execute_batch(FTS_SCHEMA)?;
         apply_op_to(&transaction)?;
         transaction.commit()?;
         Ok(())
@@ -43,7 +44,7 @@ pub(crate) fn apply_op_to(connection: &Connection) -> Result<(), Error> {
 
 fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
     connection.execute_batch(
-        "DELETE FROM task_labels; DELETE FROM field_meta; DELETE FROM tasks; DELETE FROM projects;",
+        "DELETE FROM task_fts; DELETE FROM task_labels; DELETE FROM field_meta; DELETE FROM tasks; DELETE FROM projects;",
     )?;
     let mut project_statement = connection.prepare(
         "INSERT INTO projects (id, name, owner, ranking, archived) VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -67,7 +68,14 @@ fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
             started, completed, explicit_position
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )?;
+    let mut fts_statement =
+        connection.prepare("INSERT INTO task_fts (id, title, notes) VALUES (?1, ?2, ?3)")?;
     for task in view.tasks.values() {
+        fts_statement.execute(rusqlite::params![
+            task.id.to_string(),
+            task.title,
+            task.notes.as_deref().unwrap_or_default(),
+        ])?;
         task_statement.execute(rusqlite::params![
             task.id.to_string(),
             task.project.to_string(),
@@ -304,6 +312,9 @@ fn load_meta(connection: &Connection, view: &mut View) -> Result<(), Error> {
 fn to_u64(value: i64, field: &'static str) -> Result<u64, Error> {
     u64::try_from(value).map_err(|_| Error::ValueOutOfRange(field))
 }
+
+pub(super) const FTS_SCHEMA: &str =
+    "CREATE VIRTUAL TABLE task_fts USING fts5(id UNINDEXED, title, notes);";
 
 pub(super) const VIEW_SCHEMA: &str = r#"
 CREATE TABLE projects (

@@ -4,6 +4,7 @@ mod activity;
 mod log;
 mod path;
 mod query;
+mod search;
 mod store;
 mod view;
 
