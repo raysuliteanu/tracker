@@ -1,0 +1,106 @@
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use rusqlite::Connection;
+
+use crate::{Error, StorePaths};
+
+const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug)]
+pub struct Store {
+    connection: Connection,
+    path: PathBuf,
+}
+
+impl Store {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let path = path.as_ref().to_path_buf();
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let connection = Connection::open(&path)?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        migrate(&connection)?;
+        Ok(Self { connection, path })
+    }
+
+    pub fn open_default() -> Result<Self, Error> {
+        Self::open(StorePaths::discover()?.database())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    pub fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.connection
+    }
+}
+
+fn migrate(connection: &Connection) -> Result<(), Error> {
+    let version =
+        connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(Error::UnsupportedSchemaVersion {
+            found: version,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    if version < SCHEMA_VERSION {
+        connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Store, StorePaths};
+
+    #[test]
+    fn open_creates_database_with_wal_timeout_and_schema_version() {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let path = temp.path().join("nested").join("tracker.sqlite3");
+
+        let store = Store::open(&path).expect("database should open");
+        let journal_mode: String = store
+            .connection()
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .expect("journal mode should be readable");
+        let timeout: i64 = store
+            .connection()
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .expect("busy timeout should be readable");
+        let version: u32 = store
+            .connection()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("schema version should be readable");
+
+        assert!(path.exists());
+        assert_eq!(journal_mode, "wal");
+        assert_eq!(timeout, 5_000);
+        assert_eq!(version, 1);
+    }
+
+    #[test]
+    fn paths_use_the_tracker_home_directory() {
+        let paths = StorePaths::new("/tmp/tracker-test");
+        assert_eq!(
+            paths.database(),
+            std::path::Path::new("/tmp/tracker-test/tracker.sqlite3")
+        );
+        assert_eq!(
+            paths.config(),
+            std::path::Path::new("/tmp/tracker-test/config.toml")
+        );
+    }
+}

@@ -1,9 +1,23 @@
+use anyhow::Context as _;
 use tracing::level_filters::LevelFilter;
 
 fn main() -> anyhow::Result<()> {
     init_tracing();
     tracing::debug!("tracker logging initialized");
-    Ok(())
+    run().context("run tracker command")
+}
+
+fn run() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [config, path] if config == "config" && path == "path" => {
+            let paths = tracker_store::StorePaths::discover().context("discover Tracker paths")?;
+            println!("config: {}", paths.config().display());
+            println!("database: {}", paths.database().display());
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn init_tracing() {
