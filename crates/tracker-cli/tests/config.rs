@@ -77,7 +77,38 @@ fn default_project_controls_where_add_captures_tasks() {
     assert_eq!(state["tasks"][0]["project"], contextus["id"]);
     assert_eq!(
         run(temp.path(), &["config", "get", "default_project"]).stdout,
-        format!("{}\n", contextus["id"].as_str().expect("project ID")).as_bytes()
+        b"contextus\n"
+    );
+
+    let configured_by_uuid = run(
+        temp.path(),
+        &[
+            "config",
+            "set",
+            "default_project",
+            contextus["id"].as_str().expect("project ID"),
+        ],
+    );
+    assert!(configured_by_uuid.status.success());
+    assert_eq!(
+        run(temp.path(), &["config", "get", "default_project"]).stdout,
+        b"contextus\n"
+    );
+
+    let config_path = temp.path().join("config.toml");
+    let legacy = format!(
+        "schema_version = 1\ndefault_project = \"{}\"\n",
+        contextus["id"].as_str().expect("project ID")
+    );
+    std::fs::write(&config_path, legacy).expect("write legacy UUID config");
+    assert_eq!(
+        run(temp.path(), &["config", "get", "default_project"]).stdout,
+        b"contextus\n"
+    );
+    assert!(
+        std::fs::read_to_string(config_path)
+            .expect("read migrated config")
+            .contains("default_project = \"contextus\"")
     );
 }
 

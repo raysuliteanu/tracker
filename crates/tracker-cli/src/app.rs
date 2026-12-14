@@ -579,7 +579,13 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                 "default_project" => {
                     let context = Context::open()?;
                     let project = context.project(Some(&value))?;
-                    config.default_project = Some(project.to_string());
+                    let name = context
+                        .view()?
+                        .projects
+                        .get(&project)
+                        .map(|project| project.name.clone())
+                        .context("default project should exist")?;
+                    config.default_project = Some(name);
                 }
                 _ => {
                     return Err(crate::error::AppError::usage(format!(
@@ -632,8 +638,24 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
 }
 
 fn load_config(paths: &tracker_store::StorePaths) -> anyhow::Result<crate::config::Config> {
-    crate::config::Config::load(paths)
-        .map_err(|error| crate::error::AppError::usage(error.to_string()).into())
+    let mut config = crate::config::Config::load(paths)
+        .map_err(|error| crate::error::AppError::usage(error.to_string()))?;
+    let Some(value) = config.default_project.clone() else {
+        return Ok(config);
+    };
+    let context = Context::open()?;
+    let project = context.project(Some(&value))?;
+    let name = context
+        .view()?
+        .projects
+        .get(&project)
+        .map(|project| project.name.clone())
+        .context("default project should exist")?;
+    if name != value {
+        config.default_project = Some(name);
+        config.save(paths)?;
+    }
+    Ok(config)
 }
 
 fn print_config_value(config: &crate::config::Config, key: &str, json: bool) -> anyhow::Result<()> {

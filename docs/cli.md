@@ -11,7 +11,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 - Configuration: `config show`, `config get`, `config set`, `config edit`, `config path`.
 - Version: `version`.
 
-Set `default_project` with `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands there without `--project`. The resolved UUID is stored in `config.toml`; the fallback is Inbox.
+Set `default_project` with `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands there without `--project`. The human-readable project name is stored in `config.toml`; UUID values are accepted and normalized to names. The fallback is Inbox.
 - Shells: `completions bash|zsh|fish`.
 
 Commands do not prompt. Notes and configuration open `$EDITOR` only when explicitly requested with `--edit-notes` or `config edit`.
