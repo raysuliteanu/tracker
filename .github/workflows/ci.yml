@@ -17,3 +17,5 @@ jobs:
           tool: just@1.59.0,cargo-nextest@0.9.133,cargo-deny@0.19.4,cargo-audit@0.22.1
       - run: rustup target add wasm32-unknown-unknown
       - run: just ci
+      - run: cargo install --path crates/tracker-cli --root "$RUNNER_TEMP/tracker-install"
+      - run: "$RUNNER_TEMP/tracker-install/bin/tracker" --help
