@@ -43,7 +43,7 @@ tracker config show|get|set|edit|path
 tracker completions bash|zsh|fish
 ```
 
-The first command creates an Inbox project and uses it as the default. Projects default to computed ranking. Archived projects are hidden from active views.
+The first command creates an Inbox project and uses it as the default. Projects default to computed ranking. Archived projects are hidden from active views. Save the full project UUID returned by `project add`; use it instead of the name if a project name is ambiguous.
 
 ## JSON and schema
 
@@ -97,4 +97,4 @@ tracker --json next --explain --project contextus
 tracker done <task-id>
 ```
 
-If a task name is not recognized as a project, create it first with `tracker project add contextus`.
+If a project name is not recognized, create it first with `tracker project add contextus`.

@@ -93,25 +93,7 @@ impl Context {
                 return Ok(id);
             }
         }
-        let mut matches = view
-            .projects
-            .values()
-            .filter(|project| project.name == value)
-            .map(|project| project.id);
-        let first = matches.next();
-        let Some(first) = first else {
-            return Err(crate::error::AppError::not_found(format!(
-                "project {value:?} was not found"
-            ))
-            .into());
-        };
-        if matches.next().is_some() {
-            return Err(crate::error::AppError::conflict(format!(
-                "project name {value:?} is ambiguous"
-            ))
-            .into());
-        }
-        Ok(first)
+        resolve_project(&view, value)
     }
 
     pub fn task(&self, value: &str) -> anyhow::Result<TaskId> {
@@ -123,9 +105,72 @@ impl Context {
     }
 }
 
+fn resolve_project(view: &View, value: &str) -> anyhow::Result<ProjectId> {
+    let matches: Vec<_> = view
+        .projects
+        .values()
+        .filter(|project| project.name == value)
+        .collect();
+    let Some(first) = matches.first() else {
+        return Err(
+            crate::error::AppError::not_found(format!("project {value:?} was not found")).into(),
+        );
+    };
+    let mut active = matches.iter().filter(|project| !project.archived);
+    let selected = match (active.next(), active.next()) {
+        (Some(project), None) => Some(project),
+        (Some(_), Some(_)) => None,
+        (None, _) if matches.len() == 1 => Some(first),
+        (None, _) => None,
+    };
+    let Some(selected) = selected else {
+        return Err(crate::error::AppError::conflict(format!(
+            "project name {value:?} is ambiguous"
+        ))
+        .into());
+    };
+    Ok(selected.id)
+}
+
 fn now_ms() -> anyhow::Result<u64> {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .context("system clock is before the Unix epoch")?;
     u64::try_from(duration.as_millis()).context("system time is out of range")
+}
+
+#[cfg(test)]
+mod tests {
+    use tracker_core::{AccountId, Project, ProjectId, RankingMode, View};
+
+    use super::resolve_project;
+
+    #[test]
+    fn active_project_wins_over_archived_duplicate_name() {
+        let active = ProjectId::from_bytes([1; 16]);
+        let archived = ProjectId::from_bytes([2; 16]);
+        let view = View {
+            projects: [(active, false), (archived, true)]
+                .into_iter()
+                .map(|(id, archived)| {
+                    (
+                        id,
+                        Project {
+                            id,
+                            name: "contextus".to_owned(),
+                            owner: AccountId::from_bytes([3; 16]),
+                            ranking: RankingMode::Computed,
+                            archived,
+                        },
+                    )
+                })
+                .collect(),
+            ..View::default()
+        };
+
+        assert_eq!(
+            resolve_project(&view, "contextus").expect("active name"),
+            active
+        );
+    }
 }

@@ -16,4 +16,10 @@
 - [ ] Confirm no data loss and that `tracker admin rebuild` matches incremental state.
 - [ ] Complete `M0-7.6 Dogfood Tracker daily for two weeks; resolve all blocking bugs` in Tracker.
 
+## Agent skill validation
+
+On 2026-12-13, a fresh coding agent in `~/src/contextus` used only `skills/tracker/SKILL.md` to add, list as JSON, start, and complete task `d1c2cb1a-4dd8-4025-8bb1-7b8f090acfb9`. It did not edit project files or make commits.
+
+Concurrent first-run initialization created two active `contextus` projects, which made name lookup ambiguous. The empty duplicate was archived, name resolution now prefers the sole active project, and the skill documents the full-UUID fallback. The discovered bug is recorded in the dogfood backlog.
+
 The time-based gate remains open until this checklist is complete.
