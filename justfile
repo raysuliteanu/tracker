@@ -16,4 +16,22 @@ audit:
 wasm-check:
     cargo check --target wasm32-unknown-unknown -p tracker-core
 
+# Back up the log, then start dogfood with an empty Inbox and contextus project.
+dogfood-reset:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ "${TRACKER_HOME:-}" != "" ]]; then
+        home="$TRACKER_HOME"
+    elif [[ "$(uname -s)" == "Darwin" ]]; then
+        home="$HOME/Library/Application Support/tracker"
+    else
+        home="${XDG_DATA_HOME:-$HOME/.local/share}/tracker"
+    fi
+    backup_dir="$(mktemp -d "${TMPDIR:-/tmp}/tracker-before-reset.XXXXXX")"
+    backup="$backup_dir/log.json"
+    tracker export --format log > "$backup"
+    echo "backup: $backup"
+    rm -f "$home/tracker.sqlite3" "$home/tracker.sqlite3-wal" "$home/tracker.sqlite3-shm"
+    tracker project add contextus
+
 ci: fmt-check lint test deny audit wasm-check
