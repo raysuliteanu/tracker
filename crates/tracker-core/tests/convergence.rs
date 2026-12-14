@@ -1,0 +1,202 @@
+use std::collections::BTreeSet;
+
+use proptest::prelude::*;
+use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
+use tracker_core::{
+    AccountId, ActorId, DeviceId, Hlc, LabelChange, Op, OpId, OpKind, Priority, ProjectCreate,
+    ProjectId, TaskCreate, TaskId, TaskLabel, TaskSet, TaskStatus, encode_body, fold,
+};
+
+const PROJECT: ProjectId = ProjectId::from_bytes([1; 16]);
+const TASK: TaskId = TaskId::from_bytes([2; 16]);
+
+#[derive(Debug, Clone)]
+enum ChangeKind {
+    Title(String),
+    Notes(Option<String>),
+    Priority(Option<Priority>),
+    Status(TaskStatus),
+    ExplicitPosition(Option<String>),
+    Label(String, LabelChange),
+}
+
+#[derive(Debug, Clone)]
+struct Change {
+    wall_ms: u64,
+    counter: u32,
+    device: bool,
+    kind: ChangeKind,
+}
+
+fn change_strategy() -> impl Strategy<Value = Change> {
+    let kind = prop_oneof![
+        "[a-z ]{0,24}".prop_map(ChangeKind::Title),
+        prop::option::of("[a-z ]{0,24}").prop_map(ChangeKind::Notes),
+        prop::option::of(prop_oneof![
+            Just(Priority::Low),
+            Just(Priority::Medium),
+            Just(Priority::High),
+        ])
+        .prop_map(ChangeKind::Priority),
+        prop_oneof![
+            Just(TaskStatus::Pending),
+            Just(TaskStatus::Active),
+            Just(TaskStatus::Waiting),
+            Just(TaskStatus::Done),
+            Just(TaskStatus::Cancelled),
+        ]
+        .prop_map(ChangeKind::Status),
+        prop::option::of("[a-z]{0,8}").prop_map(ChangeKind::ExplicitPosition),
+        ("[a-z]{1,8}", any::<bool>()).prop_map(|(label, add)| {
+            ChangeKind::Label(
+                label,
+                if add {
+                    LabelChange::Add
+                } else {
+                    LabelChange::Remove
+                },
+            )
+        }),
+    ];
+
+    (2u64..1_000, 0u32..4, any::<bool>(), kind).prop_map(|(wall_ms, counter, device, kind)| {
+        Change {
+            wall_ms,
+            counter,
+            device,
+            kind,
+        }
+    })
+}
+
+fn id(index: usize) -> OpId {
+    let mut bytes = [0; 16];
+    bytes[8..].copy_from_slice(&(index as u64).to_be_bytes());
+    OpId::from_bytes(bytes)
+}
+
+fn make_op(
+    index: usize,
+    wall_ms: u64,
+    counter: u32,
+    device: bool,
+    kind: OpKind,
+    body: Vec<u8>,
+) -> Op {
+    let device = if device {
+        DeviceId::from_bytes([2; 16])
+    } else {
+        DeviceId::from_bytes([1; 16])
+    };
+    Op {
+        id: id(index),
+        device,
+        actor: ActorId::from_bytes([3; 16]),
+        hlc: Hlc::new(wall_ms, counter, device),
+        project: PROJECT,
+        kind,
+        kind_ver: 1,
+        body,
+    }
+}
+
+fn base_ops() -> Vec<Op> {
+    let project = ProjectCreate {
+        name: "Inbox".to_owned(),
+        owner: AccountId::from_bytes([3; 16]),
+    };
+    let task = TaskCreate {
+        task: TASK,
+        title: "Initial".to_owned(),
+        notes: None,
+        status: TaskStatus::Pending,
+        due: None,
+        priority: None,
+        labels: BTreeSet::from(["seed".to_owned()]),
+        assignee: None,
+        created: 1,
+        started: None,
+        completed: None,
+        explicit_position: None,
+    };
+    vec![
+        make_op(
+            0,
+            0,
+            0,
+            false,
+            OpKind::ProjectCreate,
+            encode_body(&project).unwrap_or_else(|error| panic!("project should encode: {error}")),
+        ),
+        make_op(
+            1,
+            1,
+            0,
+            false,
+            OpKind::TaskCreate,
+            encode_body(&task).unwrap_or_else(|error| panic!("task should encode: {error}")),
+        ),
+    ]
+}
+
+fn change_op(index: usize, change: &Change) -> Op {
+    let kind = match change.kind {
+        ChangeKind::Label(_, _) => OpKind::TaskLabel,
+        _ => OpKind::TaskSet,
+    };
+    let body = match &change.kind {
+        ChangeKind::Label(label, action) => encode_body(&TaskLabel {
+            task: TASK,
+            label: label.clone(),
+            change: *action,
+        }),
+        change => {
+            let mut set = TaskSet::new(TASK);
+            match change {
+                ChangeKind::Title(title) => set.title = Some(title.clone()),
+                ChangeKind::Notes(notes) => set.notes = Some(notes.clone()),
+                ChangeKind::Priority(priority) => set.priority = Some(*priority),
+                ChangeKind::Status(status) => set.status = Some(*status),
+                ChangeKind::ExplicitPosition(position) => {
+                    set.explicit_position = Some(position.clone());
+                }
+                ChangeKind::Label(_, _) => unreachable!("labels have a separate payload"),
+            }
+            encode_body(&set)
+        }
+    }
+    .unwrap_or_else(|error| panic!("change should encode: {error}"));
+    make_op(
+        index,
+        change.wall_ms,
+        change.counter,
+        change.device,
+        kind,
+        body,
+    )
+}
+
+proptest! {
+    #[test]
+    fn shuffled_and_duplicated_ops_converge(
+        changes in prop::collection::vec(change_strategy(), 0..40),
+        seed in any::<u64>(),
+        duplicate_count in 0usize..20,
+    ) {
+        let mut ops = base_ops();
+        ops.extend(changes.iter().enumerate().map(|(index, change)| change_op(index + 2, change)));
+        let expected = fold(&ops).expect("original operation set should fold");
+
+        let mut rng = StdRng::seed_from_u64(seed);
+        ops.shuffle(&mut rng);
+        for _ in 0..duplicate_count {
+            let index = rng.random_range(0..ops.len());
+            let duplicate = ops[index].clone();
+            ops.push(duplicate);
+        }
+        ops.shuffle(&mut rng);
+
+        let actual = fold(&ops).expect("shuffled operation set should fold");
+        prop_assert_eq!(actual, expected);
+    }
+}
