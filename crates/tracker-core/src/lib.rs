@@ -1,6 +1,7 @@
 //! Pure domain types and rules for Tracker.
 
 mod clock;
+mod commands;
 mod fold;
 mod id;
 mod op;
@@ -10,6 +11,10 @@ mod validation;
 mod view;
 
 pub use clock::{Hlc, HlcClock};
+pub use commands::{
+    AddTask, OpMeta, TaskPatch, add_project, add_task, archive_project, change_status,
+    rename_project, set_label, set_ranking_mode, set_task_fields,
+};
 pub use fold::fold;
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use op::{Op, OpKind, encode_body};
@@ -36,6 +41,16 @@ pub enum Error {
         current: TaskStatus,
         target: TaskStatus,
     },
+    #[error("project {0} was not found")]
+    ProjectNotFound(ProjectId),
+    #[error("project {0} is archived")]
+    ProjectArchived(ProjectId),
+    #[error("project {0} already exists")]
+    ProjectAlreadyExists(ProjectId),
+    #[error("task {0} was not found")]
+    TaskNotFound(TaskId),
+    #[error("task {0} already exists")]
+    TaskAlreadyExists(TaskId),
     #[error("invalid {field}: {reason}")]
     InvalidField { field: &'static str, reason: String },
 }

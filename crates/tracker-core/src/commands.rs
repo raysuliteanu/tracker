@@ -1,0 +1,484 @@
+use std::collections::BTreeSet;
+
+use jiff::civil::Date;
+use serde::Serialize;
+
+use crate::{
+    AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, Op, OpId, OpKind, Priority,
+    ProjectCreate, ProjectId, ProjectSet, RankingMode, TaskCreate, TaskId, TaskLabel, TaskSet,
+    TaskState, TaskStatus, View, encode_body, transition, validate_label, validate_title,
+};
+
+#[derive(Debug, Clone, Copy)]
+pub struct OpMeta {
+    pub id: OpId,
+    pub device: DeviceId,
+    pub actor: ActorId,
+    pub hlc: Hlc,
+}
+
+#[derive(Debug, Clone)]
+pub struct AddTask {
+    pub project: ProjectId,
+    pub task: TaskId,
+    pub title: String,
+    pub notes: Option<String>,
+    pub due: Option<Date>,
+    pub priority: Option<Priority>,
+    pub labels: BTreeSet<String>,
+    pub assignee: Option<AccountId>,
+    pub created: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TaskPatch {
+    pub title: Option<String>,
+    pub notes: Option<Option<String>>,
+    pub due: Option<Option<Date>>,
+    pub priority: Option<Option<Priority>>,
+    pub assignee: Option<Option<AccountId>>,
+    pub explicit_position: Option<Option<String>>,
+}
+
+pub fn add_project(
+    view: &View,
+    project: ProjectId,
+    name: String,
+    owner: AccountId,
+    meta: OpMeta,
+) -> Result<Op, Error> {
+    if view.projects.contains_key(&project) {
+        return Err(Error::ProjectAlreadyExists(project));
+    }
+    operation(
+        meta,
+        project,
+        OpKind::ProjectCreate,
+        &ProjectCreate { name, owner },
+    )
+}
+
+pub fn rename_project(
+    view: &View,
+    project: ProjectId,
+    name: String,
+    meta: OpMeta,
+) -> Result<Op, Error> {
+    get_project(view, project)?;
+    operation(
+        meta,
+        project,
+        OpKind::ProjectSet,
+        &ProjectSet {
+            name: Some(name),
+            ..ProjectSet::default()
+        },
+    )
+}
+
+pub fn archive_project(view: &View, project: ProjectId, meta: OpMeta) -> Result<Op, Error> {
+    get_project(view, project)?;
+    operation(
+        meta,
+        project,
+        OpKind::ProjectSet,
+        &ProjectSet {
+            archived: Some(true),
+            ..ProjectSet::default()
+        },
+    )
+}
+
+pub fn set_ranking_mode(
+    view: &View,
+    project: ProjectId,
+    ranking: RankingMode,
+    meta: OpMeta,
+) -> Result<Op, Error> {
+    get_project(view, project)?;
+    operation(
+        meta,
+        project,
+        OpKind::ProjectSet,
+        &ProjectSet {
+            ranking: Some(ranking),
+            ..ProjectSet::default()
+        },
+    )
+}
+
+pub fn add_task(view: &View, command: AddTask, meta: OpMeta) -> Result<Op, Error> {
+    let project = get_project(view, command.project)?;
+    if project.archived {
+        return Err(Error::ProjectArchived(command.project));
+    }
+    if view.tasks.contains_key(&command.task) {
+        return Err(Error::TaskAlreadyExists(command.task));
+    }
+    validate_title(&command.title)?;
+    for label in &command.labels {
+        validate_label(label)?;
+    }
+
+    operation(
+        meta,
+        command.project,
+        OpKind::TaskCreate,
+        &TaskCreate {
+            task: command.task,
+            title: command.title,
+            notes: command.notes,
+            status: TaskStatus::Pending,
+            due: command.due,
+            priority: command.priority,
+            labels: command.labels,
+            assignee: command.assignee,
+            created: command.created,
+            started: None,
+            completed: None,
+            explicit_position: None,
+        },
+    )
+}
+
+pub fn set_task_fields(
+    view: &View,
+    task: TaskId,
+    patch: TaskPatch,
+    meta: OpMeta,
+) -> Result<Op, Error> {
+    let current = get_task(view, task)?;
+    if let Some(title) = &patch.title {
+        validate_title(title)?;
+    }
+    let set = TaskSet {
+        task: current.id,
+        title: patch.title,
+        notes: patch.notes,
+        status: None,
+        due: patch.due,
+        priority: patch.priority,
+        assignee: patch.assignee,
+        created: None,
+        started: None,
+        completed: None,
+        explicit_position: patch.explicit_position,
+    };
+    operation(meta, current.project, OpKind::TaskSet, &set)
+}
+
+pub fn change_status(
+    view: &View,
+    task: TaskId,
+    target: TaskStatus,
+    now_ms: u64,
+    meta: OpMeta,
+) -> Result<Vec<Op>, Error> {
+    let current = get_task(view, task)?;
+    let next = transition(
+        TaskState {
+            status: current.status,
+            started: current.started,
+            completed: current.completed,
+        },
+        target,
+        now_ms,
+    )?;
+    if next.status == current.status && target == TaskStatus::Active {
+        return Ok(Vec::new());
+    }
+
+    let mut set = TaskSet::new(current.id);
+    set.status = Some(next.status);
+    if next.started != current.started {
+        set.started = Some(next.started);
+    }
+    if next.completed != current.completed {
+        set.completed = Some(next.completed);
+    }
+    Ok(vec![operation(
+        meta,
+        current.project,
+        OpKind::TaskSet,
+        &set,
+    )?])
+}
+
+pub fn set_label(
+    view: &View,
+    task: TaskId,
+    label: String,
+    change: LabelChange,
+    meta: OpMeta,
+) -> Result<Op, Error> {
+    validate_label(&label)?;
+    let current = get_task(view, task)?;
+    operation(
+        meta,
+        current.project,
+        OpKind::TaskLabel,
+        &TaskLabel {
+            task: current.id,
+            label,
+            change,
+        },
+    )
+}
+
+fn get_project(view: &View, project: ProjectId) -> Result<&crate::Project, Error> {
+    view.projects
+        .get(&project)
+        .ok_or(Error::ProjectNotFound(project))
+}
+
+fn get_task(view: &View, task: TaskId) -> Result<&crate::Task, Error> {
+    view.tasks.get(&task).ok_or(Error::TaskNotFound(task))
+}
+
+fn operation<T: Serialize>(
+    meta: OpMeta,
+    project: ProjectId,
+    kind: OpKind,
+    body: &T,
+) -> Result<Op, Error> {
+    Ok(Op {
+        id: meta.id,
+        device: meta.device,
+        actor: meta.actor,
+        hlc: meta.hlc,
+        project,
+        kind,
+        kind_ver: 1,
+        body: encode_body(body)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use jiff::civil::date;
+    use serde::de::DeserializeOwned;
+
+    use crate::{
+        AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, OpId, OpKind, Priority, Project,
+        ProjectCreate, ProjectId, ProjectSet, RankingMode, Task, TaskCreate, TaskId, TaskLabel,
+        TaskSet, TaskStatus, View,
+    };
+
+    use super::{
+        AddTask, OpMeta, TaskPatch, add_project, add_task, archive_project, change_status,
+        rename_project, set_label, set_ranking_mode, set_task_fields,
+    };
+
+    const PROJECT: ProjectId = ProjectId::from_bytes([1; 16]);
+    const TASK: TaskId = TaskId::from_bytes([2; 16]);
+
+    fn meta() -> OpMeta {
+        let device = DeviceId::from_bytes([4; 16]);
+        OpMeta {
+            id: OpId::from_bytes([5; 16]),
+            device,
+            actor: ActorId::from_bytes([3; 16]),
+            hlc: Hlc::new(100, 0, device),
+        }
+    }
+
+    fn view() -> View {
+        let owner = AccountId::from_bytes([3; 16]);
+        View {
+            projects: BTreeMap::from([(
+                PROJECT,
+                Project {
+                    id: PROJECT,
+                    name: "Inbox".to_owned(),
+                    owner,
+                    ranking: RankingMode::Computed,
+                    archived: false,
+                },
+            )]),
+            tasks: BTreeMap::from([(
+                TASK,
+                Task {
+                    id: TASK,
+                    project: PROJECT,
+                    title: "Initial".to_owned(),
+                    notes: Some("Keep".to_owned()),
+                    status: TaskStatus::Pending,
+                    due: None,
+                    priority: None,
+                    labels: BTreeSet::new(),
+                    assignee: None,
+                    created: 1,
+                    started: None,
+                    completed: None,
+                    explicit_position: None,
+                },
+            )]),
+            ..View::default()
+        }
+    }
+
+    fn body<T: DeserializeOwned>(op: &crate::Op) -> T {
+        ciborium::de::from_reader(op.body.as_slice()).expect("command body should decode")
+    }
+
+    #[test]
+    fn add_task_builds_a_pending_create() {
+        let op = add_task(
+            &view(),
+            AddTask {
+                project: PROJECT,
+                task: TaskId::from_bytes([6; 16]),
+                title: "New task".to_owned(),
+                notes: None,
+                due: Some(date(2026, 12, 15)),
+                priority: Some(Priority::High),
+                labels: BTreeSet::from(["work".to_owned()]),
+                assignee: None,
+                created: 100,
+            },
+            meta(),
+        )
+        .expect("task should be valid");
+
+        assert_eq!(op.kind, OpKind::TaskCreate);
+        let create: TaskCreate = body(&op);
+        assert_eq!(create.title, "New task");
+        assert_eq!(create.status, TaskStatus::Pending);
+        assert_eq!(create.priority, Some(Priority::High));
+        assert!(create.labels.contains("work"));
+    }
+
+    #[test]
+    fn add_task_rejects_an_archived_project() {
+        let mut view = view();
+        view.projects
+            .get_mut(&PROJECT)
+            .expect("project exists")
+            .archived = true;
+        let result = add_task(
+            &view,
+            AddTask {
+                project: PROJECT,
+                task: TaskId::from_bytes([6; 16]),
+                title: "New task".to_owned(),
+                notes: None,
+                due: None,
+                priority: None,
+                labels: BTreeSet::new(),
+                assignee: None,
+                created: 100,
+            },
+            meta(),
+        );
+        assert!(matches!(result, Err(Error::ProjectArchived(PROJECT))));
+    }
+
+    #[test]
+    fn set_fields_only_includes_named_fields() {
+        let op = set_task_fields(
+            &view(),
+            TASK,
+            TaskPatch {
+                title: Some("Changed".to_owned()),
+                priority: Some(Some(Priority::Low)),
+                ..TaskPatch::default()
+            },
+            meta(),
+        )
+        .expect("patch should be valid");
+        let set: TaskSet = body(&op);
+        assert_eq!(set.title.as_deref(), Some("Changed"));
+        assert_eq!(set.priority, Some(Some(Priority::Low)));
+        assert_eq!(set.notes, None);
+        assert_eq!(set.status, None);
+    }
+
+    #[test]
+    fn set_fields_validates_the_title() {
+        let result = set_task_fields(
+            &view(),
+            TASK,
+            TaskPatch {
+                title: Some(String::new()),
+                ..TaskPatch::default()
+            },
+            meta(),
+        );
+        assert!(matches!(
+            result,
+            Err(Error::InvalidField { field: "title", .. })
+        ));
+    }
+
+    #[test]
+    fn change_status_builds_status_and_timestamp_fields() {
+        let ops = change_status(&view(), TASK, TaskStatus::Active, 100, meta())
+            .expect("pending task can start");
+        assert_eq!(ops.len(), 1);
+        let set: TaskSet = body(&ops[0]);
+        assert_eq!(set.status, Some(TaskStatus::Active));
+        assert_eq!(set.started, Some(Some(100)));
+        assert_eq!(set.completed, None);
+    }
+
+    #[test]
+    fn change_status_rejection_names_the_current_status() {
+        let mut view = view();
+        view.tasks.get_mut(&TASK).expect("task exists").status = TaskStatus::Done;
+        let error = change_status(&view, TASK, TaskStatus::Active, 100, meta())
+            .expect_err("done task cannot start");
+        assert_eq!(
+            error.to_string(),
+            "cannot change task status from done to active"
+        );
+    }
+
+    #[test]
+    fn project_commands_build_the_expected_set_operations() {
+        let new_project = ProjectId::from_bytes([7; 16]);
+        let create = add_project(
+            &view(),
+            new_project,
+            "Work".to_owned(),
+            AccountId::from_bytes([3; 16]),
+            meta(),
+        )
+        .expect("new project should be valid");
+        assert_eq!(body::<ProjectCreate>(&create).name, "Work");
+
+        let rename = rename_project(&view(), PROJECT, "Personal".to_owned(), meta())
+            .expect("rename should be valid");
+        assert_eq!(
+            body::<ProjectSet>(&rename).name.as_deref(),
+            Some("Personal")
+        );
+
+        let archive = archive_project(&view(), PROJECT, meta()).expect("archive should be valid");
+        assert_eq!(body::<ProjectSet>(&archive).archived, Some(true));
+
+        let ranking = set_ranking_mode(&view(), PROJECT, RankingMode::Explicit, meta())
+            .expect("ranking change should be valid");
+        assert_eq!(
+            body::<ProjectSet>(&ranking).ranking,
+            Some(RankingMode::Explicit)
+        );
+    }
+
+    #[test]
+    fn label_command_builds_an_add_or_remove() {
+        let op = set_label(
+            &view(),
+            TASK,
+            "two words".to_owned(),
+            LabelChange::Add,
+            meta(),
+        )
+        .expect("free-form label should be valid");
+        let label: TaskLabel = body(&op);
+        assert_eq!(label.task, TASK);
+        assert_eq!(label.label, "two words");
+        assert_eq!(label.change, LabelChange::Add);
+    }
+}
