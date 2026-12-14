@@ -1,6 +1,7 @@
 //! SQLite persistence for Tracker.
 
 mod activity;
+mod identity;
 mod log;
 mod path;
 mod query;

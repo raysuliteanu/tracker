@@ -57,6 +57,10 @@ impl HlcClock {
         }
     }
 
+    pub const fn resume(last: Hlc) -> Self {
+        Self { last }
+    }
+
     pub const fn last(&self) -> Hlc {
         self.last
     }

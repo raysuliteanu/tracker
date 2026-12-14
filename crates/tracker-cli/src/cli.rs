@@ -69,7 +69,7 @@ pub struct AddArgs {
     pub priority: Option<String>,
     #[arg(long = "label")]
     pub labels: Vec<String>,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "edit_notes")]
     pub notes: Option<String>,
     /// Open $EDITOR to write notes.
     #[arg(long)]
@@ -92,11 +92,11 @@ pub struct EditArgs {
     pub edit_notes: bool,
     #[arg(long)]
     pub due: Option<String>,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "due")]
     pub clear_due: bool,
     #[arg(long)]
     pub priority: Option<String>,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "priority")]
     pub clear_priority: bool,
     #[arg(long = "label")]
     pub labels: Vec<String>,
