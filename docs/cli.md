@@ -1,0 +1,31 @@
+# CLI reference
+
+Run `tracker help` or `tracker <command> --help` for the complete argument list.
+
+## Commands
+
+- Capture and change: `add`, `done`, `start`, `wait`, `cancel`, `reopen`, `edit`.
+- Read: `next`, `next --explain`, `list`, `find <text>`.
+- Projects: `project add`, `project rename`, `project archive`, `project ranking`.
+- Data: `export --format state|log`, `import <path>`, `admin rebuild`.
+- Configuration: `config show`, `config get`, `config set`, `config edit`, `config path`.
+- Shells: `completions bash|zsh|fish`.
+
+Commands do not prompt. Notes and configuration open `$EDITOR` only when explicitly requested with `--edit-notes` or `config edit`.
+
+## Output and exit codes
+
+Data is written to stdout. Warnings are written to stderr. `--json` stdout remains valid JSON when warnings are present.
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Other error |
+| 2 | Usage or invalid input |
+| 3 | Task or project not found |
+| 4 | Conflict, including an invalid status transition or ambiguous ID |
+| 5 | Reserved for sync failure in M2 |
+
+Task IDs are shortest unique hexadecimal prefixes of at least four characters. JSON always contains full UUIDs.
+
+See [JSON schema](json-schema.md) and [data paths](data-paths.md).
