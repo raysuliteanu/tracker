@@ -10,4 +10,7 @@ test:
 deny:
     cargo deny check
 
-ci: fmt-check lint test deny
+audit:
+    cargo audit
+
+ci: fmt-check lint test deny audit

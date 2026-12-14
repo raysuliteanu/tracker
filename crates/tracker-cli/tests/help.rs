@@ -10,6 +10,13 @@ fn help(args: &[&str]) -> Output {
 }
 
 #[test]
+fn assert_cmd_runs_the_binary() {
+    let mut command =
+        assert_cmd::Command::cargo_bin("tracker").expect("tracker binary should exist");
+    command.arg("--help").assert().success();
+}
+
+#[test]
 fn top_level_and_per_command_help_work() {
     for args in [
         &["help"][..],

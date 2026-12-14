@@ -14,5 +14,5 @@ jobs:
           components: clippy, rustfmt
       - uses: taiki-e/install-action@v2
         with:
-          tool: just@1.59.0,cargo-nextest@0.9.133,cargo-deny@0.19.4
+          tool: just@1.59.0,cargo-nextest@0.9.133,cargo-deny@0.19.4,cargo-audit@0.22.1
       - run: just ci
