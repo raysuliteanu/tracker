@@ -1,5 +1,7 @@
 use tracker_core::{TaskId, View};
 
+use crate::error::AppError;
+
 pub(crate) fn display_id(task: TaskId, view: &View) -> String {
     let full = task.to_simple_string();
     for length in 4..=full.len() {
@@ -21,7 +23,7 @@ pub(crate) fn resolve_id(input: &str, view: &View) -> anyhow::Result<TaskId> {
         || normalized.len() > 32
         || !normalized.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
-        anyhow::bail!("task ID must be a hexadecimal UUID prefix");
+        return Err(AppError::usage("task ID must be a hexadecimal UUID prefix").into());
     }
     let normalized = normalized.to_ascii_lowercase();
     let mut matches = view
@@ -30,10 +32,10 @@ pub(crate) fn resolve_id(input: &str, view: &View) -> anyhow::Result<TaskId> {
         .filter(|id| id.to_simple_string().starts_with(&normalized))
         .copied();
     let Some(task) = matches.next() else {
-        anyhow::bail!("task {input} was not found");
+        return Err(AppError::not_found(format!("task {input} was not found")).into());
     };
     if matches.next().is_some() {
-        anyhow::bail!("task ID prefix {input:?} is ambiguous");
+        return Err(AppError::conflict(format!("task ID prefix {input:?} is ambiguous")).into());
     }
     Ok(task)
 }

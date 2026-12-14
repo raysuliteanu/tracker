@@ -1,6 +1,7 @@
 pub mod app;
 pub mod cli;
 mod context;
+pub mod error;
 mod ids;
 pub mod output;
 

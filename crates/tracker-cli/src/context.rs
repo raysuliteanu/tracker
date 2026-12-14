@@ -82,7 +82,9 @@ impl Context {
 
     pub fn project(&self, value: Option<&str>) -> anyhow::Result<ProjectId> {
         let Some(value) = value else {
-            return default_project(&self.view()?).context("inbox project was not found");
+            return default_project(&self.view()?).ok_or_else(|| {
+                crate::error::AppError::not_found("inbox project was not found").into()
+            });
         };
         let view = self.view()?;
         if let Ok(id) = Uuid::parse_str(value) {
@@ -98,10 +100,16 @@ impl Context {
             .map(|project| project.id);
         let first = matches.next();
         let Some(first) = first else {
-            anyhow::bail!("project {value:?} was not found");
+            return Err(crate::error::AppError::not_found(format!(
+                "project {value:?} was not found"
+            ))
+            .into());
         };
         if matches.next().is_some() {
-            anyhow::bail!("project name {value:?} is ambiguous");
+            return Err(crate::error::AppError::conflict(format!(
+                "project name {value:?} is ambiguous"
+            ))
+            .into());
         }
         Ok(first)
     }

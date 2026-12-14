@@ -1,12 +1,15 @@
 use anyhow::Context as _;
 use clap::Parser as _;
 use tracing::level_filters::LevelFilter;
-use tracker_cli::Cli;
+use tracker_cli::{Cli, error::AppError};
 
-fn main() -> anyhow::Result<()> {
+fn main() {
     init_tracing();
     tracing::debug!("tracker logging initialized");
-    tracker_cli::run(Cli::parse()).context("run tracker command")
+    if let Err(error) = tracker_cli::run(Cli::parse()).context("run tracker command") {
+        eprintln!("{error:#}");
+        std::process::exit(AppError::exit_code(&error));
+    }
 }
 
 fn init_tracing() {

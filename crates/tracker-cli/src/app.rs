@@ -33,6 +33,16 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Project(command)) => project(command, json),
         Some(Command::Admin(AdminCommand::Rebuild)) => {
             let mut store = tracker_store::Store::open_default().context("open Tracker store")?;
+            let skipped = store
+                .all_ops()?
+                .iter()
+                .filter(|op| {
+                    op.kind_ver != 1 || matches!(op.kind, tracker_core::OpKind::Unknown(_))
+                })
+                .count();
+            if skipped > 0 {
+                eprintln!("warning: skipped {skipped} operations with unknown kind or version");
+            }
             store.rebuild().context("rebuild Tracker view")?;
             if json {
                 print_json(ResultData::Message {
@@ -159,7 +169,7 @@ fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
         || patch.explicit_position.is_some();
     let has_labels = !args.labels.is_empty() || !args.unlabels.is_empty();
     if !has_patch && !has_labels {
-        anyhow::bail!("no fields were named for editing");
+        return Err(crate::error::AppError::usage("no fields were named for editing").into());
     }
     if has_patch {
         let op = set_task_fields(&context.view()?, task, patch, context.next_meta()?)?;
