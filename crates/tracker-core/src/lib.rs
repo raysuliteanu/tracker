@@ -2,14 +2,20 @@
 
 mod clock;
 mod id;
+mod op;
 
 pub use clock::{Hlc, HlcClock};
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
+pub use op::{Op, OpKind};
 
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("failed to decode operation CBOR: {0}")]
+    CborDecode(#[from] ciborium::de::Error<std::io::Error>),
+    #[error("failed to encode operation CBOR: {0}")]
+    CborEncode(#[from] ciborium::ser::Error<std::io::Error>),
     #[error("logical clock counter overflow")]
     ClockOverflow,
     #[error("invalid {field}: {reason}")]
