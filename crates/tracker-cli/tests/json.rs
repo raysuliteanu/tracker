@@ -79,6 +79,14 @@ fn every_implemented_data_command_matches_the_schema() {
     validate(temp.path(), &["project", "ranking", "Team", "explicit"]);
     validate(temp.path(), &["project", "archive", "Team"]);
     validate(temp.path(), &["admin", "rebuild"]);
+    let export = run(temp.path(), &["export"]);
+    assert!(export.status.success());
+    let export_path = temp.path().join("state.json");
+    std::fs::write(&export_path, export.stdout).expect("export should be written");
+    validate(
+        temp.path(),
+        &["import", export_path.to_str().expect("UTF-8 path")],
+    );
     validate(temp.path(), &["config", "show"]);
     validate(temp.path(), &["config", "get", "schema_version"]);
     validate(temp.path(), &["config", "set", "schema_version", "1"]);
