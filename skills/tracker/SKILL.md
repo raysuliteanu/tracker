@@ -12,7 +12,7 @@ Tracker is an offline-first, non-interactive personal task CLI. Use it to record
 - Do not prompt the user through Tracker; commands never ask for interactive input.
 - Notes open `$EDITOR` only when `--edit-notes` is explicitly requested. `config edit` opens it only on request.
 - Put `--json` before a data command when automation needs structured output, for example `tracker --json next`.
-- Data is written to stdout. Warnings go to stderr; JSON stdout remains valid when warnings exist.
+- Data is written to stdout. Warnings go to stderr; JSON stdout remains valid when warnings exist. Completing a blocked task succeeds and warns with the names of its open blockers.
 - Task IDs displayed to humans are shortest unique hexadecimal prefixes of at least 4 characters. Any unambiguous prefix is accepted. JSON always contains full UUIDs; save and reuse those IDs in scripts.
 - Never infer success from output text. Check the exit status.
 

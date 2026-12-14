@@ -4,8 +4,8 @@ use anyhow::Context as _;
 use clap::CommandFactory as _;
 use tracker_core::{
     AddTask, LabelChange, ProjectId, RankFilter, RankingMode, TaskId, TaskPatch, TaskStatus,
-    add_project, add_task, archive_project, change_status, parse_due_date, rank, rename_project,
-    set_label, set_ranking_mode, set_task_fields,
+    add_project, add_task, archive_project, change_status, open_blockers, parse_due_date, rank,
+    rename_project, set_label, set_ranking_mode, set_task_fields,
 };
 
 use crate::{
@@ -123,9 +123,25 @@ fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     let task = context.task(&args.id)?;
     let meta = context.next_meta()?;
-    let ops = change_status(&context.view()?, task, status, meta.hlc.wall_ms(), meta)?;
+    let view = context.view()?;
+    let blockers = if status == TaskStatus::Done {
+        open_blockers(&view, task)
+    } else {
+        Vec::new()
+    };
+    let ops = change_status(&view, task, status, meta.hlc.wall_ms(), meta)?;
     for op in &ops {
         context.commit(op)?;
+    }
+    if !blockers.is_empty() {
+        eprintln!(
+            "warning: completed blocked task; open blockers: {}",
+            blockers
+                .iter()
+                .map(|blocker| blocker.title.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     if json {
         print_task(&context, task)

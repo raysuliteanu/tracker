@@ -2,7 +2,7 @@
 
 use std::process::{Command, Output};
 
-use tracker_core::TaskStatus;
+use tracker_core::{ActorId, DeviceId, Hlc, OpId, OpMeta, TaskStatus};
 use tracker_store::Store;
 
 fn run(home: &std::path::Path, args: &[&str]) -> Output {
@@ -30,6 +30,54 @@ fn add(home: &std::path::Path) -> String {
         .expect("add should print an ID")
         .trim()
         .to_owned()
+}
+
+fn blocked_task(home: &std::path::Path) -> String {
+    success(home, &["add", "Blocked task"]);
+    success(home, &["add", "First blocker"]);
+    success(home, &["add", "Second blocker"]);
+    let mut store = Store::open(home.join("tracker.sqlite3")).expect("store should open");
+    let view = store.load_view().expect("view should load");
+    let task = view
+        .tasks
+        .values()
+        .find(|task| task.title == "Blocked task")
+        .expect("blocked task should exist")
+        .id;
+    let blockers: Vec<_> = view
+        .tasks
+        .values()
+        .filter(|task| task.title.ends_with("blocker"))
+        .map(|task| task.id)
+        .collect();
+    let wall_ms = store
+        .all_ops()
+        .expect("ops should load")
+        .iter()
+        .map(|op| op.hlc.wall_ms())
+        .max()
+        .expect("fixture should contain ops")
+        + 1;
+    let device = DeviceId::from_bytes([201; 16]);
+    for (index, blocker) in blockers.into_iter().enumerate() {
+        let index = u8::try_from(index).expect("two blockers should fit in an op ID");
+        let dependency = tracker_core::add_dependency(
+            &view,
+            task,
+            blocker,
+            OpMeta {
+                id: OpId::from_bytes([20 + index; 16]),
+                device,
+                actor: ActorId::from_bytes([202; 16]),
+                hlc: Hlc::new(wall_ms + u64::from(index), 0, device),
+            },
+        )
+        .expect("fixture dependency should be valid");
+        store
+            .commit_local(&dependency, wall_ms)
+            .expect("fixture dependency should commit");
+    }
+    task.to_string()
 }
 
 fn task(home: &std::path::Path) -> tracker_core::Task {
@@ -94,6 +142,32 @@ fn status_commands_apply_transitions_and_completion_time() {
     let error = run(temp.path(), &["start", &id]);
     assert!(!error.status.success());
     assert!(String::from_utf8_lossy(&error.stderr).contains("from done to active"));
+}
+
+#[test]
+fn completing_a_blocked_task_warns_with_open_blockers() {
+    for json in [false, true] {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let id = blocked_task(temp.path());
+        let output = if json {
+            run(temp.path(), &["--json", "done", &id])
+        } else {
+            run(temp.path(), &["done", &id])
+        };
+
+        assert!(output.status.success());
+        let warning = String::from_utf8(output.stderr).expect("warning should be UTF-8");
+        assert!(warning.contains("warning: completed blocked task; open blockers:"));
+        assert!(warning.contains("First blocker"));
+        assert!(warning.contains("Second blocker"));
+        if json {
+            let value: serde_json::Value =
+                serde_json::from_slice(&output.stdout).expect("JSON stdout should remain valid");
+            assert_eq!(value["result"]["data"]["status"], "done");
+        } else {
+            assert!(String::from_utf8_lossy(&output.stdout).starts_with("done "));
+        }
+    }
 }
 
 #[test]

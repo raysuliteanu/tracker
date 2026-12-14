@@ -18,7 +18,7 @@ Commands do not prompt. Notes and configuration open `$EDITOR` only when explici
 
 ## Output and exit codes
 
-Data is written to stdout. Warnings are written to stderr. `--json` stdout remains valid JSON when warnings are present.
+Data is written to stdout. Warnings are written to stderr. `--json` stdout remains valid JSON when warnings are present. Completing a blocked task succeeds and warns with the names of its open blockers.
 
 | Code | Meaning |
 | --- | --- |
