@@ -1,0 +1,36 @@
+#![allow(clippy::expect_used)]
+
+use std::process::{Command, Output};
+
+fn help(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tracker"))
+        .args(args)
+        .output()
+        .expect("tracker help should run")
+}
+
+#[test]
+fn top_level_and_per_command_help_work() {
+    for args in [
+        &["help"][..],
+        &["help", "add"][..],
+        &["add", "--help"][..],
+        &["done", "--help"][..],
+        &["next", "--help"][..],
+        &["list", "--help"][..],
+        &["project", "add", "--help"][..],
+        &["config", "set", "--help"][..],
+        &["completions", "--help"][..],
+        &["export", "--help"][..],
+    ] {
+        let output = help(args);
+        assert!(
+            output.status.success(),
+            "{} failed: {:?}",
+            args.join(" "),
+            output
+        );
+        let stdout = String::from_utf8(output.stdout).expect("help should be UTF-8");
+        assert!(stdout.contains("Usage:"), "{} lacked usage", args.join(" "));
+    }
+}

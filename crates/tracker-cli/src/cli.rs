@@ -1,0 +1,186 @@
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "tracker",
+    version,
+    about = "Offline-first personal task tracker"
+)]
+pub struct Cli {
+    /// Emit versioned JSON on stdout.
+    #[arg(long, global = true)]
+    pub json: bool,
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Capture a pending task.
+    Add(AddArgs),
+    /// Complete a task.
+    Done(IdArgs),
+    /// Start a task.
+    Start(IdArgs),
+    /// Put a task on hold.
+    Wait(IdArgs),
+    /// Cancel a task.
+    Cancel(IdArgs),
+    /// Reopen a done or cancelled task.
+    Reopen(IdArgs),
+    /// Change one or more task fields.
+    Edit(EditArgs),
+    /// Show actionable tasks in rank order.
+    Next(NextArgs),
+    /// List tasks with optional filters.
+    List(ListArgs),
+    /// Search task titles and notes.
+    Find { text: String },
+    /// Manage projects.
+    #[command(subcommand)]
+    Project(ProjectCommand),
+    /// Administrative operations.
+    #[command(subcommand)]
+    Admin(AdminCommand),
+    /// Inspect or change configuration.
+    #[command(subcommand)]
+    Config(ConfigCommand),
+    /// Generate shell completions.
+    Completions { shell: CompletionShell },
+    /// Export state or the full operation log.
+    Export {
+        #[arg(long, value_enum, default_value_t = ExportFormat::State)]
+        format: ExportFormat,
+    },
+    /// Import a state or log export into an empty store.
+    Import { path: PathBuf },
+}
+
+#[derive(Debug, Args)]
+pub struct AddArgs {
+    pub title: String,
+    #[arg(long)]
+    pub project: Option<String>,
+    #[arg(long)]
+    pub due: Option<String>,
+    #[arg(long)]
+    pub priority: Option<String>,
+    #[arg(long = "label")]
+    pub labels: Vec<String>,
+    #[arg(long)]
+    pub notes: Option<String>,
+    /// Open $EDITOR to write notes.
+    #[arg(long)]
+    pub edit_notes: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct IdArgs {
+    pub id: String,
+}
+
+#[derive(Debug, Args)]
+pub struct EditArgs {
+    pub id: String,
+    #[arg(long)]
+    pub title: Option<String>,
+    #[arg(long)]
+    pub notes: Option<String>,
+    #[arg(long)]
+    pub edit_notes: bool,
+    #[arg(long)]
+    pub due: Option<String>,
+    #[arg(long)]
+    pub clear_due: bool,
+    #[arg(long)]
+    pub priority: Option<String>,
+    #[arg(long)]
+    pub clear_priority: bool,
+    #[arg(long = "label")]
+    pub labels: Vec<String>,
+    #[arg(long = "unlabel")]
+    pub unlabels: Vec<String>,
+    #[arg(long)]
+    pub position: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct NextArgs {
+    #[arg(long)]
+    pub explain: bool,
+    #[arg(long)]
+    pub project: Option<String>,
+    #[arg(long)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    #[arg(long)]
+    pub project: Option<String>,
+    #[arg(long)]
+    pub label: Option<String>,
+    #[arg(long)]
+    pub status: Option<String>,
+    #[arg(long)]
+    pub due: Option<String>,
+    #[arg(long)]
+    pub priority: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectCommand {
+    /// Add a project.
+    Add { name: String },
+    /// Rename a project.
+    Rename { id: String, name: String },
+    /// Archive a project.
+    Archive { id: String },
+    /// Set project ranking mode.
+    Ranking {
+        id: String,
+        #[arg(value_enum)]
+        mode: RankingModeArg,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum RankingModeArg {
+    Computed,
+    Explicit,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AdminCommand {
+    /// Drop and replay all derived views.
+    Rebuild,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCommand {
+    /// Show effective configuration.
+    Show,
+    /// Get one configuration value.
+    Get { key: String },
+    /// Set one configuration value.
+    Set { key: String, value: String },
+    /// Open configuration in $EDITOR.
+    Edit,
+    /// Print configuration and database paths.
+    Path,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CompletionShell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ExportFormat {
+    State,
+    Log,
+}
