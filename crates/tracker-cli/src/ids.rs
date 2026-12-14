@@ -1,6 +1,51 @@
+use std::collections::BTreeMap;
+
 use tracker_core::{TaskId, View};
 
 use crate::error::AppError;
+
+pub(crate) struct DisplayIds {
+    prefixes: BTreeMap<TaskId, String>,
+}
+
+impl DisplayIds {
+    pub fn new(view: &View) -> Self {
+        let ids: Vec<_> = view.tasks.keys().copied().collect();
+        let mut prefixes = BTreeMap::new();
+        for (index, id) in ids.iter().enumerate() {
+            let full = id.to_simple_string();
+            let shared = index
+                .checked_sub(1)
+                .map(|previous| common_prefix(&full, &ids[previous].to_simple_string()))
+                .into_iter()
+                .chain(
+                    index
+                        .checked_add(1)
+                        .filter(|next| *next < ids.len())
+                        .map(|next| common_prefix(&full, &ids[next].to_simple_string())),
+                )
+                .max()
+                .unwrap_or(0);
+            let length = 4.max(shared + 1).min(full.len());
+            prefixes.insert(*id, full[..length].to_owned());
+        }
+        Self { prefixes }
+    }
+
+    pub fn get(&self, task: TaskId) -> &str {
+        self.prefixes
+            .get(&task)
+            .map(String::as_str)
+            .unwrap_or_default()
+    }
+}
+
+fn common_prefix(left: &str, right: &str) -> usize {
+    left.bytes()
+        .zip(right.bytes())
+        .take_while(|(left, right)| left == right)
+        .count()
+}
 
 pub(crate) fn display_id(task: TaskId, view: &View) -> String {
     let full = task.to_simple_string();

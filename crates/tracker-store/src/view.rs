@@ -21,7 +21,11 @@ impl Store {
     }
 
     pub fn load_view(&self) -> Result<View, Error> {
-        load_view(self.connection())
+        load_view(self.connection(), true)
+    }
+
+    pub fn load_summary(&self) -> Result<View, Error> {
+        load_view(self.connection(), false)
     }
 
     pub fn rebuild(&mut self) -> Result<(), Error> {
@@ -130,7 +134,7 @@ fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
     Ok(())
 }
 
-fn load_view(connection: &Connection) -> Result<View, Error> {
+fn load_view(connection: &Connection, include_meta: bool) -> Result<View, Error> {
     let mut view = View {
         projects: load_projects(connection)?,
         tasks: load_tasks(connection)?,
@@ -156,7 +160,9 @@ fn load_view(connection: &Connection) -> Result<View, Error> {
         }
         view.labels.insert((task, label), register);
     }
-    load_meta(connection, &mut view)?;
+    if include_meta {
+        load_meta(connection, &mut view)?;
+    }
     Ok(view)
 }
 

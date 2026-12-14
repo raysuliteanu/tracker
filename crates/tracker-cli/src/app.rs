@@ -267,8 +267,9 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
             ranked.iter().map(RankedTaskJson::ranked).collect(),
         ));
     }
+    let display_ids = crate::ids::DisplayIds::new(&view);
     for task in ranked {
-        let id = crate::ids::display_id(task.task.id, &view);
+        let id = display_ids.get(task.task.id);
         if args.explain {
             println!("{id} {} score={}", task.task.title, task.score);
             for factor in task.factors {
@@ -305,10 +306,11 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
             tasks.iter().map(RankedTaskJson::plain).collect(),
         ));
     }
+    let display_ids = crate::ids::DisplayIds::new(&view);
     for task in tasks {
         println!(
             "{} {} [{}] due={} priority={} labels={}",
-            crate::ids::display_id(task.id, &view),
+            display_ids.get(task.id),
             task.title,
             task.status,
             task.due
@@ -330,8 +332,9 @@ fn find(text: &str, json: bool) -> anyhow::Result<()> {
             tasks.iter().map(RankedTaskJson::plain).collect(),
         ));
     }
+    let display_ids = crate::ids::DisplayIds::new(&view);
     for task in tasks {
-        println!("{} {}", crate::ids::display_id(task.id, &view), task.title);
+        println!("{} {}", display_ids.get(task.id), task.title);
     }
     Ok(())
 }
@@ -481,7 +484,7 @@ fn import_state(
 fn export(format: ExportFormat) -> anyhow::Result<()> {
     let store = tracker_store::Store::open_default().context("open Tracker store")?;
     let document = match format {
-        ExportFormat::State => crate::export::ExportDocument::state(&store.load_view()?),
+        ExportFormat::State => crate::export::ExportDocument::state(&store.load_summary()?),
         ExportFormat::Log => crate::export::ExportDocument::log(&store.all_stored_ops()?),
     };
     let stdout = std::io::stdout();

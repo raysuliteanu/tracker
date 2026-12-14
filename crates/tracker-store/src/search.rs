@@ -21,7 +21,7 @@ impl Store {
                     .and_then(|id| Uuid::parse_str(&id).map(TaskId::from).map_err(Error::from))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let view = self.load_view()?;
+        let view = self.load_summary()?;
         let tasks: BTreeMap<_, _> = view.tasks.into_iter().collect();
         Ok(ids
             .into_iter()

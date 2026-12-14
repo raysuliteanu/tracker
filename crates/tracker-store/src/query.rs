@@ -14,7 +14,7 @@ pub struct ListFilter {
 
 impl Store {
     pub fn list(&self, filter: &ListFilter) -> Result<Vec<Task>, Error> {
-        let view = self.load_view()?;
+        let view = self.load_summary()?;
         Ok(view
             .tasks
             .values()

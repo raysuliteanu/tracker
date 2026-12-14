@@ -46,7 +46,7 @@ impl Context {
     }
 
     pub fn view(&self) -> anyhow::Result<View> {
-        self.store.load_view().context("load Tracker view")
+        self.store.load_summary().context("load Tracker view")
     }
 
     pub fn next_meta(&mut self) -> anyhow::Result<OpMeta> {
