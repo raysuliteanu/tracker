@@ -9,6 +9,7 @@ mod inbox;
 mod op;
 mod payload;
 mod ranking;
+mod recurrence;
 mod transition;
 mod validation;
 mod view;
@@ -27,6 +28,7 @@ pub use payload::{
     Dependency, LabelChange, ProjectCreate, ProjectSet, TaskCreate, TaskLabel, TaskSet,
 };
 pub use ranking::{Factor, FactorName, RankFilter, RankedTask, rank};
+pub use recurrence::{RecurrenceRule, Weekday, next_due_date};
 pub use transition::{TaskState, transition};
 pub use validation::{parse_due_date, validate_label, validate_title};
 pub use view::{
