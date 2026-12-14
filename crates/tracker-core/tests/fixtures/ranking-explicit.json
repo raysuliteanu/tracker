@@ -1,0 +1,21 @@
+{
+  "today": "2026-12-13",
+  "projects": [
+    { "id": 200, "name": "Computed", "ranking": "computed", "archived": false },
+    { "id": 201, "name": "Explicit", "ranking": "explicit", "archived": false }
+  ],
+  "tasks": [
+    { "id": 1, "project": 200, "title": "Computed overdue", "status": "active", "due": "2026-12-12", "priority": "high", "labels": [], "created": 20 },
+    { "id": 2, "project": 200, "title": "Computed ordinary", "status": "pending", "due": null, "priority": "medium", "labels": [], "created": 10 },
+    { "id": 10, "project": 201, "title": "Explicit first", "status": "pending", "due": null, "priority": null, "labels": ["work"], "created": 30, "position": "a0" },
+    { "id": 11, "project": 201, "title": "Explicit middle", "status": "pending", "due": null, "priority": null, "labels": [], "created": 31, "position": "a1" },
+    { "id": 12, "project": 201, "title": "Explicit unpositioned", "status": "pending", "due": null, "priority": null, "labels": [], "created": 32, "position": null }
+  ],
+  "expected": [
+    { "id": 10, "score": 2000 },
+    { "id": 1, "score": 1351 },
+    { "id": 11, "score": 1000 },
+    { "id": 2, "score": 200 },
+    { "id": 12, "score": 0 }
+  ]
+}

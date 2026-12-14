@@ -20,6 +20,7 @@ struct Fixture {
 struct FixtureProject {
     id: u8,
     name: String,
+    ranking: Option<String>,
     archived: bool,
 }
 
@@ -33,6 +34,7 @@ struct FixtureTask {
     priority: Option<String>,
     labels: Vec<String>,
     created: u64,
+    position: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +45,11 @@ struct Expected {
 
 fn fixture() -> Fixture {
     serde_json::from_slice(include_bytes!("fixtures/ranking-computed.json"))
+        .expect("ranking fixture should be valid JSON")
+}
+
+fn explicit_fixture() -> Fixture {
+    serde_json::from_slice(include_bytes!("fixtures/ranking-explicit.json"))
         .expect("ranking fixture should be valid JSON")
 }
 
@@ -58,7 +65,11 @@ fn view(fixture: &Fixture) -> View {
                     id,
                     name: project.name.clone(),
                     owner: AccountId::from_bytes([255; 16]),
-                    ranking: RankingMode::Computed,
+                    ranking: if project.ranking.as_deref() == Some("explicit") {
+                        RankingMode::Explicit
+                    } else {
+                        RankingMode::Computed
+                    },
                     archived: project.archived,
                 },
             )
@@ -95,7 +106,7 @@ fn view(fixture: &Fixture) -> View {
                     created: task.created,
                     started: None,
                     completed: None,
-                    explicit_position: None,
+                    explicit_position: task.position.clone(),
                 },
             )
         })
@@ -124,6 +135,40 @@ fn computed_ranking_matches_golden_fixture() {
         .collect();
 
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn explicit_project_merges_onto_the_shared_scale() {
+    let fixture = explicit_fixture();
+    let view = view(&fixture);
+    let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
+
+    let ranked = rank(&view, today, &RankFilter::default());
+    let actual: Vec<_> = ranked
+        .iter()
+        .map(|ranked| (ranked.task.id.as_bytes()[0], ranked.score))
+        .collect();
+    let expected: Vec<_> = fixture
+        .expected
+        .iter()
+        .map(|expected| (expected.id, expected.score))
+        .collect();
+    assert_eq!(actual, expected);
+
+    let explicit = &ranked[0];
+    assert_eq!(explicit.factors[0].name, FactorName::ExplicitPosition);
+    assert_eq!(explicit.factors[0].contribution, explicit.score);
+
+    let filtered = rank(
+        &view,
+        today,
+        &RankFilter {
+            project: Some(ProjectId::from_bytes([201; 16])),
+            label: None,
+        },
+    );
+    assert_eq!(filtered.len(), 3);
+    assert_eq!(filtered[0].score, 2_000);
 }
 
 #[test]

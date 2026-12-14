@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
+
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::{Priority, ProjectId, Task, TaskStatus, View};
+use crate::{Priority, ProjectId, RankingMode, Task, TaskId, TaskStatus, View};
 
 const OVERDUE_BASE: i32 = 1_000;
 const DUE_TODAY: i32 = 1_000;
@@ -9,6 +11,7 @@ const DUE_FUTURE_BASE: i32 = 100;
 const DUE_FUTURE_DECAY: i32 = 5;
 const ACTIVE_BONUS: i32 = 50;
 const BLOCKED_PENALTY: i32 = -10_000;
+const EXPLICIT_MAX_SCORE: i32 = 2_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RankFilter {
@@ -24,6 +27,7 @@ pub enum FactorName {
     Active,
     Blocked,
     Age,
+    ExplicitPosition,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,10 +45,11 @@ pub struct RankedTask<'a> {
 }
 
 pub fn rank<'a>(view: &'a View, today: Date, filter: &RankFilter) -> Vec<RankedTask<'a>> {
+    let explicit = explicit_positions(view);
     let mut ranked: Vec<_> = view
         .tasks
         .values()
-        .filter(|task| matches!(task.status, TaskStatus::Pending | TaskStatus::Active))
+        .filter(|task| eligible(task))
         .filter(|task| filter.project.is_none_or(|project| project == task.project))
         .filter(|task| {
             filter
@@ -57,7 +62,13 @@ pub fn rank<'a>(view: &'a View, today: Date, filter: &RankFilter) -> Vec<RankedT
             if project.archived {
                 return None;
             }
-            Some(scored(task, today, false))
+            match project.ranking {
+                RankingMode::Computed => Some(scored(task, today, false)),
+                RankingMode::Explicit => {
+                    let (position, count) = explicit.get(&task.id).copied()?;
+                    Some(explicitly_scored(task, position, count))
+                }
+            }
         })
         .collect();
 
@@ -69,6 +80,62 @@ pub fn rank<'a>(view: &'a View, today: Date, filter: &RankFilter) -> Vec<RankedT
             .then_with(|| left.task.id.cmp(&right.task.id))
     });
     ranked
+}
+
+fn eligible(task: &Task) -> bool {
+    matches!(task.status, TaskStatus::Pending | TaskStatus::Active)
+}
+
+fn explicit_positions(view: &View) -> BTreeMap<TaskId, (usize, usize)> {
+    let mut result = BTreeMap::new();
+    for project in view.projects.values() {
+        if project.archived || project.ranking != RankingMode::Explicit {
+            continue;
+        }
+        let mut tasks: Vec<_> = view
+            .tasks
+            .values()
+            .filter(|task| task.project == project.id && eligible(task))
+            .collect();
+        tasks.sort_by(|left, right| {
+            match (&left.explicit_position, &right.explicit_position) {
+                (Some(left), Some(right)) => left.cmp(right),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            }
+            .then_with(|| left.id.cmp(&right.id))
+        });
+        let count = tasks.len();
+        result.extend(
+            tasks
+                .into_iter()
+                .enumerate()
+                .map(|(position, task)| (task.id, (position, count))),
+        );
+    }
+    result
+}
+
+fn explicitly_scored(task: &Task, position: usize, count: usize) -> RankedTask<'_> {
+    let score = if count <= 1 {
+        EXPLICIT_MAX_SCORE
+    } else {
+        EXPLICIT_MAX_SCORE - (position as i32 * EXPLICIT_MAX_SCORE / (count as i32 - 1))
+    };
+    let value = task.explicit_position.as_deref().map_or_else(
+        || format!("unpositioned ({}/{count})", position + 1),
+        |key| format!("{key} ({}/{count})", position + 1),
+    );
+    RankedTask {
+        task,
+        score,
+        factors: vec![Factor {
+            name: FactorName::ExplicitPosition,
+            value,
+            contribution: score,
+        }],
+    }
 }
 
 fn scored(task: &Task, today: Date, blocked: bool) -> RankedTask<'_> {
