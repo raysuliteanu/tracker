@@ -6,7 +6,7 @@ use jiff::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::Error;
+use crate::{Error, TaskId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +41,14 @@ pub enum RecurrenceRule {
     Weekly { weekdays: BTreeSet<Weekday> },
     Monthly { day: u8 },
     EveryNDays { days: u32 },
+}
+
+/// Derives the stable task ID for a parent's occurrence on a due date.
+pub fn occurrence_id(parent: TaskId, due: Date) -> TaskId {
+    TaskId::from(uuid::Uuid::new_v5(
+        &parent.into_uuid(),
+        due.to_string().as_bytes(),
+    ))
 }
 
 /// Returns the first scheduled date strictly after the completion date.
@@ -105,6 +113,21 @@ mod tests {
     use jiff::civil::date;
 
     use super::*;
+
+    #[test]
+    fn occurrence_ids_are_deterministic_and_scoped() {
+        let parent = TaskId::from_bytes([1; 16]);
+        let due = date(2026, 12, 14);
+        assert_eq!(occurrence_id(parent, due), occurrence_id(parent, due));
+        assert_ne!(
+            occurrence_id(parent, due),
+            occurrence_id(parent, date(2026, 12, 15))
+        );
+        assert_ne!(
+            occurrence_id(parent, due),
+            occurrence_id(TaskId::from_bytes([2; 16]), due)
+        );
+    }
 
     #[test]
     fn next_due_dates_cover_every_rule_and_calendar_boundaries() {

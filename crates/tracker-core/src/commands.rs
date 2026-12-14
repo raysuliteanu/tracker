@@ -6,8 +6,8 @@ use serde::Serialize;
 use crate::{
     AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, Op, OpId, OpKind, Priority,
     ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceRule, TaskCreate, TaskId,
-    TaskLabel, TaskSet, TaskState, TaskStatus, View, encode_body, next_due_date, transition,
-    validate_label, validate_title,
+    TaskLabel, TaskSet, TaskState, TaskStatus, View, encode_body, next_due_date, occurrence_id,
+    transition, validate_label, validate_title,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -212,7 +212,6 @@ pub fn complete_task(
     task: TaskId,
     now_ms: u64,
     completion_date: Date,
-    occurrence: TaskId,
     meta: OpMeta,
     occurrence_meta: OpMeta,
 ) -> Result<Vec<Op>, Error> {
@@ -221,10 +220,11 @@ pub fn complete_task(
     let Some(rule) = current.recurrence.clone() else {
         return Ok(ops);
     };
-    if view.tasks.contains_key(&occurrence) {
-        return Err(Error::TaskAlreadyExists(occurrence));
-    }
     let due = next_due_date(&rule, completion_date)?;
+    let occurrence = occurrence_id(task, due);
+    if view.tasks.contains_key(&occurrence) {
+        return Ok(ops);
+    }
     ops.push(operation(
         occurrence_meta,
         current.project,
@@ -307,7 +307,7 @@ mod tests {
     use crate::{
         AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, OpId, OpKind, Priority, Project,
         ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceRule, Task, TaskCreate,
-        TaskId, TaskLabel, TaskSet, TaskStatus, View,
+        TaskId, TaskLabel, TaskSet, TaskStatus, View, fold, occurrence_id,
     };
 
     use super::{
@@ -366,6 +366,46 @@ mod tests {
 
     fn body<T: DeserializeOwned>(op: &crate::Op) -> T {
         ciborium::de::from_reader(op.body.as_slice()).expect("command body should decode")
+    }
+
+    fn op_meta(id: u8, device: u8, wall_ms: u64) -> OpMeta {
+        let device = DeviceId::from_bytes([device; 16]);
+        OpMeta {
+            id: OpId::from_bytes([id; 16]),
+            device,
+            actor: ActorId::from_bytes([3; 16]),
+            hlc: Hlc::new(wall_ms, 0, device),
+        }
+    }
+
+    fn recurring_ops() -> Vec<crate::Op> {
+        let project = add_project(
+            &View::default(),
+            PROJECT,
+            "Inbox".to_owned(),
+            AccountId::from_bytes([3; 16]),
+            op_meta(5, 4, 100),
+        )
+        .expect("project should be valid");
+        let view = fold(std::slice::from_ref(&project)).expect("project should fold");
+        let task = add_task(
+            &view,
+            AddTask {
+                project: PROJECT,
+                task: TASK,
+                title: "Initial".to_owned(),
+                notes: Some("Keep".to_owned()),
+                due: None,
+                priority: None,
+                labels: BTreeSet::new(),
+                assignee: None,
+                created: 100,
+                recurrence: Some(RecurrenceRule::Daily),
+            },
+            op_meta(6, 4, 100),
+        )
+        .expect("recurring task should be valid");
+        vec![project, task]
     }
 
     #[test]
@@ -491,7 +531,7 @@ mod tests {
         current.labels = BTreeSet::from(["work".to_owned()]);
         current.assignee = Some(AccountId::from_bytes([9; 16]));
         current.explicit_position = Some("a0".to_owned());
-        let occurrence = TaskId::from_bytes([6; 16]);
+        let occurrence = occurrence_id(TASK, date(2026, 12, 14));
         let mut occurrence_meta = meta();
         occurrence_meta.id = OpId::from_bytes([7; 16]);
         occurrence_meta.hlc = Hlc::new(101, 0, occurrence_meta.device);
@@ -501,7 +541,6 @@ mod tests {
             TASK,
             100,
             date(2026, 12, 13),
-            occurrence,
             meta(),
             occurrence_meta,
         )
@@ -541,7 +580,6 @@ mod tests {
             TASK,
             100,
             date(2026, 12, 13),
-            TaskId::from_bytes([6; 16]),
             meta(),
             occurrence_meta,
         )
@@ -549,6 +587,85 @@ mod tests {
 
         assert_eq!(ops.len(), 1);
         assert_eq!(ops[0].kind, OpKind::TaskSet);
+    }
+
+    #[test]
+    fn concurrent_completions_create_one_deterministic_occurrence() {
+        let mut ops = recurring_ops();
+        let view = fold(&ops).expect("recurring task should fold");
+        let first = complete_task(
+            &view,
+            TASK,
+            100,
+            date(2026, 12, 13),
+            op_meta(10, 10, 101),
+            op_meta(11, 10, 102),
+        )
+        .expect("first device should complete");
+        let second = complete_task(
+            &view,
+            TASK,
+            100,
+            date(2026, 12, 13),
+            op_meta(12, 11, 101),
+            op_meta(13, 11, 102),
+        )
+        .expect("second device should complete");
+        let occurrence = occurrence_id(TASK, date(2026, 12, 14));
+        assert_eq!(body::<TaskCreate>(&first[1]).task, occurrence);
+        assert_eq!(body::<TaskCreate>(&second[1]).task, occurrence);
+
+        ops.extend(first);
+        ops.extend(second);
+        let merged = fold(&ops).expect("concurrent completions should fold");
+
+        assert_eq!(merged.tasks.len(), 2);
+        assert_eq!(merged.tasks[&occurrence].status, TaskStatus::Pending);
+        assert_eq!(merged.tasks[&occurrence].due, Some(date(2026, 12, 14)));
+    }
+
+    #[test]
+    fn reopen_and_complete_again_does_not_create_another_occurrence() {
+        let mut ops = recurring_ops();
+        let view = fold(&ops).expect("recurring task should fold");
+        ops.extend(
+            complete_task(
+                &view,
+                TASK,
+                100,
+                date(2026, 12, 13),
+                op_meta(10, 10, 101),
+                op_meta(11, 10, 102),
+            )
+            .expect("first completion should succeed"),
+        );
+        let view = fold(&ops).expect("first completion should fold");
+        ops.extend(
+            change_status(&view, TASK, TaskStatus::Pending, 200, op_meta(12, 10, 103))
+                .expect("parent should reopen"),
+        );
+        let view = fold(&ops).expect("reopen should fold");
+
+        let second = complete_task(
+            &view,
+            TASK,
+            200,
+            date(2026, 12, 13),
+            op_meta(13, 10, 104),
+            op_meta(14, 10, 105),
+        )
+        .expect("second completion should succeed");
+
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].kind, OpKind::TaskSet);
+        ops.extend(second);
+        assert_eq!(
+            fold(&ops)
+                .expect("second completion should fold")
+                .tasks
+                .len(),
+            2
+        );
     }
 
     #[test]

@@ -137,7 +137,6 @@ fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
             task,
             meta.hlc.wall_ms(),
             jiff::ZonedDateTime::now().date(),
-            TaskId::from(uuid::Uuid::new_v4()),
             meta,
             occurrence_meta,
         )?
