@@ -1,0 +1,84 @@
+use std::collections::BTreeSet;
+
+use jiff::civil::Date;
+use serde::{Deserialize, Serialize};
+
+use crate::{AccountId, Priority, RankingMode, TaskId, TaskStatus};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectCreate {
+    pub name: String,
+    pub owner: AccountId,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSet {
+    pub name: Option<String>,
+    pub owner: Option<AccountId>,
+    pub ranking: Option<RankingMode>,
+    pub archived: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskCreate {
+    pub task: TaskId,
+    pub title: String,
+    pub notes: Option<String>,
+    pub status: TaskStatus,
+    pub due: Option<Date>,
+    pub priority: Option<Priority>,
+    #[serde(default)]
+    pub labels: BTreeSet<String>,
+    pub assignee: Option<AccountId>,
+    pub created: u64,
+    pub started: Option<u64>,
+    pub completed: Option<u64>,
+    pub explicit_position: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSet {
+    pub task: TaskId,
+    pub title: Option<String>,
+    pub notes: Option<Option<String>>,
+    pub status: Option<TaskStatus>,
+    pub due: Option<Option<Date>>,
+    pub priority: Option<Option<Priority>>,
+    pub assignee: Option<Option<AccountId>>,
+    pub created: Option<u64>,
+    pub started: Option<Option<u64>>,
+    pub completed: Option<Option<u64>>,
+    pub explicit_position: Option<Option<String>>,
+}
+
+impl TaskSet {
+    pub const fn new(task: TaskId) -> Self {
+        Self {
+            task,
+            title: None,
+            notes: None,
+            status: None,
+            due: None,
+            priority: None,
+            assignee: None,
+            created: None,
+            started: None,
+            completed: None,
+            explicit_position: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelChange {
+    Add,
+    Remove,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskLabel {
+    pub task: TaskId,
+    pub label: String,
+    pub change: LabelChange,
+}

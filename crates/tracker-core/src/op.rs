@@ -69,6 +69,15 @@ pub struct Op {
     pub body: Vec<u8>,
 }
 
+pub fn encode_body<T>(body: &T) -> Result<Vec<u8>, Error>
+where
+    T: Serialize + ?Sized,
+{
+    let mut encoded = Vec::new();
+    ciborium::ser::into_writer(body, &mut encoded)?;
+    Ok(encoded)
+}
+
 impl Op {
     pub fn to_cbor(&self) -> Result<Vec<u8>, Error> {
         let mut encoded = Vec::new();

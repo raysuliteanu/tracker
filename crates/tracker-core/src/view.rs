@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountId, ProjectId, TaskId};
+use crate::{AccountId, Hlc, OpId, ProjectId, TaskId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,10 +56,84 @@ pub struct Task {
     pub explicit_position: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Stamp {
+    pub hlc: Hlc,
+    pub op: OpId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FieldValue {
+    Text(String),
+    Status(TaskStatus),
+    Date(Date),
+    Priority(Priority),
+    Account(AccountId),
+    Timestamp(u64),
+    Ranking(RankingMode),
+    Bool(bool),
+    Null,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionedValue {
+    pub stamp: Stamp,
+    pub value: FieldValue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldMeta {
+    pub winner: VersionedValue,
+    pub superseded: Vec<VersionedValue>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectField {
+    Name,
+    Owner,
+    Ranking,
+    Archived,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskField {
+    Title,
+    Notes,
+    Status,
+    Due,
+    Priority,
+    Assignee,
+    Created,
+    Started,
+    Completed,
+    ExplicitPosition,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelRegister {
+    pub added: Option<Stamp>,
+    pub removed: Option<Stamp>,
+}
+
+impl LabelRegister {
+    pub fn is_present(&self) -> bool {
+        match (self.added, self.removed) {
+            (Some(added), Some(removed)) => added.hlc >= removed.hlc,
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct View {
     pub projects: BTreeMap<ProjectId, Project>,
     pub tasks: BTreeMap<TaskId, Task>,
+    pub project_meta: BTreeMap<(ProjectId, ProjectField), FieldMeta>,
+    pub task_meta: BTreeMap<(TaskId, TaskField), FieldMeta>,
+    pub labels: BTreeMap<(TaskId, String), LabelRegister>,
 }
 
 #[cfg(test)]
@@ -102,6 +176,7 @@ mod tests {
         let view = View {
             projects: BTreeMap::from([(project_id, project)]),
             tasks: BTreeMap::from([(task_id, task)]),
+            ..View::default()
         };
 
         assert_eq!(view.projects.len(), 1);

@@ -1,0 +1,646 @@
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+
+use serde::de::DeserializeOwned;
+
+use crate::{
+    Error, FieldMeta, FieldValue, LabelChange, Op, OpKind, Project, ProjectCreate, ProjectField,
+    ProjectSet, RankingMode, Stamp, Task, TaskCreate, TaskField, TaskLabel, TaskSet, TaskStatus,
+    VersionedValue, View,
+};
+
+pub fn fold(ops: &[Op]) -> Result<View, Error> {
+    let mut ordered: Vec<&Op> = ops.iter().collect();
+    ordered.sort_by_key(|op| (op.hlc, op.id));
+
+    let mut view = View::default();
+    let mut seen = BTreeSet::new();
+    for op in ordered {
+        if !seen.insert(op.id) || op.kind_ver != 1 {
+            continue;
+        }
+
+        match op.kind {
+            OpKind::ProjectCreate => apply_project_create(&mut view, op)?,
+            OpKind::ProjectSet => apply_project_set(&mut view, op)?,
+            OpKind::TaskCreate => apply_task_create(&mut view, op)?,
+            OpKind::TaskSet => apply_task_set(&mut view, op)?,
+            OpKind::TaskLabel => apply_task_label(&mut view, op)?,
+            OpKind::Unknown(_) => {}
+        }
+    }
+    Ok(view)
+}
+
+fn decode_body<T: DeserializeOwned>(op: &Op) -> Result<T, Error> {
+    Ok(ciborium::de::from_reader(op.body.as_slice())?)
+}
+
+fn stamp(op: &Op) -> Stamp {
+    Stamp {
+        hlc: op.hlc,
+        op: op.id,
+    }
+}
+
+fn apply_project_create(view: &mut View, op: &Op) -> Result<(), Error> {
+    let body: ProjectCreate = decode_body(op)?;
+    view.projects.entry(op.project).or_insert_with(|| Project {
+        id: op.project,
+        name: String::new(),
+        owner: body.owner,
+        ranking: RankingMode::Computed,
+        archived: false,
+    });
+    update_project_field(
+        view,
+        op.project,
+        ProjectField::Name,
+        stamp(op),
+        FieldValue::Text(body.name),
+    );
+    update_project_field(
+        view,
+        op.project,
+        ProjectField::Owner,
+        stamp(op),
+        FieldValue::Account(body.owner),
+    );
+    update_project_field(
+        view,
+        op.project,
+        ProjectField::Ranking,
+        stamp(op),
+        FieldValue::Ranking(RankingMode::Computed),
+    );
+    update_project_field(
+        view,
+        op.project,
+        ProjectField::Archived,
+        stamp(op),
+        FieldValue::Bool(false),
+    );
+    Ok(())
+}
+
+fn apply_project_set(view: &mut View, op: &Op) -> Result<(), Error> {
+    if !view.projects.contains_key(&op.project) {
+        return Ok(());
+    }
+    let body: ProjectSet = decode_body(op)?;
+    if let Some(name) = body.name {
+        update_project_field(
+            view,
+            op.project,
+            ProjectField::Name,
+            stamp(op),
+            FieldValue::Text(name),
+        );
+    }
+    if let Some(owner) = body.owner {
+        update_project_field(
+            view,
+            op.project,
+            ProjectField::Owner,
+            stamp(op),
+            FieldValue::Account(owner),
+        );
+    }
+    if let Some(ranking) = body.ranking {
+        update_project_field(
+            view,
+            op.project,
+            ProjectField::Ranking,
+            stamp(op),
+            FieldValue::Ranking(ranking),
+        );
+    }
+    if let Some(archived) = body.archived {
+        update_project_field(
+            view,
+            op.project,
+            ProjectField::Archived,
+            stamp(op),
+            FieldValue::Bool(archived),
+        );
+    }
+    Ok(())
+}
+
+fn update_project_field(
+    view: &mut View,
+    project: crate::ProjectId,
+    field: ProjectField,
+    stamp: Stamp,
+    value: FieldValue,
+) {
+    if update_register(
+        &mut view.project_meta,
+        (project, field),
+        stamp,
+        value.clone(),
+    ) && let Some(project) = view.projects.get_mut(&project)
+    {
+        match (field, value) {
+            (ProjectField::Name, FieldValue::Text(name)) => project.name = name,
+            (ProjectField::Owner, FieldValue::Account(owner)) => project.owner = owner,
+            (ProjectField::Ranking, FieldValue::Ranking(ranking)) => project.ranking = ranking,
+            (ProjectField::Archived, FieldValue::Bool(archived)) => project.archived = archived,
+            _ => {}
+        }
+    }
+}
+
+fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
+    let body: TaskCreate = decode_body(op)?;
+    view.tasks.entry(body.task).or_insert_with(|| Task {
+        id: body.task,
+        project: op.project,
+        title: String::new(),
+        notes: None,
+        status: TaskStatus::Pending,
+        due: None,
+        priority: None,
+        labels: BTreeSet::new(),
+        assignee: None,
+        created: 0,
+        started: None,
+        completed: None,
+        explicit_position: None,
+    });
+
+    let id = body.task;
+    let stamp = stamp(op);
+    update_task_field(
+        view,
+        id,
+        TaskField::Title,
+        stamp,
+        FieldValue::Text(body.title),
+    );
+    update_task_field(
+        view,
+        id,
+        TaskField::Notes,
+        stamp,
+        optional(body.notes, FieldValue::Text),
+    );
+    update_task_field(
+        view,
+        id,
+        TaskField::Status,
+        stamp,
+        FieldValue::Status(body.status),
+    );
+    update_task_field(
+        view,
+        id,
+        TaskField::Due,
+        stamp,
+        optional(body.due, FieldValue::Date),
+    );
+    update_task_field(
+        view,
+        id,
+        TaskField::Priority,
+        stamp,
+        optional(body.priority, FieldValue::Priority),
+    );
+    update_task_field(
+        view,
+        id,
+        TaskField::Assignee,
+        stamp,
+        optional(body.assignee, FieldValue::Account),
+    );
+    update_task_field(
+        view,
+        id,
+        TaskField::Created,
+        stamp,
+        FieldValue::Timestamp(body.created),
+    );
+    update_task_field(
+        view,
+        id,
+        TaskField::Started,
+        stamp,
+        optional(body.started, FieldValue::Timestamp),
+    );
+    update_task_field(
+        view,
+        id,
+        TaskField::Completed,
+        stamp,
+        optional(body.completed, FieldValue::Timestamp),
+    );
+    update_task_field(
+        view,
+        id,
+        TaskField::ExplicitPosition,
+        stamp,
+        optional(body.explicit_position, FieldValue::Text),
+    );
+    for label in body.labels {
+        apply_label(view, op, id, label, LabelChange::Add);
+    }
+    Ok(())
+}
+
+fn apply_task_set(view: &mut View, op: &Op) -> Result<(), Error> {
+    let body: TaskSet = decode_body(op)?;
+    if !view.tasks.contains_key(&body.task) {
+        return Ok(());
+    }
+    let id = body.task;
+    let stamp = stamp(op);
+    if let Some(title) = body.title {
+        update_task_field(view, id, TaskField::Title, stamp, FieldValue::Text(title));
+    }
+    if let Some(notes) = body.notes {
+        update_task_field(
+            view,
+            id,
+            TaskField::Notes,
+            stamp,
+            optional(notes, FieldValue::Text),
+        );
+    }
+    if let Some(status) = body.status {
+        update_task_field(
+            view,
+            id,
+            TaskField::Status,
+            stamp,
+            FieldValue::Status(status),
+        );
+    }
+    if let Some(due) = body.due {
+        update_task_field(
+            view,
+            id,
+            TaskField::Due,
+            stamp,
+            optional(due, FieldValue::Date),
+        );
+    }
+    if let Some(priority) = body.priority {
+        update_task_field(
+            view,
+            id,
+            TaskField::Priority,
+            stamp,
+            optional(priority, FieldValue::Priority),
+        );
+    }
+    if let Some(assignee) = body.assignee {
+        update_task_field(
+            view,
+            id,
+            TaskField::Assignee,
+            stamp,
+            optional(assignee, FieldValue::Account),
+        );
+    }
+    if let Some(created) = body.created {
+        update_task_field(
+            view,
+            id,
+            TaskField::Created,
+            stamp,
+            FieldValue::Timestamp(created),
+        );
+    }
+    if let Some(started) = body.started {
+        update_task_field(
+            view,
+            id,
+            TaskField::Started,
+            stamp,
+            optional(started, FieldValue::Timestamp),
+        );
+    }
+    if let Some(completed) = body.completed {
+        update_task_field(
+            view,
+            id,
+            TaskField::Completed,
+            stamp,
+            optional(completed, FieldValue::Timestamp),
+        );
+    }
+    if let Some(position) = body.explicit_position {
+        update_task_field(
+            view,
+            id,
+            TaskField::ExplicitPosition,
+            stamp,
+            optional(position, FieldValue::Text),
+        );
+    }
+    Ok(())
+}
+
+fn apply_task_label(view: &mut View, op: &Op) -> Result<(), Error> {
+    let body: TaskLabel = decode_body(op)?;
+    if view.tasks.contains_key(&body.task) {
+        apply_label(view, op, body.task, body.label, body.change);
+    }
+    Ok(())
+}
+
+fn apply_label(view: &mut View, op: &Op, task: crate::TaskId, label: String, change: LabelChange) {
+    let stamp = stamp(op);
+    let register = view.labels.entry((task, label.clone())).or_default();
+    let previous = match change {
+        LabelChange::Add => &mut register.added,
+        LabelChange::Remove => &mut register.removed,
+    };
+    if previous.is_none_or(|current| stamp > current) {
+        *previous = Some(stamp);
+    }
+    let present = register.is_present();
+    if let Some(task) = view.tasks.get_mut(&task) {
+        if present {
+            task.labels.insert(label);
+        } else {
+            task.labels.remove(&label);
+        }
+    }
+}
+
+fn optional<T>(value: Option<T>, present: impl FnOnce(T) -> FieldValue) -> FieldValue {
+    value.map_or(FieldValue::Null, present)
+}
+
+fn update_task_field(
+    view: &mut View,
+    task: crate::TaskId,
+    field: TaskField,
+    stamp: Stamp,
+    value: FieldValue,
+) {
+    if update_register(&mut view.task_meta, (task, field), stamp, value.clone())
+        && let Some(task) = view.tasks.get_mut(&task)
+    {
+        match (field, value) {
+            (TaskField::Title, FieldValue::Text(title)) => task.title = title,
+            (TaskField::Notes, value) => task.notes = optional_string(value),
+            (TaskField::Status, FieldValue::Status(status)) => task.status = status,
+            (TaskField::Due, FieldValue::Date(date)) => task.due = Some(date),
+            (TaskField::Due, FieldValue::Null) => task.due = None,
+            (TaskField::Priority, FieldValue::Priority(priority)) => {
+                task.priority = Some(priority);
+            }
+            (TaskField::Priority, FieldValue::Null) => task.priority = None,
+            (TaskField::Assignee, FieldValue::Account(assignee)) => {
+                task.assignee = Some(assignee);
+            }
+            (TaskField::Assignee, FieldValue::Null) => task.assignee = None,
+            (TaskField::Created, FieldValue::Timestamp(created)) => task.created = created,
+            (TaskField::Started, value) => task.started = optional_timestamp(value),
+            (TaskField::Completed, value) => task.completed = optional_timestamp(value),
+            (TaskField::ExplicitPosition, value) => {
+                task.explicit_position = optional_string(value);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn optional_string(value: FieldValue) -> Option<String> {
+    match value {
+        FieldValue::Text(value) => Some(value),
+        _ => None,
+    }
+}
+
+fn optional_timestamp(value: FieldValue) -> Option<u64> {
+    match value {
+        FieldValue::Timestamp(value) => Some(value),
+        _ => None,
+    }
+}
+
+fn update_register<K: Ord>(
+    registers: &mut BTreeMap<K, FieldMeta>,
+    key: K,
+    stamp: Stamp,
+    value: FieldValue,
+) -> bool {
+    let version = VersionedValue { stamp, value };
+    match registers.entry(key) {
+        Entry::Vacant(entry) => {
+            entry.insert(FieldMeta {
+                winner: version,
+                superseded: Vec::new(),
+            });
+            true
+        }
+        Entry::Occupied(mut entry) => {
+            let meta = entry.get_mut();
+            if stamp > meta.winner.stamp {
+                let previous = std::mem::replace(&mut meta.winner, version);
+                meta.superseded.push(previous);
+                true
+            } else if stamp < meta.winner.stamp {
+                if !meta.superseded.contains(&version) {
+                    meta.superseded.push(version);
+                    meta.superseded.sort_by_key(|value| value.stamp);
+                }
+                false
+            } else {
+                false
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use crate::{
+        AccountId, ActorId, DeviceId, FieldValue, Hlc, LabelChange, Op, OpId, OpKind, Priority,
+        ProjectCreate, ProjectId, ProjectSet, RankingMode, TaskCreate, TaskField, TaskId,
+        TaskLabel, TaskSet, TaskStatus, encode_body,
+    };
+
+    use super::fold;
+
+    const PROJECT: ProjectId = ProjectId::from_bytes([1; 16]);
+    const TASK: TaskId = TaskId::from_bytes([2; 16]);
+
+    fn op<T: serde::Serialize>(id: u8, wall_ms: u64, kind: OpKind, body: &T) -> Op {
+        let device = DeviceId::from_bytes([0x90; 16]);
+        Op {
+            id: OpId::from_bytes([id; 16]),
+            device,
+            actor: ActorId::from_bytes([3; 16]),
+            hlc: Hlc::new(wall_ms, 0, device),
+            project: PROJECT,
+            kind,
+            kind_ver: 1,
+            body: encode_body(body).expect("test body should encode"),
+        }
+    }
+
+    fn base_ops() -> Vec<Op> {
+        vec![
+            op(
+                10,
+                1,
+                OpKind::ProjectCreate,
+                &ProjectCreate {
+                    name: "Inbox".to_owned(),
+                    owner: AccountId::from_bytes([3; 16]),
+                },
+            ),
+            op(
+                11,
+                2,
+                OpKind::TaskCreate,
+                &TaskCreate {
+                    task: TASK,
+                    title: "Initial".to_owned(),
+                    notes: None,
+                    status: TaskStatus::Pending,
+                    due: None,
+                    priority: None,
+                    labels: BTreeSet::new(),
+                    assignee: None,
+                    created: 2,
+                    started: None,
+                    completed: None,
+                    explicit_position: None,
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn project_fields_use_last_writer_wins() {
+        let mut ops = base_ops();
+        ops.push(op(
+            12,
+            3,
+            OpKind::ProjectSet,
+            &ProjectSet {
+                name: Some("Personal".to_owned()),
+                ranking: Some(RankingMode::Explicit),
+                archived: Some(true),
+                ..ProjectSet::default()
+            },
+        ));
+
+        let view = fold(&ops).expect("fold should succeed");
+        let project = &view.projects[&PROJECT];
+        assert_eq!(project.name, "Personal");
+        assert_eq!(project.ranking, RankingMode::Explicit);
+        assert!(project.archived);
+    }
+
+    #[test]
+    fn task_fields_merge_independently_and_keep_superseded_values() {
+        let mut ops = base_ops();
+        ops.push(op(
+            12,
+            3,
+            OpKind::TaskSet,
+            &TaskSet {
+                title: Some("Older".to_owned()),
+                priority: Some(Some(Priority::High)),
+                ..TaskSet::new(TASK)
+            },
+        ));
+        ops.push(op(
+            13,
+            4,
+            OpKind::TaskSet,
+            &TaskSet {
+                notes: Some(Some("Notes".to_owned())),
+                ..TaskSet::new(TASK)
+            },
+        ));
+        ops.push(op(
+            14,
+            5,
+            OpKind::TaskSet,
+            &TaskSet {
+                title: Some("Newest".to_owned()),
+                ..TaskSet::new(TASK)
+            },
+        ));
+
+        let view = fold(&ops).expect("fold should succeed");
+        let task = &view.tasks[&TASK];
+        assert_eq!(task.title, "Newest");
+        assert_eq!(task.notes.as_deref(), Some("Notes"));
+        assert_eq!(task.priority, Some(Priority::High));
+
+        let titles = &view.task_meta[&(TASK, TaskField::Title)];
+        assert_eq!(titles.winner.value, FieldValue::Text("Newest".to_owned()));
+        assert!(
+            titles
+                .superseded
+                .iter()
+                .any(|version| { version.value == FieldValue::Text("Initial".to_owned()) })
+        );
+        assert!(
+            titles
+                .superseded
+                .iter()
+                .any(|version| { version.value == FieldValue::Text("Older".to_owned()) })
+        );
+    }
+
+    #[test]
+    fn labels_are_add_wins() {
+        let mut ops = base_ops();
+        for (id, wall, change) in [
+            (12, 3, LabelChange::Add),
+            (13, 3, LabelChange::Remove),
+            (14, 4, LabelChange::Remove),
+            (15, 5, LabelChange::Add),
+        ] {
+            ops.push(op(
+                id,
+                wall,
+                OpKind::TaskLabel,
+                &TaskLabel {
+                    task: TASK,
+                    label: "work".to_owned(),
+                    change,
+                },
+            ));
+            if wall == 3 {
+                let view = fold(&ops).expect("fold should succeed");
+                assert!(view.tasks[&TASK].labels.contains("work"));
+            }
+            if wall == 4 {
+                let view = fold(&ops).expect("fold should succeed");
+                assert!(!view.tasks[&TASK].labels.contains("work"));
+            }
+        }
+
+        let view = fold(&ops).expect("fold should succeed");
+        assert!(view.tasks[&TASK].labels.contains("work"));
+    }
+
+    #[test]
+    fn unknown_kinds_and_versions_are_skipped() {
+        let mut ops = base_ops();
+        let expected = fold(&ops).expect("base fold should succeed");
+        ops.push(Op {
+            kind: OpKind::Unknown("future.kind".to_owned()),
+            body: vec![0xff],
+            ..op(12, 3, OpKind::TaskSet, &TaskSet::new(TASK))
+        });
+        ops.push(Op {
+            kind_ver: 2,
+            body: vec![0xff],
+            ..op(13, 4, OpKind::TaskSet, &TaskSet::new(TASK))
+        });
+
+        assert_eq!(fold(&ops).expect("fold should succeed"), expected);
+    }
+}

@@ -1,14 +1,21 @@
 //! Pure domain types and rules for Tracker.
 
 mod clock;
+mod fold;
 mod id;
 mod op;
+mod payload;
 mod view;
 
 pub use clock::{Hlc, HlcClock};
+pub use fold::fold;
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
-pub use op::{Op, OpKind};
-pub use view::{Priority, Project, RankingMode, Task, TaskStatus, View};
+pub use op::{Op, OpKind, encode_body};
+pub use payload::{LabelChange, ProjectCreate, ProjectSet, TaskCreate, TaskLabel, TaskSet};
+pub use view::{
+    FieldMeta, FieldValue, LabelRegister, Priority, Project, ProjectField, RankingMode, Stamp,
+    Task, TaskField, TaskStatus, VersionedValue, View,
+};
 
 use thiserror::Error;
 
