@@ -23,6 +23,17 @@ impl Store {
     pub fn load_view(&self) -> Result<View, Error> {
         load_view(self.connection())
     }
+
+    pub fn rebuild(&mut self) -> Result<(), Error> {
+        let transaction = self.connection_mut().transaction()?;
+        transaction.execute_batch(
+            "DROP TABLE task_labels; DROP TABLE field_meta; DROP TABLE tasks; DROP TABLE projects;",
+        )?;
+        transaction.execute_batch(VIEW_SCHEMA)?;
+        apply_op_to(&transaction)?;
+        transaction.commit()?;
+        Ok(())
+    }
 }
 
 pub(crate) fn apply_op_to(connection: &Connection) -> Result<(), Error> {
@@ -341,9 +352,11 @@ CREATE TABLE field_meta (
 mod tests {
     use std::collections::BTreeSet;
 
+    use proptest::prelude::*;
     use tracker_core::{
-        AccountId, ActorId, DeviceId, Hlc, OpId, OpMeta, ProjectId, TaskId, TaskPatch, add_project,
-        add_task, fold, set_task_fields,
+        AccountId, ActorId, DeviceId, Hlc, Op, OpId, OpKind, OpMeta, ProjectCreate, ProjectId,
+        TaskCreate, TaskId, TaskPatch, TaskSet, add_project, add_task, encode_body, fold,
+        set_task_fields,
     };
 
     use crate::{Origin, Store};
@@ -420,5 +433,62 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))
             .expect("task count");
         assert_eq!(task_count, 1);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(8))]
+        #[test]
+        fn rebuild_matches_incremental_state_for_random_ops(titles in prop::collection::vec("[a-z]{1,12}", 0..12)) {
+            let temp = tempfile::tempdir().expect("temp directory");
+            let mut store = Store::open(temp.path().join("tracker.sqlite3")).expect("store should open");
+            let project = ProjectId::from_bytes([1; 16]);
+            let task = TaskId::from_bytes([2; 16]);
+            let device = DeviceId::from_bytes([4; 16]);
+            let make_op = |index: u8, kind, body: Vec<u8>| Op {
+                id: OpId::from_bytes([index; 16]),
+                device,
+                actor: ActorId::from_bytes([3; 16]),
+                hlc: Hlc::new(u64::from(index), 0, device),
+                project,
+                kind,
+                kind_ver: 1,
+                body,
+            };
+            let mut ops = vec![
+                make_op(1, OpKind::ProjectCreate, encode_body(&ProjectCreate {
+                    name: "Inbox".to_owned(),
+                    owner: AccountId::from_bytes([3; 16]),
+                }).expect("project should encode")),
+                make_op(2, OpKind::TaskCreate, encode_body(&TaskCreate {
+                    task,
+                    title: "Initial".to_owned(),
+                    notes: None,
+                    status: tracker_core::TaskStatus::Pending,
+                    due: None,
+                    priority: None,
+                    labels: BTreeSet::new(),
+                    assignee: None,
+                    created: 2,
+                    started: None,
+                    completed: None,
+                    explicit_position: None,
+                }).expect("task should encode")),
+            ];
+            for (index, title) in titles.into_iter().enumerate() {
+                let mut set = TaskSet::new(task);
+                set.title = Some(title);
+                ops.push(make_op(index as u8 + 3, OpKind::TaskSet, encode_body(&set).expect("set should encode")));
+            }
+            for op in &ops {
+                store.commit_local(op, 100).expect("local commit should succeed");
+            }
+            let incremental = store.load_view().expect("incremental view should load");
+            let expected = fold(&ops).expect("random op set should fold");
+            assert_eq!(incremental, expected);
+
+            store.connection().execute("DELETE FROM field_meta", []).expect("damage field metadata");
+            store.rebuild().expect("rebuild should succeed");
+            assert_eq!(store.load_view().expect("rebuilt view should load"), expected);
+        }
     }
 }
