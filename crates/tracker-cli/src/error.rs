@@ -37,7 +37,8 @@ impl AppError {
                     | tracker_core::Error::ProjectArchived(_)
                     | tracker_core::Error::ProjectAlreadyExists(_)
                     | tracker_core::Error::TaskAlreadyExists(_)
-                    | tracker_core::Error::CrossProjectDependency { .. },
+                    | tracker_core::Error::CrossProjectDependency { .. }
+                    | tracker_core::Error::DependencyCycle { .. },
                 ) => 4,
                 Some(tracker_core::Error::InvalidField { .. }) => 2,
                 _ => 1,

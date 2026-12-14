@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
 use crate::{Dependency, Error, Op, OpKind, OpMeta, TaskId, View, encode_body};
 
 pub fn add_dependency(
@@ -33,6 +35,9 @@ fn dependency_op(
     if current.project != blocker_task.project {
         return Err(Error::CrossProjectDependency { task, blocker });
     }
+    if add && let Some(cycle) = dependency_cycle(view, task, blocker) {
+        return Err(Error::DependencyCycle { cycle });
+    }
     Ok(Op {
         id: meta.id,
         device: meta.device,
@@ -49,12 +54,43 @@ fn dependency_op(
     })
 }
 
+fn dependency_cycle(view: &View, task: TaskId, blocker: TaskId) -> Option<Vec<TaskId>> {
+    if task == blocker {
+        return Some(vec![task, task]);
+    }
+
+    let mut pending = VecDeque::from([blocker]);
+    let mut visited = BTreeSet::from([blocker]);
+    let mut parents = BTreeMap::new();
+    while let Some(current) = pending.pop_front() {
+        for (&(dependent, dependency), register) in &view.dependencies {
+            if dependent != current || !register.is_present() || !visited.insert(dependency) {
+                continue;
+            }
+            parents.insert(dependency, current);
+            if dependency == task {
+                let mut cycle = vec![task];
+                let mut step = task;
+                while step != blocker {
+                    step = parents[&step];
+                    cycle.push(step);
+                }
+                cycle.push(task);
+                return Some(cycle);
+            }
+            pending.push_back(dependency);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use crate::{
-        AccountId, ActorId, DeviceId, Hlc, OpId, Project, ProjectId, RankingMode, Task, TaskStatus,
+        AccountId, ActorId, DependencyRegister, DeviceId, Hlc, OpId, Project, ProjectId,
+        RankingMode, Stamp, Task, TaskStatus,
     };
 
     use super::*;
@@ -99,6 +135,103 @@ mod tests {
 
         assert!(matches!(error, Error::CrossProjectDependency { .. }));
         assert!(error.to_string().contains("different projects"));
+    }
+
+    #[test]
+    fn dependency_cycle_is_rejected_and_named() {
+        let project = ProjectId::from_bytes([1; 16]);
+        let task = TaskId::from_bytes([3; 16]);
+        let blocker = TaskId::from_bytes([4; 16]);
+        let third = TaskId::from_bytes([9; 16]);
+        let mut view = view_with_projects(project, project, task, blocker);
+        let mut third_task = view.tasks[&task].clone();
+        third_task.id = third;
+        view.tasks.insert(third, third_task);
+        let device = DeviceId::from_bytes([5; 16]);
+        let meta = OpMeta {
+            id: OpId::from_bytes([6; 16]),
+            device,
+            actor: ActorId::from_bytes([7; 16]),
+            hlc: Hlc::new(1, 0, device),
+        };
+        let present = DependencyRegister {
+            added: Some(Stamp {
+                hlc: meta.hlc,
+                op: meta.id,
+            }),
+            removed: None,
+        };
+        view.dependencies.insert((task, blocker), present.clone());
+        view.dependencies.insert((third, task), present);
+
+        let error = add_dependency(&view, blocker, third, meta).expect_err("cycle should fail");
+        let expected = vec![blocker, task, third, blocker];
+
+        match &error {
+            Error::DependencyCycle { cycle } => assert_eq!(cycle, &expected),
+            other => panic!("expected dependency cycle, got {other}"),
+        }
+        let named_cycle = expected
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        assert_eq!(
+            error.to_string(),
+            format!("dependency would create a cycle: {named_cycle}")
+        );
+    }
+
+    #[test]
+    fn self_dependency_is_rejected() {
+        let project = ProjectId::from_bytes([1; 16]);
+        let task = TaskId::from_bytes([3; 16]);
+        let blocker = TaskId::from_bytes([4; 16]);
+        let view = view_with_projects(project, project, task, blocker);
+        let device = DeviceId::from_bytes([5; 16]);
+        let meta = OpMeta {
+            id: OpId::from_bytes([6; 16]),
+            device,
+            actor: ActorId::from_bytes([7; 16]),
+            hlc: Hlc::new(1, 0, device),
+        };
+
+        let error = add_dependency(&view, task, task, meta).expect_err("self-cycle should fail");
+
+        assert!(matches!(
+            error,
+            Error::DependencyCycle { cycle } if cycle == vec![task, task]
+        ));
+    }
+
+    #[test]
+    fn removed_dependency_does_not_create_a_cycle() {
+        let project = ProjectId::from_bytes([1; 16]);
+        let task = TaskId::from_bytes([3; 16]);
+        let blocker = TaskId::from_bytes([4; 16]);
+        let mut view = view_with_projects(project, project, task, blocker);
+        let device = DeviceId::from_bytes([5; 16]);
+        let meta = OpMeta {
+            id: OpId::from_bytes([6; 16]),
+            device,
+            actor: ActorId::from_bytes([7; 16]),
+            hlc: Hlc::new(1, 0, device),
+        };
+        view.dependencies.insert(
+            (task, blocker),
+            DependencyRegister {
+                added: Some(Stamp {
+                    hlc: Hlc::new(1, 0, device),
+                    op: meta.id,
+                }),
+                removed: Some(Stamp {
+                    hlc: Hlc::new(2, 0, device),
+                    op: meta.id,
+                }),
+            },
+        );
+
+        add_dependency(&view, blocker, task, meta).expect("removed edge cannot form a cycle");
     }
 
     fn view_with_projects(

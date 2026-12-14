@@ -61,8 +61,18 @@ pub enum Error {
     TaskAlreadyExists(TaskId),
     #[error("tasks {task} and {blocker} belong to different projects")]
     CrossProjectDependency { task: TaskId, blocker: TaskId },
+    #[error("dependency would create a cycle: {}", format_task_cycle(.cycle))]
+    DependencyCycle { cycle: Vec<TaskId> },
     #[error("invalid {field}: {reason}")]
     InvalidField { field: &'static str, reason: String },
+}
+
+fn format_task_cycle(cycle: &[TaskId]) -> String {
+    cycle
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" -> ")
 }
 
 #[cfg(test)]

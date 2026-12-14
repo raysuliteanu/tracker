@@ -139,7 +139,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 
 **Goal:** the owner can model real work where tasks wait on each other and repeat. All merge rules are covered by proptests before sync exists.
 
-**Entry criteria:** M0 exit criteria met.
+**Entry criteria:** M0 implementation is complete. By owner decision, M1 may proceed while M0's dogfooding gate remains open; this overlap does not mark M0 complete or waive any M0 exit criterion.
 
 | Task | Work | Done when |
 | --- | --- | --- |
