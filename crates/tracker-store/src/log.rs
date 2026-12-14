@@ -38,7 +38,9 @@ impl Store {
         received_at: u64,
         fail_after: Option<usize>,
     ) -> Result<(), Error> {
-        let transaction = self.connection_mut().transaction()?;
+        let transaction = self
+            .connection_mut()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         append_op_to(&transaction, op, Origin::Local, received_at)?;
         if fail_after == Some(1) {
             return Err(std::io::Error::other("injected failure after op append").into());
@@ -245,6 +247,55 @@ mod tests {
                 .expect("table should be queryable");
             assert_eq!(count, 1, "{table} was not committed");
         }
+    }
+
+    #[test]
+    fn two_connections_can_interleave_writes_without_busy_errors() {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let path = temp.keep().join("tracker.sqlite3");
+        let mut first = Store::open(&path).expect("first store should open");
+        let mut second = Store::open(&path).expect("second store should open");
+        let make_ops = |start: u8| {
+            (start..start + 10)
+                .map(|id| {
+                    let device = DeviceId::from_bytes([start; 16]);
+                    Op {
+                        id: OpId::from_bytes([id; 16]),
+                        device,
+                        actor: ActorId::from_bytes([3; 16]),
+                        hlc: Hlc::new(u64::from(id), 0, device),
+                        project: ProjectId::from_bytes([id; 16]),
+                        kind: OpKind::Unknown("test.only".to_owned()),
+                        kind_ver: 1,
+                        body: Vec::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let first_ops = make_ops(10);
+        let second_ops = make_ops(20);
+        let barrier = std::sync::Barrier::new(3);
+
+        std::thread::scope(|scope| {
+            for (store, ops) in [(&mut first, first_ops), (&mut second, second_ops)] {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    barrier.wait();
+                    for op in ops {
+                        store
+                            .commit_local(&op, 100)
+                            .expect("concurrent commit should succeed");
+                    }
+                });
+            }
+            barrier.wait();
+        });
+
+        let count: i64 = first
+            .connection()
+            .query_row("SELECT COUNT(*) FROM ops", [], |row| row.get(0))
+            .expect("ops should be queryable");
+        assert_eq!(count, 20);
     }
 
     #[test]
