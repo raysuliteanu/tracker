@@ -1,1 +1,24 @@
 //! Pure domain types and rules for Tracker.
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum Error {
+    #[error("invalid {field}: {reason}")]
+    InvalidField { field: &'static str, reason: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    #[test]
+    fn error_message_is_readable() {
+        let error = Error::InvalidField {
+            field: "title",
+            reason: "must not be empty".to_owned(),
+        };
+
+        assert_eq!(error.to_string(), "invalid title: must not be empty");
+    }
+}
