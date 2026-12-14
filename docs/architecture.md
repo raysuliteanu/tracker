@@ -1,0 +1,501 @@
+# Tracker — Architecture (Draft v0.1)
+
+**Status:** First draft for review. Not approved. Only two open items remain, both deferred by the owner (OPEN-16, OPEN-18). Open questions are marked **[OPEN-n]** and collected in §16.
+**Inputs:** [`prd.md`](prd.md), [`product-brief.md`](product-brief.md), [`web-ui-wasm-investigation.md`](web-ui-wasm-investigation.md), and the archived [`old/design-local-first.md`](old/design-local-first.md) (concepts only; the product brief says to start fresh).
+**Decision records:** Until this document is accepted, decisions and trade-offs are recorded here. After acceptance, changes are recorded as ADRs (`adr` skill) that reference the affected section.
+**Language:** Rust. Section 3 records the stack. Algorithm and library names in §9 are *candidates* for the encryption specification, not decisions.
+**Scope:** system structure, data and sync design, and the technical decisions needed to start M0 without blocking M1–M4 or sharing. Detailed crypto specs, the wire protocol, and the UI designs are separate documents (§15).
+
+---
+
+## 1. Drivers
+
+Architecture is shaped by these PRD requirements, in priority order:
+
+| # | Driver | Source |
+| --- | --- | --- |
+| D1 | Fully offline; every change applies locally first and never needs the network | Goals 4–5, S-3, AC-3, AC-24 |
+| D2 | Multi-device merge of offline edits, per-field, no silent loss | S-4, S-5, AC-25 |
+| D3 | Server sees only ciphertext plus routing metadata; no keys on the server | S-6, AC-27, §11 |
+| D4 | Post-quantum-safe key establishment, standard primitives, independent review before sync ships | S-8, §14 |
+| D5 | Sharing (per-project keys, owners, members, standing grants) must fit later with no data-model rework | §10 |
+| D6 | Explainable, deterministic "next" ranking | §7, AC-9–AC-12 |
+| D7 | Stable, versioned JSON; non-interactive; documented exit codes | AC-21–AC-23 |
+| D8 | CLI, then TUI, then a browser peer, over one set of rules | §12, web-ui investigation |
+| D9 | Sync never blocks or slows local commands | S-12 |
+| D10 | Self-hostable server with the same protocol as the hosted one | §11 |
+
+## 2. Principles
+
+1. **The operation log is the source of truth.** Task tables are a materialized view that can be dropped and rebuilt. This is the one decision that cannot be retrofitted, so it is in M0 even though sync is M2.
+2. **A pure core.** All task rules (transitions, dependencies, recurrence, ranking, merge) live in a crate with no I/O, no clock, and no filesystem. Time and randomness are passed in.
+3. **Everything else is a thin shell.** CLI, TUI, store, sync client, and server call the core. None re-implement a rule.
+4. **Encrypt at the envelope.** The op payload is opaque to the log and to the server. Encryption and signing wrap ops at upload and do not change the op itself.
+5. **Design for sharing, build for one person.** Keys, ownership, and actor identity exist from M0 with a single owner.
+6. **No custom cryptography.** Use reviewed libraries for audited primitives.
+
+## 3. Technology stack
+
+| Concern | Choice | Notes |
+| --- | --- | --- |
+| Language | Rust (stable, edition 2024), pinned in `rust-toolchain.toml` | Per project convention. |
+| Workspace | Cargo workspace; `mise` for non-Rust tooling; `just` for tasks | |
+| CLI | `clap` (derive) + `clap_complete` | AC-33. |
+| Config | `toml` + `serde`; paths via `directories` | AC-34. |
+| Local store | SQLite via `rusqlite` (bundled), WAL mode; raw SQL, no ORM | AC-20. Plain SQLite in v1 (§9.4). |
+| IDs | Random 128-bit IDs for tasks and projects; UUIDv7 for ops; CLI shows the shortest unique prefix | §5.1, §10. |
+| Serialization | `serde`; ops as CBOR (`ciborium` or `minicbor`); sync envelope metadata, CLI output, and export as JSON | §5.2, §8.6. |
+| JSON schema | `schemars` generates the versioned output schema | AC-21. |
+| Server | `axum` + `tokio`; `tower` middleware | |
+| Server DB | Postgres for the hosted service; storage trait; self-host also supports SQLite | §8.7. |
+| Client HTTP | `reqwest` (rustls) | |
+| TUI | `ratatui` + `crossterm` | M3. |
+| Errors | `thiserror` in libraries; `anyhow` with `.context()` in binaries | |
+| Observability | `tracing` (+ `tracing-subscriber`); no OTel in the client | |
+| Testing | `proptest`, `insta`, `assert_cmd`, `cargo-fuzz`, `cargo-nextest` | §14. |
+| Time | `jiff` (or `time`) for civil dates and recurrence | Dates are timezone-free in v1. |
+| Crypto | RustCrypto and/or a verified PQ library | §9 candidates only. |
+
+## 4. System context and components
+
+```
+                      ┌────────────────────────────────────────────┐
+                      │                User machine                │
+                      │                                            │
+  tracker (CLI) ──┐   │   ┌─────────────┐      ┌───────────────┐   │
+  tracker tui   ──┼──►│   │ tracker-core│◄─────│ tracker-store │   │
+  sync worker   ──┘   │   │ (pure rules)│      │ (SQLite)      │   │
+                      │   └──────▲──────┘      └───────▲───────┘   │
+                      │          │                     │           │
+                      │   ┌──────┴──────┐       ┌──────┴────────┐  │
+                      │   │tracker-sync │──────►│ tracker-crypto│  │
+                      │   │  (client)   │       │   (keys, AEAD)│  │
+                      │   └──────┬──────┘       └───────────────┘  │
+                      └──────────┼─────────────────────────────────┘
+                                 │ HTTPS: encrypted ops only
+                      ┌──────────▼─────────┐
+                      │   tracker-server   │  stores ciphertext + routing metadata
+                      │ (hosted/self-host) │  serves web UI assets (M4)
+                      └──────────┬─────────┘
+                                 │
+                      browser peer (M4): same core compiled to WASM,
+                      its own store and keys, enrolled like any device
+```
+
+### 4.1 Crates
+
+```
+crates/
+  tracker-core/     Domain types, ops, fold/materialize, merge rules, transitions,
+                    dependencies, recurrence, ranking + explanation. No I/O.
+                    Must compile for wasm32-unknown-unknown.
+  tracker-proto/    Wire types: envelopes, sync request/response, versioned.
+  tracker-crypto/   Key hierarchy, AEAD, signing, KEM, recovery phrase. No I/O.
+                    Must compile for wasm32-unknown-unknown.
+  tracker-store/    SQLite schema, migrations, op append, materialization,
+                    queries, outbox. Native only.
+  tracker-sync/     Client sync engine: push/pull, enrollment, retry, state.
+  tracker-server/   Server library + binary.
+  tracker-cli/      Binary `tracker`. Commands, output rendering, exit codes.
+  tracker-tui/      (M3) ratatui front end.
+  tracker-web/      (M4) browser peer; deferred.
+```
+
+Dependency rules (enforced by `cargo deny`/a CI check):
+
+- `tracker-core` and `tracker-crypto` depend on no other workspace crate (`tracker-core` may not depend on `tracker-crypto` or vice versa).
+- `tracker-store` depends on `tracker-core`.
+- `tracker-sync` depends on core, store, crypto, proto.
+- `tracker-server` depends on proto only. It never depends on core or crypto, so it structurally cannot read content.
+- Front ends depend on core, store, and sync; never on each other.
+
+This is more crates than the minimum. The web investigation asks for portability, not a crate per concern; the splits here are the ones that carry a rule (WASM-clean, server cannot read content, no I/O in core). If M0 feels heavy, `tracker-proto` can start as a module of `tracker-sync` and move out at M2.
+
+### 4.2 Processes
+
+| Process | Lifetime | Role |
+| --- | --- | --- |
+| `tracker <cmd>` | Short-lived | Opens the store, applies one command, prints, exits. |
+| `tracker tui` (M3) | Interactive | Same store; refreshes on store change. |
+| `tracker daemon` | Long-lived, per user | Background sync (§8.5). Optional for local use; the CLI never requires it. |
+| `tracker-server` | Long-lived | Stores and relays encrypted ops. |
+
+There is no local HTTP API in v1 (PRD §12.4). The CLI and TUI link the core directly.
+
+## 5. Data model
+
+### 5.1 Identities
+
+| Name | What it is |
+| --- | --- |
+| `AccountId` | Hash of the account public key derived from the recovery phrase (§9.2). Not an email. Local-only accounts have one too, generated at first run, so enabling sync later does not change identities. |
+| `DeviceId` | Random 128-bit ID per device; also owns a device keypair. |
+| `ActorId` | The person who made a change. In v1 it equals `AccountId`; in sharing it is the member's account. Carried on every op (PRD §10.1). |
+| `ProjectId`, `TaskId` | Random 128-bit. **Not UUIDv7:** time-ordered IDs share their leading characters, so the short prefixes the CLI displays would be useless. Creation time is stored as a field. Newtypes in Rust. |
+| `OpId` | UUIDv7 (never typed by users; time order helps storage locality). |
+
+All IDs and enums are newtypes or enums in `tracker-core`.
+
+### 5.2 Operations
+
+An op is an immutable fact. The unit of sync and the activity log.
+
+```
+Op {
+  id:        OpId           // UUIDv7
+  device:    DeviceId
+  actor:     ActorId
+  hlc:       Hlc            // hybrid logical clock (§6.1)
+  project:   ProjectId      // the stream this op belongs to
+  kind:      OpKind         // enum, versioned
+  kind_ver:  u16
+  body:      bytes          // typed per kind, opaque to store and server
+}
+```
+
+Op kinds (initial set):
+
+| Kind | Effect |
+| --- | --- |
+| `project.create` / `project.set` | Name, ranking mode, archived flag, owner. |
+| `task.create` | Task ID, initial field values. |
+| `task.set` | One or more fields: title, notes, status, due, priority, assignee, recurrence, explicit position. Each field is an independent register (§6.2). |
+| `task.label` | Add or remove a label (set semantics, §6.3). |
+| `dep.add` / `dep.remove` | Dependency edge. |
+| `member.*`, `grant.*`, `key.*` | Reserved for sharing. Not emitted in v1. |
+
+Rules:
+
+- An op that changes status, completion time, or the recurrence chain carries the data it needs. Folds never read the clock.
+- `kind_ver` is honored forever. Unknown kinds or versions are stored, synced, and skipped in the fold, not dropped. Older clients keep working with newer ones, with a warning, until upgrade.
+- `task.set` may carry several fields. The merge is still per field.
+
+### 5.3 Local store (SQLite)
+
+Two groups of tables, kept apart:
+
+1. **Log tables (authoritative):** `ops` (above, plus `received_at`, `origin`), `device`, `account`, `sync_state` (per-stream cursors), `outbox` (op IDs not yet acknowledged by the server), `keys` (wrapped key material; §9.4).
+2. **View tables (derived, droppable):** `projects`, `tasks`, `task_labels`, `task_deps`, `field_meta` (the winning `(hlc, device)` and the superseded values for each field), search index (FTS5).
+
+A local command runs in **one transaction**: validate against the view, append the op, apply it to the view, append an outbox row. Either all happen or none, so a change and its outbound operation are durable together (web-ui investigation §2). `tracker admin rebuild` drops the view tables and replays `ops` in order; a test proves it matches the incremental result.
+
+Concurrency: SQLite WAL, `busy_timeout`, short transactions. CLI, TUI, and the sync worker can all use the file at once. The TUI detects changes through `PRAGMA data_version` polling.
+
+SQL schema is separate from the JSON output schema, export format, and sync protocol. Each has its own version.
+
+### 5.4 Activity log
+
+The activity log is a query over `ops` for a project, plus `field_meta` for superseded values. No separate table is written. It is therefore automatically complete for the project's life (PRD §10.2), carries actor identity, and preserves losing values (S-5).
+
+## 6. Merge
+
+### 6.1 Clock
+
+Hybrid logical clock `(wall_ms, counter, device_id)`.
+
+- **Why:** the PRD says "newest timestamp wins, device ID tie-break." A plain wall clock lets a device with a wrong clock override everything forever. An HLC follows wall time but never moves backward and absorbs remote times, so ordering is total and monotonic per device.
+- Total order is `(wall_ms, counter, device_id)`. It is compared in the fold; never wall time alone.
+- Clock skew bound: the sync client rejects remote ops with an HLC more than a configured limit (24 h) ahead of local time, so one broken clock cannot win every future conflict. Rejected ops are kept in quarantine, retried as local time catches up, and surfaced in `sync status`; the user can accept them explicitly.
+
+### 6.2 Per-field registers
+
+Each task field is a last-writer-wins register ordered by HLC. A losing value moves to `field_meta` and is reachable through the activity log.
+
+- **Status** is one register. The local command validates transitions (§6.2 of the PRD) against local state. Two devices can concurrently produce a combination that is invalid on one device (for example, cancel and start); the merge takes the later status without re-validating. Folds never reject an op for transition rules, or devices would diverge.
+- **Notes** are a single register in v1. Concurrent note edits lose one version into the activity log. Text merge is not planned for v1.
+- **Explicit position** is a register holding a fractional index string; ties on equal keys break by `TaskId`. The position lives on the task, so a reorder is a one-field write that fits per-field merge. Concurrent moves into the same gap tie-break by `TaskId` and never lose tasks. Keys can grow long under repeated insertion between the same neighbours, so the client re-spaces a project's keys occasionally (as ordinary `task.set` ops).
+
+### 6.3 Sets and edges
+
+- **Labels:** add-wins set (an add with a later or concurrent HLC beats a remove). Concurrent add/remove resolves to present.
+- **Dependencies:** add-wins edge set within a project.
+- **Cycles from concurrent adds.** The local command rejects a cycle (AC-17). Two devices can each add one edge of a cycle offline. The fold detects a cycle when applying an edge and **deactivates the edge with the highest HLC in the cycle**. The edge stays in the log; the activity log and `tracker dep list` show it as "dropped to resolve a cycle." The rule is deterministic, so every device converges.
+- **Cross-project edges** are impossible by construction: `dep.add` is a project-scoped op, and a fold ignores an edge whose endpoints are not both in its project.
+
+### 6.4 Recurrence under concurrency
+
+If two devices complete the same recurring task offline, each would create a next occurrence, violating AC-18 ("exactly one").
+
+- The next occurrence has a **deterministic `TaskId`** derived from `(parent TaskId, occurrence due date)`. Both devices produce the same ID, so the two `task.create` ops merge as one task with identical fields.
+- `done` on the parent records `occurrence_created = <child id>`; a later completion of an already-completed parent does not create another.
+- A done task that is reopened and completed again produces the same next due date and ID. Because completion creates the next task only if none exists with that ID, the operation is idempotent.
+
+### 6.5 Delete and archive
+
+No hard delete. Projects archive. Tasks end as `done` or `cancelled`. This avoids tombstone resurrection problems. There is no purge or delete in v1. A synced hard delete needs tombstones and server garbage collection, and conflicts with the activity-log guarantees; it is a later design pass.
+
+### 6.6 Convergence property
+
+For any set of ops, any application order yields identical view tables. Tested with proptest (§14). The fold is deterministic, uses no clock or randomness, and depends only on op content and HLC order.
+
+## 7. Next list and ranking
+
+Ranking is a pure function in `tracker-core`: `rank(view, now: Date, filter) -> Vec<RankedTask>`. It reads no clock.
+
+- **Eligibility:** pending or active (PRD §7.1). Blocked is derived: any dependency in pending, active, or waiting. Cancelled and done dependencies do not block.
+- **Computed score:** a sum of named factors, each a small integer or bounded value, so the explanation is the list itself:
+
+  | Factor | Contribution (initial weights; tunable via tests, not user config in v1) |
+  | --- | --- |
+  | Due | Overdue and due-today highest, then decays over days until the due date is far; none = 0 |
+  | Priority | high > medium > low > none |
+  | Active over pending | fixed bonus |
+  | Blocked | large penalty, enough to rank below all unblocked tasks |
+  | Age | tie-break only: oldest `created` first |
+
+- **Explicit mode:** the project's tasks sorted by position. Cross-project merge maps position `i` of `n` to a score in the computed range, where position 1 is the top (PRD §7.3). The mapping is one function and is documented.
+- **Explanation:** the same function returns `Vec<Factor { name, value, contribution }>`. `--explain` renders it. There is no separate "explain" code path, so the explanation cannot disagree with the order.
+- **Time:** "today" is passed in by the caller using the local civil date. Due dates are plain dates, so there is no timezone handling in the core.
+- **Performance:** ranking runs over the open-task set in memory loaded by one query. At personal scale (thousands of open tasks) this is well under any interactive threshold. No incremental ranking structure is planned. The ranking is not stored.
+
+Golden fixtures for ranking are shared by the native and WASM builds (§12).
+
+## 8. Sync
+
+### 8.1 Model
+
+Sync is replication of encrypted ops. The server is a dumb, append-only relay of opaque envelopes grouped into **streams**. It does not merge, validate, or interpret ops.
+
+- **One stream per project**, plus one **keyring stream** per account (holds wrapped project keys; §9). Per-project streams are what make sharing a matter of key distribution instead of a data migration.
+- The server assigns each envelope in a stream a monotonic **sequence number**. Clients keep one cursor per stream.
+- **Push:** the client uploads outbox envelopes. The server appends and returns assigned sequence numbers. Uploads are idempotent by `OpId`.
+- **Pull:** the client asks for envelopes after its cursor, in order, and applies them via the fold.
+- Merge is entirely client side. Order of arrival does not matter (§6.6).
+
+### 8.2 Envelope
+
+```
+Envelope {
+  stream:     StreamId
+  op_id:      OpId
+  key_epoch:  u32           // which project key encrypted this
+  device:     DeviceId
+  sig:        Signature     // device signature over (stream, op_id, key_epoch, ciphertext)
+  ciphertext: bytes         // AEAD(op), with stream/op_id/epoch as associated data
+}
+```
+
+Visible to the server: stream ID, op ID, key epoch, device ID, sizes, arrival time. Not visible: kind, fields, titles, notes, labels, project names, actor, HLC.
+
+Because signing and encryption wrap the stored op bytes, history created in M0 (before sync exists) is uploaded at first enable with no format change. M0 ops are never "retrofitted."
+
+### 8.3 Authentication to the server
+
+A device holds a keypair enrolled to the account. Requests are signed (or use a short-lived token obtained by signing a server challenge). The server tracks `AccountId -> {device public keys, stream IDs, quotas, optional email}`.
+
+**Hosted-service access control (decided).** The hosted service launches as an invited alpha/beta. Creating an account requires an **invite code**, usually delivered by email; the server enforces an allowlist or code redemption, plus per-IP rate limits and per-account storage and op-rate quotas. Self-hosted servers can disable invite codes. Invite codes gate hosted account creation only; they do not change the key model.
+
+**Email.** The PRD (S-1, §11) says enabling sync requires no email. The owner now leans toward requiring a verified email for hosted accounts, because sharing is by email invitation. This conflicts with the PRD and needs a product decision ([OPEN-18]). Architecturally either works: the account is identified by `AccountId`, and email is an optional server-visible attribute bound to it, so requiring it later adds a verification step without changing keys, streams, or ops. Trade-off: required email makes account recovery of the *login* easier and supports invites, but gives the server a link between a person and their encrypted data, a privacy cost the PRD currently avoids. Email does not by itself make atproto easier; atproto would replace or complement email as an identity (DID/handle) at the sharing phase (PRD §10.3), and the design keeps `ActorId` and `AccountId` abstract so that is possible.
+
+### 8.4 Enrollment
+
+- **New account:** generate the recovery phrase, derive account keys (§9.2), register the first device, create the keyring stream, upload history. The CLI shows the phrase once with the loss warning (S-7).
+- **Join:** enter the phrase on the new device; derive the same account keys; register the device; pull the keyring, then each project stream.
+- **Disable:** stop all network activity. Local data and pending outbox stay (AC-31).
+
+### 8.5 Automatic sync: the daemon
+
+S-9 asks for sync after local changes, on reconnect, and periodically, while the CLI is a short-lived process.
+
+**Decision: a per-user background daemon (`tracker daemon`) performs sync.** Reasoning, drawing on Atuin's experience:
+
+- Atuin originally synced from a forked process after a command ran, throttled by elapsed time, to avoid operating a daemon. Its stated reasons for adding a daemon (PR #2006, 2024) were: sync not driven by shell usage, so machines are current before first use; keeping database writes off the hot path; and flexibility for later features such as an in-memory search index. Its later work added autostart, pidfile and locking, version-mismatch detection and restart, and `start/status/stop/restart` subcommands.
+- That matches S-9 directly. A forked, usage-driven sync cannot do "periodic in the background" or "on reconnect" when no command is running.
+- Not all of Atuin's motives apply. Our writes go to a local SQLite file in a short transaction and are not on a hot path, so we do not route writes through the daemon.
+
+Design:
+
+1. **The store is the coordination point, not the daemon.** The CLI and TUI write to SQLite directly, in one transaction with the outbox row (§5.3). They work identically whether or not the daemon runs (D1, D9).
+2. **The daemon pushes the outbox, pulls streams, and applies them through the same fold.** After a pull it must update every view derived from the log (Atuin had a bug where only one record type was rematerialized after sync; ours has one fold, and a test covers it).
+3. **Wake-ups:** a local IPC (Unix domain socket) lets the CLI nudge the daemon after a write so sync starts at once. The daemon also polls the store's `data_version`, so a missed nudge only delays sync. Periodic timer and network-change events cover reconnect.
+4. **Lifecycle:** `tracker sync enable` sets `daemon.enabled` and autostart. The CLI starts the daemon on demand if it is not running (pidfile + lock). Optional `tracker daemon install` writes a launchd agent or systemd user unit. The TUI can run the same sync loop in-process if no daemon is present.
+5. **Version skew:** the CLI sends its version on the IPC handshake; a mismatched daemon is restarted (Atuin lesson).
+6. **Subcommands:** `tracker daemon start|stop|status|restart|install`.
+7. **Fallback:** if the daemon cannot run (restricted environment, no IPC), `tracker sync now` still works in the foreground, and the CLI may spawn a short-lived detached worker after writes.
+
+Failure handling: the daemon records `last_error`, `last_success`, and pending count in `sync_state`. Each command reads that row and prints one stderr warning line while failing (AC-29, S-12). The command's own path never does network I/O.
+
+Cost accepted: a long-lived process to package, supervise, upgrade, and test, and one more thing to explain to users. Windows needs a different IPC (named pipes) and service model, which fits the "Windows follows" plan.
+
+### 8.6 Protocol shape
+
+HTTPS, JSON envelope with CBOR ciphertext payloads (§5.2), versioned in the path (`/v1`). Endpoints, roughly: `POST /accounts`, `POST /devices`, `GET /streams/{id}?after=N`, `POST /streams/{id}/ops`, `GET /streams`. Long-poll or SSE for server-to-client wake-up is optional; polling with backoff is sufficient for M2. The wire format is specified separately (§15).
+
+### 8.7 Server
+
+- Stores envelopes and account/device/stream metadata. No decryption keys, no plaintext, no content-aware code (crate rule, §4.1).
+- Same binary and protocol serve hosted and self-hosted. "Self-hosted" means the user runs the sync server and the web server (which serves the M4 web UI) themselves; local devices always use SQLite regardless.
+- **Hosted:** Postgres. The service is expected to run on a platform such as Fly.io, so the server is stateless apart from the database and can scale horizontally. Per-stream sequence numbers are assigned in the database, not in process memory. Scale is unknown and depends on adoption, so no scale-specific design is made now.
+- **Self-host:** the server's storage need is small (append-only envelopes with a per-stream sequence, plus account and device records), so it sits behind a storage trait. Self-hosters can choose SQLite (a single binary with no database to run) or Postgres. The cost is two backends to test, against a small storage surface.
+- Serves the web UI static assets in M4 (web-ui investigation, Option A).
+- Telemetry: the client sends anonymous aggregated counters only after opt-in, to an endpoint distinct from sync, with no task content. Event list is defined with the telemetry spec.
+
+## 9. Security and cryptography
+
+> **This section states structure and candidates. It is not the encryption specification.** The PRD (§14) requires a separate spec and independent review before M2 ships. Nothing here should be implemented until that spec is accepted. All named primitives and libraries must be verified for current maturity and audit status before selection.
+
+### 9.1 Threat model (initial)
+
+In scope: an honest-but-curious or compromised server or database; network attackers; stolen server backups; tampered, replayed, reordered, or wrong-key envelopes; a lost device (before and after removal). Out of scope for v1: a compromised client device or OS; malicious modified app code for the browser peer (called out in the web investigation); traffic analysis beyond coarse metadata.
+
+### 9.2 Key hierarchy (proposed)
+
+```
+Recovery phrase (high-entropy, e.g. 256-bit, human-encoded)
+   └─ HKDF ─► Account root key
+                ├─► Account signing keypair   (→ AccountId)
+                ├─► Keyring encryption key    (encrypts the keyring stream)
+                └─► (reserved) key-wrapping keys
+
+Per device:    device signing keypair + device KEM keypair (hybrid classical + PQ)
+Per project:   random 256-bit content key, one per key epoch
+```
+
+- **Why the phrase is symmetric:** a 256-bit secret from the phrase makes enrollment of the user's own devices post-quantum-safe by construction, with no public-key exchange. The hybrid KEM is needed where the secret cannot be shared in advance: sharing with other people (later), and optionally device-to-device enrollment without typing the phrase.
+- **Project content keys** are random, stored wrapped under the keyring key (owner's devices) and, in the sharing phase, wrapped to each member device using the hybrid KEM.
+- **Rotation:** removing a member creates a new key epoch. New ops use the new epoch; old ops stay readable with old epoch keys. A removed member keeps what they received (PRD §10.2).
+
+### 9.3 Primitive candidates
+
+| Need | Candidates (to be verified and selected in the spec) |
+| --- | --- |
+| AEAD | XChaCha20-Poly1305 or AES-256-GCM (RustCrypto, or `aws-lc-rs`) |
+| Signatures | Ed25519 (decided for v1; S-8 requires post-quantum safety for key establishment only. Revisit in the encryption spec) |
+| KEM (hybrid) | X25519 + ML-KEM-768, combined by a standard combiner; libraries to assess include `libcrux` (formally verified ML-KEM) and RustCrypto `ml-kem` |
+| KDF | HKDF-SHA-256 |
+| Phrase encoding | BIP-39-style wordlist, or a purpose-built encoding with checksum |
+| Randomness | OS CSPRNG (`getrandom`), including its `wasm32` support via browser `crypto.getRandomValues` |
+
+Rules: no custom constructions; versioned key and envelope formats; constant-time comparisons through the libraries; secrets wrapped in `zeroize`-aware types.
+
+### 9.4 Local key storage
+
+The account and device keys live in the OS credential store where available (macOS Keychain, Secret Service on Linux) with a restricted-permission file fallback for headless hosts. The local store is a SQLite file, not encrypted at rest in v1.
+
+SQLite itself has no built-in encryption (the official encryption extension is a paid product). The usual open-source route is SQLCipher (AES-256, page level), which `rusqlite` supports through the `bundled-sqlcipher` feature. Trade-offs that lead to deferring it:
+
+- The database key must live somewhere. If it sits in the OS keychain, protection is against someone who copies the file without the login session; full-disk encryption (FileVault, LUKS) gives most of that already.
+- Build cost: SQLCipher needs a crypto backend (OpenSSL or vendored), which complicates Windows and cross builds. The WASM build uses a different backend.
+- It is a different SQLite build to track for security fixes, and it adds a second layer to the encryption review.
+
+Mitigation: all database opens go through one function in `tracker-store`, so adding a SQLCipher feature flag and a keyed open later does not touch callers. The plain-SQLite choice is revisited before M2 if the review recommends it.
+
+### 9.5 Sharing fit (not built in v1)
+
+The v1 design carries what sharing needs:
+
+- Per-project streams and keys, with `key_epoch` on every envelope.
+- Owner and actor on projects and ops; membership as per-project ops (reserved kinds).
+- Standing grants: a per-owner record in the keyring stream. On project creation, the client wraps the new key to each grantee's device keys (the "key shared at creation" rule).
+- Private projects of a member are stored in that member's account and server. Streams never cross servers.
+- Authorization is enforced by clients on the fold (ignore ops from non-members) and by the server only at stream-write level (a signed device may append to streams it is a member of). Peer-enforced roles are advisory against a malicious member; the server cannot read content to enforce more. This is inherent (old design-local-first §9) and is recorded as an accepted limit.
+
+### 9.6 Review gate
+
+M2 does not ship until the independent review is complete (PRD §14). Who reviews and when is **deferred by the owner**: a paid external review is only justified if the project gains users, so the decision waits for traction. The architecture does not depend on it. It can be built and run by the owner on their own devices before any release, but the PRD gate (S-8) still applies to anything shipped to others, and the PRD's open item stays open. Architecture helps the review by keeping crypto in `tracker-crypto` (small, no I/O), keeping the server unable to import it, and providing the AC-27 test (§14).
+
+## 10. CLI architecture
+
+- Commands map to core use cases: each is `parse → load context → core function → store transaction → render`. Handlers hold no business rules.
+- **Output:** every command builds a typed result. A renderer produces human text or the JSON form. JSON types derive `Serialize` + `JsonSchema` and include `schema_version`. Changes to JSON are additive within a version; breaking changes bump it.
+- **Streams:** data goes to stdout; warnings and sync notices go to stderr (S-12). `--json` stdout is always valid JSON.
+- **Exit codes:** `0` success; `2` usage; `3` not found; `4` conflict (invalid transition, cycle, cross-project dep); `5` sync failure (for `sync now`); `1` other. Documented in `--help` and the docs.
+- **Non-interactive:** no prompts by default. The only prompts, such as confirming a destructive purge, have flags to skip them.
+- **Notes:** `$EDITOR` is launched only on request; web has an in-page editor.
+- **Task IDs:** random 128-bit IDs, shown as the shortest unique prefix (minimum 4 characters, like git or jj), accepted anywhere as any unambiguous prefix. Example: `tracker done 7f3a`. JSON always carries the full ID. Trade-offs considered:
+
+  | Option | User experience | Cost |
+  | --- | --- | --- |
+  | Random ID + shortest unique prefix (chosen) | Short to type, stable forever, safe in scripts and across devices | Prefix may lengthen as the task set grows (a synced device may need 5 characters where one needed 4); not memorable |
+  | Short random keys (e.g. 5 base32 characters) | Easy to read aloud and type | Global collisions are possible when devices create tasks offline, so one gets renamed on merge, which breaks scripts and references |
+  | Per-listing numbers (Taskwarrior style: `1`, `2`, `3`) | Easiest to type | Meaning changes between commands, unsafe for scripts; could be added later as a convenience that resolves through the last listing, never in JSON |
+- **Completions and config:** `clap_complete` generates scripts; config is validated against a typed struct, and `config set` rejects unknown keys.
+- **Paths:** XDG on Linux, `~/Library/Application Support` on macOS, overridable with `TRACKER_HOME`. Documented (AC-20).
+
+## 11. Export and import
+
+- `tracker export` emits a versioned JSON document. The user chooses the content when exporting:
+  - `--format state` (default): current projects, tasks, labels, dependencies, recurrence, and the activity summary. Readable, small, and portable.
+  - `--format log`: the full operation log, lossless, including superseded values and actor and clock data.
+- `tracker import` of a state export into an empty store creates ops attributed to the importing device, preserving IDs, so a second import of the same file is idempotent. Importing a log export replays the original ops. The round-trip test (AC-19) compares the view tables for both formats.
+- Export format has its own version, separate from SQL, JSON output, and sync protocol.
+
+## 12. TUI and web readiness
+
+- **TUI (M3):** a ratatui front end calling the same core and store. No new rules. Refresh uses `data_version` polling.
+- **Browser peer (M4):** follows the web investigation, Option A. `tracker-core` and `tracker-crypto` compile to WASM; the browser has its own store (SQLite-WASM on OPFS is the leading candidate), keys, and enrollment. It syncs only through the sync server. The web investigation's checks apply (offline durability, two-tab concurrency, interop, delivery trust).
+- **Constraints that apply from M0:**
+  - No `std::fs`, `std::time::SystemTime`, `std::env`, threads, or native-only crates in core or crypto.
+  - `cargo check --target wasm32-unknown-unknown -p tracker-core -p tracker-crypto` runs in CI as soon as `tracker-core` has real content; until then the rules above are enforced by review.
+  - Behavioral fixtures (ops in → view and ranking out) are data files used by native tests and, later, browser tests.
+  - Core APIs are task-operation or query granularity, not per-field getters, to keep a WASM boundary coarse.
+- **Not decided:** UI framework, browser DB implementation, hosting of web assets.
+
+## 13. Cross-cutting concerns
+
+- **Time:** every function that depends on "now" takes it as a parameter. The store layer owns the system clock. The HLC is the only clock inside the fold.
+- **Op schema evolution:** forward-compatible by `kind_ver`; kinds are never removed; a migration test replays a saved op-log corpus from each released version.
+- **Store schema migrations:** forward-only, versioned (`PRAGMA user_version`), tested from every prior version. View tables can always be rebuilt from the log, so view migrations are cheap.
+- **Log growth:** the log grows forever in v1. Estimated at hundreds of bytes per op; a heavy personal user is in the low tens of MB. Compaction/snapshots are deferred; ops are self-contained and streams are sequenced so a snapshot-plus-tail scheme can be added later.
+- **Logging:** `tracing` with a quiet default; never logs task content or key material at any level.
+- **Platforms:** macOS and Linux first; Windows after. Avoid POSIX-only assumptions in core, store, and sync where cheap (paths, locks via a crate).
+- **Dependency hygiene:** `cargo deny`, `cargo audit`, a minimal-dependency bias in `tracker-crypto`, and lockfile review for security-relevant crates.
+
+## 14. Verification strategy
+
+| Layer | Method | Covers |
+| --- | --- | --- |
+| Core rules | Unit + table tests per transition; golden fixtures for ranking and explanations | §6.2, §7, AC-7, AC-9–AC-12 |
+| Merge | `proptest`: shuffle and duplicate ops across simulated replicas → identical view; incremental ≡ rebuild | D2, AC-25 |
+| Named merge cases | Cycle from concurrent deps; double completion of a recurring task; concurrent same-field edit with losing value kept; unknown op kinds | §6.3–§6.4, S-5 |
+| Store | Transactional atomicity (change + op + outbox), crash tests, migration tests | §5.3 |
+| CLI | `assert_cmd` + `insta` snapshots for text and `--json`; schema validation of every JSON output; exit-code table test | AC-1–AC-23, AC-33–34 |
+| Sync | In-process server with N simulated clients, fault injection (drop, duplicate, reorder, partition); offline-then-reconnect | AC-24–AC-32 |
+| Network silence | Test with sync disabled that no socket opens | AC-24, AC-31 |
+| Crypto | Known-answer tests; negative tests (tamper, replay, wrong key, wrong epoch); fuzz of envelope parsing | PRD §14.1 |
+| AC-27 | Test that dumps the server's whole DB after a scenario and asserts no seeded plaintext (titles, notes, labels, project names) appears | AC-27 |
+| WASM | `cargo check --target wasm32-unknown-unknown` for core/crypto; browser tests at M4 | §12 |
+| CI | `just ci`: `fmt --check`, `clippy -D warnings`, `nextest`, `deny`, `audit` | |
+
+## 15. Milestone mapping
+
+| Milestone | Architecture content |
+| --- | --- |
+| **M0** | `tracker-core` (ops, fold, transitions, ranking), `tracker-store` (log + view + FTS), `tracker-cli`, export/import, config, completions. The op log, HLC, device and actor IDs exist; no envelope, no network. Dependencies and recurrence rules may land after, but the op kinds and merge slots are reserved. |
+| **M1** | `dep.*` and recurrence ops, cycle rule (§6.3), deterministic next-occurrence IDs (§6.4), their proptests. |
+| **M2** | `tracker-crypto`, `tracker-proto`, `tracker-sync`, `tracker-server`, enrollment, sync worker/daemon, sync commands. **Gated by** the crypto spec and the independent review. |
+| **M3** | `tracker-tui`. |
+| **M4** | `tracker-web`: WASM build, browser store, hosted assets, delivery-trust review. |
+| **Later** | Sharing: membership ops, grants, hybrid-KEM key distribution, rotation, owner transfer, export window. |
+
+Companion documents to write: encryption specification; sync wire protocol; CLI JSON schema and exit-code reference; telemetry spec.
+
+## 16. Decisions from review and open questions
+
+### 16.1 Resolved
+
+| ID | Decision | Where |
+| --- | --- | --- |
+| OPEN-1 | `rusqlite` with raw SQL, no ORM. | §3 |
+| OPEN-2 | Random 128-bit task IDs, shown as shortest unique prefix. | §5.1, §10 |
+| OPEN-4 | Per-user sync daemon, informed by Atuin; CLI works without it. | §8.5 |
+| OPEN-10 | Local store is plain SQLite in v1; SQLCipher left possible behind one open function. | §9.4 |
+| OPEN-12 | Export offers both `state` and `log`, chosen at export time. | §11 |
+| OPEN-13 | WASM compile check in CI once `tracker-core` has content. | §12 |
+| OPEN-15 | Ed25519 for v1 signatures. | §9.3 |
+| OPEN-17 | Nine-crate split as drafted; `tracker-proto` may start as a module. | §4.1 |
+| OPEN-3 | CBOR for ops; JSON envelope and CLI/export output. | §3, §8.6 |
+| OPEN-5 | 24 h HLC skew limit; excess ops quarantined, retried, user can accept. | §6.1 |
+| OPEN-6 | Hosted on Postgres; self-host supports SQLite and Postgres behind a trait. | §8.7 |
+| OPEN-7 | Per-task fractional index. | §6.2 |
+| OPEN-8 | No purge or delete in v1. | §6.5 |
+| OPEN-9 | Invite-code gated hosted alpha/beta, plus rate limits and quotas. | §8.3 |
+| OPEN-11 | Exit codes as proposed (0, 1, 2, 3, 4, 5). | §10 |
+| OPEN-14 | Compaction deferred; ops designed to allow it later. | §13 |
+
+### 16.2 Open
+
+| ID | Question | Where | Leaning |
+| --- | --- | --- | --- |
+| **[OPEN-16]** | Independent review definition (carried from PRD §14.1): who, scope, passing criteria. | §9.6 | **Deferred by owner** until there is traction; not needed to start M0 or build M2 |
+| **[OPEN-18]** | Should hosted accounts require a verified email? Conflicts with PRD S-1 and §11 (no email to enable sync). Invite codes cover launch gating either way. | §8.3 | **Deferred by owner** until hosted-service work; owner leans toward requiring it, which needs a PRD change. Not needed for M0–M2 client work |
