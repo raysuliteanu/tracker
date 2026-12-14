@@ -10,7 +10,7 @@ mod store;
 mod view;
 
 pub use activity::{ActivityChange, ActivityEntity, ActivityRecord};
-pub use log::Origin;
+pub use log::{Origin, StoredOp};
 pub use path::StorePaths;
 pub use query::ListFilter;
 pub use store::Store;

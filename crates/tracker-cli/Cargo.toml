@@ -36,7 +36,9 @@ jsonschema = { version = "0.66.0", default-features = false }
 tempfile = "3.27.0"
 
 [build-dependencies]
+anyhow = "1.0.105"
 schemars = "1.2.3"
 serde = "1.0.230"
 serde_json = "1.0.157"
 tracker-core = { version = "0.1.0", path = "../tracker-core" }
+tracker-store = { version = "0.1.0", path = "../tracker-store" }

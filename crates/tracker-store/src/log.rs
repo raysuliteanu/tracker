@@ -11,17 +11,48 @@ pub enum Origin {
 }
 
 impl Origin {
-    const fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Local => "local",
             Self::Remote => "remote",
         }
     }
+
+    pub fn parse(value: &str) -> Result<Self, Error> {
+        match value {
+            "local" => Ok(Self::Local),
+            "remote" => Ok(Self::Remote),
+            _ => Err(Error::InvalidViewValue("origin")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredOp {
+    pub op: Op,
+    pub received_at: u64,
+    pub origin: Origin,
 }
 
 impl Store {
     pub fn all_ops(&self) -> Result<Vec<Op>, Error> {
         all_ops_from(self.connection())
+    }
+
+    pub fn all_stored_ops(&self) -> Result<Vec<StoredOp>, Error> {
+        all_stored_ops_from(self.connection())
+    }
+
+    pub fn import_log(&mut self, ops: &[StoredOp]) -> Result<(), Error> {
+        let transaction = self
+            .connection_mut()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for stored in ops {
+            append_op_to(&transaction, &stored.op, stored.origin, stored.received_at)?;
+        }
+        crate::view::apply_op_to(&transaction)?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn append_op(&self, op: &Op, origin: Origin, received_at: u64) -> Result<(), Error> {
@@ -96,8 +127,16 @@ pub(crate) fn to_i64(value: u64, field: &'static str) -> Result<i64, Error> {
 }
 
 pub(crate) fn all_ops_from(connection: &Connection) -> Result<Vec<Op>, Error> {
+    Ok(all_stored_ops_from(connection)?
+        .into_iter()
+        .map(|stored| stored.op)
+        .collect())
+}
+
+pub(crate) fn all_stored_ops_from(connection: &Connection) -> Result<Vec<StoredOp>, Error> {
     let mut statement = connection.prepare(
-        "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body
+        "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body,
+                received_at, origin
          FROM ops ORDER BY wall_ms, counter, device, id",
     )?;
     let rows = statement.query_map([], |row| {
@@ -111,22 +150,42 @@ pub(crate) fn all_ops_from(connection: &Connection) -> Result<Vec<Op>, Error> {
             row.get::<_, String>(6)?,
             row.get::<_, u16>(7)?,
             row.get::<_, Vec<u8>>(8)?,
+            row.get::<_, i64>(9)?,
+            row.get::<_, String>(10)?,
         ))
     })?;
 
     rows.map(|row| {
-        let (id, device, actor, wall_ms, counter, project, kind, kind_ver, body) = row?;
-        let wall_ms = u64::try_from(wall_ms).map_err(|_| Error::ValueOutOfRange("wall_ms"))?;
-        let device = DeviceId::from(Uuid::parse_str(&device)?);
-        Ok(Op {
-            id: OpId::from(Uuid::parse_str(&id)?),
+        let (
+            id,
             device,
-            actor: ActorId::from(Uuid::parse_str(&actor)?),
-            hlc: Hlc::new(wall_ms, counter, device),
-            project: ProjectId::from(Uuid::parse_str(&project)?),
-            kind: OpKind::from(kind),
+            actor,
+            wall_ms,
+            counter,
+            project,
+            kind,
             kind_ver,
             body,
+            received_at,
+            origin,
+        ) = row?;
+        let wall_ms = u64::try_from(wall_ms).map_err(|_| Error::ValueOutOfRange("wall_ms"))?;
+        let received_at =
+            u64::try_from(received_at).map_err(|_| Error::ValueOutOfRange("received_at"))?;
+        let device = DeviceId::from(Uuid::parse_str(&device)?);
+        Ok(StoredOp {
+            op: Op {
+                id: OpId::from(Uuid::parse_str(&id)?),
+                device,
+                actor: ActorId::from(Uuid::parse_str(&actor)?),
+                hlc: Hlc::new(wall_ms, counter, device),
+                project: ProjectId::from(Uuid::parse_str(&project)?),
+                kind: OpKind::from(kind),
+                kind_ver,
+                body,
+            },
+            received_at,
+            origin: Origin::parse(&origin)?,
         })
     })
     .collect()

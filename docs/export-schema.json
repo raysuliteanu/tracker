@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "format": {
+            "const": "state"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "projects": {
+            "type": "array"
+          },
+          "tasks": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects",
+          "tasks"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "format": {
+            "const": "log"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "ops": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "ops"
+        ]
+      }
+    }
+  ],
+  "properties": {
+    "format": {
+      "enum": [
+        "state",
+        "log"
+      ]
+    },
+    "schema_version": {
+      "const": 1
+    }
+  },
+  "required": [
+    "format",
+    "schema_version"
+  ],
+  "title": "Tracker export format v1",
+  "type": "object"
+}

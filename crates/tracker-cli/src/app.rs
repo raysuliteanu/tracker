@@ -10,8 +10,8 @@ use tracker_core::{
 
 use crate::{
     cli::{
-        AddArgs, AdminCommand, Cli, Command, ConfigCommand, EditArgs, IdArgs, ListArgs, NextArgs,
-        ProjectCommand, RankingModeArg,
+        AddArgs, AdminCommand, Cli, Command, ConfigCommand, EditArgs, ExportFormat, IdArgs,
+        ListArgs, NextArgs, ProjectCommand, RankingModeArg,
     },
     context::Context,
     output::{JsonResult, PathsJson, ProjectJson, RankedTaskJson, ResultData, TaskJson},
@@ -56,6 +56,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Some(Command::Config(command)) => config(command, json),
         Some(Command::Completions { shell }) => completions(shell),
+        Some(Command::Export { format }) => export(format),
         Some(_) => anyhow::bail!("command is not implemented yet"),
     }
 }
@@ -332,6 +333,19 @@ fn find(text: &str, json: bool) -> anyhow::Result<()> {
     for task in tasks {
         println!("{} {}", crate::ids::display_id(task.id, &view), task.title);
     }
+    Ok(())
+}
+
+fn export(format: ExportFormat) -> anyhow::Result<()> {
+    let store = tracker_store::Store::open_default().context("open Tracker store")?;
+    let document = match format {
+        ExportFormat::State => crate::export::ExportDocument::state(&store.load_view()?),
+        ExportFormat::Log => crate::export::ExportDocument::log(&store.all_stored_ops()?),
+    };
+    let stdout = std::io::stdout();
+    let mut writer = stdout.lock();
+    serde_json::to_writer_pretty(&mut writer, &document)?;
+    writer.write_all(b"\n")?;
     Ok(())
 }
 
