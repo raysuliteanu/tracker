@@ -264,6 +264,10 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 
 ## 6. After v1
 
+### Future CLI enhancements (unscheduled)
+
+- **One-shot add with dependencies** (Tracker task `87f9abe4`): support a command such as `tracker add "Title" --deps fce8,fb5c` to create a task and its dependency edges without a separate `dep add`. Validate blocker IDs, same-project rules, and cycles before committing so invalid input does not leave a partial capture. Decide whether `--deps` is comma-separated, repeatable, or both during implementation.
+
 ### M3 — TUI (outlined)
 
 - Entry criteria: the CLI is stable. The store and core APIs support the queries the TUI needs.
