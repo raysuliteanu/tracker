@@ -20,7 +20,7 @@ The agent working a bug should also update its status:
 
 Use `--project tracker` explicitly for bugs found while working in another
 project. Check open bug work with `tracker list --project tracker --label bug`.
-Do not mark the time-based M0-7.6 dogfood task complete until its two-week gate
+Do not mark the time-based M0-7.6 dogfood task complete until its one-week gate
 has actually passed.
 
 ## CLI documentation

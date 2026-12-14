@@ -39,4 +39,8 @@ dogfood-reset:
     tracker project add contextus
     tracker config set default_project contextus
 
+# Summarize daily dogfood activity and open bugs from the local operation log.
+dogfood-status:
+    python3 scripts/dogfood-status.py --project contextus --start 2026-12-13 --days 7
+
 ci: fmt-check lint test deny audit wasm-check

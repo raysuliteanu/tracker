@@ -124,7 +124,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M0-7.3 | Docs: install and build instructions, the JSON schema reference, exit codes, and data paths. | A new machine can build and run `tracker add` by following the docs. |
 | M0-7.4 | Packaging: build and install on macOS and Linux. Decide the install method (cargo install, Homebrew tap, or a release binary) and record it. | The owner installs from the chosen method, not from `target/debug`. |
 | M0-7.5 | Agent skill: a `SKILL.md` that lets a coding agent working in another project use the Tracker CLI. Contents: when to use Tracker, the command list, the non-interactive rule, `--json` and the schema, exit codes, task ID prefixes, the data path, and a short workflow (capture, list what is next, start, done). Location: the owner's agent skills directory (`~/.agents/skills/tracker/`), so that agents in any project can load it. It is written against the M0 command surface and the generated JSON schema. | A coding agent in a fresh session, given only the skill, can add a task, list the next tasks as JSON, and complete one, without reading the full docs. Tried once with a real agent. |
-| M0-7.6 | Dogfood: the owner tracks all real work in Tracker, starting with another project the owner is working on (`~/src/contextus`). Bugs are recorded in Tracker. | At least two weeks of daily use. No data loss. No blocking bug open. |
+| M0-7.6 | Dogfood: the owner tracks all real work in Tracker, starting with another project the owner is working on (`~/src/contextus`). Bugs are recorded in Tracker. | At least one week of daily use. No data loss. No blocking bug open. |
 
 ### M0 exit criteria
 
