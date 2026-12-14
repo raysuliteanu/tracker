@@ -1,0 +1,111 @@
+{
+  "format": "state",
+  "schema_version": 1,
+  "projects": [
+    {
+      "id": "44098f30-ef4a-4156-888b-1a60bf93fd73",
+      "name": "Replay Project",
+      "owner": "e344133d-b4e6-4605-bb6b-2e1e2b342eb4",
+      "ranking": "explicit",
+      "archived": false
+    },
+    {
+      "id": "f728ddaf-19d3-4b85-a27b-d15d9b047a83",
+      "name": "Inbox",
+      "owner": "e344133d-b4e6-4605-bb6b-2e1e2b342eb4",
+      "ranking": "computed",
+      "archived": false
+    }
+  ],
+  "tasks": [
+    {
+      "id": "106d240f-3a5d-47a5-b295-58c73402c706",
+      "project": "44098f30-ef4a-4156-888b-1a60bf93fd73",
+      "title": "M1 blocker",
+      "notes": null,
+      "status": "pending",
+      "due": null,
+      "priority": null,
+      "labels": [],
+      "assignee": null,
+      "created": 1797292120796,
+      "started": null,
+      "completed": null,
+      "explicit_position": null,
+      "recurrence": null,
+      "occurrence_created": null
+    },
+    {
+      "id": "810b112a-b684-5026-8850-0502bedcfbce",
+      "project": "44098f30-ef4a-4156-888b-1a60bf93fd73",
+      "title": "M1 recurring",
+      "notes": null,
+      "status": "pending",
+      "due": "2026-12-18",
+      "priority": null,
+      "labels": [],
+      "assignee": null,
+      "created": 1797292120815,
+      "started": null,
+      "completed": null,
+      "explicit_position": null,
+      "recurrence": {
+        "kind": "weekly",
+        "weekdays": [
+          "monday",
+          "friday"
+        ]
+      },
+      "occurrence_created": null
+    },
+    {
+      "id": "c35a28b1-dad5-4821-9da0-9db04556c414",
+      "project": "44098f30-ef4a-4156-888b-1a60bf93fd73",
+      "title": "M0 revised capture",
+      "notes": "Synthetic note",
+      "status": "done",
+      "due": "2030-01-01",
+      "priority": "high",
+      "labels": [
+        "current"
+      ],
+      "assignee": null,
+      "created": 1797292120732,
+      "started": 1797292120746,
+      "completed": 1797292120751,
+      "explicit_position": "a0",
+      "recurrence": null,
+      "occurrence_created": null
+    },
+    {
+      "id": "c56a3043-8b8a-416d-862c-27dc8eb82c4b",
+      "project": "44098f30-ef4a-4156-888b-1a60bf93fd73",
+      "title": "M1 recurring",
+      "notes": null,
+      "status": "done",
+      "due": null,
+      "priority": null,
+      "labels": [],
+      "assignee": null,
+      "created": 1797292120792,
+      "started": null,
+      "completed": 1797292120815,
+      "explicit_position": null,
+      "recurrence": {
+        "kind": "weekly",
+        "weekdays": [
+          "monday",
+          "friday"
+        ]
+      },
+      "occurrence_created": "810b112a-b684-5026-8850-0502bedcfbce"
+    }
+  ],
+  "dependencies": [
+    {
+      "task": "c56a3043-8b8a-416d-862c-27dc8eb82c4b",
+      "blocker": "106d240f-3a5d-47a5-b295-58c73402c706",
+      "dropped": false
+    }
+  ]
+}

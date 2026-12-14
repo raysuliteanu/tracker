@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::{
     Error, StorePaths,
@@ -27,10 +27,10 @@ impl Store {
         {
             std::fs::create_dir_all(parent)?;
         }
-        let connection = Connection::open(&path)?;
+        let mut connection = Connection::open(&path)?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        migrate(&connection)?;
+        migrate(&mut connection)?;
         Ok(Self { connection, path })
     }
 
@@ -51,48 +51,49 @@ impl Store {
     }
 }
 
-fn migrate(connection: &Connection) -> Result<(), Error> {
-    let version =
-        connection.pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))?;
+fn schema_version(connection: &Connection) -> Result<u32, Error> {
+    let version = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version > SCHEMA_VERSION {
         return Err(Error::UnsupportedSchemaVersion {
             found: version,
             supported: SCHEMA_VERSION,
         });
     }
-    if version < 1 {
-        connection.pragma_update(None, "user_version", 1)?;
+    Ok(version)
+}
+
+fn migrate(connection: &mut Connection) -> Result<(), Error> {
+    if schema_version(connection)? == SCHEMA_VERSION {
+        return Ok(());
     }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version = schema_version(&transaction)?;
     if version < 2 {
-        connection.execute_batch(LOG_SCHEMA)?;
-        connection.pragma_update(None, "user_version", 2)?;
+        transaction.execute_batch(LOG_SCHEMA)?;
     }
     if version < 3 {
-        connection.execute_batch(VIEW_SCHEMA)?;
-        connection.pragma_update(None, "user_version", 3)?;
+        transaction.execute_batch(VIEW_SCHEMA)?;
     }
     if version < 4 {
-        connection.execute_batch(FTS_SCHEMA)?;
-        if version >= 3 {
-            crate::view::apply_op_to(connection)?;
-        }
-        connection.pragma_update(None, "user_version", 4)?;
+        transaction.execute_batch(FTS_SCHEMA)?;
     }
     if version < 5 {
-        connection.execute_batch(DEPENDENCY_SCHEMA)?;
-        if version >= 4 {
-            crate::view::apply_op_to(connection)?;
-        }
-        connection.pragma_update(None, "user_version", 5)?;
+        transaction.execute_batch(DEPENDENCY_SCHEMA)?;
     }
     if version < 6 {
-        connection.execute_batch(RECURRENCE_SCHEMA)?;
-        connection.pragma_update(None, "user_version", 6)?;
+        transaction.execute_batch(RECURRENCE_SCHEMA)?;
     }
     if version < 7 {
-        connection.execute_batch(OCCURRENCE_SCHEMA)?;
-        connection.pragma_update(None, "user_version", 7)?;
+        transaction.execute_batch(OCCURRENCE_SCHEMA)?;
     }
+    if version < SCHEMA_VERSION {
+        // The fold writes the current view layout, so all DDL must run first.
+        if version >= 2 {
+            crate::view::apply_op_to(&transaction)?;
+        }
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    transaction.commit()?;
     Ok(())
 }
 
