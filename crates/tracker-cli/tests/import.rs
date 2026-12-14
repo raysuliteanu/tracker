@@ -4,6 +4,12 @@ use std::process::{Command, Output};
 
 use tracker_store::Store;
 
+type SnapshotView = (
+    std::collections::BTreeMap<tracker_core::ProjectId, tracker_core::Project>,
+    std::collections::BTreeMap<tracker_core::TaskId, tracker_core::Task>,
+    std::collections::BTreeSet<(tracker_core::TaskId, tracker_core::TaskId, bool)>,
+);
+
 fn run(home: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_tracker"))
         .args(args)
@@ -23,15 +29,16 @@ fn success(home: &std::path::Path, args: &[&str]) -> Vec<u8> {
     output.stdout
 }
 
-fn view(
-    home: &std::path::Path,
-) -> (
-    std::collections::BTreeMap<tracker_core::ProjectId, tracker_core::Project>,
-    std::collections::BTreeMap<tracker_core::TaskId, tracker_core::Task>,
-) {
+fn view(home: &std::path::Path) -> SnapshotView {
     let store = Store::open(home.join("tracker.sqlite3")).expect("store should open");
     let view = store.load_view().expect("view should load");
-    (view.projects, view.tasks)
+    let dependencies = view
+        .dependencies
+        .iter()
+        .filter(|(_, register)| register.is_present() || register.is_dropped())
+        .map(|((task, blocker), register)| (*task, *blocker, register.is_dropped()))
+        .collect();
+    (view.projects, view.tasks, dependencies)
 }
 
 #[test]
@@ -71,10 +78,112 @@ fn state_import_round_trips_and_repeats_idempotently() {
 }
 
 #[test]
+fn state_round_trip_preserves_dependencies_and_recurrence_links() {
+    let source = tempfile::tempdir().expect("source directory");
+    let destination = tempfile::tempdir().expect("destination directory");
+    success(
+        source.path(),
+        &["--json", "add", "Recurring", "--recur", "daily"],
+    );
+    success(source.path(), &["--json", "add", "Dependent"]);
+    success(source.path(), &["--json", "add", "Blocker"]);
+    let (dependent, blocker, recurring) = {
+        let store = Store::open(source.path().join("tracker.sqlite3")).expect("store should open");
+        let view = store.load_view().expect("view should load");
+        let id = |title| {
+            view.tasks
+                .values()
+                .find(|task| task.title == title)
+                .expect("fixture task")
+                .id
+        };
+        (id("Dependent"), id("Blocker"), id("Recurring"))
+    };
+    success(
+        source.path(),
+        &["dep", "add", &dependent.to_string(), &blocker.to_string()],
+    );
+    let mut store = Store::open(source.path().join("tracker.sqlite3")).expect("store should open");
+    let wall_ms = store
+        .all_ops()
+        .expect("ops should load")
+        .iter()
+        .map(|op| op.hlc.wall_ms())
+        .max()
+        .expect("fixture ops")
+        + 1;
+    let device = tracker_core::DeviceId::from(uuid::Uuid::new_v4());
+    let dropped = tracker_core::Op {
+        id: tracker_core::OpId::from(uuid::Uuid::new_v4()),
+        device,
+        actor: tracker_core::ActorId::from(uuid::Uuid::new_v4()),
+        hlc: tracker_core::Hlc::new(wall_ms, 0, device),
+        project: store.load_view().expect("view").tasks[&dependent].project,
+        kind: tracker_core::OpKind::DepAdd,
+        kind_ver: 1,
+        body: tracker_core::encode_body(&tracker_core::Dependency {
+            task: blocker,
+            blocker: dependent,
+        })
+        .expect("dependency should encode"),
+    };
+    store
+        .commit_local(&dropped, wall_ms)
+        .expect("dropped dependency should commit");
+    drop(store);
+    success(source.path(), &["done", &recurring.to_string()]);
+    let path = source.path().join("state.json");
+    std::fs::write(&path, success(source.path(), &["export"])).expect("state should be written");
+
+    success(
+        destination.path(),
+        &["import", path.to_str().expect("UTF-8 path")],
+    );
+    assert_eq!(view(source.path()), view(destination.path()));
+    let list = success(destination.path(), &["dep", "list", &blocker.to_string()]);
+    assert!(String::from_utf8_lossy(&list).contains("dropped to resolve a cycle"));
+    let count = Store::open(destination.path().join("tracker.sqlite3"))
+        .expect("store should open")
+        .all_ops()
+        .expect("ops should load")
+        .len();
+    success(
+        destination.path(),
+        &["import", path.to_str().expect("UTF-8 path")],
+    );
+    let after = Store::open(destination.path().join("tracker.sqlite3"))
+        .expect("store should open")
+        .all_ops()
+        .expect("ops should load")
+        .len();
+    assert_eq!(count, after);
+}
+
+#[test]
 fn log_import_preserves_operations_and_repeats_idempotently() {
     let source = tempfile::tempdir().expect("source directory");
     let destination = tempfile::tempdir().expect("destination directory");
     success(source.path(), &["add", "Test", "--notes", "details"]);
+    success(source.path(), &["add", "Recurring", "--recur", "daily"]);
+    success(source.path(), &["add", "Dependent"]);
+    success(source.path(), &["add", "Blocker"]);
+    let (dependent, blocker, recurring) = {
+        let store = Store::open(source.path().join("tracker.sqlite3")).expect("store should open");
+        let view = store.load_view().expect("view should load");
+        let id = |title| {
+            view.tasks
+                .values()
+                .find(|task| task.title == title)
+                .expect("fixture task")
+                .id
+        };
+        (id("Dependent"), id("Blocker"), id("Recurring"))
+    };
+    success(
+        source.path(),
+        &["dep", "add", &dependent.to_string(), &blocker.to_string()],
+    );
+    success(source.path(), &["done", &recurring.to_string()]);
     let export = success(source.path(), &["export", "--format", "log"]);
     let path = source.path().join("log.json");
     std::fs::write(&path, export).expect("log export should be written");

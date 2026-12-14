@@ -26,7 +26,9 @@ Set recurrence on `add` or `edit` with `--recur <rule>`:
 - `monthly:31` using a day from 1 to 31; shorter months clamp to their last day
 - `every:3` for every N days
 
-Use `tracker edit <task> --clear-recur` to remove a rule. Completing a recurring task creates its next pending occurrence strictly after the completion date.
+Use `tracker edit <task> --clear-recur` to remove a rule. Completing a recurring task creates its next pending occurrence strictly after the completion date and records the child ID in the parent's `occurrence_created` field.
+
+State exports include active and dropped dependencies and recurrence links. Log exports retain the original operations for both features.
 
 ## Output and exit codes
 

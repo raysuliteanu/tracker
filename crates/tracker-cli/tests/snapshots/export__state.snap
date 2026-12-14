@@ -31,7 +31,9 @@ expression: "String::from_utf8(output.stdout).expect(\"export should be UTF-8\")
       "started": null,
       "completed": null,
       "explicit_position": null,
-      "recurrence": null
+      "recurrence": null,
+      "occurrence_created": null
     }
-  ]
+  ],
+  "dependencies": []
 }

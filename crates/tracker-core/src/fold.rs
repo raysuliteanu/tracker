@@ -170,6 +170,7 @@ fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
         completed: None,
         explicit_position: None,
         recurrence: None,
+        occurrence_created: None,
     });
 
     let id = body.task;
@@ -361,6 +362,15 @@ fn apply_task_set(view: &mut View, op: &Op) -> Result<(), Error> {
             optional(rule, FieldValue::Recurrence),
         );
     }
+    if let Some(occurrence) = body.occurrence_created {
+        update_task_field(
+            view,
+            id,
+            TaskField::OccurrenceCreated,
+            stamp,
+            FieldValue::TaskRef(occurrence),
+        );
+    }
     Ok(())
 }
 
@@ -464,6 +474,9 @@ fn update_task_field(
                 task.recurrence = Some(rule);
             }
             (TaskField::Recurrence, FieldValue::Null) => task.recurrence = None,
+            (TaskField::OccurrenceCreated, FieldValue::TaskRef(occurrence)) => {
+                task.occurrence_created = Some(occurrence);
+            }
             _ => {}
         }
     }

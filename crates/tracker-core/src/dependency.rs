@@ -301,6 +301,7 @@ mod tests {
                     completed: None,
                     explicit_position: None,
                     recurrence: None,
+                    occurrence_created: None,
                 },
             )
         };

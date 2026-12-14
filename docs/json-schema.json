@@ -178,6 +178,12 @@
             "null"
           ]
         },
+        "occurrence_created": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "priority": {
           "type": [
             "string",
@@ -525,6 +531,12 @@
           }
         },
         "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "occurrence_created": {
           "type": [
             "string",
             "null"

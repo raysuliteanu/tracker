@@ -87,6 +87,7 @@ pub struct Task {
     pub completed: Option<u64>,
     pub explicit_position: Option<String>,
     pub recurrence: Option<RecurrenceRule>,
+    pub occurrence_created: Option<TaskId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -104,6 +105,7 @@ pub enum FieldValue {
     Account(AccountId),
     Timestamp(u64),
     Recurrence(RecurrenceRule),
+    TaskRef(TaskId),
     Ranking(RankingMode),
     Bool(bool),
     Null,
@@ -144,6 +146,7 @@ pub enum TaskField {
     Completed,
     ExplicitPosition,
     Recurrence,
+    OccurrenceCreated,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,6 +237,7 @@ mod tests {
             completed: None,
             explicit_position: None,
             recurrence: None,
+            occurrence_created: None,
         };
 
         let view = View {

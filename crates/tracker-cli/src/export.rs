@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use tracker_core::{Op, Project, Task, View};
+use tracker_core::{Op, Project, Task, TaskId, View};
 use tracker_store::StoredOp;
 
 pub const EXPORT_SCHEMA_VERSION: u32 = 1;
@@ -11,11 +11,20 @@ pub enum ExportDocument {
         schema_version: u32,
         projects: Vec<Project>,
         tasks: Vec<Task>,
+        #[serde(default)]
+        dependencies: Vec<StateDependency>,
     },
     Log {
         schema_version: u32,
         ops: Vec<LogOp>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct StateDependency {
+    pub task: TaskId,
+    pub blocker: TaskId,
+    pub dropped: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +41,16 @@ impl ExportDocument {
             schema_version: EXPORT_SCHEMA_VERSION,
             projects: view.projects.values().cloned().collect(),
             tasks: view.tasks.values().cloned().collect(),
+            dependencies: view
+                .dependencies
+                .iter()
+                .filter(|(_, register)| register.is_present() || register.is_dropped())
+                .map(|((task, blocker), register)| StateDependency {
+                    task: *task,
+                    blocker: *blocker,
+                    dropped: register.is_dropped(),
+                })
+                .collect(),
         }
     }
 
@@ -74,10 +93,11 @@ pub fn export_schema() -> serde_json::Value {
             {
                 "if": {"properties": {"format": {"const": "state"}}},
                 "then": {
-                    "required": ["projects", "tasks"],
+                    "required": ["projects", "tasks", "dependencies"],
                     "properties": {
                         "projects": {"type": "array"},
-                        "tasks": {"type": "array"}
+                        "tasks": {"type": "array"},
+                        "dependencies": {"type": "array"}
                     }
                 }
             },

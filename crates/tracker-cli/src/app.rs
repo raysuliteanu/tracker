@@ -493,8 +493,11 @@ fn import(path: &std::path::Path, json: bool) -> anyhow::Result<()> {
     let imported = match document {
         crate::export::ExportDocument::Log { ops, .. } => import_log(ops)?,
         crate::export::ExportDocument::State {
-            projects, tasks, ..
-        } => import_state(projects, tasks)?,
+            projects,
+            tasks,
+            dependencies,
+            ..
+        } => import_state(projects, tasks, dependencies)?,
     };
     let message = format!("imported {imported} operations");
     if json {
@@ -536,6 +539,7 @@ fn import_log(ops: Vec<crate::export::LogOp>) -> anyhow::Result<usize> {
 fn import_state(
     projects: Vec<tracker_core::Project>,
     tasks: Vec<tracker_core::Task>,
+    dependencies: Vec<crate::export::StateDependency>,
 ) -> anyhow::Result<usize> {
     let mut context = Context::open()?;
     let current = context.view()?;
@@ -544,7 +548,11 @@ fn import_state(
         .map(|project| (project.id, project.clone()))
         .collect();
     let expected_tasks = tasks.iter().map(|task| (task.id, task.clone())).collect();
-    if current.projects == expected_projects && current.tasks == expected_tasks {
+    let expected_dependencies: BTreeSet<_> = dependencies.iter().cloned().collect();
+    if current.projects == expected_projects
+        && current.tasks == expected_tasks
+        && dependency_states(&current) == expected_dependencies
+    {
         return Ok(0);
     }
     if !context.store.all_ops()?.is_empty() {
@@ -554,6 +562,15 @@ fn import_state(
         .into());
     }
 
+    let occurrence_links: Vec<_> = tasks
+        .iter()
+        .filter_map(|task| {
+            task.occurrence_created
+                .map(|occurrence| (task.project, task.id, occurrence))
+        })
+        .collect();
+    let task_projects: std::collections::BTreeMap<_, _> =
+        tasks.iter().map(|task| (task.id, task.project)).collect();
     let mut count = 0;
     for project in projects {
         let meta = context.next_meta()?;
@@ -622,7 +639,60 @@ fn import_state(
         context.commit(&op)?;
         count += 1;
     }
+    for (project, parent, occurrence) in occurrence_links {
+        let meta = context.next_meta()?;
+        let mut set = tracker_core::TaskSet::new(parent);
+        set.occurrence_created = Some(occurrence);
+        let op = tracker_core::Op {
+            id: meta.id,
+            device: meta.device,
+            actor: meta.actor,
+            hlc: meta.hlc,
+            project,
+            kind: tracker_core::OpKind::TaskSet,
+            kind_ver: 1,
+            body: tracker_core::encode_body(&set)?,
+        };
+        context.commit(&op)?;
+        count += 1;
+    }
+    for dependency in dependencies
+        .iter()
+        .filter(|dependency| !dependency.dropped)
+        .chain(dependencies.iter().filter(|dependency| dependency.dropped))
+    {
+        let meta = context.next_meta()?;
+        let op = tracker_core::Op {
+            id: meta.id,
+            device: meta.device,
+            actor: meta.actor,
+            hlc: meta.hlc,
+            project: task_projects[&dependency.task],
+            kind: tracker_core::OpKind::DepAdd,
+            kind_ver: 1,
+            body: tracker_core::encode_body(&tracker_core::Dependency {
+                task: dependency.task,
+                blocker: dependency.blocker,
+            })?,
+        };
+        context.commit(&op)?;
+        count += 1;
+    }
     Ok(count)
+}
+
+fn dependency_states(view: &tracker_core::View) -> BTreeSet<crate::export::StateDependency> {
+    view.dependencies
+        .iter()
+        .filter(|(_, register)| register.is_present() || register.is_dropped())
+        .map(
+            |((task, blocker), register)| crate::export::StateDependency {
+                task: *task,
+                blocker: *blocker,
+                dropped: register.is_dropped(),
+            },
+        )
+        .collect()
 }
 
 fn export(format: ExportFormat) -> anyhow::Result<()> {
@@ -849,7 +919,7 @@ fn print_task(context: &Context, task: TaskId) -> anyhow::Result<()> {
         .tasks
         .get(&task)
         .context("task should exist after commit")?;
-    print_json(ResultData::Task(TaskJson::from(task)))
+    print_json(ResultData::Task(Box::new(TaskJson::from(task))))
 }
 
 fn print_project(context: &Context, project: ProjectId) -> anyhow::Result<()> {

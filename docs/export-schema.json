@@ -11,6 +11,9 @@
       },
       "then": {
         "properties": {
+          "dependencies": {
+            "type": "array"
+          },
           "projects": {
             "type": "array"
           },
@@ -20,7 +23,8 @@
         },
         "required": [
           "projects",
-          "tasks"
+          "tasks",
+          "dependencies"
         ]
       }
     },

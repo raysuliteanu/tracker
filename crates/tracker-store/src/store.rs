@@ -8,10 +8,10 @@ use rusqlite::Connection;
 use crate::{
     Error, StorePaths,
     log::LOG_SCHEMA,
-    view::{DEPENDENCY_SCHEMA, FTS_SCHEMA, RECURRENCE_SCHEMA, VIEW_SCHEMA},
+    view::{DEPENDENCY_SCHEMA, FTS_SCHEMA, OCCURRENCE_SCHEMA, RECURRENCE_SCHEMA, VIEW_SCHEMA},
 };
 
-const SCHEMA_VERSION: u32 = 6;
+const SCHEMA_VERSION: u32 = 7;
 
 #[derive(Debug)]
 pub struct Store {
@@ -89,6 +89,10 @@ fn migrate(connection: &Connection) -> Result<(), Error> {
         connection.execute_batch(RECURRENCE_SCHEMA)?;
         connection.pragma_update(None, "user_version", 6)?;
     }
+    if version < 7 {
+        connection.execute_batch(OCCURRENCE_SCHEMA)?;
+        connection.pragma_update(None, "user_version", 7)?;
+    }
     Ok(())
 }
 
@@ -118,7 +122,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
     }
 
     #[test]

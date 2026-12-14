@@ -108,6 +108,7 @@ fn view(fixture: &Fixture) -> View {
                     completed: None,
                     explicit_position: task.position.clone(),
                     recurrence: None,
+                    occurrence_created: None,
                 },
             )
         })

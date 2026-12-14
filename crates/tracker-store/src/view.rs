@@ -35,6 +35,7 @@ impl Store {
         )?;
         transaction.execute_batch(VIEW_SCHEMA)?;
         transaction.execute_batch(RECURRENCE_SCHEMA)?;
+        transaction.execute_batch(OCCURRENCE_SCHEMA)?;
         transaction.execute_batch(DEPENDENCY_SCHEMA)?;
         transaction.execute_batch(FTS_SCHEMA)?;
         apply_op_to(&transaction)?;
@@ -71,8 +72,8 @@ fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
     let mut task_statement = connection.prepare(
         "INSERT INTO tasks (
             id, project, title, notes, status, due, priority, assignee, created,
-            started, completed, explicit_position, recurrence
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            started, completed, explicit_position, recurrence, occurrence_created
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?;
     let mut fts_statement =
         connection.prepare("INSERT INTO task_fts (id, title, notes) VALUES (?1, ?2, ?3)")?;
@@ -103,6 +104,7 @@ fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
                 .as_ref()
                 .map(serde_json::to_string)
                 .transpose()?,
+            task.occurrence_created.map(|id| id.to_string()),
         ])?;
     }
 
@@ -241,7 +243,7 @@ fn load_projects(connection: &Connection) -> Result<BTreeMap<ProjectId, Project>
 fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> {
     let mut statement = connection.prepare(
         "SELECT id, project, title, notes, status, due, priority, assignee, created,
-                started, completed, explicit_position, recurrence FROM tasks",
+                started, completed, explicit_position, recurrence, occurrence_created FROM tasks",
     )?;
     let rows = statement.query_map([], |row| {
         Ok((
@@ -258,6 +260,7 @@ fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> 
             row.get::<_, Option<i64>>(10)?,
             row.get::<_, Option<String>>(11)?,
             row.get::<_, Option<String>>(12)?,
+            row.get::<_, Option<String>>(13)?,
         ))
     })?;
     rows.map(|row| {
@@ -275,6 +278,7 @@ fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> 
             completed,
             explicit_position,
             recurrence,
+            occurrence_created,
         ) = row?;
         let id = TaskId::from(Uuid::parse_str(&id)?);
         let status = match status.as_str() {
@@ -310,6 +314,9 @@ fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> 
                 explicit_position,
                 recurrence: recurrence
                     .map(|rule| serde_json::from_str(&rule))
+                    .transpose()?,
+                occurrence_created: occurrence_created
+                    .map(|id| Uuid::parse_str(&id).map(TaskId::from))
                     .transpose()?,
                 labels: Default::default(),
             },
@@ -366,6 +373,8 @@ pub(super) const FTS_SCHEMA: &str =
     "CREATE VIRTUAL TABLE task_fts USING fts5(id UNINDEXED, title, notes);";
 
 pub(super) const RECURRENCE_SCHEMA: &str = "ALTER TABLE tasks ADD COLUMN recurrence TEXT;";
+
+pub(super) const OCCURRENCE_SCHEMA: &str = "ALTER TABLE tasks ADD COLUMN occurrence_created TEXT;";
 
 pub(super) const DEPENDENCY_SCHEMA: &str = r#"
 CREATE TABLE task_deps (

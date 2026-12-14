@@ -24,7 +24,7 @@ impl JsonResult {
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum ResultData {
-    Task(TaskJson),
+    Task(Box<TaskJson>),
     Tasks(Vec<RankedTaskJson>),
     Project(ProjectJson),
     Paths(PathsJson),
@@ -60,6 +60,7 @@ pub struct TaskJson {
     pub completed: Option<u64>,
     pub explicit_position: Option<String>,
     pub recurrence: Option<RecurrenceJson>,
+    pub occurrence_created: Option<String>,
 }
 
 impl From<&Task> for TaskJson {
@@ -79,6 +80,7 @@ impl From<&Task> for TaskJson {
             completed: task.completed,
             explicit_position: task.explicit_position.clone(),
             recurrence: task.recurrence.as_ref().map(RecurrenceJson::from),
+            occurrence_created: task.occurrence_created.map(|id| id.to_string()),
         }
     }
 }

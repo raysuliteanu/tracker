@@ -171,6 +171,7 @@ pub fn set_task_fields(
             Some(rule) => RecurrenceChange::Set(rule),
             None => RecurrenceChange::Clear,
         }),
+        occurrence_created: None,
     };
     operation(meta, current.project, OpKind::TaskSet, &set)
 }
@@ -180,6 +181,17 @@ pub fn change_status(
     task: TaskId,
     target: TaskStatus,
     now_ms: u64,
+    meta: OpMeta,
+) -> Result<Vec<Op>, Error> {
+    change_status_inner(view, task, target, now_ms, None, meta)
+}
+
+fn change_status_inner(
+    view: &View,
+    task: TaskId,
+    target: TaskStatus,
+    now_ms: u64,
+    occurrence_created: Option<TaskId>,
     meta: OpMeta,
 ) -> Result<Vec<Op>, Error> {
     let current = get_task(view, task)?;
@@ -204,6 +216,7 @@ pub fn change_status(
     if next.completed != current.completed {
         set.completed = Some(next.completed);
     }
+    set.occurrence_created = occurrence_created;
     Ok(vec![operation(
         meta,
         current.project,
@@ -221,12 +234,15 @@ pub fn complete_task(
     occurrence_meta: OpMeta,
 ) -> Result<Vec<Op>, Error> {
     let current = get_task(view, task)?;
-    let mut ops = change_status(view, task, TaskStatus::Done, now_ms, meta)?;
     let Some(rule) = current.recurrence.clone() else {
-        return Ok(ops);
+        return change_status(view, task, TaskStatus::Done, now_ms, meta);
     };
     let due = next_due_date(&rule, completion_date)?;
-    let occurrence = occurrence_id(task, due);
+    let occurrence = current
+        .occurrence_created
+        .unwrap_or_else(|| occurrence_id(task, due));
+    let mut ops =
+        change_status_inner(view, task, TaskStatus::Done, now_ms, Some(occurrence), meta)?;
     if view.tasks.contains_key(&occurrence) {
         return Ok(ops);
     }
@@ -363,6 +379,7 @@ mod tests {
                     completed: None,
                     explicit_position: None,
                     recurrence: None,
+                    occurrence_created: None,
                 },
             )]),
             ..View::default()
@@ -560,6 +577,7 @@ mod tests {
         );
         let parent: TaskSet = body(&ops[0]);
         assert_eq!(parent.status, Some(TaskStatus::Done));
+        assert_eq!(parent.occurrence_created, Some(occurrence));
         let child: TaskCreate = body(&ops[1]);
         assert_eq!(child.task, occurrence);
         assert_eq!(child.title, "Initial");

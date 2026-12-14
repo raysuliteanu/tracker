@@ -60,6 +60,8 @@ pub struct TaskSet {
     pub explicit_position: Option<Option<String>>,
     #[serde(default)]
     pub recurrence: Option<RecurrenceChange>,
+    #[serde(default)]
+    pub occurrence_created: Option<TaskId>,
 }
 
 impl TaskSet {
@@ -77,6 +79,7 @@ impl TaskSet {
             completed: None,
             explicit_position: None,
             recurrence: None,
+            occurrence_created: None,
         }
     }
 }

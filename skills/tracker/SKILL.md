@@ -70,7 +70,7 @@ Every data command accepts `--json` and emits an object with `schema_version: 1`
 }
 ```
 
-`next` uses `kind: "tasks"`. Ranked results include `score` and `factors`; factor contributions sum to the score. Blocked ranked tasks also include `blocked_by`, with each open blocker's full `id` and `title`. Dependency commands return `kind: "dependencies"` with full task/blocker IDs and dependency state. Task JSON includes the optional `recurrence` rule. `add`, status changes, and `edit` return `kind: "task"` with full task fields. Project commands return `kind: "project"`.
+`next` uses `kind: "tasks"`. Ranked results include `score` and `factors`; factor contributions sum to the score. Blocked ranked tasks also include `blocked_by`, with each open blocker's full `id` and `title`. Dependency commands return `kind: "dependencies"` with full task/blocker IDs and dependency state. Task JSON includes the optional `recurrence` rule and `occurrence_created` successor ID. `add`, status changes, and `edit` return `kind: "task"` with full task fields. Project commands return `kind: "project"`.
 
 The generated command schema is `/Users/raysuliteanu/src/tracker/docs/json-schema.json`. Export documents use the separate `/Users/raysuliteanu/src/tracker/docs/export-schema.json`.
 
