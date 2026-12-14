@@ -25,6 +25,22 @@ fn success(home: &std::path::Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn find_filters_results_by_project() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    success(temp.path(), &["project", "add", "Work"]);
+    success(temp.path(), &["add", "Inbox needle", "--project", "Inbox"]);
+    success(temp.path(), &["add", "Work needle", "--project", "Work"]);
+
+    let all = success(temp.path(), &["find", "needle"]);
+    assert!(all.contains("Inbox needle"));
+    assert!(all.contains("Work needle"));
+
+    let work = success(temp.path(), &["find", "needle", "--project", "Work"]);
+    assert!(!work.contains("Inbox needle"));
+    assert!(work.contains("Work needle"));
+}
+
+#[test]
 fn project_lifecycle_and_ranking_mode_work_through_cli() {
     let temp = tempfile::tempdir().expect("temp directory");
     let project = success(temp.path(), &["project", "add", "Work"])

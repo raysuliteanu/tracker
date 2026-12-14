@@ -5,7 +5,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 ## Commands
 
 - Capture and change: `add`, `done`, `start`, `wait`, `cancel`, `reopen`, `edit`.
-- Read: `next`, `next --explain`, `list`, `find <text>`.
+- Read: `next`, `next --explain`, `list`, `find <text> [--project <name-or-id>]`.
 - Projects: `project add`, `project rename`, `project archive`, `project ranking`.
 - Data: `export --format state|log`, `import <path>`, `admin rebuild`.
 - Configuration: `config show`, `config get`, `config set`, `config edit`, `config path`.

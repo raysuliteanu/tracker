@@ -37,7 +37,7 @@ pub enum Command {
     /// List tasks with optional filters.
     List(ListArgs),
     /// Search task titles and notes.
-    Find { text: String },
+    Find(FindArgs),
     /// Manage projects.
     #[command(subcommand)]
     Project(ProjectCommand),
@@ -104,6 +104,13 @@ pub struct EditArgs {
     pub unlabels: Vec<String>,
     #[arg(long)]
     pub position: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct FindArgs {
+    pub text: String,
+    #[arg(long)]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Args)]

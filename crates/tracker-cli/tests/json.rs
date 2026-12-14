@@ -68,7 +68,7 @@ fn every_implemented_data_command_matches_the_schema() {
     validate(temp.path(), &["next"]);
     validate(temp.path(), &["next", "--explain"]);
     validate(temp.path(), &["list", "--label", "work"]);
-    validate(temp.path(), &["find", "Changed"]);
+    validate(temp.path(), &["find", "Changed", "--project", "Inbox"]);
     let other = validate(temp.path(), &["add", "Other"]);
     let other_id = other["result"]["data"]["id"]
         .as_str()

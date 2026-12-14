@@ -10,8 +10,8 @@ use tracker_core::{
 
 use crate::{
     cli::{
-        AddArgs, AdminCommand, Cli, Command, ConfigCommand, EditArgs, ExportFormat, IdArgs,
-        ListArgs, NextArgs, ProjectCommand, RankingModeArg,
+        AddArgs, AdminCommand, Cli, Command, ConfigCommand, EditArgs, ExportFormat, FindArgs,
+        IdArgs, ListArgs, NextArgs, ProjectCommand, RankingModeArg,
     },
     context::Context,
     output::{JsonResult, PathsJson, ProjectJson, RankedTaskJson, ResultData, TaskJson},
@@ -33,7 +33,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Edit(args)) => edit(args, json),
         Some(Command::Next(args)) => next(args, json),
         Some(Command::List(args)) => list(args, json),
-        Some(Command::Find { text }) => find(&text, json),
+        Some(Command::Find(args)) => find(args, json),
         Some(Command::Project(command)) => project(command, json),
         Some(Command::Admin(AdminCommand::Rebuild)) => {
             let mut store = tracker_store::Store::open_default().context("open Tracker store")?;
@@ -322,11 +322,16 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn find(text: &str, json: bool) -> anyhow::Result<()> {
+fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     context.ensure_inbox()?;
+    let project = args
+        .project
+        .as_deref()
+        .map(|value| context.project(Some(value)))
+        .transpose()?;
     let view = context.view()?;
-    let tasks = context.store.find(text)?;
+    let tasks = context.store.find(&args.text, project)?;
     if json {
         return print_json(ResultData::Tasks(
             tasks.iter().map(RankedTaskJson::plain).collect(),

@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
-use tracker_core::{Task, TaskId};
+use tracker_core::{ProjectId, Task, TaskId};
 use uuid::Uuid;
 
 use crate::{Error, Store};
 
 impl Store {
-    pub fn find(&self, text: &str) -> Result<Vec<Task>, Error> {
+    pub fn find(&self, text: &str, project: Option<ProjectId>) -> Result<Vec<Task>, Error> {
         if text.is_empty() {
             return Ok(Vec::new());
         }
@@ -26,6 +26,7 @@ impl Store {
         Ok(ids
             .into_iter()
             .filter_map(|id| tasks.get(&id).cloned())
+            .filter(|task| project.is_none_or(|project| project == task.project))
             .collect())
     }
 }
@@ -92,12 +93,15 @@ mod tests {
             store.commit_local(&op, 1).expect("task should commit");
         }
         assert_eq!(
-            store.find("needle").expect("search should succeed").len(),
+            store
+                .find("needle", None)
+                .expect("search should succeed")
+                .len(),
             2
         );
         assert!(
             store
-                .find("absent")
+                .find("absent", None)
                 .expect("search should succeed")
                 .is_empty()
         );
@@ -115,7 +119,7 @@ mod tests {
         store.commit_local(&patch, 1).expect("patch should commit");
         assert_eq!(
             store
-                .find("needle")
+                .find("needle", None)
                 .expect("updated search should succeed")
                 .len(),
             1
@@ -124,7 +128,7 @@ mod tests {
         store.rebuild().expect("rebuild should succeed");
         assert_eq!(
             store
-                .find("needle")
+                .find("needle", None)
                 .expect("rebuilt search should succeed")
                 .len(),
             1
