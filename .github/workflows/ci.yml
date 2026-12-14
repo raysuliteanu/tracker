@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    paths-ignore:
+      - "**/*.md"
 
 jobs:
   ci:
@@ -18,4 +20,4 @@ jobs:
       - run: rustup target add wasm32-unknown-unknown
       - run: just ci
       - run: cargo install --path crates/tracker-cli --root "$RUNNER_TEMP/tracker-install"
-      - run: "$RUNNER_TEMP/tracker-install/bin/tracker" --help
+      - run: '"$RUNNER_TEMP/tracker-install/bin/tracker" --help'
