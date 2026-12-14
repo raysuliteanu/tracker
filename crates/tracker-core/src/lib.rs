@@ -5,6 +5,7 @@ mod fold;
 mod id;
 mod op;
 mod payload;
+mod transition;
 mod view;
 
 pub use clock::{Hlc, HlcClock};
@@ -12,6 +13,7 @@ pub use fold::fold;
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use op::{Op, OpKind, encode_body};
 pub use payload::{LabelChange, ProjectCreate, ProjectSet, TaskCreate, TaskLabel, TaskSet};
+pub use transition::{TaskState, transition};
 pub use view::{
     FieldMeta, FieldValue, LabelRegister, Priority, Project, ProjectField, RankingMode, Stamp,
     Task, TaskField, TaskStatus, VersionedValue, View,
@@ -27,6 +29,11 @@ pub enum Error {
     CborEncode(#[from] ciborium::ser::Error<std::io::Error>),
     #[error("logical clock counter overflow")]
     ClockOverflow,
+    #[error("cannot change task status from {current} to {target}")]
+    InvalidTransition {
+        current: TaskStatus,
+        target: TaskStatus,
+    },
     #[error("invalid {field}: {reason}")]
     InvalidField { field: &'static str, reason: String },
 }
