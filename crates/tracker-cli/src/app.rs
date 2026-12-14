@@ -280,8 +280,20 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
     let display_ids = crate::ids::DisplayIds::new(&view);
     for task in ranked {
         let id = display_ids.get(task.task.id);
+        let blocked_by = if task.open_blockers.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " [blocked by: {}]",
+                task.open_blockers
+                    .iter()
+                    .map(|blocker| blocker.title.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
         if args.explain {
-            println!("{id} {} score={}", task.task.title, task.score);
+            println!("{id} {} score={}{blocked_by}", task.task.title, task.score);
             for factor in task.factors {
                 println!(
                     "  {:?}: {} ({})",
@@ -289,7 +301,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
                 );
             }
         } else {
-            println!("{id} {}", task.task.title);
+            println!("{id} {}{blocked_by}", task.task.title);
         }
     }
     Ok(())

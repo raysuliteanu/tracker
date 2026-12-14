@@ -1,6 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::{Dependency, Error, Op, OpKind, OpMeta, TaskId, View, encode_body};
+use crate::{Dependency, Error, Op, OpKind, OpMeta, Task, TaskId, View, encode_body};
+
+pub fn open_blockers(view: &View, task: TaskId) -> Vec<&Task> {
+    view.dependencies
+        .iter()
+        .filter(|((dependent, _), register)| *dependent == task && register.is_present())
+        .filter_map(|((_, blocker), _)| view.tasks.get(blocker))
+        .filter(|blocker| blocker.status.blocks_dependency())
+        .collect()
+}
 
 pub fn add_dependency(
     view: &View,

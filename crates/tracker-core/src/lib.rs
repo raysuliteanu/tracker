@@ -18,7 +18,7 @@ pub use commands::{
     AddTask, OpMeta, TaskPatch, add_project, add_task, archive_project, change_status,
     rename_project, set_label, set_ranking_mode, set_task_fields,
 };
-pub use dependency::{add_dependency, remove_dependency};
+pub use dependency::{add_dependency, open_blockers, remove_dependency};
 pub use fold::fold;
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use inbox::{INBOX_NAME, default_project, ensure_inbox};

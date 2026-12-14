@@ -71,6 +71,21 @@ impl From<&Task> for TaskJson {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
+pub struct BlockerJson {
+    pub id: String,
+    pub title: String,
+}
+
+impl From<&Task> for BlockerJson {
+    fn from(task: &Task) -> Self {
+        Self {
+            id: task.id.to_string(),
+            title: task.title.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
 pub struct RankedTaskJson {
     #[serde(flatten)]
     pub task: TaskJson,
@@ -78,6 +93,8 @@ pub struct RankedTaskJson {
     pub score: Option<i32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub factors: Vec<FactorJson>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_by: Vec<BlockerJson>,
 }
 
 impl RankedTaskJson {
@@ -86,6 +103,7 @@ impl RankedTaskJson {
             task: TaskJson::from(task),
             score: None,
             factors: Vec::new(),
+            blocked_by: Vec::new(),
         }
     }
 
@@ -101,6 +119,11 @@ impl RankedTaskJson {
                     value: factor.value.clone(),
                     contribution: factor.contribution,
                 })
+                .collect(),
+            blocked_by: task
+                .open_blockers
+                .iter()
+                .map(|blocker| BlockerJson::from(*blocker))
                 .collect(),
         }
     }

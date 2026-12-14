@@ -17,6 +17,21 @@
     "result"
   ],
   "$defs": {
+    "BlockerJson": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ]
+    },
     "FactorJson": {
       "type": "object",
       "properties": {
@@ -87,6 +102,12 @@
             "string",
             "null"
           ]
+        },
+        "blocked_by": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BlockerJson"
+          }
         },
         "completed": {
           "type": [

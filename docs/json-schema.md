@@ -16,7 +16,7 @@ Tracker has separate schemas for command output and export documents. Both are r
 }
 ```
 
-Task results use `kind: "task"`; list, find, and next results use `kind: "tasks"`. Project results use `kind: "project"`. Ranked tasks include `score` and the same `factors` whose contributions sum to that score. JSON contains full IDs, never display prefixes.
+Task results use `kind: "task"`; list, find, and next results use `kind: "tasks"`. Project results use `kind: "project"`. Ranked tasks include `score` and the same `factors` whose contributions sum to that score. When a ranked task is blocked, `blocked_by` contains each open blocker's full `id` and `title`. JSON contains full IDs, never display prefixes.
 
 Completion scripts and export documents have their own output formats and are not wrapped in this command envelope.
 

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::{Priority, ProjectId, RankingMode, Task, TaskId, TaskStatus, View};
+use crate::{Priority, ProjectId, RankingMode, Task, TaskId, TaskStatus, View, open_blockers};
 
 const OVERDUE_BASE: i32 = 1_000;
 const DUE_TODAY: i32 = 1_000;
@@ -42,6 +42,7 @@ pub struct RankedTask<'a> {
     pub task: &'a Task,
     pub score: i32,
     pub factors: Vec<Factor>,
+    pub open_blockers: Vec<&'a Task>,
 }
 
 pub fn rank<'a>(view: &'a View, today: Date, filter: &RankFilter) -> Vec<RankedTask<'a>> {
@@ -62,11 +63,12 @@ pub fn rank<'a>(view: &'a View, today: Date, filter: &RankFilter) -> Vec<RankedT
             if project.archived {
                 return None;
             }
+            let blockers = open_blockers(view, task.id);
             match project.ranking {
-                RankingMode::Computed => Some(scored(task, today, false)),
+                RankingMode::Computed => Some(scored(task, today, blockers)),
                 RankingMode::Explicit => {
                     let (position, count) = explicit.get(&task.id).copied()?;
-                    Some(explicitly_scored(task, position, count))
+                    Some(explicitly_scored(task, position, count, blockers))
                 }
             }
         })
@@ -117,8 +119,13 @@ fn explicit_positions(view: &View) -> BTreeMap<TaskId, (usize, usize)> {
     result
 }
 
-fn explicitly_scored(task: &Task, position: usize, count: usize) -> RankedTask<'_> {
-    let score = if count <= 1 {
+fn explicitly_scored<'a>(
+    task: &'a Task,
+    position: usize,
+    count: usize,
+    open_blockers: Vec<&'a Task>,
+) -> RankedTask<'a> {
+    let position_score = if count <= 1 {
         EXPLICIT_MAX_SCORE
     } else {
         EXPLICIT_MAX_SCORE - (position as i32 * EXPLICIT_MAX_SCORE / (count as i32 - 1))
@@ -127,18 +134,25 @@ fn explicitly_scored(task: &Task, position: usize, count: usize) -> RankedTask<'
         || format!("unpositioned ({}/{count})", position + 1),
         |key| format!("{key} ({}/{count})", position + 1),
     );
+    let mut factors = vec![Factor {
+        name: FactorName::ExplicitPosition,
+        value,
+        contribution: position_score,
+    }];
+    if !open_blockers.is_empty() {
+        factors.push(blocked_factor(true));
+    }
+    let score = factors.iter().map(|factor| factor.contribution).sum();
     RankedTask {
         task,
         score,
-        factors: vec![Factor {
-            name: FactorName::ExplicitPosition,
-            value,
-            contribution: score,
-        }],
+        factors,
+        open_blockers,
     }
 }
 
-fn scored(task: &Task, today: Date, blocked: bool) -> RankedTask<'_> {
+fn scored<'a>(task: &'a Task, today: Date, open_blockers: Vec<&'a Task>) -> RankedTask<'a> {
+    let blocked = !open_blockers.is_empty();
     let due_value = task
         .due
         .map_or_else(|| "none".to_owned(), |date| date.to_string());
@@ -152,7 +166,6 @@ fn scored(task: &Task, today: Date, blocked: bool) -> RankedTask<'_> {
     } else {
         0
     };
-    let blocked = if blocked { BLOCKED_PENALTY } else { 0 };
     let factors = vec![
         Factor {
             name: FactorName::Due,
@@ -169,11 +182,7 @@ fn scored(task: &Task, today: Date, blocked: bool) -> RankedTask<'_> {
             value: (active != 0).to_string(),
             contribution: active,
         },
-        Factor {
-            name: FactorName::Blocked,
-            value: (blocked != 0).to_string(),
-            contribution: blocked,
-        },
+        blocked_factor(blocked),
         Factor {
             name: FactorName::Age,
             value: task.created.to_string(),
@@ -185,6 +194,15 @@ fn scored(task: &Task, today: Date, blocked: bool) -> RankedTask<'_> {
         task,
         score,
         factors,
+        open_blockers,
+    }
+}
+
+fn blocked_factor(blocked: bool) -> Factor {
+    Factor {
+        name: FactorName::Blocked,
+        value: blocked.to_string(),
+        contribution: if blocked { BLOCKED_PENALTY } else { 0 },
     }
 }
 

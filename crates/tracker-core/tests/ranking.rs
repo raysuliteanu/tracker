@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use tracker_core::{
-    AccountId, FactorName, Project, ProjectId, RankFilter, RankingMode, Task, TaskId, TaskStatus,
-    View, parse_due_date, rank,
+    AccountId, DependencyRegister, DeviceId, FactorName, Hlc, OpId, Project, ProjectId, RankFilter,
+    RankingMode, Stamp, Task, TaskId, TaskStatus, View, parse_due_date, rank,
 };
 
 #[derive(Deserialize)]
@@ -118,6 +118,23 @@ fn view(fixture: &Fixture) -> View {
     }
 }
 
+fn add_dependency(view: &mut View, task: u8, blocker: u8) {
+    let device = DeviceId::from_bytes([254; 16]);
+    view.dependencies.insert(
+        (
+            TaskId::from_bytes([task; 16]),
+            TaskId::from_bytes([blocker; 16]),
+        ),
+        DependencyRegister {
+            added: Some(Stamp {
+                hlc: Hlc::new(1, 0, device),
+                op: OpId::from_bytes([255; 16]),
+            }),
+            removed: None,
+        },
+    );
+}
+
 #[test]
 fn computed_ranking_matches_golden_fixture() {
     let fixture = fixture();
@@ -218,6 +235,65 @@ fn blocked_factor_exists_and_contributes_zero_before_dependencies() {
         assert_eq!(blocked.value, "false");
         assert_eq!(blocked.contribution, 0);
     }
+}
+
+#[test]
+fn blocked_computed_tasks_rank_last_and_name_open_blockers() {
+    let fixture = fixture();
+    let mut view = view(&fixture);
+    add_dependency(&mut view, 1, 2);
+    let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
+
+    let ranked = rank(&view, today, &RankFilter::default());
+    let blocked = ranked.last().expect("blocked task should remain listed");
+
+    assert_eq!(blocked.task.id.as_bytes()[0], 1);
+    assert_eq!(blocked.score, -8_649);
+    assert_eq!(
+        blocked
+            .open_blockers
+            .iter()
+            .map(|task| task.title.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Today"]
+    );
+    assert!(
+        ranked[..ranked.len() - 1]
+            .iter()
+            .all(|task| task.score >= 0)
+    );
+    assert_eq!(
+        blocked
+            .factors
+            .iter()
+            .find(|factor| factor.name == FactorName::Blocked)
+            .expect("blocked factor")
+            .contribution,
+        -10_000
+    );
+}
+
+#[test]
+fn blocked_explicit_tasks_rank_below_all_unblocked_tasks() {
+    let fixture = explicit_fixture();
+    let mut view = view(&fixture);
+    add_dependency(&mut view, 10, 11);
+    let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
+
+    let ranked = rank(&view, today, &RankFilter::default());
+    let blocked = ranked.last().expect("blocked task should remain listed");
+
+    assert_eq!(blocked.task.id.as_bytes()[0], 10);
+    assert_eq!(blocked.score, -8_000);
+    assert_eq!(blocked.open_blockers[0].title, "Explicit middle");
+    assert_eq!(
+        blocked
+            .factors
+            .iter()
+            .map(|factor| factor.contribution)
+            .sum::<i32>(),
+        blocked.score
+    );
 }
 
 #[test]

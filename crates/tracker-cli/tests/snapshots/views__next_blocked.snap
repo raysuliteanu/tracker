@@ -1,0 +1,7 @@
+---
+source: crates/tracker-cli/tests/views.rs
+expression: "success(temp.path(), &[\"next\"])"
+---
+[id] Unblocked task
+[id] Open blocker
+[id] Blocked task [blocked by: Open blocker]
