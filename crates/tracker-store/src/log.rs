@@ -25,29 +25,68 @@ impl Store {
     }
 
     pub fn append_op(&self, op: &Op, origin: Origin, received_at: u64) -> Result<(), Error> {
-        let wall_ms = to_i64(op.hlc.wall_ms(), "wall_ms")?;
-        let received_at = to_i64(received_at, "received_at")?;
-        self.connection().execute(
-            "INSERT INTO ops (
-                id, device, actor, wall_ms, counter, project, kind, kind_ver, body,
-                received_at, origin
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            rusqlite::params![
-                op.id.to_string(),
-                op.device.to_string(),
-                op.actor.to_string(),
-                wall_ms,
-                op.hlc.counter(),
-                op.project.to_string(),
-                op.kind.as_str(),
-                op.kind_ver,
-                &op.body,
-                received_at,
-                origin.as_str(),
-            ],
+        append_op_to(self.connection(), op, origin, received_at)
+    }
+
+    pub fn commit_local(&mut self, op: &Op, received_at: u64) -> Result<(), Error> {
+        self.commit_inner(op, received_at, None)
+    }
+
+    fn commit_inner(
+        &mut self,
+        op: &Op,
+        received_at: u64,
+        fail_after: Option<usize>,
+    ) -> Result<(), Error> {
+        let transaction = self.connection_mut().transaction()?;
+        append_op_to(&transaction, op, Origin::Local, received_at)?;
+        if fail_after == Some(1) {
+            return Err(std::io::Error::other("injected failure after op append").into());
+        }
+        crate::view::apply_op_to(&transaction)?;
+        if fail_after == Some(2) {
+            return Err(std::io::Error::other("injected failure after view update").into());
+        }
+        transaction.execute(
+            "INSERT INTO outbox (op_id, created_at) VALUES (?1, ?2)",
+            rusqlite::params![op.id.to_string(), to_i64(received_at, "received_at")?],
         )?;
+        if fail_after == Some(3) {
+            return Err(std::io::Error::other("injected failure after outbox append").into());
+        }
+        transaction.commit()?;
         Ok(())
     }
+}
+
+pub(crate) fn append_op_to(
+    connection: &Connection,
+    op: &Op,
+    origin: Origin,
+    received_at: u64,
+) -> Result<(), Error> {
+    let wall_ms = to_i64(op.hlc.wall_ms(), "wall_ms")?;
+    let received_at = to_i64(received_at, "received_at")?;
+    connection.execute(
+        "INSERT INTO ops (
+            id, device, actor, wall_ms, counter, project, kind, kind_ver, body,
+            received_at, origin
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        rusqlite::params![
+            op.id.to_string(),
+            op.device.to_string(),
+            op.actor.to_string(),
+            wall_ms,
+            op.hlc.counter(),
+            op.project.to_string(),
+            op.kind.as_str(),
+            op.kind_ver,
+            &op.body,
+            received_at,
+            origin.as_str(),
+        ],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn to_i64(value: u64, field: &'static str) -> Result<i64, Error> {
@@ -143,7 +182,9 @@ END;
 
 #[cfg(test)]
 mod tests {
-    use tracker_core::{ActorId, DeviceId, Hlc, Op, OpId, OpKind, ProjectId};
+    use tracker_core::{
+        AccountId, ActorId, DeviceId, Hlc, Op, OpId, OpKind, OpMeta, ProjectId, View, add_project,
+    };
 
     use crate::{Origin, Store};
 
@@ -158,6 +199,51 @@ mod tests {
             kind: OpKind::TaskSet,
             kind_ver: 1,
             body: vec![1, 2, 3],
+        }
+    }
+
+    #[test]
+    fn local_transaction_rolls_back_after_each_injected_failure() {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let mut store =
+            Store::open(temp.path().join("tracker.sqlite3")).expect("store should open");
+        let device = DeviceId::from_bytes([4; 16]);
+        let op = add_project(
+            &View::default(),
+            ProjectId::from_bytes([4; 16]),
+            "Inbox".to_owned(),
+            AccountId::from_bytes([3; 16]),
+            OpMeta {
+                id: OpId::from_bytes([2; 16]),
+                device,
+                actor: ActorId::from_bytes([3; 16]),
+                hlc: Hlc::new(100, 0, device),
+            },
+        )
+        .expect("project command should be valid");
+
+        for step in 1..=3 {
+            assert!(store.commit_inner(&op, 100, Some(step)).is_err());
+            for table in ["ops", "projects", "outbox"] {
+                let count: i64 = store
+                    .connection()
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                        row.get(0)
+                    })
+                    .expect("table should be queryable");
+                assert_eq!(count, 0, "{table} changed after failure at step {step}");
+            }
+        }
+
+        store.commit_local(&op, 100).expect("commit should succeed");
+        for table in ["ops", "projects", "outbox"] {
+            let count: i64 = store
+                .connection()
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .expect("table should be queryable");
+            assert_eq!(count, 1, "{table} was not committed");
         }
     }
 
