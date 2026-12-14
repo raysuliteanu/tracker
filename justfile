@@ -1,3 +1,7 @@
+# Install the tracker binary in Cargo's binary directory.
+install:
+    cargo install --path crates/tracker-cli
+
 fmt-check:
     cargo fmt --all -- --check
 
