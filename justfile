@@ -5,6 +5,9 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
 
 test:
-    cargo test --workspace
+    cargo nextest run --workspace --no-tests=pass
 
-ci: fmt-check lint test
+deny:
+    cargo deny check
+
+ci: fmt-check lint test deny
