@@ -2,12 +2,16 @@ use std::{collections::BTreeSet, io::Write as _};
 
 use anyhow::Context as _;
 use tracker_core::{
-    AddTask, LabelChange, TaskId, TaskPatch, TaskStatus, add_task, change_status, parse_due_date,
-    set_label, set_task_fields,
+    AddTask, LabelChange, ProjectId, RankFilter, RankingMode, TaskId, TaskPatch, TaskStatus,
+    add_project, add_task, archive_project, change_status, parse_due_date, rank, rename_project,
+    set_label, set_ranking_mode, set_task_fields,
 };
 
 use crate::{
-    cli::{AddArgs, AdminCommand, Cli, Command, ConfigCommand, EditArgs, IdArgs},
+    cli::{
+        AddArgs, AdminCommand, Cli, Command, ConfigCommand, EditArgs, IdArgs, NextArgs,
+        ProjectCommand, RankingModeArg,
+    },
     context::Context,
 };
 
@@ -21,6 +25,8 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Cancel(args)) => change(args, TaskStatus::Cancelled),
         Some(Command::Reopen(args)) => change(args, TaskStatus::Pending),
         Some(Command::Edit(args)) => edit(args),
+        Some(Command::Next(args)) => next(args),
+        Some(Command::Project(command)) => project(command),
         Some(Command::Admin(AdminCommand::Rebuild)) => {
             let mut store = tracker_store::Store::open_default().context("open Tracker store")?;
             store.rebuild().context("rebuild Tracker view")?;
@@ -149,6 +155,89 @@ fn edit(args: EditArgs) -> anyhow::Result<()> {
     }
     println!("edited {}", context.display_task(task)?);
     Ok(())
+}
+
+fn project(command: ProjectCommand) -> anyhow::Result<()> {
+    let mut context = Context::open()?;
+    match command {
+        ProjectCommand::Add { name } => {
+            context.ensure_inbox()?;
+            let project = ProjectId::from(uuid::Uuid::new_v4());
+            let op = add_project(
+                &context.view()?,
+                project,
+                name,
+                context.owner(),
+                context.next_meta()?,
+            )?;
+            context.commit(&op)?;
+            println!("added {project}");
+        }
+        ProjectCommand::Rename { id, name } => {
+            let project = context.project(Some(&id))?;
+            let op = rename_project(&context.view()?, project, name, context.next_meta()?)?;
+            context.commit(&op)?;
+            println!("renamed {project}");
+        }
+        ProjectCommand::Archive { id } => {
+            let project = context.project(Some(&id))?;
+            let op = archive_project(&context.view()?, project, context.next_meta()?)?;
+            context.commit(&op)?;
+            println!("archived {project}");
+        }
+        ProjectCommand::Ranking { id, mode } => {
+            let project = context.project(Some(&id))?;
+            let mode = match mode {
+                RankingModeArg::Computed => RankingMode::Computed,
+                RankingModeArg::Explicit => RankingMode::Explicit,
+            };
+            let op = set_ranking_mode(&context.view()?, project, mode, context.next_meta()?)?;
+            context.commit(&op)?;
+            println!("ranking {} {}", mode_name(mode), project);
+        }
+    }
+    Ok(())
+}
+
+fn next(args: NextArgs) -> anyhow::Result<()> {
+    let mut context = Context::open()?;
+    context.ensure_inbox()?;
+    let project = args
+        .project
+        .as_deref()
+        .map(|value| context.project(Some(value)))
+        .transpose()?;
+    let view = context.view()?;
+    let ranked = rank(
+        &view,
+        jiff::ZonedDateTime::now().date(),
+        &RankFilter {
+            project,
+            label: args.label,
+        },
+    );
+    for task in ranked {
+        let id = crate::ids::display_id(task.task.id, &view);
+        if args.explain {
+            println!("{id} {} score={}", task.task.title, task.score);
+            for factor in task.factors {
+                println!(
+                    "  {:?}: {} ({})",
+                    factor.name, factor.value, factor.contribution
+                );
+            }
+        } else {
+            println!("{id} {}", task.task.title);
+        }
+    }
+    Ok(())
+}
+
+fn mode_name(mode: RankingMode) -> &'static str {
+    match mode {
+        RankingMode::Computed => "computed",
+        RankingMode::Explicit => "explicit",
+    }
 }
 
 fn edit_notes(initial: &str) -> anyhow::Result<String> {

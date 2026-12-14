@@ -41,6 +41,10 @@ impl Context {
         })
     }
 
+    pub fn owner(&self) -> AccountId {
+        self.account
+    }
+
     pub fn view(&self) -> anyhow::Result<View> {
         self.store.load_view().context("load Tracker view")
     }

@@ -1,0 +1,74 @@
+#![allow(clippy::expect_used)]
+
+use std::process::{Command, Output};
+
+use tracker_core::RankingMode;
+use tracker_store::Store;
+
+fn run(home: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tracker"))
+        .args(args)
+        .env("TRACKER_HOME", home)
+        .output()
+        .expect("tracker should run")
+}
+
+fn success(home: &std::path::Path, args: &[&str]) -> String {
+    let output = run(home, args);
+    assert!(
+        output.status.success(),
+        "{} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("stdout should be UTF-8")
+}
+
+#[test]
+fn project_lifecycle_and_ranking_mode_work_through_cli() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let project = success(temp.path(), &["project", "add", "Work"])
+        .strip_prefix("added ")
+        .expect("project ID")
+        .trim()
+        .to_owned();
+    let high = success(
+        temp.path(),
+        &["add", "High", "--project", "Work", "--priority", "high"],
+    )
+    .strip_prefix("added ")
+    .expect("task ID")
+    .trim()
+    .to_owned();
+    let low = success(
+        temp.path(),
+        &["add", "Low", "--project", "Work", "--priority", "low"],
+    )
+    .strip_prefix("added ")
+    .expect("task ID")
+    .trim()
+    .to_owned();
+    success(temp.path(), &["edit", &high, "--position", "a1"]);
+    success(temp.path(), &["edit", &low, "--position", "a0"]);
+
+    let store = Store::open(temp.path().join("tracker.sqlite3")).expect("store should open");
+    let view = store.load_view().expect("view should load");
+    let project_id =
+        tracker_core::ProjectId::from(uuid::Uuid::parse_str(&project).expect("project UUID"));
+    assert_eq!(view.projects[&project_id].ranking, RankingMode::Computed);
+    drop(view);
+    drop(store);
+
+    let computed = success(temp.path(), &["next", "--project", "Work"]);
+    assert!(computed.find("High").expect("high task") < computed.find("Low").expect("low task"));
+
+    success(temp.path(), &["project", "ranking", "Work", "explicit"]);
+    let explicit = success(temp.path(), &["next", "--project", "Work"]);
+    assert!(explicit.find("Low").expect("low task") < explicit.find("High").expect("high task"));
+
+    success(temp.path(), &["project", "rename", "Work", "Team"]);
+    assert!(success(temp.path(), &["next", "--project", "Team"]).contains("Low"));
+
+    success(temp.path(), &["project", "archive", "Team"]);
+    assert!(success(temp.path(), &["next", "--project", "Team"]).is_empty());
+}
