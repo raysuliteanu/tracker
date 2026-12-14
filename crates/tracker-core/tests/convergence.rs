@@ -3,12 +3,14 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use tracker_core::{
-    AccountId, ActorId, DeviceId, Hlc, LabelChange, Op, OpId, OpKind, Priority, ProjectCreate,
-    ProjectId, TaskCreate, TaskId, TaskLabel, TaskSet, TaskStatus, encode_body, fold,
+    AccountId, ActorId, Dependency, DeviceId, Hlc, LabelChange, Op, OpId, OpKind, Priority,
+    ProjectCreate, ProjectId, TaskCreate, TaskId, TaskLabel, TaskSet, TaskStatus, encode_body,
+    fold,
 };
 
 const PROJECT: ProjectId = ProjectId::from_bytes([1; 16]);
 const TASK: TaskId = TaskId::from_bytes([2; 16]);
+const OTHER_TASK: TaskId = TaskId::from_bytes([3; 16]);
 
 #[derive(Debug, Clone)]
 enum ChangeKind {
@@ -197,6 +199,83 @@ proptest! {
         ops.shuffle(&mut rng);
 
         let actual = fold(&ops).expect("shuffled operation set should fold");
+        prop_assert_eq!(actual, expected);
+    }
+}
+
+proptest! {
+    #[test]
+    fn concurrent_dependency_cycles_converge_and_drop_the_highest_hlc_edge(
+        first_wall_ms in 2u64..1_000,
+        hlc_delta in 1u64..1_000,
+        seed in any::<u64>(),
+        duplicate_count in 0usize..20,
+    ) {
+        let mut ops = base_ops();
+        let other_task = TaskCreate {
+            task: OTHER_TASK,
+            title: "Other".to_owned(),
+            notes: None,
+            status: TaskStatus::Pending,
+            due: None,
+            priority: None,
+            labels: BTreeSet::new(),
+            assignee: None,
+            created: 1,
+            started: None,
+            completed: None,
+            explicit_position: None,
+        };
+        ops.push(make_op(
+            100,
+            1,
+            1,
+            false,
+            OpKind::TaskCreate,
+            encode_body(&other_task).expect("other task should encode"),
+        ));
+        ops.push(make_op(
+            101,
+            first_wall_ms,
+            0,
+            false,
+            OpKind::DepAdd,
+            encode_body(&Dependency {
+                task: TASK,
+                blocker: OTHER_TASK,
+            })
+            .expect("first dependency should encode"),
+        ));
+        ops.push(make_op(
+            102,
+            first_wall_ms + hlc_delta,
+            0,
+            true,
+            OpKind::DepAdd,
+            encode_body(&Dependency {
+                task: OTHER_TASK,
+                blocker: TASK,
+            })
+            .expect("highest dependency should encode"),
+        ));
+
+        let expected = fold(&ops).expect("concurrent cycle should fold");
+        prop_assert!(expected.dependencies[&(TASK, OTHER_TASK)].is_present());
+        let dropped = &expected.dependencies[&(OTHER_TASK, TASK)];
+        prop_assert!(!dropped.is_present());
+        prop_assert!(dropped.is_dropped());
+        prop_assert_eq!(dropped.dropped.expect("dropped stamp").hlc, ops[4].hlc);
+
+        let mut rng = StdRng::seed_from_u64(seed);
+        ops.shuffle(&mut rng);
+        for _ in 0..duplicate_count {
+            let index = rng.random_range(0..ops.len());
+            let duplicate = ops[index].clone();
+            ops.push(duplicate);
+        }
+        ops.shuffle(&mut rng);
+
+        let actual = fold(&ops).expect("shuffled concurrent cycle should fold");
         prop_assert_eq!(actual, expected);
     }
 }

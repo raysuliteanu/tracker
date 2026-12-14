@@ -131,6 +131,7 @@ fn add_dependency(view: &mut View, task: u8, blocker: u8) {
                 op: OpId::from_bytes([255; 16]),
             }),
             removed: None,
+            dropped: None,
         },
     );
 }

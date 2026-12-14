@@ -63,7 +63,7 @@ fn dependency_op(
     })
 }
 
-fn dependency_cycle(view: &View, task: TaskId, blocker: TaskId) -> Option<Vec<TaskId>> {
+pub(crate) fn dependency_cycle(view: &View, task: TaskId, blocker: TaskId) -> Option<Vec<TaskId>> {
     if task == blocker {
         return Some(vec![task, task]);
     }
@@ -169,6 +169,7 @@ mod tests {
                 op: meta.id,
             }),
             removed: None,
+            dropped: None,
         };
         view.dependencies.insert((task, blocker), present.clone());
         view.dependencies.insert((third, task), present);
@@ -237,6 +238,7 @@ mod tests {
                     hlc: Hlc::new(2, 0, device),
                     op: meta.id,
                 }),
+                dropped: None,
             },
         );
 

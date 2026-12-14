@@ -415,9 +415,9 @@ mod tests {
 
     use proptest::prelude::*;
     use tracker_core::{
-        AccountId, ActorId, DeviceId, Hlc, Op, OpId, OpKind, OpMeta, ProjectCreate, ProjectId,
-        TaskCreate, TaskId, TaskPatch, TaskSet, add_dependency, add_project, add_task, encode_body,
-        fold, set_task_fields,
+        AccountId, ActorId, Dependency, DeviceId, Hlc, Op, OpId, OpKind, OpMeta, ProjectCreate,
+        ProjectId, TaskCreate, TaskId, TaskPatch, TaskSet, add_dependency, add_project, add_task,
+        encode_body, fold, set_task_fields,
     };
 
     use crate::{Origin, Store};
@@ -515,11 +515,33 @@ mod tests {
             .append_op(&dependency, Origin::Local, 5)
             .expect("append dependency");
         store.apply_op(&dependency).expect("apply dependency");
+        let concurrent_meta = meta(6);
+        let concurrent = Op {
+            id: concurrent_meta.id,
+            device: concurrent_meta.device,
+            actor: concurrent_meta.actor,
+            hlc: concurrent_meta.hlc,
+            project,
+            kind: OpKind::DepAdd,
+            kind_ver: 1,
+            body: encode_body(&Dependency {
+                task: TaskId::from_bytes([3; 16]),
+                blocker: task,
+            })
+            .expect("concurrent dependency should encode"),
+        };
+        store
+            .commit_local(&concurrent, 6)
+            .expect("concurrent dependency should commit");
 
         let actual = store.load_view().expect("materialized view should load");
         let expected =
             fold(&store.all_ops().expect("ops should load")).expect("fold should succeed");
         assert_eq!(actual, expected);
+        assert!(
+            actual.dependencies[&(TaskId::from_bytes([3; 16]), task)].is_dropped(),
+            "dropped marker should survive the store round trip"
+        );
         let task_count: i64 = store
             .connection()
             .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))

@@ -163,15 +163,25 @@ impl LabelRegister {
 pub struct DependencyRegister {
     pub added: Option<Stamp>,
     pub removed: Option<Stamp>,
+    #[serde(default)]
+    pub dropped: Option<Stamp>,
 }
 
 impl DependencyRegister {
     pub fn is_present(&self) -> bool {
-        match (self.added, self.removed) {
+        let added_wins = match (self.added, self.removed) {
             (Some(added), Some(removed)) => added.hlc >= removed.hlc,
             (Some(_), None) => true,
             (None, _) => false,
-        }
+        };
+        added_wins
+            && self
+                .dropped
+                .is_none_or(|dropped| self.added.is_some_and(|added| added > dropped))
+    }
+
+    pub fn is_dropped(&self) -> bool {
+        self.added.is_some() && self.added == self.dropped
     }
 }
 

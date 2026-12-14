@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use serde::de::DeserializeOwned;
 
+use crate::dependency::dependency_cycle;
 use crate::{
     Dependency, Error, FieldMeta, FieldValue, LabelChange, Op, OpKind, Project, ProjectCreate,
     ProjectField, ProjectSet, RankingMode, Stamp, Task, TaskCreate, TaskField, TaskLabel, TaskSet,
@@ -364,6 +365,7 @@ fn apply_dependency(view: &mut View, op: &Op, add: bool) -> Result<(), Error> {
         return Ok(());
     }
 
+    let creates_cycle = add && dependency_cycle(view, body.task, body.blocker).is_some();
     let stamp = stamp(op);
     let register = view
         .dependencies
@@ -376,6 +378,9 @@ fn apply_dependency(view: &mut View, op: &Op, add: bool) -> Result<(), Error> {
     };
     if previous.is_none_or(|current| stamp > current) {
         *previous = Some(stamp);
+    }
+    if creates_cycle && register.dropped.is_none_or(|current| stamp > current) {
+        register.dropped = Some(stamp);
     }
     Ok(())
 }
@@ -493,8 +498,8 @@ mod tests {
 
     use crate::{
         AccountId, ActorId, Dependency, DeviceId, FieldValue, Hlc, LabelChange, Op, OpId, OpKind,
-        Priority, ProjectCreate, ProjectId, ProjectSet, RankingMode, TaskCreate, TaskField, TaskId,
-        TaskLabel, TaskSet, TaskStatus, encode_body,
+        Priority, ProjectCreate, ProjectId, ProjectSet, RankingMode, Stamp, TaskCreate, TaskField,
+        TaskId, TaskLabel, TaskSet, TaskStatus, encode_body,
     };
 
     use super::fold;
@@ -749,6 +754,86 @@ mod tests {
 
         let view = fold(&ops).expect("fold should succeed");
         assert!(!view.dependencies.contains_key(&(TASK, CROSS_TASK)));
+    }
+
+    #[test]
+    fn concurrent_dependency_cycle_drops_highest_hlc_edge() {
+        let mut ops = base_ops();
+        ops.push(op(
+            12,
+            3,
+            OpKind::TaskCreate,
+            &TaskCreate {
+                task: OTHER_TASK,
+                title: "Blocker".to_owned(),
+                notes: None,
+                status: TaskStatus::Pending,
+                due: None,
+                priority: None,
+                labels: BTreeSet::new(),
+                assignee: None,
+                created: 3,
+                started: None,
+                completed: None,
+                explicit_position: None,
+            },
+        ));
+        ops.push(op(
+            13,
+            4,
+            OpKind::DepAdd,
+            &Dependency {
+                task: TASK,
+                blocker: OTHER_TASK,
+            },
+        ));
+        let remote = DeviceId::from_bytes([0x91; 16]);
+        let mut highest = op(
+            14,
+            4,
+            OpKind::DepAdd,
+            &Dependency {
+                task: OTHER_TASK,
+                blocker: TASK,
+            },
+        );
+        highest.device = remote;
+        highest.hlc = Hlc::new(4, 0, remote);
+        let dropped_stamp = Stamp {
+            hlc: highest.hlc,
+            op: highest.id,
+        };
+        ops.push(highest);
+
+        let view = fold(&ops).expect("concurrent cycle should fold");
+        assert!(view.dependencies[&(TASK, OTHER_TASK)].is_present());
+        let dropped = &view.dependencies[&(OTHER_TASK, TASK)];
+        assert!(!dropped.is_present());
+        assert!(dropped.is_dropped());
+        assert_eq!(dropped.dropped, Some(dropped_stamp));
+
+        ops.push(op(
+            15,
+            5,
+            OpKind::DepRemove,
+            &Dependency {
+                task: TASK,
+                blocker: OTHER_TASK,
+            },
+        ));
+        ops.push(op(
+            16,
+            6,
+            OpKind::DepAdd,
+            &Dependency {
+                task: OTHER_TASK,
+                blocker: TASK,
+            },
+        ));
+        let view = fold(&ops).expect("valid re-add should fold");
+        let readded = &view.dependencies[&(OTHER_TASK, TASK)];
+        assert!(readded.is_present());
+        assert!(!readded.is_dropped());
     }
 
     #[test]
