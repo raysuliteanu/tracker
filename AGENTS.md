@@ -22,3 +22,9 @@ Use `--project tracker` explicitly for bugs found while working in another
 project. Check open bug work with `tracker list --project tracker --label bug`.
 Do not mark the time-based M0-7.6 dogfood task complete until its two-week gate
 has actually passed.
+
+## CLI documentation
+
+Whenever a CLI command or its options change, keep `skills/tracker/SKILL.md` in
+sync with `docs/cli.md` and the generated JSON schemas. Treat agent-skill
+updates as part of the same task, not as optional follow-up documentation.
