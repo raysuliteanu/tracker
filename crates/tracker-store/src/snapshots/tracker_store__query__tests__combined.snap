@@ -1,0 +1,5 @@
+---
+source: crates/tracker-store/src/query.rs
+expression: render(&tasks)
+---
+0c | Gamma | 02 | done | 2026-12-15 | high | work

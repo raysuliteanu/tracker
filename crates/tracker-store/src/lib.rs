@@ -3,12 +3,14 @@
 mod activity;
 mod log;
 mod path;
+mod query;
 mod store;
 mod view;
 
 pub use activity::{ActivityChange, ActivityEntity, ActivityRecord};
 pub use log::Origin;
 pub use path::StorePaths;
+pub use query::ListFilter;
 pub use store::Store;
 
 use thiserror::Error;

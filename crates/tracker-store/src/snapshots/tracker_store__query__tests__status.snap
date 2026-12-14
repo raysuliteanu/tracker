@@ -1,0 +1,6 @@
+---
+source: crates/tracker-store/src/query.rs
+expression: render(&tasks)
+---
+0a | Alpha | 01 | pending | 2026-12-14 | high | urgent,work
+0d | Delta | 02 | pending | none | none |
