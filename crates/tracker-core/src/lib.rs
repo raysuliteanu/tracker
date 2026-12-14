@@ -6,6 +6,7 @@ mod id;
 mod op;
 mod payload;
 mod transition;
+mod validation;
 mod view;
 
 pub use clock::{Hlc, HlcClock};
@@ -14,6 +15,7 @@ pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use op::{Op, OpKind, encode_body};
 pub use payload::{LabelChange, ProjectCreate, ProjectSet, TaskCreate, TaskLabel, TaskSet};
 pub use transition::{TaskState, transition};
+pub use validation::{parse_due_date, validate_label, validate_title};
 pub use view::{
     FieldMeta, FieldValue, LabelRegister, Priority, Project, ProjectField, RankingMode, Stamp,
     Task, TaskField, TaskStatus, VersionedValue, View,
