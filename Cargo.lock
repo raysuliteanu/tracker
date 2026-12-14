@@ -799,6 +799,7 @@ dependencies = [
  "directories",
  "proptest",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

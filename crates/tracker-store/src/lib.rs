@@ -1,10 +1,12 @@
 //! SQLite persistence for Tracker.
 
+mod activity;
 mod log;
 mod path;
 mod store;
 mod view;
 
+pub use activity::{ActivityChange, ActivityEntity, ActivityRecord};
 pub use log::Origin;
 pub use path::StorePaths;
 pub use store::Store;
