@@ -1,0 +1,24 @@
+# Tracker project instructions
+
+## Dogfood workflow
+
+Record bugs discovered in Tracker as tasks in the `tracker` project, using the
+`bug` label and reproduction notes:
+
+```sh
+tracker add "Bug: <short description>" \
+  --project tracker \
+  --label bug \
+  --notes $'Steps to reproduce:\n1. ...\n\nExpected:\n...\n\nActual:\n...'
+```
+
+The agent working a bug should also update its status:
+
+1. Run `tracker start <task-id>` before implementing the fix.
+2. Add or update the regression test and verify the fix.
+3. Run `tracker done <task-id>` only after verification succeeds.
+
+Use `--project tracker` explicitly for bugs found while working in another
+project. Check open bug work with `tracker list --project tracker --label bug`.
+Do not mark the time-based M0-7.6 dogfood task complete until its two-week gate
+has actually passed.
