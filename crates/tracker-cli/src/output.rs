@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
-use tracker_core::{Project, RankedTask, Task};
+use tracker_core::{Project, RankedTask, RecurrenceRule, Task};
 
 const SCHEMA_VERSION: u32 = 1;
 
@@ -28,9 +28,20 @@ pub enum ResultData {
     Tasks(Vec<RankedTaskJson>),
     Project(ProjectJson),
     Paths(PathsJson),
-    Message { message: String },
-    Config { values: BTreeMap<String, String> },
-    ConfigValue { key: String, value: String },
+    Message {
+        message: String,
+    },
+    Config {
+        values: BTreeMap<String, String>,
+    },
+    ConfigValue {
+        key: String,
+        value: String,
+    },
+    Dependencies {
+        task: String,
+        dependencies: Vec<DependencyJson>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -48,6 +59,7 @@ pub struct TaskJson {
     pub started: Option<u64>,
     pub completed: Option<u64>,
     pub explicit_position: Option<String>,
+    pub recurrence: Option<RecurrenceJson>,
 }
 
 impl From<&Task> for TaskJson {
@@ -66,8 +78,42 @@ impl From<&Task> for TaskJson {
             started: task.started,
             completed: task.completed,
             explicit_position: task.explicit_position.clone(),
+            recurrence: task.recurrence.as_ref().map(RecurrenceJson::from),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RecurrenceJson {
+    Daily,
+    Weekly { weekdays: Vec<String> },
+    Monthly { day: u8 },
+    EveryNDays { days: u32 },
+}
+
+impl From<&RecurrenceRule> for RecurrenceJson {
+    fn from(rule: &RecurrenceRule) -> Self {
+        match rule {
+            RecurrenceRule::Daily => Self::Daily,
+            RecurrenceRule::Weekly { weekdays } => Self::Weekly {
+                weekdays: weekdays
+                    .iter()
+                    .map(|weekday| format!("{weekday:?}").to_lowercase())
+                    .collect(),
+            },
+            RecurrenceRule::Monthly { day } => Self::Monthly { day: *day },
+            RecurrenceRule::EveryNDays { days } => Self::EveryNDays { days: *days },
+        }
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DependencyJson {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub state: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

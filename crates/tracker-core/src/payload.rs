@@ -39,6 +39,13 @@ pub struct TaskCreate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecurrenceChange {
+    Set(RecurrenceRule),
+    Clear,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSet {
     pub task: TaskId,
     pub title: Option<String>,
@@ -51,6 +58,8 @@ pub struct TaskSet {
     pub started: Option<Option<u64>>,
     pub completed: Option<Option<u64>>,
     pub explicit_position: Option<Option<String>>,
+    #[serde(default)]
+    pub recurrence: Option<RecurrenceChange>,
 }
 
 impl TaskSet {
@@ -67,6 +76,7 @@ impl TaskSet {
             started: None,
             completed: None,
             explicit_position: None,
+            recurrence: None,
         }
     }
 }

@@ -73,6 +73,9 @@ fn every_implemented_data_command_matches_the_schema() {
     let other_id = other["result"]["data"]["id"]
         .as_str()
         .expect("other task ID");
+    validate(temp.path(), &["dep", "add", &id, other_id]);
+    validate(temp.path(), &["dep", "list", &id]);
+    validate(temp.path(), &["dep", "remove", &id, other_id]);
     validate(temp.path(), &["cancel", other_id]);
     validate(temp.path(), &["project", "add", "Work"]);
     validate(temp.path(), &["project", "rename", "Work", "Team"]);

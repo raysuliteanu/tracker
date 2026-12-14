@@ -348,6 +348,19 @@ fn apply_task_set(view: &mut View, op: &Op) -> Result<(), Error> {
             optional(position, FieldValue::Text),
         );
     }
+    if let Some(change) = body.recurrence {
+        let rule = match change {
+            crate::RecurrenceChange::Set(rule) => Some(rule),
+            crate::RecurrenceChange::Clear => None,
+        };
+        update_task_field(
+            view,
+            id,
+            TaskField::Recurrence,
+            stamp,
+            optional(rule, FieldValue::Recurrence),
+        );
+    }
     Ok(())
 }
 

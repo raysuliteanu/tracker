@@ -5,9 +5,9 @@ use serde::Serialize;
 
 use crate::{
     AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, Op, OpId, OpKind, Priority,
-    ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceRule, TaskCreate, TaskId,
-    TaskLabel, TaskSet, TaskState, TaskStatus, View, encode_body, next_due_date, occurrence_id,
-    transition, validate_label, validate_title,
+    ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceChange, RecurrenceRule,
+    TaskCreate, TaskId, TaskLabel, TaskSet, TaskState, TaskStatus, View, encode_body,
+    next_due_date, occurrence_id, transition, validate_label, validate_title,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +40,7 @@ pub struct TaskPatch {
     pub priority: Option<Option<Priority>>,
     pub assignee: Option<Option<AccountId>>,
     pub explicit_position: Option<Option<String>>,
+    pub recurrence: Option<Option<RecurrenceRule>>,
 }
 
 pub fn add_project(
@@ -166,6 +167,10 @@ pub fn set_task_fields(
         started: None,
         completed: None,
         explicit_position: patch.explicit_position,
+        recurrence: patch.recurrence.map(|rule| match rule {
+            Some(rule) => RecurrenceChange::Set(rule),
+            None => RecurrenceChange::Clear,
+        }),
     };
     operation(meta, current.project, OpKind::TaskSet, &set)
 }

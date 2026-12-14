@@ -54,12 +54,10 @@ pub fn occurrence_id(parent: TaskId, due: Date) -> TaskId {
 /// Returns the first scheduled date strictly after the completion date.
 /// Monthly dates clamp to the last day of shorter months.
 pub fn next_due_date(rule: &RecurrenceRule, completion: Date) -> Result<Date, Error> {
+    validate_recurrence(rule)?;
     match rule {
         RecurrenceRule::Daily => add_days(completion, 1),
         RecurrenceRule::Weekly { weekdays } => {
-            if weekdays.is_empty() {
-                return Err(invalid("weekly rule must select at least one weekday"));
-            }
             for offset in 1..=7 {
                 let candidate = add_days(completion, offset)?;
                 if weekdays.contains(&Weekday::from_civil(candidate.weekday())) {
@@ -69,9 +67,6 @@ pub fn next_due_date(rule: &RecurrenceRule, completion: Date) -> Result<Date, Er
             Err(invalid("weekly rule has no matching weekday"))
         }
         RecurrenceRule::Monthly { day } => {
-            if !(1..=31).contains(day) {
-                return Err(invalid("monthly day must be between 1 and 31"));
-            }
             let current = monthly_date(completion, *day)?;
             if current > completion {
                 return Ok(current);
@@ -82,12 +77,22 @@ pub fn next_due_date(rule: &RecurrenceRule, completion: Date) -> Result<Date, Er
                 .map_err(|error| invalid(error.to_string()))?;
             monthly_date(next_month, *day)
         }
-        RecurrenceRule::EveryNDays { days } => {
-            if *days == 0 {
-                return Err(invalid("day interval must be greater than zero"));
-            }
-            add_days(completion, i64::from(*days))
+        RecurrenceRule::EveryNDays { days } => add_days(completion, i64::from(*days)),
+    }
+}
+
+pub fn validate_recurrence(rule: &RecurrenceRule) -> Result<(), Error> {
+    match rule {
+        RecurrenceRule::Weekly { weekdays } if weekdays.is_empty() => {
+            Err(invalid("weekly rule must select at least one weekday"))
         }
+        RecurrenceRule::Monthly { day } if !(1..=31).contains(day) => {
+            Err(invalid("monthly day must be between 1 and 31"))
+        }
+        RecurrenceRule::EveryNDays { days: 0 } => {
+            Err(invalid("day interval must be greater than zero"))
+        }
+        _ => Ok(()),
     }
 }
 

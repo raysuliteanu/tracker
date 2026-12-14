@@ -19,16 +19,19 @@ pub use commands::{
     AddTask, OpMeta, TaskPatch, add_project, add_task, archive_project, change_status,
     complete_task, rename_project, set_label, set_ranking_mode, set_task_fields,
 };
-pub use dependency::{add_dependency, open_blockers, remove_dependency};
+pub use dependency::{
+    DependencyLink, add_dependency, list_dependencies, open_blockers, remove_dependency,
+};
 pub use fold::fold;
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use inbox::{INBOX_NAME, default_project, ensure_inbox};
 pub use op::{Op, OpKind, encode_body};
 pub use payload::{
-    Dependency, LabelChange, ProjectCreate, ProjectSet, TaskCreate, TaskLabel, TaskSet,
+    Dependency, LabelChange, ProjectCreate, ProjectSet, RecurrenceChange, TaskCreate, TaskLabel,
+    TaskSet,
 };
 pub use ranking::{Factor, FactorName, RankFilter, RankedTask, rank};
-pub use recurrence::{RecurrenceRule, Weekday, next_due_date, occurrence_id};
+pub use recurrence::{RecurrenceRule, Weekday, next_due_date, occurrence_id, validate_recurrence};
 pub use transition::{TaskState, transition};
 pub use validation::{parse_due_date, validate_label, validate_title};
 pub use view::{

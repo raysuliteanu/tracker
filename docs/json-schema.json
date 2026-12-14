@@ -32,6 +32,29 @@
         "title"
       ]
     },
+    "DependencyJson": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "state"
+      ]
+    },
     "FactorJson": {
       "type": "object",
       "properties": {
@@ -164,6 +187,16 @@
         "project": {
           "type": "string"
         },
+        "recurrence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecurrenceJson"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "score": {
           "type": [
             "integer",
@@ -193,6 +226,78 @@
         "status",
         "labels",
         "created"
+      ]
+    },
+    "RecurrenceJson": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "daily"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "weekly"
+            },
+            "weekdays": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "kind",
+            "weekdays"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "day": {
+              "type": "integer",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "monthly"
+            }
+          },
+          "required": [
+            "kind",
+            "day"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "days": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "every_n_days"
+            }
+          },
+          "required": [
+            "kind",
+            "days"
+          ]
+        }
       ]
     },
     "ResultData": {
@@ -342,6 +447,37 @@
             "kind",
             "data"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "dependencies": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/DependencyJson"
+                  }
+                },
+                "task": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "task",
+                "dependencies"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "dependencies"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
         }
       ]
     },
@@ -402,6 +538,16 @@
         },
         "project": {
           "type": "string"
+        },
+        "recurrence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecurrenceJson"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "started": {
           "type": [

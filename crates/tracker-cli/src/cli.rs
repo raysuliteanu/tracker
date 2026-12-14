@@ -38,6 +38,9 @@ pub enum Command {
     List(ListArgs),
     /// Search task titles and notes.
     Find(FindArgs),
+    /// Manage task dependencies.
+    #[command(subcommand)]
+    Dep(DepCommand),
     /// Manage projects.
     #[command(subcommand)]
     Project(ProjectCommand),
@@ -76,6 +79,9 @@ pub struct AddArgs {
     /// Open $EDITOR to write notes.
     #[arg(long)]
     pub edit_notes: bool,
+    /// Set recurrence: daily, weekly:mon,wed, monthly:31, or every:3.
+    #[arg(long)]
+    pub recur: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -106,6 +112,12 @@ pub struct EditArgs {
     pub unlabels: Vec<String>,
     #[arg(long)]
     pub position: Option<String>,
+    /// Set recurrence: daily, weekly:mon,wed, monthly:31, or every:3.
+    #[arg(long)]
+    pub recur: Option<String>,
+    /// Remove the recurrence rule.
+    #[arg(long, conflicts_with = "recur")]
+    pub clear_recur: bool,
 }
 
 #[derive(Debug, Args)]
@@ -137,6 +149,22 @@ pub struct ListArgs {
     pub due: Option<String>,
     #[arg(long)]
     pub priority: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DepCommand {
+    /// Make a task depend on a blocker.
+    Add(DependencyArgs),
+    /// List a task's active and dropped dependencies.
+    List(IdArgs),
+    /// Remove a dependency.
+    Remove(DependencyArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DependencyArgs {
+    pub task: String,
+    pub blocker: String,
 }
 
 #[derive(Debug, Subcommand)]

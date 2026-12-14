@@ -3,18 +3,21 @@ use std::{collections::BTreeSet, io::Write as _};
 use anyhow::Context as _;
 use clap::CommandFactory as _;
 use tracker_core::{
-    AddTask, LabelChange, ProjectId, RankFilter, RankingMode, TaskId, TaskPatch, TaskStatus,
-    add_project, add_task, archive_project, change_status, complete_task, open_blockers,
-    parse_due_date, rank, rename_project, set_label, set_ranking_mode, set_task_fields,
+    AddTask, LabelChange, ProjectId, RankFilter, RankingMode, RecurrenceRule, TaskId, TaskPatch,
+    TaskStatus, Weekday, add_dependency, add_project, add_task, archive_project, change_status,
+    complete_task, list_dependencies, open_blockers, parse_due_date, rank, remove_dependency,
+    rename_project, set_label, set_ranking_mode, set_task_fields, validate_recurrence,
 };
 
 use crate::{
     cli::{
-        AddArgs, AdminCommand, Cli, Command, ConfigCommand, EditArgs, ExportFormat, FindArgs,
-        IdArgs, ListArgs, NextArgs, ProjectCommand, RankingModeArg,
+        AddArgs, AdminCommand, Cli, Command, ConfigCommand, DepCommand, DependencyArgs, EditArgs,
+        ExportFormat, FindArgs, IdArgs, ListArgs, NextArgs, ProjectCommand, RankingModeArg,
     },
     context::Context,
-    output::{JsonResult, PathsJson, ProjectJson, RankedTaskJson, ResultData, TaskJson},
+    output::{
+        DependencyJson, JsonResult, PathsJson, ProjectJson, RankedTaskJson, ResultData, TaskJson,
+    },
 };
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
@@ -34,6 +37,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Next(args)) => next(args, json),
         Some(Command::List(args)) => list(args, json),
         Some(Command::Find(args)) => find(args, json),
+        Some(Command::Dep(command)) => dependency(command, json),
         Some(Command::Project(command)) => project(command, json),
         Some(Command::Admin(AdminCommand::Rebuild)) => {
             let mut store = tracker_store::Store::open_default().context("open Tracker store")?;
@@ -106,7 +110,7 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
             labels: BTreeSet::from_iter(args.labels),
             assignee: None,
             created: meta.hlc.wall_ms(),
-            recurrence: None,
+            recurrence: args.recur.as_deref().map(parse_recurrence).transpose()?,
         },
         meta,
     )?;
@@ -191,12 +195,20 @@ fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
             .or_else(|| args.clear_priority.then_some(None)),
         assignee: None,
         explicit_position: args.position.map(Some),
+        recurrence: args
+            .recur
+            .as_deref()
+            .map(parse_recurrence)
+            .transpose()?
+            .map(Some)
+            .or_else(|| args.clear_recur.then_some(None)),
     };
     let has_patch = patch.title.is_some()
         || patch.notes.is_some()
         || patch.due.is_some()
         || patch.priority.is_some()
-        || patch.explicit_position.is_some();
+        || patch.explicit_position.is_some()
+        || patch.recurrence.is_some();
     let has_labels = !args.labels.is_empty() || !args.unlabels.is_empty();
     if !has_patch && !has_labels {
         return Err(crate::error::AppError::usage("no fields were named for editing").into());
@@ -393,6 +405,81 @@ fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
         println!("{} {}", display_ids.get(task.id), task.title);
     }
     Ok(())
+}
+
+fn dependency(command: DepCommand, json: bool) -> anyhow::Result<()> {
+    match command {
+        DepCommand::Add(args) => change_dependency(args, true, json),
+        DepCommand::Remove(args) => change_dependency(args, false, json),
+        DepCommand::List(args) => {
+            let context = Context::open()?;
+            let task = context.task(&args.id)?;
+            if json {
+                print_json(dependency_data(&context.view()?, task))
+            } else {
+                let view = context.view()?;
+                let display_ids = crate::ids::DisplayIds::new(&view);
+                for dependency in list_dependencies(&view, task) {
+                    let state = if dependency.dropped {
+                        "dropped to resolve a cycle"
+                    } else {
+                        "active"
+                    };
+                    println!(
+                        "{} {} [{state}]",
+                        display_ids.get(dependency.blocker.id),
+                        dependency.blocker.title
+                    );
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn change_dependency(args: DependencyArgs, add: bool, json: bool) -> anyhow::Result<()> {
+    let mut context = Context::open()?;
+    let task = context.task(&args.task)?;
+    let blocker = context.task(&args.blocker)?;
+    let view = context.view()?;
+    let meta = context.next_meta()?;
+    let op = if add {
+        add_dependency(&view, task, blocker, meta)?
+    } else {
+        remove_dependency(&view, task, blocker, meta)?
+    };
+    context.commit(&op)?;
+    if json {
+        print_json(dependency_data(&context.view()?, task))
+    } else {
+        let action = if add { "added" } else { "removed" };
+        let blocker_title = context.view()?.tasks[&blocker].title.clone();
+        println!(
+            "{action} {} blocked by {} {blocker_title}",
+            context.display_task(task)?,
+            context.display_task(blocker)?
+        );
+        Ok(())
+    }
+}
+
+fn dependency_data(view: &tracker_core::View, task: TaskId) -> ResultData {
+    ResultData::Dependencies {
+        task: task.to_string(),
+        dependencies: list_dependencies(view, task)
+            .into_iter()
+            .map(|dependency| DependencyJson {
+                id: dependency.blocker.id.to_string(),
+                title: dependency.blocker.title.clone(),
+                status: dependency.blocker.status.as_str().to_owned(),
+                state: if dependency.dropped {
+                    "dropped to resolve a cycle".to_owned()
+                } else {
+                    "active".to_owned()
+                },
+            })
+            .collect(),
+    }
 }
 
 fn import(path: &std::path::Path, json: bool) -> anyhow::Result<()> {
@@ -713,6 +800,47 @@ fn print_config_value(config: &crate::config::Config, key: &str, json: bool) -> 
         println!("{value}");
         Ok(())
     }
+}
+
+fn parse_recurrence(value: &str) -> anyhow::Result<RecurrenceRule> {
+    let rule = match value {
+        "daily" => RecurrenceRule::Daily,
+        _ if value.starts_with("weekly:") => RecurrenceRule::Weekly {
+            weekdays: value["weekly:".len()..]
+                .split(',')
+                .map(|weekday| match weekday {
+                    "mon" => Ok(Weekday::Monday),
+                    "tue" => Ok(Weekday::Tuesday),
+                    "wed" => Ok(Weekday::Wednesday),
+                    "thu" => Ok(Weekday::Thursday),
+                    "fri" => Ok(Weekday::Friday),
+                    "sat" => Ok(Weekday::Saturday),
+                    "sun" => Ok(Weekday::Sunday),
+                    _ => Err(crate::error::AppError::usage(format!(
+                        "unknown weekday {weekday:?}; expected mon, tue, wed, thu, fri, sat, or sun"
+                    ))),
+                })
+                .collect::<Result<BTreeSet<_>, _>>()?,
+        },
+        _ if value.starts_with("monthly:") => RecurrenceRule::Monthly {
+            day: value["monthly:".len()..].parse().map_err(|_| {
+                crate::error::AppError::usage("monthly recurrence day must be an integer")
+            })?,
+        },
+        _ if value.starts_with("every:") => RecurrenceRule::EveryNDays {
+            days: value["every:".len()..].parse().map_err(|_| {
+                crate::error::AppError::usage("recurrence interval must be an integer")
+            })?,
+        },
+        _ => {
+            return Err(crate::error::AppError::usage(
+                "expected daily, weekly:<weekdays>, monthly:<day>, or every:<days>",
+            )
+            .into());
+        }
+    };
+    validate_recurrence(&rule)?;
+    Ok(rule)
 }
 
 fn print_task(context: &Context, task: TaskId) -> anyhow::Result<()> {

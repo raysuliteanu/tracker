@@ -2,6 +2,26 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::{Dependency, Error, Op, OpKind, OpMeta, Task, TaskId, View, encode_body};
 
+pub struct DependencyLink<'a> {
+    pub blocker: &'a Task,
+    pub dropped: bool,
+}
+
+pub fn list_dependencies(view: &View, task: TaskId) -> Vec<DependencyLink<'_>> {
+    view.dependencies
+        .iter()
+        .filter(|((dependent, _), register)| {
+            *dependent == task && (register.is_present() || register.is_dropped())
+        })
+        .filter_map(|((_, blocker), register)| {
+            view.tasks.get(blocker).map(|blocker| DependencyLink {
+                blocker,
+                dropped: register.is_dropped(),
+            })
+        })
+        .collect()
+}
+
 pub fn open_blockers(view: &View, task: TaskId) -> Vec<&Task> {
     view.dependencies
         .iter()

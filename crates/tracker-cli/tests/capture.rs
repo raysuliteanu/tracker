@@ -201,6 +201,100 @@ fn edit_changes_only_named_fields_and_labels() {
 }
 
 #[test]
+fn recurrence_options_parse_edit_and_clear() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    for (rule, kind) in [
+        ("daily", "daily"),
+        ("weekly:mon,wed,fri", "weekly"),
+        ("monthly:31", "monthly"),
+        ("every:3", "every_n_days"),
+    ] {
+        let output = run(
+            temp.path(),
+            &["--json", "add", "Recurring", "--recur", rule],
+        );
+        assert!(output.status.success(), "{rule}");
+        let value: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("add JSON should parse");
+        assert_eq!(value["result"]["data"]["recurrence"]["kind"], kind);
+    }
+
+    let added = run(
+        temp.path(),
+        &["--json", "add", "Editable", "--recur", "every:3"],
+    );
+    let id = serde_json::from_slice::<serde_json::Value>(&added.stdout)
+        .expect("add JSON should parse")["result"]["data"]["id"]
+        .as_str()
+        .expect("task ID")
+        .to_owned();
+    let edited = run(
+        temp.path(),
+        &["--json", "edit", &id, "--recur", "weekly:mon,wed"],
+    );
+    assert!(edited.status.success());
+    let edited = serde_json::from_slice::<serde_json::Value>(&edited.stdout)
+        .expect("edit JSON should parse");
+    assert_eq!(edited["result"]["data"]["recurrence"]["kind"], "weekly");
+    assert_eq!(
+        edited["result"]["data"]["recurrence"]["weekdays"],
+        serde_json::json!(["monday", "wednesday"])
+    );
+    let cleared = run(temp.path(), &["--json", "edit", &id, "--clear-recur"]);
+    assert!(cleared.status.success());
+    let cleared = serde_json::from_slice::<serde_json::Value>(&cleared.stdout)
+        .expect("clear JSON should parse");
+    assert!(cleared["result"]["data"]["recurrence"].is_null());
+
+    for invalid in ["weekly:", "monthly:0", "monthly:32", "every:0", "sometimes"] {
+        assert_eq!(
+            run(temp.path(), &["add", "Invalid", "--recur", invalid])
+                .status
+                .code(),
+            Some(2),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn completing_daily_recurrence_through_cli_creates_pending_successor() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let added = run(temp.path(), &["--json", "add", "Daily", "--recur", "daily"]);
+    let id = serde_json::from_slice::<serde_json::Value>(&added.stdout)
+        .expect("add JSON should parse")["result"]["data"]["id"]
+        .as_str()
+        .expect("task ID")
+        .to_owned();
+    let done = run(temp.path(), &["done", &id]);
+    assert!(done.status.success());
+
+    let view = Store::open(temp.path().join("tracker.sqlite3"))
+        .expect("store should open")
+        .load_view()
+        .expect("view should load");
+    let recurring: Vec<_> = view
+        .tasks
+        .values()
+        .filter(|task| task.title == "Daily")
+        .collect();
+    assert_eq!(recurring.len(), 2);
+    assert!(recurring.iter().any(|task| task.status == TaskStatus::Done));
+    let next = recurring
+        .iter()
+        .find(|task| task.status == TaskStatus::Pending)
+        .expect("pending successor");
+    let today = jiff::ZonedDateTime::now().date();
+    assert_eq!(
+        next.due,
+        Some(
+            tracker_core::next_due_date(&tracker_core::RecurrenceRule::Daily, today)
+                .expect("next due")
+        )
+    );
+}
+
+#[test]
 fn editor_is_used_only_when_requested() {
     let temp = tempfile::tempdir().expect("temp directory");
     let editor = temp.path().join("editor.sh");

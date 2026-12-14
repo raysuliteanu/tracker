@@ -1,0 +1,5 @@
+---
+source: crates/tracker-cli/tests/dependencies.rs
+expression: "success(temp.path(), &[\"dep\", \"list\", &task])"
+---
+[id] Blocker [active]

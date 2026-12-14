@@ -5,6 +5,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 ## Commands
 
 - Capture and change: `add`, `done`, `start`, `wait`, `cancel`, `reopen`, `edit`.
+- Dependencies: `dep add <task> <blocker>`, `dep list <task>`, `dep remove <task> <blocker>`.
 - Read: `next`, `next --explain`, `list`, `find <text> [--project <name-or-id>]`. Blocked tasks remain in `next`, below unblocked tasks, and show their open blockers by name.
 - Projects: `project add`, `project rename`, `project archive`, `project ranking`.
 - Data: `export --format state|log`, `import <path>`, `admin rebuild`.
@@ -15,6 +16,17 @@ Set `default_project` with `tracker config set default_project <name-or-uuid>` t
 - Shells: `completions bash|zsh|fish`.
 
 Commands do not prompt. Notes and configuration open `$EDITOR` only when explicitly requested with `--edit-notes` or `config edit`.
+
+## Recurrence
+
+Set recurrence on `add` or `edit` with `--recur <rule>`:
+
+- `daily`
+- `weekly:mon,wed,fri` using any of `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`
+- `monthly:31` using a day from 1 to 31; shorter months clamp to their last day
+- `every:3` for every N days
+
+Use `tracker edit <task> --clear-recur` to remove a rule. Completing a recurring task creates its next pending occurrence strictly after the completion date.
 
 ## Output and exit codes
 

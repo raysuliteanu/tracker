@@ -50,6 +50,7 @@ fn every_command_runs_with_stdin_closed() {
         vec!["next".to_owned(), "--explain".to_owned()],
         vec!["list".to_owned()],
         vec!["find".to_owned(), "Changed".to_owned()],
+        vec!["dep".to_owned(), "list".to_owned(), id.clone()],
         vec!["project".to_owned(), "add".to_owned(), "Another".to_owned()],
         vec![
             "project".to_owned(),

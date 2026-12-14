@@ -22,16 +22,22 @@ Tracker is an offline-first, non-interactive personal task CLI. Use it to record
 tracker add <title> [--project <name-or-id>] [--due YYYY-MM-DD]
                     [--priority low|medium|high] [--label <label>]
                     [--notes <text>] [--edit-notes]
+                    [--recur daily|weekly:mon,wed|monthly:31|every:3]
 tracker done|start|wait|cancel|reopen <task-id-prefix>
 tracker edit <task-id-prefix> [--title <title>] [--notes <text>]
                  [--due YYYY-MM-DD | --clear-due]
                  [--priority low|medium|high | --clear-priority]
                  [--label <label>] [--unlabel <label>] [--position <key>]
+                 [--recur daily|weekly:mon,wed|monthly:31|every:3]
+                 [--clear-recur]
 tracker next [--explain] [--project <name-or-id>] [--label <label>]
 tracker list [--project <name-or-id>] [--label <label>]
              [--status pending|active|waiting|done|cancelled]
              [--due YYYY-MM-DD] [--priority low|medium|high]
 tracker find <text> [--project <name-or-id>]
+tracker dep add <task> <blocker>
+tracker dep list <task>
+tracker dep remove <task> <blocker>
 tracker project add <name>
 tracker project rename <name-or-id> <new-name>
 tracker project archive <name-or-id>
@@ -64,7 +70,7 @@ Every data command accepts `--json` and emits an object with `schema_version: 1`
 }
 ```
 
-`next` uses `kind: "tasks"`. Ranked results include `score` and `factors`; factor contributions sum to the score. Blocked ranked tasks also include `blocked_by`, with each open blocker's full `id` and `title`. `add`, status changes, and `edit` return `kind: "task"` with full task fields. Project commands return `kind: "project"`.
+`next` uses `kind: "tasks"`. Ranked results include `score` and `factors`; factor contributions sum to the score. Blocked ranked tasks also include `blocked_by`, with each open blocker's full `id` and `title`. Dependency commands return `kind: "dependencies"` with full task/blocker IDs and dependency state. Task JSON includes the optional `recurrence` rule. `add`, status changes, and `edit` return `kind: "task"` with full task fields. Project commands return `kind: "project"`.
 
 The generated command schema is `/Users/raysuliteanu/src/tracker/docs/json-schema.json`. Export documents use the separate `/Users/raysuliteanu/src/tracker/docs/export-schema.json`.
 

@@ -53,6 +53,8 @@ fn top_level_and_per_command_help_work() {
         &["help", "add"][..],
         &["add", "--help"][..],
         &["done", "--help"][..],
+        &["dep", "add", "--help"][..],
+        &["dep", "list", "--help"][..],
         &["next", "--help"][..],
         &["list", "--help"][..],
         &["project", "add", "--help"][..],
