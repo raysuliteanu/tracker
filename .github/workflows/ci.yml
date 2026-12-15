@@ -25,3 +25,17 @@ jobs:
       - run: just ci
       - run: cargo install --path crates/tracker-cli --root "$RUNNER_TEMP/tracker-install"
       - run: '"$RUNNER_TEMP/tracker-install/bin/tracker" --help'
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - run: sudo apt-get update && sudo apt-get install -y zsh fish
+      - run: cargo llvm-cov --locked --fail-under-lines 80
