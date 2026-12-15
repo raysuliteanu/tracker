@@ -237,6 +237,13 @@ pub fn complete_task(
     let Some(rule) = current.recurrence.clone() else {
         return change_status(view, task, TaskStatus::Done, now_ms, meta);
     };
+    if current
+        .occurrence_created
+        .is_some_and(|child| view.tasks.contains_key(&child))
+    {
+        // Completing again must not give an existing branch a newer merge stamp.
+        return change_status(view, task, TaskStatus::Done, now_ms, meta);
+    }
     let due = next_due_date(&rule, completion_date)?;
     let occurrence = current
         .occurrence_created
@@ -647,6 +654,94 @@ mod tests {
         assert_eq!(merged.tasks[&occurrence].due, Some(date(2026, 12, 14)));
     }
 
+    fn different_date_completions() -> Vec<crate::Op> {
+        let mut ops = recurring_ops();
+        let view = fold(&ops).expect("recurring task should fold");
+        let earlier_date = date(2026, 12, 13);
+        let later_date = date(2026, 12, 14);
+        let earlier_child = occurrence_id(TASK, date(2026, 12, 14));
+
+        let mut earlier = ops.clone();
+        earlier.extend(
+            complete_task(
+                &view,
+                TASK,
+                101,
+                earlier_date,
+                op_meta(10, 10, 101),
+                op_meta(11, 10, 102),
+            )
+            .expect("first device should complete"),
+        );
+        let edited = set_task_fields(
+            &fold(&earlier).expect("local completion should fold"),
+            earlier_child,
+            TaskPatch {
+                notes: Some(Some("Notes from the first device".to_owned())),
+                ..TaskPatch::default()
+            },
+            op_meta(12, 10, 105),
+        )
+        .expect("first device should be able to edit its child");
+        ops.extend(earlier.into_iter().skip(ops.len()));
+        ops.push(edited);
+        ops.extend(
+            complete_task(
+                &view,
+                TASK,
+                103,
+                later_date,
+                op_meta(13, 11, 103),
+                op_meta(14, 11, 104),
+            )
+            .expect("second device should complete"),
+        );
+
+        ops
+    }
+
+    #[test]
+    fn concurrent_completions_on_different_dates_leave_one_open_successor() {
+        let earlier_child = occurrence_id(TASK, date(2026, 12, 14));
+        let later_child = occurrence_id(TASK, date(2026, 12, 15));
+        let merged =
+            fold(&different_date_completions()).expect("concurrent completions should fold");
+        assert_eq!(merged.tasks[&TASK].occurrence_created, Some(later_child));
+        assert_eq!(merged.tasks[&later_child].status, TaskStatus::Pending);
+        assert_eq!(merged.tasks[&earlier_child].status, TaskStatus::Cancelled);
+        assert_eq!(
+            merged.tasks[&earlier_child].notes.as_deref(),
+            Some("Notes from the first device"),
+        );
+        assert!(
+            merged
+                .task_meta
+                .contains_key(&(earlier_child, crate::TaskField::Notes))
+        );
+    }
+
+    #[test]
+    fn missing_winning_child_does_not_cancel_the_only_available_successor() {
+        let mut ops = different_date_completions();
+        ops.retain(|op| op.id != op_meta(14, 11, 104).id);
+        let partial = fold(&ops).expect("partial log should fold");
+        let earlier_child = occurrence_id(TASK, date(2026, 12, 14));
+        assert_eq!(partial.tasks[&earlier_child].status, TaskStatus::Pending);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn different_date_completions_converge_when_shuffled_and_duplicated(seed in proptest::prelude::any::<u64>()) {
+            use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom as _};
+
+            let mut ops = different_date_completions();
+            let expected = fold(&ops).expect("concurrent completions should fold");
+            ops.extend_from_within(..);
+            ops.shuffle(&mut StdRng::seed_from_u64(seed));
+            proptest::prop_assert_eq!(fold(&ops).expect("reordered ops should fold"), expected);
+        }
+    }
+
     #[test]
     fn reopen_and_complete_again_does_not_create_another_occurrence() {
         let mut ops = recurring_ops();
@@ -673,7 +768,7 @@ mod tests {
             &view,
             TASK,
             200,
-            date(2026, 12, 13),
+            date(2026, 12, 14),
             op_meta(13, 10, 104),
             op_meta(14, 10, 105),
         )
@@ -681,6 +776,7 @@ mod tests {
 
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].kind, OpKind::TaskSet);
+        assert_eq!(body::<TaskSet>(&second[0]).occurrence_created, None);
         ops.extend(second);
         assert_eq!(
             fold(&ops)

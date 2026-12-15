@@ -160,7 +160,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 ### M1 exit criteria
 
 - [x] AC-6, AC-16, AC-17 and AC-18 pass as CLI integration tests for local workflows (`capture` and `dependencies`).
-- [ ] Every applicable merge rule in architecture §6 has a named test and is covered by the convergence proptest. Tracker bug `5bfe347c` blocks this check: offline completions on different dates yield two pending successors after merge. The existing same-date test does not cover this case.
+- [ ] Every applicable merge rule in architecture §6 has a named test and is covered by the convergence proptest. Same-date and different-date recurring completions now have named tests, including shuffled and duplicated replay for different dates (Tracker bug `5bfe347c`).
 - [x] The repository-stored synthetic [M0/M1 op-log corpus](../crates/tracker-cli/tests/fixtures/replay/) replays to its expected state. Automated tests also check M0 database migration and rebuild equivalence.
 - [x] Still no known networking crates in the runtime dependency tree (`cargo tree --locked --workspace -e normal`).
 

@@ -31,7 +31,40 @@ pub fn fold(ops: &[Op]) -> Result<View, Error> {
             OpKind::Unknown(_) => {}
         }
     }
+    cancel_superseded_occurrences(&mut view);
     Ok(view)
+}
+
+fn cancel_superseded_occurrences(view: &mut View) {
+    for (&(parent, field), links) in &view.task_meta {
+        if field != TaskField::OccurrenceCreated || links.superseded.is_empty() {
+            continue;
+        }
+        let FieldValue::TaskRef(winner) = links.winner.value else {
+            continue;
+        };
+        let project = view.tasks[&parent].project;
+        if winner == parent
+            || !view
+                .tasks
+                .get(&winner)
+                .is_some_and(|task| task.project == project)
+        {
+            continue;
+        }
+        for link in &links.superseded {
+            if let FieldValue::TaskRef(child) = link.value
+                && child != winner
+                && child != parent
+                && let Some(task) = view.tasks.get_mut(&child)
+                && task.project == project
+                && task.status.blocks_dependency()
+            {
+                // Project the conflict into status without overwriting the child's logged edits.
+                task.status = TaskStatus::Cancelled;
+            }
+        }
+    }
 }
 
 fn decode_body<T: DeserializeOwned>(op: &Op) -> Result<T, Error> {
