@@ -9,7 +9,8 @@ there is no sharing, email verification, server-side merge or telemetry.
 
 Use HTTPS with certificate and hostname verification against the configured
 relay origin. Clients do not follow redirects or fall back to HTTP, a different
-origin, or an older version. Secure local test transports can exercise the same
+origin, or an older version. Trust the certificate authorities that the operating
+system trusts, so self-hosters can install a private one. Secure local test transports can exercise the same
 contract in process. Routes are under `/v1`; incompatible changes require a new
 major version. Every envelope also has `v: 1`; reject unknown versions before
 using any record. HTTP requests with bodies and all protocol responses use
@@ -32,6 +33,7 @@ String encoding avoids loss on clients whose JSON numbers are IEEE doubles.
 | --- | --- |
 | `Envelope` | `v`, `stream` (32), `op_id` (32), `key_epoch` (u32), `device` (16), `ciphertext` (at least 40), `sig` (64) |
 | `Device` | `device_id` (16), `device_key` (Ed25519 public key, 32), `certificate` (account signature, 64) |
+| `DeviceList` | `devices` (array of `Device`), `next_after` (16 or `null`) |
 | `ChallengeRequest` | `action` (`create`, `join`, or `session`), `account_id` (32), `device_id` (16), `device_key` (32) |
 | `ChallengeResponse` | `challenge` (32), `expires_in` |
 | `CreateAccount` | `challenge` (32), `proof` (64), `account_key` (Ed25519 public key, 32), `certificate` (64), optional `invite_code` (32) |
@@ -58,10 +60,16 @@ String encoding avoids loss on clients whose JSON numbers are IEEE doubles.
 | `POST /v1/devices` | `JoinDevice` → `200 Account` | `join` proof plus valid device certificate |
 | `POST /v1/sessions` | `SessionRequest` → `200 Session` | `session` proof for enrolled device |
 | `GET /v1/devices/{device_id}` | → `200 Device` | bearer for the device's account |
+| `GET /v1/devices?after=ID&limit=N` | → `200 DeviceList`, ordered by decoded device ID; pagination as for streams | bearer for the devices' account |
 
 `Info` is advisory: it lets a client size batches and explain a limit before
 failing. It is not authenticated and never selects an older version or weaker
 behavior.
+
+The device list lets a user notice a device they did not enroll. The client
+verifies every certificate and reports an invalid one as a relay fault. A relay
+can omit a device, so a clean list is not proof. It cannot invent one, because it
+cannot sign a certificate. V1 has no way to remove a device.
 
 The server generates a fresh 32-byte CSPRNG challenge, persists the original
 request and expiry (60 seconds), and returns the same response shape even if
@@ -174,6 +182,14 @@ and cursor together in a local transaction. An authenticated op more than 24 h
 ahead of local time can advance the cursor only with a durable quarantine entry
 in that transaction; it does not advance the local HLC or affect the view
 until released by time or explicit acceptance. Quarantine must survive restart.
+
+Explicit acceptance applies the op on this device only and still does not advance
+the local HLC. Otherwise one bad clock would spread, and other devices would
+quarantine this device's later ops too. The local clock must therefore ignore
+accepted ops that are still in the future. A local change to a field, or to a
+task, whose current value carries such a future timestamp could never win. Reject
+that command as a conflict and name the reason; never store a change that the
+fold would discard. Release by time advances the HLC as for any other op.
 Entries that are not authentic do not advance the cursor. Authentic entries that
 cannot be applied advance it only with a durable rejected entry in the same
 transaction ([classes](sync-encryption.md#records-that-cannot-be-applied)).
@@ -236,6 +252,10 @@ returning one committed entry, even if upload limits were lowered since append.
 On a timeout or lost response, write outcome may be unknown. Retry push by
 stored envelope ID; retry enrollment/session with a fresh challenge and the
 same local enrollment intent. No ordinary local command waits on these calls.
+
+The daemon syncs when it starts, after a local change, when the network returns,
+and otherwise polls every `sync_poll_seconds`. This config value defaults to 300
+and must be from 15 to 86400.
 When sync is never enabled or disabled, do not resolve hosts or open sockets.
 During enable, enrollment calls are explicitly authorized by that command;
 background work cannot run until it has an enabled account. Re-enable the same

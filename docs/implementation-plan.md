@@ -36,7 +36,7 @@ Use the installed `tracker` for task tracking. A development build can upgrade t
 | --- | --- | --- | --- |
 | **M0** | Dogfood CLI, local only | AC-1–5, AC-7–15, AC-19–23, AC-33, AC-34 | — |
 | **M1** | Dependencies and recurrence | AC-6, AC-16–18 | M0 |
-| **M2** | Personal sync | AC-24–32, AC-35, AC-36 | M0, M1 |
+| **M2** | Personal sync | AC-24–32, AC-35, AC-36, AC-39, AC-40 | M0, M1 |
 | **M3** | TUI | PRD §12.2 | M2 (sync can still be unreleased) |
 | **M4** | Web UI | PRD §12.3, web investigation | M3 |
 
@@ -245,26 +245,27 @@ Phases group related work, and are not strictly sequential. These dependencies a
 | M2-F.5 | M2-F.4 |
 | M2-F.6 | M2-F.2 |
 | M2-F.7 | M2-F.3 |
+| M2-F.8 | M2-F.1 |
 | M2-G.1 | M2-D.6, M2-D.8, M2-D.10 |
 | M2-G.2 | M2-F.3, M2-C.9 |
 | M2-G.3 | M2-F.7 |
 | M2-G.4 | M2-E.5, M2-F.5 |
 | M2-G.5 | M2-F.7, M2-C.9 |
 
-### Details the specifications leave open
+### Details settled after the review
 
-The review raised these and the owner has not decided them. Confirm the suggestion with the owner when you reach the task.
+The owner decided these on 2026-12-15. The specifications and PRD include them.
 
-| Task | Open detail | Suggestion |
-| --- | --- | --- |
-| M2-C.5 | No way to list devices | Add `GET /v1/devices`, so a user can notice one they do not recognize |
-| M2-C.9 | No way to delete a relay account | Required before the hosted service opens to others |
-| M2-D.1 | Which certificate authorities are trusted | Accept those trusted by the operating system, for self-hosters |
-| M2-D.4 | What accepting a quarantined op does to the local clock | Apply the op without advancing the clock. Warn when the system clock is far behind the last HLC |
-| M2-D.7 | Whether the macOS Keychain prompts after each `cargo install` upgrade | Test first. Record the chosen backend at enrollment, and allow choosing the file |
-| M2-E.1 | Polling interval | 60 seconds when idle |
-| M2-F.1 | Entering the phrase without a prompt (AC-22) | `--phrase-stdin` |
-| M2-G.5 | What to do after a leaked phrase or stolen device | Document: export the log, import it into a new store, enroll with a new phrase, delete the old account |
+| Task | Decision |
+| --- | --- |
+| M2-C.5, M2-F.8 | `GET /v1/devices` and `tracker sync devices` list enrolled devices |
+| M2-C.9 | Account deletion is required before the hosted service opens to others, and is not part of M2 |
+| M2-D.1 | Trust the operating system's certificate authorities |
+| M2-D.4 | Accepting a future op does not advance the local clock. A local change that could not win against it is refused |
+| M2-D.7 | Keychain or Secret Service by default, with a file as an explicit choice, behind an interface that allows more backends later. First test whether the Keychain prompts after a `cargo install` upgrade. If that blocks the daemon, ask the owner before changing the default |
+| M2-E.1 | Poll every five minutes by default, set by `sync_poll_seconds` |
+| M2-F.1 | Hidden prompt in a terminal, `--phrase-stdin` otherwise |
+| M2-G.5 | After a leaked phrase or stolen device, document starting over with a new account |
 
 ### Phase A — Specifications (no product code)
 
@@ -325,11 +326,11 @@ scope of each source.
 | M2-C.2 | `tracker-server` skeleton with `axum`. It depends on `tracker-proto` and nothing else from the workspace, and uses `ed25519-dalek` directly to verify signatures. CI fails if it imports `tracker-core` or `tracker-crypto`. | A dependency check in CI. |
 | M2-C.3 | Storage trait: append envelope, read a stream after a sequence, create account, register device. Postgres backend with migrations. Appending a batch is atomic, and each stream exposes its `head_op`. | Integration tests against Postgres. Sequence numbers are assigned in the database, so two server instances are safe. |
 | M2-C.4 | SQLite backend for the same trait. | The same integration tests pass against SQLite. |
-| M2-C.5 | Account and device registration with signed challenges or tokens (§8.3). Invite-code enforcement, which is configurable and off by default for self-host. | Tests for valid, invalid and replayed signatures, and for valid and invalid codes. |
+| M2-C.5 | Account and device registration with signed challenges or tokens (§8.3). Invite-code enforcement, which is configurable and off by default for self-host. Includes the device list. | Tests for valid, invalid and replayed signatures, and for valid and invalid codes. The list never crosses accounts. |
 | M2-C.6 | Stream endpoints: batch push with idempotency by op ID, pull after a cursor and its op ID (§8.1), and `GET /v1/info`. | Tests for duplicate push, mixed and rejected batches, pull from a cursor, and wrong-cursor errors. |
 | M2-C.7 | Limits: per-IP rate limits and per-account storage and op-rate quotas. | A test shows a limit being applied. |
 | M2-C.8 | AC-27 test (§14): after a full scenario, dump the server database and assert that no seeded title, note, label or project name appears. | The test fails when a plaintext field is added to the server schema. |
-| M2-C.9 | Packaging: a Docker image and a compose file for self-hosting, and a deployment config for the hosted service (Fly.io or similar). | The server runs from the image with SQLite and with Postgres. |
+| M2-C.9 | Packaging: a Docker image and a compose file for self-hosting, and a deployment config for the hosted service (Fly.io or similar). Account deletion is out of scope here, but must exist before the hosted service opens to others. | The server runs from the image with SQLite and with Postgres. |
 
 ### Phase D — Sync client and enrollment
 
@@ -338,10 +339,10 @@ scope of each source.
 | M2-D.1 | `tracker-sync` crate: sync state per stream (cursor), the outbox, and the engine that pushes and pulls. Network transport is behind a small trait so tests run in process. Adds the store schema that sync needs: the exact encrypted envelope for each outbox entry, quarantined ops, rejected envelopes, keyring records, enrollment state, and a marker for the current device. Create the database with mode `0600`. Only one sync engine may run per store, so take a lock shared by the daemon, `sync now`, `sync repair` and the fallback worker. | Unit tests with an in-memory transport. |
 | M2-D.2 | Push: read the outbox, encrypt and sign each op, upload, and mark it acknowledged. An interrupted push is safe to retry (idempotent by op ID). Uploads are batched within the relay's advertised limits. Verify each returned entry before acknowledging it. | A fault-injection test drops the connection mid-push and retries without duplicates. |
 | M2-D.3 | Pull: fetch envelopes after the cursor, verify, decrypt, append to the log, apply through the same fold, and advance the cursor only after the commit. Send `after_op` with each cursor. Decode strictly: reject trailing bytes, and an op whose `device` differs from its HLC device. `Op::from_cbor` accepts both today. | A crash between fetch and commit loses nothing. The incremental view equals a rebuild. |
-| M2-D.4 | Skew quarantine (§6.1): remote ops more than 24 hours ahead are held, shown in `sync status`, retried, and accepted on request. | Tests for quarantine, release by time passing, and release by the user. |
+| M2-D.4 | Skew quarantine (§6.1): remote ops more than 24 hours ahead are held, shown in `sync status`, retried, and accepted on request. `last_hlc_from` in `tracker-store` reads every op, so it must ignore accepted ops that are still in the future. | Tests for quarantine, release by time passing, and release by the user. A local edit that would lose to an accepted future op is refused with exit code 4 and stores nothing. |
 | M2-D.5 | Keyring sync: on first sync, upload the keyring stream. When a project key is needed and missing, fetch the keyring before the project's ops. Confirm a project's key record, and the account identity record, before uploading any of its ops. | A new device decrypts all history. |
 | M2-D.6 | M0 history: when sync is enabled, every existing local op is encrypted and uploaded, with no format change (§8.2). Enumerate `ops`, not the outbox: log import adds no outbox rows. | A test enables sync on a store with M0 data and checks a second device sees all of it (AC-26). |
-| M2-D.7 | Local key storage (§9.4): OS credential store with a restricted-permission file fallback for headless hosts. Keys never appear in logs. | Tests on macOS and Linux. A log scan in tests finds no key bytes. |
+| M2-D.7 | Local key storage (§9.4): OS credential store with a restricted-permission file fallback for headless hosts. Keys never appear in logs. Keep backends behind one interface and record the chosen one at enrollment. Test early whether the Keychain prompts after an upgrade installed with `cargo install`. | Tests on macOS and Linux. A log scan in tests finds no key bytes. |
 | M2-D.8 | Merge acceptance: two simulated clients edit different fields of one task offline, then sync (AC-25). The losing value of a same-field edit appears in the activity log (S-5). | AC-25 passes. |
 | M2-D.9 | Account identity and Inbox on join ([ADR 0005](adr/0005-account-identity-and-inbox.md)). | AC-35 passes. |
 | M2-D.10 | Store and report records that cannot be applied. | One bad record does not stop a stream or a fresh recovery. |
@@ -352,7 +353,7 @@ scope of each source.
 
 | Task | Work | Done when |
 | --- | --- | --- |
-| M2-E.1 | `tracker daemon` main loop (§8.5): push, pull, a periodic timer, and store change detection through `data_version`. | Sync runs with no command from the user (AC-28). |
+| M2-E.1 | `tracker daemon` main loop (§8.5): push, pull, a periodic timer, and store change detection through `data_version`. The interval is the config key `sync_poll_seconds`, default 300. | Sync runs with no command from the user (AC-28). |
 | M2-E.2 | Local IPC for the CLI to wake the daemon after a write. A handshake carries the version, and a mismatched daemon is restarted. | A write triggers a sync within a short, tested interval. A version mismatch restarts the daemon. |
 | M2-E.3 | Lifecycle: pidfile and lock, one daemon per store, and `tracker daemon start|stop|status|restart|install`. | Each subcommand is tested. A second start is refused cleanly. |
 | M2-E.4 | `tracker daemon install` writes a launchd agent on macOS and a systemd user unit on Linux. | Installed units survive a reboot and start the daemon. |
@@ -363,13 +364,14 @@ scope of each source.
 
 | Task | Work | Done when |
 | --- | --- | --- |
-| M2-F.1 | `tracker sync enable`: new account with a recovery phrase shown once with the loss warning (S-7), or join with an existing phrase (S-2, S-11). If joining renames a local Inbox, name it and show the `tracker move` command that empties it. | A test for each path. The phrase is not written to disk or logs. |
+| M2-F.1 | `tracker sync enable`: new account with a recovery phrase shown once with the loss warning (S-7), or join with an existing phrase (S-2, S-11). If joining renames a local Inbox, name it and show the `tracker move` command that empties it. Joining accepts `--phrase-stdin`. | A test for each path. The phrase is not written to disk or logs. AC-40 passes. |
 | M2-F.2 | `tracker sync disable`: stops all network activity and keeps local data and the outbox. Re-enabling syncs the pending changes (AC-31). | A socket-level test shows no connection while disabled. |
 | M2-F.3 | `tracker sync now`: runs a sync and exits non-zero on failure (AC-30). | Test for success, failure, and disabled states. |
 | M2-F.4 | `tracker sync status` and `--json`: enabled state, last success, pending count, last error (AC-32). Also counts quarantined and rejected records. | Snapshot tests for text and JSON. |
 | M2-F.5 | Failure warning: while sync fails, every command prints one line to stderr naming the problem, until a sync succeeds (AC-29). Local commands still succeed and are not slowed (S-12). Being offline is not a failure until seven days have passed with changes pending (S-13). | Tests with a failing server. A timing test shows a command does not wait on the network. |
 | M2-F.6 | Network silence with sync disabled or never enabled (AC-24). | An integration test with a blocked network namespace or a transport that panics on use. |
 | M2-F.7 | `tracker sync repair`, with `--relay` to move to another relay. | AC-36 passes. An interrupted repair can be run again. |
+| M2-F.8 | `tracker sync devices` and `--json`: list enrolled devices, check their certificates, and mark the current one. | AC-39 passes. A device with an invalid certificate is reported as a relay fault. |
 
 ### Phase G — Multi-device verification and dogfooding
 
@@ -381,11 +383,11 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 | M2-G.2 | Real-device test: two physical devices (macOS and Linux) against one self-hosted server. | AC-25 and AC-26 pass manually. Steps are documented. |
 | M2-G.3 | Recovery test: a device is wiped and re-enrolled from the phrase. A lost phrase with no device is confirmed unrecoverable (S-7). Also restore a relay from an old backup and repair it (AC-36). | Documented results. |
 | M2-G.4 | Dogfood with sync on two or more devices in parallel with later development, including long offline periods. | Ongoing validation, not a fixed-duration or release gate. No convergence failure and no silent data loss. |
-| M2-G.5 | Documentation: sync setup, self-hosting, recovery, and what the server can and cannot see. | A second person could follow the self-hosting guide (tested once). |
+| M2-G.5 | Documentation: sync setup, self-hosting, recovery, and what the server can and cannot see. Include how to start over after a leaked phrase or stolen device, and how to pipe the phrase from a password manager. | A second person could follow the self-hosting guide (tested once). |
 
 ### M2 exit criteria
 
-- [ ] AC-24 to AC-32, AC-35 and AC-36 pass as automated tests.
+- [ ] AC-24 to AC-32, AC-35, AC-36, AC-39 and AC-40 pass as automated tests.
 - [ ] The server cannot read content: the dependency check (M2-C.2) and the AC-27 test (M2-C.8) pass.
 - [ ] Crypto negative tests and the fuzz target pass (M2-B.7).
 - [ ] The three-client scenario suite and the real-device test pass with identical views on all devices.
@@ -448,6 +450,7 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 | AC-21 to AC-23 | M0 | M0-5.6 to M0-5.8 |
 | AC-24 to AC-32 | M2 | M2-D, M2-E, M2-F |
 | AC-35, AC-36 | M2 | M2-D.9, M2-F.7 |
+| AC-39, AC-40 | M2 | M2-F.8, M2-F.1 |
 | AC-37, AC-38 | M1 addition | M1-3.1 |
 | AC-33, AC-34 | M0 | M0-5.9, M0-5.10 |
 

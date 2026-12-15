@@ -48,7 +48,7 @@ Architecture is shaped by these PRD requirements, in priority order:
 | JSON schema | `schemars` generates the versioned output schema | AC-21. |
 | Server | `axum` + `tokio`; `tower` middleware | |
 | Server DB | Postgres for the hosted service; storage trait; self-host also supports SQLite | §8.7. |
-| Client HTTP | `reqwest` (rustls) | |
+| Client HTTP | `reqwest` (rustls) | Trusts the operating system's certificate authorities. |
 | TUI | `ratatui` + `crossterm` | M3. |
 | Errors | `thiserror` in libraries; `anyhow` with `.context()` in binaries | |
 | Observability | `tracing` (+ `tracing-subscriber`); no OTel in the client | |
@@ -377,7 +377,7 @@ Rules: no custom constructions; versioned key and envelope formats; constant-tim
 
 ### 9.4 Local key storage
 
-The account and device keys live in the OS credential store where available (macOS Keychain, Secret Service on Linux) with a restricted-permission file fallback for headless hosts. The local store is a SQLite file, not encrypted at rest in v1.
+Key storage sits behind a small interface, so other secret managers can be added later. The device's signing seed and derived sync keys (never the account seed or phrase) live in the OS credential store where available (macOS Keychain, Secret Service on Linux) with a restricted-permission file fallback for headless hosts. The local store is a SQLite file, not encrypted at rest in v1.
 
 SQLite itself has no built-in encryption (the official encryption extension is a paid product). The usual open-source route is SQLCipher (AES-256, page level), which `rusqlite` supports through the `bundled-sqlcipher` feature. Trade-offs that lead to deferring it:
 

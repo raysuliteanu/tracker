@@ -225,6 +225,8 @@ Personal sync is in the first release. Sharing is not.
 - S-13: Being offline is not a sync failure. Faults that need attention are, and so is being offline for seven days with changes pending.
 - S-14: An account has one Inbox. A joining device uses it. A different Inbox already on that device is archived if it has never held a task; otherwise it is renamed and kept as a project, and its tasks can be moved with `tracker move`.
 - S-15: If a relay loses data, or the user moves to another relay, `tracker sync repair` restores it from the device's local history. It runs only when the user asks.
+- S-16: The user can list the devices enrolled in their account. Removing a device is not possible in the first release.
+- S-17: The daemon checks for other devices' changes every five minutes by default. The interval is configurable. Local changes sync without waiting for it.
 
 ### 9.2 Acceptance criteria
 
@@ -239,6 +241,8 @@ Personal sync is in the first release. Sharing is not.
 - AC-32: `tracker sync status` reports enabled or disabled, last successful sync time, count of pending changes, and last error. It also counts quarantined and rejected records. It supports `--json`.
 - AC-35: After a device with a used Inbox joins an account, every device shows one Inbox, and no task is lost or changes project.
 - AC-36: After a relay is restored from an older backup, sync reports the problem, and `tracker sync repair` returns every op still held by the repairing device.
+- AC-39: `tracker sync devices` lists the account's enrolled devices and marks the current one. It supports `--json`.
+- AC-40: A device can join with `--phrase-stdin` and no terminal.
 
 ## 10. Sharing (designed in v1, shipped later)
 
@@ -289,6 +293,7 @@ Email plus device keys is the v1 identity model for sharing. atproto was evaluat
 
 - The server is available as a hosted service and as a self-hostable server. Both expose the same data model and protocol.
 - The server does not hold decryption keys.
+- The hosted service must let users delete their account and its stored data before it opens to anyone but the owner. Self-hosters control their own database.
 - The telemetry default is off. Consent is asked once, with a plain description of what is measured.
 - The first release does not provide hosted backup. Users export data with AC-19.
 
@@ -297,7 +302,7 @@ Email plus device keys is the v1 identity model for sharing. atproto was evaluat
 ### 12.1 CLI (first release)
 
 - The primary interface. Commands are verb-first (`add`, `done`, `next`, `list`, `project`, `dep`, `export`, `sync`, `config`, `completions`).
-- v1 has a TOML config file. It holds at least the sync server address (for self-hosting) and the telemetry choice. It is managed with `tracker config` (AC-34).
+- v1 has a TOML config file. It holds at least the sync server address (for self-hosting), the sync polling interval, and the telemetry choice. It is managed with `tracker config` (AC-34).
 - Output is human-readable by default and structured with `--json`.
 - Non-interactive by default (AC-22).
 - Help is discoverable from `tracker help` and from every command.
@@ -347,7 +352,7 @@ Milestones:
 
 - **M0 — Dogfood CLI (local only):** capture, next list, state changes, projects, labels, due dates, priority, notes, search, export, and JSON output on one machine (AC-1 to AC-15, AC-19 to AC-23, AC-33, AC-34). Dependencies, recurrence, and sync are not required yet. **Gate:** once M0 passes, the project's remaining deliverables are tracked in Tracker, not in other tools.
 - **M1 — Dependencies and recurrence:** AC-16 to AC-18, added while dogfooding. Moving tasks (AC-37, AC-38) follows as an addition before M2 sync.
-- **M2 — Personal sync (first release):** sync across devices (AC-24 to AC-32, AC-35, AC-36). Gate: the independent encryption security review (§14) is complete. Platforms: macOS and Linux; Windows follows.
+- **M2 — Personal sync (first release):** sync across devices (AC-24 to AC-32, AC-35, AC-36, AC-39, AC-40). Gate: the independent encryption security review (§14) is complete. Platforms: macOS and Linux; Windows follows.
 - **M3 — TUI:** §12.2. Ships after the CLI is stable.
 - **M4 — Full web UI:** §12.3. Ships after the TUI.
 

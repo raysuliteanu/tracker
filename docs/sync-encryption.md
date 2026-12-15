@@ -269,7 +269,10 @@ on, never by name.
 ## Local secret handling and recovery
 
 Supply the phrase through protected input, not argv, environment, logs, or
-config. Display a generated phrase only at creation, with the loss warning,
+config. In a terminal, joining asks for it with a hidden prompt. With
+`--phrase-stdin` it reads one line from standard input, so a script or a password
+manager can supply it. Without a terminal and without that option, fail with a
+usage error and do not wait for input. Display a generated phrase only at creation, with the loss warning,
 before attempting remote registration. Never store phrase text, entropy or the
 root. Store only required derived secrets (device seed, keyring key and op-ID
 key); sign the device certificate while the account seed is in memory, then
@@ -280,7 +283,14 @@ local draft for which phrase display did not finish must not register remotely.
 Use secret types with redacted debug output and no general-purpose serialization;
 expose raw bytes only at the crypto and credential-storage boundaries.
 
-Use macOS Keychain or Linux Secret Service. On headless systems without the
+Reach key storage through one small interface, so other secret managers can be
+added without changing enrollment or sync. A backend must work without a person
+present, because the daemon reads keys unattended. This is why an interactive
+password manager suits the recovery phrase better than device keys. V1 has the
+operating system's store and the file below. Record the backend at enrollment and
+keep using it; let the user choose the file explicitly.
+
+Use macOS Keychain or Linux Secret Service by default. On headless systems without the
 credential service, use a secret file in an owner-only directory (`0700`),
 owner-only regular files (`0600`), atomic writes, and checks against symlinks or
 wrong ownership. Concurrent enrollment attempts for the same store must not
@@ -290,6 +300,18 @@ store is an error, not a reason to silently downgrade. Persist only wrapped
 project keys outside the credential store. Do not include secrets, decrypted ops, raw responses or
 credential-store payloads in diagnostics. Disable stops network use and retains
 local data and pending work; re-enabling the same account resumes it.
+
+If the phrase leaks or a device is stolen, v1 cannot revoke access. The answer is
+to start over:
+
+1. Sync every device you still trust, then run `tracker sync disable` on each.
+2. On one of them, export the log, import it into a new store, and enroll that
+   store as a new account with a new phrase.
+3. On each other device, start a new store and join with the new phrase.
+4. Delete the old account if you run the relay yourself.
+
+History is kept. Whoever holds the old phrase or device can still read everything
+that was synced to the old account.
 
 A fresh device with the phrase and relay address can re-enroll and decrypt the
 uploaded keyring and history. Before enabling project uploads, check the returned
