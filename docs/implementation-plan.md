@@ -27,7 +27,7 @@
 | --- | --- | --- | --- |
 | **M0** | Dogfood CLI, local only | AC-1–5, AC-7–15, AC-19–23, AC-33, AC-34 | — |
 | **M1** | Dependencies and recurrence | AC-6, AC-16–18 | M0 |
-| **M2** | Personal sync | AC-24–32 | M0, M1 |
+| **M2** | Personal sync | AC-24–32, AC-35, AC-36 | M0, M1 |
 | **M3** | TUI | PRD §12.2 | M2 (sync can still be unreleased) |
 | **M4** | Web UI | PRD §12.3, web investigation | M3 |
 
@@ -59,7 +59,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M0-1.3 | `Op` and `OpKind` (§5.2): `project.create`, `project.set`, `task.create`, `task.set`, `task.label`. CBOR encoding, with `kind_ver`. | Golden CBOR fixtures. An unknown kind or version decodes without error. |
 | M0-1.4 | View types: `Project`, `Task` and the in-memory view that the fold builds. | Type-level tests only. |
 | M0-1.5 | The fold (§5.2, §6.2): apply ops in HLC order and build the view. Per-field last-writer-wins registers, with the superseded value kept. Labels as an add-wins set. Unknown ops are skipped. | A test for each rule. The fold takes no clock and no I/O. |
-| M0-1.6 | Convergence proptests (§6.6): shuffle and duplicate a random op set. Every order gives an identical view. | Proptest passes. A deliberately order-dependent fold fails it. |
+| M0-1.6 | Convergence proptests (§6.7): shuffle and duplicate a random op set. Every order gives an identical view. | Proptest passes. A deliberately order-dependent fold fails it. |
 
 ### Phase 2 — Core: task rules and projects
 
@@ -157,6 +157,14 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M1-2.3 | Convergence proptests extended with dependency and recurrence ops, including duplicates of every op. | The proptest passes with the full op set. |
 | M1-2.4 | Dogfood with real dependencies and recurring work in parallel with later development. | Ongoing validation, not a fixed-duration or milestone gate. No convergence failure in the rebuild check (`admin rebuild` equals incremental state). |
 
+### M1 addition — Moving tasks
+
+Added 2026-12-15, after the M1 exit criteria were met. It does not depend on sync, but must be done before M2-D.9.
+
+| Task | Work | Done when |
+| --- | --- | --- |
+| M1-3.1 | `tracker move` for one task and `--all-from` for a project ([ADR 0006](adr/0006-move-tasks-by-copy.md)). Requires the fix for Tracker task `d422`. Update `docs/cli.md`, the JSON schemas and `skills/tracker/SKILL.md`. | AC-37 and AC-38 pass. A test moves the same task on two devices and gets one copy. An interrupted move changes nothing. |
+
 ### M1 exit criteria
 
 - [x] AC-6, AC-16, AC-17 and AC-18 pass as CLI integration tests for local workflows (`capture` and `dependencies`).
@@ -166,7 +174,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
   - §6.3 add-wins labels/dependencies, concurrent cycle deactivation, and cross-project isolation: `labels_are_add_wins`, `dependency_edges_are_add_wins_and_project_scoped`, `concurrent_label_and_dependency_adds_survive_a_later_unobserving_remove`, `concurrent_dependency_cycle_drops_highest_hlc_edge`, `concurrent_dependency_cycles_converge_and_drop_the_highest_hlc_edge`, and `shuffled_and_duplicated_ops_converge` (see [ADR 0003](adr/0003-observed-add-set-removals.md))
   - §6.4 same-date and different-date recurring completions and reopen idempotence: `concurrent_completions_create_one_deterministic_occurrence`, `concurrent_completions_on_different_dates_leave_one_open_successor`, `reopen_and_complete_again_does_not_create_another_occurrence`, and `different_date_completions_converge_when_shuffled_and_duplicated`
   - §6.5 project archive exclusion without deletion: `architecture_merge_rules_cover_registers_ties_and_status_conflicts` and `project_fields_use_last_writer_wins`
-  - §6.6 order/duplication convergence: `shuffled_and_duplicated_ops_converge`, `concurrent_dependency_cycles_converge_and_drop_the_highest_hlc_edge`, and `different_date_completions_converge_when_shuffled_and_duplicated`
+  - §6.7 order/duplication convergence: `shuffled_and_duplicated_ops_converge`, `concurrent_dependency_cycles_converge_and_drop_the_highest_hlc_edge`, and `different_date_completions_converge_when_shuffled_and_duplicated`
 - [x] The repository-stored synthetic [M0/M1 op-log corpus](../crates/tracker-cli/tests/fixtures/replay/) replays to its expected state. Automated tests also check M0 database migration and rebuild equivalence.
 - [x] Still no known networking crates in the runtime dependency tree (`cargo tree --locked --workspace -e normal`).
 
@@ -176,8 +184,8 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 
 **Entry criteria:** M1 exit criteria met. Dogfooding continues in parallel and is not an entry gate. `architecture.md` §8 and §9 are the baseline. If a change to them is needed, it is recorded as an ADR.
 
-**Gate status:** Phase A specifications are drafted; implementation awaits
-acceptance of the encryption specification. Build and test do not require the
+**Gate status:** the owner accepted the Phase A specifications on 2026-12-15, so
+implementation may start. Build and test do not require the
 independent security review, which is deferred. **Release to other users is
 blocked** until that gate is resolved. Once implemented, the owner may run
 sync between their own devices.
@@ -193,7 +201,7 @@ sync between their own devices.
 #### Phase A specification review (M2-A.3)
 
 This was a specification self-review, not an implementation audit or the
-independent review. The proposals and fixes are in the
+independent review. The specifications and fixes are in the
 [encryption specification](sync-encryption.md), [wire protocol](sync-wire-protocol.md)
 and [ADR 0004](adr/0004-sync-identities.md).
 
@@ -205,6 +213,17 @@ and [ADR 0004](adr/0004-sync-identities.md).
 | Downgrade | Require both the v1 transport route and v1 envelope with versioned cryptographic domains. Reject unknown versions, redirects and transport fallback. | Modify route or envelope version and assert no state changes or fallback requests. |
 | Wrong epoch | Guessing a key or uploading before a concurrent keyring proposal wins could make history unreadable. Compare-and-append the keyring, require verified mappings and bind the epoch to the envelope. Retain old, immutable epoch records. | Race first writers for one project; reject conflicting mappings, wrong epoch and tamper; verify valid historical entries after an epoch change. |
 | Metadata leaks | Raw UUIDv7 exposes offline creation time and `ProjectId` is unnecessary for routing. Use keyed op IDs and random project stream IDs. Keep the full op and project/key mapping encrypted and redact logs. | Test that only approved fields reach the relay and scan its database and logs for synthetic content and credentials. Sizes, grouping and traffic timing remain visible. |
+
+The 2026-12-15 [architecture review](m2-architecture-review.md) found gaps in
+classes this checklist had not covered. Both specifications were amended:
+
+| Failure class | Finding and specification fix | Verification to add during implementation |
+| --- | --- | --- |
+| Forward compatibility | Keyring records had no type, and v1 responses could not gain fields. Add record types with a skip rule, and let clients ignore unknown response fields. | Unknown keyring type and unknown response field leave sync working. |
+| Unusable records | One authentic but invalid op stopped a stream for every device. Reject it durably and continue. | One test per class of record that cannot be applied, including a fresh recovery. |
+| Relay data loss | A restored relay could reuse sequences unnoticed. Check the op ID at the cursor and add an explicit repair. | Restore below and past a cursor, then repair. |
+| Identity on join | Two devices meant two Inboxes and two owners. Share one person ID and Inbox ([ADR 0005](adr/0005-account-identity-and-inbox.md)). | Join with no Inbox, an empty one and a used one. |
+| Key scope | One op-ID key covered every project. Derive it per stream. | Known-answer vector; different streams give different IDs. |
 
 Review of the selected dependency versions and Tracker's running implementation
 is still required. No external audit evidence is asserted beyond the recorded
@@ -219,19 +238,19 @@ scope of each source.
 | M2-B.3 | Key hierarchy (§9.2): account root from the phrase with HKDF, account signing key, keyring key, random project keys, and key epochs. | Known-answer tests for each derivation. |
 | M2-B.4 | AEAD encrypt and decrypt of op bytes, with the stream ID, op ID and epoch as associated data (§8.2). | Round-trip tests. Tampered ciphertext and wrong associated data fail. |
 | M2-B.5 | Device signatures (Ed25519) over the envelope. | Tampering tests. Cross-device verification test. |
-| M2-B.6 | Keyring format: project keys wrapped under the keyring key, one record per project and epoch. | Round-trip test. A wrong key fails cleanly. |
+| M2-B.6 | Keyring format: typed records under the keyring key. Project keys have one record per project and epoch; one record holds the account's person ID and Inbox. Unknown types are kept and skipped. | Round-trip test. A wrong key fails cleanly. |
 | M2-B.7 | Negative tests and fuzzing (§14): tamper, replay, wrong key, wrong epoch, truncated input, and a fuzz target for envelope parsing. | Fuzz target runs for a fixed time in CI without a crash. |
 
 ### Phase C — Server
 
 | Task | Work | Done when |
 | --- | --- | --- |
-| M2-C.1 | `tracker-proto`: request and response types, versioned. It depends on `serde` only. | Types round-trip through JSON. |
-| M2-C.2 | `tracker-server` skeleton with `axum`. It depends on `tracker-proto` and nothing else from the workspace. CI fails if it imports `tracker-core` or `tracker-crypto`. | A dependency check in CI. |
+| M2-C.1 | `tracker-proto`: versioned request and response types, plus the public byte frames for AAD, certificates, proofs and envelope signatures. Serialization and encoding dependencies only. Needed by M2-B.4 and M2-B.5 callers. | Types round-trip through JSON. Frame known-answer vectors pass for client and server. |
+| M2-C.2 | `tracker-server` skeleton with `axum`. It depends on `tracker-proto` and nothing else from the workspace, and uses `ed25519-dalek` directly to verify signatures. CI fails if it imports `tracker-core` or `tracker-crypto`. | A dependency check in CI. |
 | M2-C.3 | Storage trait: append envelope, read a stream after a sequence, create account, register device. Postgres backend with migrations. | Integration tests against Postgres. Sequence numbers are assigned in the database, so two server instances are safe. |
 | M2-C.4 | SQLite backend for the same trait. | The same integration tests pass against SQLite. |
 | M2-C.5 | Account and device registration with signed challenges or tokens (§8.3). Invite-code enforcement, which is configurable and off by default for self-host. | Tests for valid, invalid and replayed signatures, and for valid and invalid codes. |
-| M2-C.6 | Stream endpoints: push with idempotency by op ID, pull after a cursor (§8.1). | Tests for duplicate push, pull from a cursor, and a wrong-cursor error. |
+| M2-C.6 | Stream endpoints: batch push with idempotency by op ID, pull after a cursor and its op ID (§8.1), and `GET /v1/info`. | Tests for duplicate push, mixed and rejected batches, pull from a cursor, and wrong-cursor errors. |
 | M2-C.7 | Limits: per-IP rate limits and per-account storage and op-rate quotas. | A test shows a limit being applied. |
 | M2-C.8 | AC-27 test (§14): after a full scenario, dump the server database and assert that no seeded title, note, label or project name appears. | The test fails when a plaintext field is added to the server schema. |
 | M2-C.9 | Packaging: a Docker image and a compose file for self-hosting, and a deployment config for the hosted service (Fly.io or similar). | The server runs from the image with SQLite and with Postgres. |
@@ -248,6 +267,9 @@ scope of each source.
 | M2-D.6 | M0 history: when sync is enabled, every existing local op is encrypted and uploaded, with no format change (§8.2). | A test enables sync on a store with M0 data and checks a second device sees all of it (AC-26). |
 | M2-D.7 | Local key storage (§9.4): OS credential store with a restricted-permission file fallback for headless hosts. Keys never appear in logs. | Tests on macOS and Linux. A log scan in tests finds no key bytes. |
 | M2-D.8 | Merge acceptance: two simulated clients edit different fields of one task offline, then sync (AC-25). The losing value of a same-field edit appears in the activity log (S-5). | AC-25 passes. |
+| M2-D.9 | Account identity and Inbox on join ([ADR 0005](adr/0005-account-identity-and-inbox.md)). | AC-35 passes. |
+| M2-D.10 | Store and report records that cannot be applied. | One bad record does not stop a stream or a fresh recovery. |
+| M2-D.11 | Before this phase starts, fix the merge defects C1 to C5 in the [architecture review](m2-architecture-review.md#51-fix-before-a-second-device-syncs). | Tracker tasks `d656`, `d422`, `5259`, `409a` and `dc41` are done, with regression tests. |
 
 ### Phase E — Daemon
 
@@ -270,6 +292,7 @@ scope of each source.
 | M2-F.4 | `tracker sync status` and `--json`: enabled state, last success, pending count, last error (AC-32). | Snapshot tests for text and JSON. |
 | M2-F.5 | Failure warning: while sync fails, every command prints one line to stderr naming the problem, until a sync succeeds (AC-29). Local commands still succeed and are not slowed (S-12). | Tests with a failing server. A timing test shows a command does not wait on the network. |
 | M2-F.6 | Network silence with sync disabled or never enabled (AC-24). | An integration test with a blocked network namespace or a transport that panics on use. |
+| M2-F.7 | `tracker sync repair`, with `--relay` to move to another relay. | AC-36 passes. An interrupted repair can be run again. |
 
 ### Phase G — Multi-device verification and dogfooding
 
@@ -285,7 +308,7 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 
 ### M2 exit criteria
 
-- [ ] AC-24 to AC-32 pass as automated tests.
+- [ ] AC-24 to AC-32, AC-35 and AC-36 pass as automated tests.
 - [ ] The server cannot read content: the dependency check (M2-C.2) and the AC-27 test (M2-C.8) pass.
 - [ ] Crypto negative tests and the fuzz target pass (M2-B.7).
 - [ ] The three-client scenario suite and the real-device test pass with identical views on all devices.
@@ -347,6 +370,8 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 | AC-19, AC-20 | M0 | M0-6.1, M0-6.2, M0-4.1 |
 | AC-21 to AC-23 | M0 | M0-5.6 to M0-5.8 |
 | AC-24 to AC-32 | M2 | M2-D, M2-E, M2-F |
+| AC-35, AC-36 | M2 | M2-D.9, M2-F.7 |
+| AC-37, AC-38 | M1 addition | M1-3.1 |
 | AC-33, AC-34 | M0 | M0-5.9, M0-5.10 |
 
 Every acceptance criterion in the PRD is covered by at least one task.

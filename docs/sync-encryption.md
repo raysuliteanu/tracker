@@ -1,6 +1,6 @@
 # Tracker personal sync encryption, v1
 
-Status: **proposed; owner acceptance required before implementation**. This
+Status: **accepted by the owner 2026-12-15**, as amended after the [architecture review](m2-architecture-review.md). This
 specification and the [wire protocol](sync-wire-protocol.md) instantiate
 [architecture §§8–9](architecture.md#8-sync). Neither is an independent
 security review or authorization to release sync. See the
@@ -79,10 +79,16 @@ root             = HKDF-Extract(salt = "tracker/v1/account-root", IKM = E)
 account_seed     = HKDF-Expand(root, "tracker/v1/account-signing", 32)
 keyring_key      = HKDF-Expand(root, "tracker/v1/keyring-aead", 32)
 op_id_key        = HKDF-Expand(root, "tracker/v1/op-id-hmac", 32)
+project_op_id_key(stream)
+                 = HKDF-Expand(op_id_key, "tracker/v1/project-op-id" || stream[32], 32)
 account_public   = Ed25519-PublicKey(account_seed)
 sync_account_id  = SHA256(account_public)
 keyring_stream   = SHA256("tracker/v1/keyring-stream" || sync_account_id)
 ```
+
+Op-ID keys are per project stream. A future member can then be given the key for
+one project without learning a secret that covers the owner's other projects.
+`op_id_key` itself never leaves the owner's devices.
 
 The account seed and device seed are RFC 8032 32-byte private seeds. Generate a
 separate random device seed per enrollment. Use the store's 16-byte `DeviceId`
@@ -111,7 +117,9 @@ See [ADR 0004](adr/0004-sync-identities.md).
 
 Every v1 envelope has `v = 1`, `stream[32]`, `op_id[32]`, `key_epoch` (`u32`),
 `device[16]`, `ciphertext`, and `sig[64]`. `device` is the **upload signer**,
-not necessarily the historical creator of the CBOR op. A certified device can
+not necessarily the historical creator of the CBOR op. `sync_account_id` in the
+header is the account that **owns the stream**; in v1 it is also the signer's
+account. A certified device can
 upload history from an imported log. Never rewrite the op's creator, actor,
 clock, or identifiers to match the envelope.
 
@@ -134,28 +142,71 @@ Do not try another version or key after a validation failure.
   `(project, epoch)`. The plaintext is the existing CBOR `Op` representation,
   with exactly one top-level value and no trailing data. Unsupported op kinds
   or kind versions still replicate and are skipped by the existing fold.
-  The wire `op_id` is `HMAC-SHA256(op_id_key, stream[32] || raw_op_id[16])`
-  (full output). It is stable across epochs and devices, but does not reveal
+  The wire `op_id` is
+  `HMAC-SHA256(project_op_id_key(stream), raw_op_id[16])` (full output). It is stable across epochs and devices, but does not reveal
   the UUIDv7 timestamp. After decrypting, verify that the op belongs to the
   project mapped by `stream` and recompute the opaque ID before accepting it.
 - **Keyring envelope:** use the account's `keyring_stream`, epoch 0, the
   `keyring_key`, and a random 32-byte record ID as `op_id`. The plaintext is
-  exactly `project_id[16] || project_stream[32] || project_epoch_be[4] ||
-  content_key[32]`. No names or raw project IDs are exposed to the relay. This
-  envelope is the wrapped-key record; do not separately upload a plaintext key
-  or encrypt a content key using a project key.
+  `record_type[1] || body`. No names or raw project IDs are exposed to the
+  relay. The v1 types are:
+
+  | Type | Body | Meaning |
+  | --- | --- | --- |
+  | `01` | `project_id[16] \|\| project_stream[32] \|\| project_epoch_be[4] \|\| content_key[32]` | Wrapped project key. Do not separately upload a plaintext key or encrypt a content key using a project key. |
+  | `02` | `person_id[16] \|\| inbox_project_id[16]` | The account's person and Inbox ([below](#account-identity-and-inbox)). |
+
+  A known type with the wrong body length is an error. Keep an authentic record
+  of an unknown type, skip it, advance the cursor, and report that an upgrade
+  may be needed. Never change the meaning of an existing type.
 
 Verify bounded lengths, account membership certificate, and envelope signature
 before decrypting; check type, epoch and plaintext bindings before mutating
 local state. Missing keys require a keyring refresh, never a trial with another
-epoch. Duplicate project ops are no-ops only when their decoded immutable op
-matches the existing op; a different op under the same ID is a sync error.
+epoch. If the key is still missing, stall that stream only and report it.
+Duplicate project ops are no-ops only when their decoded immutable op matches
+the existing op.
+
+### Byte frames
+
+The header, AAD, certificate, authentication-proof and envelope-signature
+frames contain no secrets. Their encoders live in `tracker-proto`, so the client
+and relay share one implementation and one set of known-answer vectors.
+`tracker-crypto` signs, verifies and seals the bytes it is given. The relay
+verifies signatures with `ed25519-dalek` directly and contains no AEAD,
+key-derivation or phrase code.
+
+### Records that cannot be applied
+
+One bad record must not stop sync for every device and every future recovery.
+Classify each received project record:
+
+| Class | Examples | Action |
+| --- | --- | --- |
+| Not authentic | Invalid certificate or signature, wrong stream or account, sequence gap | Stop the stream, keep the cursor, report a relay fault |
+| Authentic, not applicable | AEAD failure under the confirmed key for that epoch, trailing or undecodable CBOR, invalid body for a supported kind and version, op ID or project mismatch, `device` different from the HLC device | Store the envelope as rejected, advance the cursor, report it in `sync status` |
+| Authentic, newer | Unknown op kind or kind version | Store the op, skip it in the fold, report that an upgrade may be needed |
+
+Rejection depends only on the record's content and confirmed keys, so every
+device rejects the same records. Keep rejected envelopes so that a later client
+version can evaluate them again. An op body may gain a new field or enum value
+only with a new `kind_ver`; otherwise older clients would reject valid ops.
+
+A received op that differs from a local op with the same ID is also rejected and
+reported, and the local op is no longer retried. That device's view then differs
+from the others until it is rebuilt from the relay. Report this as a conflict
+that needs attention, not as an ordinary warning.
+
+This tolerance does not apply to the keyring. An invalid known record or a
+conflicting mapping stops sync, because continuing could encrypt under the
+wrong key.
 
 ## Derivation vector
 
 For tests only: 32 zero bytes encode as `tracker-v1`, 23 copies of `abandon`,
 then `art`. All values below are hex. The project op vector uses a stream of
-32 `01` bytes and a raw op ID of 16 `02` bytes.
+32 `01` bytes and a raw op ID of 16 `02` bytes; `project_op_id_key` is for that
+stream.
 
 ```text
 root            ffa9de990aebede359dc1ef421e13fb9007dd41477f07c7806aefba3bc2b1286
@@ -165,7 +216,8 @@ op_id_key       0b3da5932b0fdd731ffba3258d1307aaae1d995b628b0870b2840bde1ffab166
 account_public  6303dfdf8e073f7c5bd72cf5b948944ce4767df6db3f16059ffcaa0252ae79ca
 sync_account_id 91340b506d6a03ea23a727799734d5bafeb067af404bef036d5711aa36cee027
 keyring_stream  b63eacafd3e8ab16fa4f1ac4e9a761a5114ac72a2974c0989d764665df26da02
-op_id           58b6047925cccd788ba697b5340bac11f82082e5e34be2de4df31a8380b0b8a1
+project_op_id_key f94c145cd43eb7d2a2a94d7bb74ca9c0315f935904fd52ad2b706882fa44cf68
+op_id           99a0fb9308cac001f6cde23d9c106cb80b0abf472d17fbdaf0c5d162c2cdddf3
 ```
 
 ## Project keys and epochs
@@ -187,6 +239,32 @@ under the same stream and epoch + 1, never by overwriting a key; overflow is an
 error. New writes use the latest confirmed epoch. Retain all historical keys
 and accept historical ops under their recorded epoch. V1 has no user-facing
 rotation or removal command.
+
+## Account identity and Inbox
+
+Each account has one person ID and one Inbox, recorded in a single type `02`
+record. See [ADR 0005](adr/0005-account-identity-and-inbox.md).
+
+- The first device appends the record using its existing local account ID and its
+  default Inbox. It must be confirmed in the keyring before any project upload.
+- A joining device pulls the keyring before it creates or uploads anything. If
+  the record exists, it adopts both IDs. If the keyring has no such record yet,
+  it appends its own with the normal keyring append condition.
+- A second type `02` record with the same values is harmless. One with different
+  values is a keyring error.
+
+After adoption, new ops use the person ID as `ActorId`, and new projects use it
+as owner. Existing ops are not rewritten. The joining device emits ordinary
+`project.set` ops to set the owner of its existing projects. Until sharing
+exists, every historical actor in the account's log is the same person.
+
+Joining then resolves each other local project named Inbox. One that has never
+held a task is archived. Otherwise it is renamed `Inbox (xxxx)`, where `xxxx`
+is the start of its project ID, and stays an ordinary project. Both are normal
+`project.set` ops, and joining moves no tasks. The command names the renamed
+project and shows how to empty it with `tracker move`
+([ADR 0006](adr/0006-move-tasks-by-copy.md)). The Inbox is found by ID from then
+on, never by name.
 
 ## Local secret handling and recovery
 
@@ -222,7 +300,11 @@ Distinguish that case from an unreachable relay or an identity or keyring
 validation failure; never silently replace credentials or reset a cursor to
 recover from those errors.
 
-Tests must cover concurrent first enrollment, restarting after a committed
+The Inbox must not be created on a fresh store before a join completes.
+
+Tests must cover joining with no Inbox, an empty Inbox and a used Inbox;
+two devices racing to write the type `02` record; unknown keyring types;
+each class of record that cannot be applied; concurrent first enrollment, restarting after a committed
 registration whose response was lost, and recovery with an empty keyring,
 network failure, a mismatched identity, or an invalid keyring record. Unsynced
 local changes cannot be restored from the relay. Losing both the phrase and all

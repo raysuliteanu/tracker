@@ -24,6 +24,8 @@ M2-B.1 (crate skeleton), M2-B.2 (recovery phrase), M2-B.4 (AEAD) and M2-B.5 (sig
 
 ## 2. Decisions needed from you
 
+**Decided 2026-12-15:** the owner accepted every recommendation below. The specs, PRD, architecture, plan and ADRs were amended to match. Two details were settled while amending: a used second Inbox is renamed, not merged ([ADR 0005](adr/0005-account-identity-and-inbox.md)), and an AEAD failure under a valid device signature counts as "not applicable", not as a relay fault. The owner accepted the amended specs the same day. The rest of this document describes the specs as first reviewed.
+
 | # | Decision | Recommendation |
 | --- | --- | --- |
 | 1 | Make the keyring record extensible (S1)? | Yes. Add a type byte and a rule for unknown types. |

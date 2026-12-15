@@ -179,6 +179,8 @@ Each criterion is testable. "Shown" means present in CLI output, and in the TUI 
 - AC-13: Projects can be created, renamed, and archived. Archiving hides a project's tasks from active views without deleting them.
 - AC-14: `tracker list` filters by project, label, status, due date, and priority, and combinations of these.
 - AC-15: `tracker find <text>` searches titles and notes.
+- AC-37: `tracker move <task> --project <target>` moves an open task to another project. The new task keeps its details and status, and gets a new ID, which the command prints. The original is cancelled. Dependencies that cannot follow are named in a warning.
+- AC-38: `tracker move --all-from <project> --project <target>` moves every open task in one step, and keeps dependencies between the moved tasks.
 
 ### 8.5 Dependencies and recurrence
 
@@ -215,11 +217,14 @@ Personal sync is in the first release. Sharing is not.
 - S-5: When two devices change the same field, the newest timestamp wins, with device ID as tie-break. The losing value is preserved in the activity log so nothing is silently lost.
 - S-6: The server stores only encrypted content and the metadata needed to route sync (§11).
 - S-7: Losing the recovery phrase and every enrolled device means the data cannot be recovered. The user is warned of this when the phrase is generated.
-- S-8: Encryption uses audited, standard primitives with no custom cryptography. Key establishment must be post-quantum safe (hybrid classical and post-quantum). Specific algorithms, libraries, and key formats are chosen in the technical design. Sync does not ship until an independent security review is complete (§14).
+- S-8: Encryption uses audited, standard primitives with no custom cryptography. Key establishment must be post-quantum safe. Between one person's devices, a pre-shared 256-bit secret carried by the recovery phrase satisfies this. Where no secret can be shared in advance, as in sharing with other people, it must be hybrid classical and post-quantum. Specific algorithms, libraries, and key formats are chosen in the technical design. Sync does not ship until an independent security review is complete (§14).
 - S-9: Once sync is enabled, it runs automatically without user action. It triggers after local changes, when the device reconnects, and periodically in the background.
 - S-10: Sync requires user action only when it fails. Failures are shown as described in AC-29. The user recovers by fixing the cause, then running `tracker sync now` if they want to retry immediately.
 - S-11: `tracker sync enable` starts enrollment: a new account with a recovery phrase, or joining an existing account with its phrase. `tracker sync disable` stops all network activity. Local data is kept, and pending changes wait until sync is re-enabled.
 - S-12: Sync failures never block or slow local commands. Warnings go to stderr, so `--json` stdout stays valid.
+- S-13: Being offline is not a sync failure. Faults that need attention are, and so is being offline for seven days with changes pending.
+- S-14: An account has one Inbox. A joining device uses it. A different Inbox already on that device is archived if it has never held a task; otherwise it is renamed and kept as a project, and its tasks can be moved with `tracker move`.
+- S-15: If a relay loses data, or the user moves to another relay, `tracker sync repair` restores it from the device's local history. It runs only when the user asks.
 
 ### 9.2 Acceptance criteria
 
@@ -228,10 +233,12 @@ Personal sync is in the first release. Sharing is not.
 - AC-26: A new device enrolled with the recovery phrase receives all of the user's projects and tasks.
 - AC-27: A server operator inspecting stored data cannot read task titles, notes, labels, or project names.
 - AC-28: With sync enabled and the device online, a local change reaches the server and other devices without any command from the user.
-- AC-29: While sync is failing, every command prints one warning line to stderr naming the problem, until a sync succeeds. Local commands still succeed.
+- AC-29: While sync is failing (S-13), every command prints one warning line to stderr naming the problem, until a sync succeeds. Local commands still succeed.
 - AC-30: `tracker sync now` runs a sync immediately and exits non-zero if it fails.
 - AC-31: After `tracker sync disable`, the network is never contacted. After `tracker sync enable`, pending changes sync.
-- AC-32: `tracker sync status` reports enabled or disabled, last successful sync time, count of pending changes, and last error. It supports `--json`.
+- AC-32: `tracker sync status` reports enabled or disabled, last successful sync time, count of pending changes, and last error. It also counts quarantined and rejected records. It supports `--json`.
+- AC-35: After a device with a used Inbox joins an account, every device shows one Inbox, and no task is lost or changes project.
+- AC-36: After a relay is restored from an older backup, sync reports the problem, and `tracker sync repair` returns every op still held by the repairing device.
 
 ## 10. Sharing (designed in v1, shipped later)
 
@@ -339,8 +346,8 @@ All product questions from the brief are resolved. What remains is non-product w
 Milestones:
 
 - **M0 — Dogfood CLI (local only):** capture, next list, state changes, projects, labels, due dates, priority, notes, search, export, and JSON output on one machine (AC-1 to AC-15, AC-19 to AC-23, AC-33, AC-34). Dependencies, recurrence, and sync are not required yet. **Gate:** once M0 passes, the project's remaining deliverables are tracked in Tracker, not in other tools.
-- **M1 — Dependencies and recurrence:** AC-16 to AC-18, added while dogfooding.
-- **M2 — Personal sync (first release):** sync across devices (AC-24 to AC-32). Gate: the independent encryption security review (§14) is complete. Platforms: macOS and Linux; Windows follows.
+- **M1 — Dependencies and recurrence:** AC-16 to AC-18, added while dogfooding. Moving tasks (AC-37, AC-38) follows as an addition before M2 sync.
+- **M2 — Personal sync (first release):** sync across devices (AC-24 to AC-32, AC-35, AC-36). Gate: the independent encryption security review (§14) is complete. Platforms: macOS and Linux; Windows follows.
 - **M3 — TUI:** §12.2. Ships after the CLI is stable.
 - **M4 — Full web UI:** §12.3. Ships after the TUI.
 

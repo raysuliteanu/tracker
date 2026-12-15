@@ -106,7 +106,7 @@ Dependency rules (enforced by `cargo deny`/a CI check):
 - `tracker-core` and `tracker-crypto` depend on no other workspace crate (`tracker-core` may not depend on `tracker-crypto` or vice versa).
 - `tracker-store` depends on `tracker-core`.
 - `tracker-sync` depends on core, store, crypto, proto.
-- `tracker-server` depends on proto only. It never depends on core or crypto, so it structurally cannot read content.
+- `tracker-server` depends on proto only. It never depends on core or crypto, so it structurally cannot read content. It verifies signatures with `ed25519-dalek` directly, over the public byte frames that `tracker-proto` encodes for both sides.
 - Front ends depend on core, store, and sync; never on each other.
 
 This is more crates than the minimum. The web investigation asks for portability, not a crate per concern; the splits here are the ones that carry a rule (WASM-clean, server cannot read content, no I/O in core). If M0 feels heavy, `tracker-proto` can start as a module of `tracker-sync` and move out at M2.
@@ -128,7 +128,7 @@ There is no local HTTP API in v1 (PRD §12.4). The CLI and TUI link the core dir
 
 | Name | What it is |
 | --- | --- |
-| `AccountId` | Random 128-bit local account ID, generated at first run. The proposed M2 protocol separates this ID from the phrase-derived relay account ID ([ADR 0004](adr/0004-sync-identities.md)). |
+| `AccountId` | Random 128-bit local account ID, generated at first run. A device that joins a sync account adopts that account's shared person ID ([ADR 0005](adr/0005-account-identity-and-inbox.md)). The M2 protocol separates this ID from the phrase-derived relay account ID ([ADR 0004](adr/0004-sync-identities.md)). |
 | `DeviceId` | Random 128-bit ID per device; a sync device registers a signing keypair for this ID. |
 | `ActorId` | The historical actor carried on every op. The local CLI uses its `AccountId` for new ops; sync does not rewrite existing actors (PRD §10.1). |
 | `ProjectId`, `TaskId` | Random 128-bit. **Not UUIDv7:** time-ordered IDs share their leading characters, so the short prefixes the CLI displays would be useless. Creation time is stored as a field. Newtypes in Rust. |
@@ -224,7 +224,11 @@ If two devices complete the same recurring task offline, each would create a nex
 
 No hard delete. Projects archive. Tasks end as `done` or `cancelled`. This avoids tombstone resurrection problems. There is no purge or delete in v1. A synced hard delete needs tombstones and server garbage collection, and conflicts with the activity-log guarantees; it is a later design pass.
 
-### 6.6 Convergence property
+### 6.6 Moving tasks
+
+A task never changes project in place, because each project is its own encrypted stream. `tracker move` creates a copy with a deterministic `TaskId` in the target project and cancels the original ([ADR 0006](adr/0006-move-tasks-by-copy.md)).
+
+### 6.7 Convergence property
 
 For any set of ops, any application order yields identical view tables. Tested with proptest (§14). The fold is deterministic, uses no clock or randomness, and depends only on op content and HLC order.
 
@@ -259,8 +263,8 @@ Sync is replication of encrypted ops. The server is an append-only relay of opaq
 - **One stream per project**, plus one **keyring stream** per account (holds wrapped project keys; §9). Per-project streams are what make sharing a matter of key distribution instead of a data migration.
 - The server assigns each envelope in a stream a monotonic **sequence number**. Clients keep one cursor per stream.
 - **Push:** the client uploads outbox envelopes. The server appends and returns assigned sequence numbers. Uploads are idempotent by opaque envelope op ID ([ADR 0004](adr/0004-sync-identities.md)).
-- **Pull:** the client asks for envelopes after its cursor, in order, and applies them via the fold.
-- Merge is entirely client side. Order of arrival does not matter (§6.6).
+- **Pull:** the client asks for envelopes after its cursor, in order, and applies them via the fold. It also names the last entry it holds, so a relay restored from a backup is detected ([repair](sync-wire-protocol.md#relay-restore-and-repair)).
+- Merge is entirely client side. Order of arrival does not matter (§6.7).
 
 ### 8.2 Envelope
 
@@ -276,22 +280,22 @@ Envelope {
 }
 ```
 
-Visible to the server: stream ID, opaque op ID, key epoch, upload signer, sizes, arrival time. Not visible: raw op ID, kind, fields, titles, notes, labels, project names, actor, HLC. See the [proposed encryption specification](sync-encryption.md#envelope-and-record-types) for the exact frames.
+Visible to the server: stream ID, opaque op ID, key epoch, upload signer, sizes, arrival time. Not visible: raw op ID, kind, fields, titles, notes, labels, project names, actor, HLC. See the [encryption specification](sync-encryption.md#envelope-and-record-types) for the exact frames.
 
 Because signing and encryption wrap the stored op bytes, history created in M0 (before sync exists) is uploaded at first enable with no format change. M0 ops are never "retrofitted."
 
 ### 8.3 Authentication to the server
 
-A device holds a keypair enrolled to the account. Requests are signed (or use a short-lived token obtained by signing a server challenge). The server tracks `AccountId -> {device public keys, stream IDs, quotas, optional email}`.
+A device holds a keypair enrolled to the account. Requests are signed (or use a short-lived token obtained by signing a server challenge). The server tracks the phrase-derived sync account ID `-> {device public keys, stream IDs, quotas, optional email}`.
 
 **Hosted-service access control (decided).** The hosted service launches as an invited alpha/beta. Creating an account requires an **invite code**, usually delivered by email; the server enforces an allowlist or code redemption, plus per-IP rate limits and per-account storage and op-rate quotas. Self-hosted servers can disable invite codes. Invite codes gate hosted account creation only; they do not change the key model.
 
-**Email.** The PRD (S-1, §11) says enabling sync requires no email. The owner now leans toward requiring a verified email for hosted accounts, because sharing is by email invitation. This conflicts with the PRD and needs a product decision ([OPEN-18]). Architecturally either works: the account is identified by `AccountId`, and email is an optional server-visible attribute bound to it, so requiring it later adds a verification step without changing keys, streams, or ops. Trade-off: required email makes account recovery of the *login* easier and supports invites, but gives the server a link between a person and their encrypted data, a privacy cost the PRD currently avoids. Email does not by itself make atproto easier; atproto would replace or complement email as an identity (DID/handle) at the sharing phase (PRD §10.3), and the design keeps `ActorId` and `AccountId` abstract so that is possible.
+**Email.** The PRD (S-1, §11) says enabling sync requires no email. The owner now leans toward requiring a verified email for hosted accounts, because sharing is by email invitation. This conflicts with the PRD and needs a product decision ([OPEN-18]). Architecturally either works: the relay account is identified by its phrase-derived ID, and email is an optional server-visible attribute bound to it, so requiring it later adds a verification step without changing keys, streams, or ops. Trade-off: required email makes account recovery of the *login* easier and supports invites, but gives the server a link between a person and their encrypted data, a privacy cost the PRD currently avoids. Email does not by itself make atproto easier; atproto would replace or complement email as an identity (DID/handle) at the sharing phase (PRD §10.3), and the design keeps `ActorId` and `AccountId` abstract so that is possible.
 
 ### 8.4 Enrollment
 
 - **New account:** generate the recovery phrase, derive account keys (§9.2), register the first device, create the keyring stream, upload history. The CLI shows the phrase once with the loss warning (S-7).
-- **Join:** enter the phrase on the new device; derive the same account keys; register the device; pull the keyring, then each project stream.
+- **Join:** enter the phrase on the new device; derive the same account keys; register the device; pull the keyring; adopt the account's person ID and Inbox; then pull each project stream.
 - **Disable:** stop all network activity. Local data and pending outbox stay (AC-31).
 
 ### 8.5 Automatic sync: the daemon
@@ -320,7 +324,7 @@ Cost accepted: a long-lived process to package, supervise, upgrade, and test, an
 
 ### 8.6 Protocol shape
 
-HTTPS, JSON envelopes with encrypted CBOR ops (§5.2), versioned in the path (`/v1`). See the [proposed wire protocol](sync-wire-protocol.md) for authentication, endpoints and sequence semantics. Polling with backoff is sufficient for M2.
+HTTPS, JSON envelopes with encrypted CBOR ops (§5.2), versioned in the path (`/v1`). See the [wire protocol](sync-wire-protocol.md) for authentication, endpoints and sequence semantics. Polling with backoff is sufficient for M2.
 
 ### 8.7 Server
 
@@ -333,7 +337,7 @@ HTTPS, JSON envelopes with encrypted CBOR ops (§5.2), versioned in the path (`/
 
 ## 9. Security and cryptography
 
-> **This section states structure and candidates.** See the [proposed encryption specification](sync-encryption.md) for the concrete choices and audit evidence. Do not implement it until accepted. The independent review required by PRD §14 remains a separate release gate.
+> **This section states structure and candidates.** See the [encryption specification](sync-encryption.md) for the concrete choices and audit evidence. The independent review required by PRD §14 remains a separate release gate.
 
 ### 9.1 Threat model (initial)
 
@@ -344,8 +348,9 @@ In scope: an honest-but-curious or compromised server or database; network attac
 ```
 Recovery phrase (high-entropy, e.g. 256-bit, human-encoded)
    └─ HKDF ─► Account root key
-                ├─► Account signing keypair   (→ AccountId)
+                ├─► Account signing keypair   (→ sync account ID)
                 ├─► Keyring encryption key    (encrypts the keyring stream)
+                ├─► Op-ID key                 (→ one key per project stream)
                 └─► (reserved) key-wrapping keys
 
 Per device:    device signing keypair (hybrid KEM deferred to sharing)
@@ -469,7 +474,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 | **M4** | `tracker-web`: WASM build, browser store, hosted assets, delivery-trust review. |
 | **Later** | Sharing: membership ops, grants, hybrid-KEM key distribution, rotation, owner transfer, export window. |
 
-Companion documents: [proposed encryption specification](sync-encryption.md), [proposed sync wire protocol](sync-wire-protocol.md), and [CLI JSON schema and exit-code reference](cli.md). Telemetry spec remains to be written.
+Companion documents: [encryption specification](sync-encryption.md), [sync wire protocol](sync-wire-protocol.md), and [CLI JSON schema and exit-code reference](cli.md). Telemetry spec remains to be written.
 
 ## 16. Decisions from review and open questions
 

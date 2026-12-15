@@ -1,6 +1,6 @@
 # 0004. Keep relay identifiers separate from the local op log
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-14
 - Deciders: Tracker owner
 
@@ -18,9 +18,10 @@ offline op was created, not just when its envelope arrived at the relay.
 Use a separate sync account ID derived from the phrase's account public key.
 Authenticate the upload signer with an account-signed device certificate;
 keep the historical actor and creator as encrypted data. Use a stable, keyed
-opaque op ID scoped to the project stream for relay idempotency. Discover
-random project stream IDs via the encrypted keyring, not by exposing local
-project IDs. No historical op is rewritten. See the
+opaque op ID scoped to the project stream for relay idempotency. Derive its key
+per stream, so one project can later be shared without a key that covers others.
+Discover random project stream IDs via the encrypted keyring, not by exposing
+local project IDs. No historical op is rewritten. See the
 [encryption specification](../sync-encryption.md).
 
 ## Considered options
@@ -48,3 +49,5 @@ that two devices derive the same opaque ID, independent uploads deduplicate,
 and imported actors and creator IDs survive replication unchanged. Relay
 account IDs cannot be used as core actors or owners. Any future transition to
 sharing must explicitly map local history to authenticated participants.
+[ADR 0005](0005-account-identity-and-inbox.md) defines the shared person ID and
+Inbox that joining devices adopt.

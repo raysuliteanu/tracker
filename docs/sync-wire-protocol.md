@@ -1,6 +1,7 @@
 # Tracker personal sync wire protocol, v1
 
-Status: **proposed**. See the [encryption specification](sync-encryption.md)
+Status: **accepted by the owner 2026-12-15**, as amended after the
+[architecture review](m2-architecture-review.md). See the [encryption specification](sync-encryption.md)
 for byte frames, keys and trust assumptions. V1 handles one person's devices;
 there is no sharing, email verification, server-side merge or telemetry.
 
@@ -12,8 +13,12 @@ origin, or an older version. Secure local test transports can exercise the same
 contract in process. Routes are under `/v1`; incompatible changes require a new
 major version. Every envelope also has `v: 1`; reject unknown versions before
 using any record. HTTP requests with bodies and all protocol responses use
-`application/json` (UTF-8). Reject duplicate keys, fields not defined for this
-version, missing required fields or invalid types, and trailing input.
+`application/json` (UTF-8). Both sides reject duplicate keys, missing required
+fields, invalid types, and trailing input. The relay also rejects request fields
+not defined for this version. Clients ignore undefined **response** fields, so a
+relay can add information within v1; a client must never need such a field for
+safety. Fields inside an `Envelope` are the exception: both sides reject unknown
+ones. The signed and encrypted byte frames are always strict.
 
 All byte strings use canonical, unpadded [RFC 4648 §5 base64url](https://www.rfc-editor.org/rfc/rfc4648#section-5),
 including path IDs. The same decoded bytes must have exactly one wire encoding
@@ -34,22 +39,29 @@ String encoding avoids loss on clients whose JSON numbers are IEEE doubles.
 | `SessionRequest` | `challenge` (32), `proof` (64) |
 | `Account` | `account_id` (32), `keyring_stream` (32) |
 | `Session` | `token` (32), `expires_in` |
-| `Stream` | `id` (32), `head`, `kind` (`keyring` or `project`) |
+| `Info` | `versions` (array of integers), `invite_required` (boolean), `max_ciphertext_bytes`, `max_batch_envelopes`, `max_batch_bytes` (integers) |
+| `Stream` | `id` (32), `head`, `head_op` (32, or `null` when `head` is `"0"`), `kind` (`keyring` or `project`) |
 | `StreamList` | `streams` (array of `Stream`), `next_after` (32 or `null`) |
-| `Push` | `envelope` (`Envelope`), `if_head` (required only for a keyring push, forbidden otherwise) |
+| `Push` | `envelopes` (nonempty array of `Envelope`; exactly one for a keyring push), `if_head` (required only for a keyring push, forbidden otherwise) |
+| `PushResult` | `entries` (array of `Entry`, one per pushed envelope, in request order) |
 | `Entry` | `seq` (positive sequence), `envelope` (`Envelope`) |
 | `Pull` | `head`, `entries` (array of `Entry`) |
-| `Error` | `code` (see below); no backend text or echoed values |
+| `Error` | `code` (see below), optional `index` (position of the offending envelope in a push); no backend text or echoed values |
 
 ## Enrollment and sessions
 
 | Method and path | Request → success response | Authorization |
 | --- | --- | --- |
+| `GET /v1/info` | → `200 Info` | IP-limited, no bearer |
 | `POST /v1/challenges` | `ChallengeRequest` → `200 ChallengeResponse` | IP-limited, no bearer |
 | `POST /v1/accounts` | `CreateAccount` → `200 Account` | `create` proof plus valid device certificate and invite if required |
 | `POST /v1/devices` | `JoinDevice` → `200 Account` | `join` proof plus valid device certificate |
 | `POST /v1/sessions` | `SessionRequest` → `200 Session` | `session` proof for enrolled device |
 | `GET /v1/devices/{device_id}` | → `200 Device` | bearer for the device's account |
+
+`Info` is advisory: it lets a client size batches and explain a limit before
+failing. It is not authenticated and never selects an older version or weaker
+behavior.
 
 The server generates a fresh 32-byte CSPRNG challenge, persists the original
 request and expiry (60 seconds), and returns the same response shape even if
@@ -104,8 +116,8 @@ responses; do not log credentials, proofs, or request bodies.
 | Method and path | Request → success response |
 | --- | --- |
 | `GET /v1/streams?after=ID&limit=N` | Optional `after` (32-byte ID, exclusive), `limit` (default 100, max 256) → `200 StreamList`, ordered lexicographically by decoded ID; `next_after` is the last returned ID if more entries exist, else `null` |
-| `GET /v1/streams/{id}?after=N&limit=N` | Required `after` (cursor; `"0"` initially), optional `limit` (default 100, max 256) → `200 Pull` |
-| `POST /v1/streams/{id}/ops` | `Push` → `200 Entry` (original committed entry, even on retry) |
+| `GET /v1/streams/{id}?after=N&after_op=ID&limit=N` | Required `after` (cursor; `"0"` initially); `after_op` (32-byte wire op ID of the entry at `after`), required unless `after` is `"0"`, then forbidden; optional `limit` (default 100, max 256) → `200 Pull` |
+| `POST /v1/streams/{id}/ops` | `Push` → `200 PushResult` (original committed entries, even on retry) |
 
 All stream operations require a bearer for the owning account. The relay scopes
 storage lookups to `(account_id, stream)`; a stream outside that scope is
@@ -119,16 +131,23 @@ legitimately have no relay stream until its first op is uploaded. Treat a
 missing stream as an empty project only before any entry has been committed
 for it; a missing keyring or previously committed stream is an error.
 
-On push, require path and envelope stream equality, matching signer and bearer
-device, an enrolled key, a valid signature, and epoch 0 only for the keyring
+A project push carries up to `max_batch_envelopes` (at least 1, default 256).
+It is all or nothing: one invalid envelope rejects the whole batch and is named
+by `index`, and no new entry is stored. A batch may mix new and already committed
+envelopes. Reject two envelopes with the same op ID in one batch. New entries get
+consecutive sequences in request order.
+
+On push, require for every envelope path and envelope stream equality, matching
+signer and bearer device, an enrolled key, a valid signature, and epoch 0 only for the keyring
 (positive epoch otherwise). Check `(account, stream, op_id)` for an existing
 record before comparing heads or charging append quotas. The existing entry
 wins; never replace it. Device retries persist and resend the exact envelope.
 An independently encrypted copy of the same op (e.g. an imported history) can
 receive an existing envelope from a different device. Before acknowledging its
 outbox op, the client verifies the returned entry and, if it differs, decrypts
-it and compares the immutable op. A mismatched op is an error and remains
-pending; the relay cannot make that comparison itself.
+it and compares the immutable op. The relay cannot make that comparison itself.
+On a mismatch, follow the conflict rule in
+[records that cannot be applied](sync-encryption.md#records-that-cannot-be-applied).
 
 For a new keyring entry, compare `if_head` with the current stream head. If
 unequal, return `409 head_changed`. Refresh and verify the keyring before
@@ -137,13 +156,14 @@ until it has pulled and committed the matching keyring record. A returned
 existing record for the same random keyring ID must be the same authenticated
 logical record, else error.
 
-New entries get sequence `head + 1`, starting at 1. Append and update the
+New entries get sequence `head + 1`, starting at 1. Append the batch and update the
 head and quota counters in one DB transaction; there are no holes on rollback.
 Use a database lock or transactional write serialization, plus unique
 constraints on both sequence and op ID within the stream. No process-local
 counter can allocate sequences or enforce account quotas. Sequence exhaustion
 fails without mutation. A pull observes a consistent snapshot of `head` and
-entries. Reject `after > head`; otherwise return a contiguous nonempty prefix
+entries. Reject `after > head`, or an `after_op` that is not the op ID stored at
+`after`, with `409 invalid_cursor`; otherwise return a contiguous nonempty prefix
 starting at `after + 1` when `after < head`, subject to the page count and byte
 limits. It is empty only if `after == head`. Request the next page after the
 last **committed** entry, not after `head`.
@@ -154,8 +174,41 @@ and cursor together in a local transaction. An authenticated op more than 24 h
 ahead of local time can advance the cursor only with a durable quarantine entry
 in that transaction; it does not advance the local HLC or affect the view
 until released by time or explicit acceptance. Quarantine must survive restart.
-Invalid entries do not advance the cursor; missing keys trigger a keyring pull
-first. Relay-assigned sequence is never used to choose a conflict winner.
+Entries that are not authentic do not advance the cursor. Authentic entries that
+cannot be applied advance it only with a durable rejected entry in the same
+transaction ([classes](sync-encryption.md#records-that-cannot-be-applied)).
+Missing keys trigger a keyring pull first. Relay-assigned sequence is never used to choose a conflict winner.
+
+## Relay restore and repair
+
+A relay restored from a backup can lose entries that clients have already
+acknowledged. New pushes may then reuse those sequence numbers, so a cursor
+alone does not reveal the loss. Clients compare the listed `head` and `head_op`
+with their last committed entry, and send `after_op` on every pull. A lower head,
+or a different op ID at the same position, stops sync for that stream and tells
+the user to run `tracker sync repair`. Clients never repair on their own. These
+checks detect an honest relay's data loss, not a relay that lies.
+
+`tracker sync repair` holds the store's sync lock and:
+
+1. Re-registers the device if the relay no longer knows it, using the stored
+   certificate and pinned account key. If the account itself is missing, it
+   creates it again. This can need an invite code, but not the phrase.
+2. Pulls the keyring from sequence 0 and verifies it against local records.
+   Known records missing from the relay are sealed and signed again by this
+   device, with the same record ID and plaintext, and appended in their original
+   order. A conflicting mapping stops the repair.
+3. Pulls every project stream from 0. Entries already in the local log are
+   no-ops.
+4. Pushes every op in the local log that the relay did not return, not only
+   those in the outbox.
+
+Each step is idempotent, so an interrupted repair can be run again. Local
+history is never deleted. Data that no remaining device holds cannot be restored.
+
+`tracker sync repair --relay <origin>` runs the same steps against a different
+relay and switches to it only after they succeed. This is the only way to
+repoint an enrolled store.
 
 ## Limits and failures
 
@@ -175,8 +228,8 @@ returning one committed entry, even if upload limits were lowered since append.
 | `401` | `invalid_proof`, `invalid_token` | Start a new challenge once, or surface the error |
 | `403` | `invalid_invite`, `invalid_envelope`, `quota_exceeded` | Surface the problem; keep local pending records |
 | `404` | `not_found` | Missing or out-of-scope resource; absent project stream can be empty as above |
-| `409` | `identity_conflict`, `head_changed`, `invalid_cursor`, `sequence_exhausted` | Only `head_changed` triggers a keyring refresh and conditional retry; never reset a cursor silently |
-| `413` | `too_large` | Pending op is retained; adjust relay limits |
+| `409` | `identity_conflict`, `head_changed`, `invalid_cursor`, `sequence_exhausted` | Only `head_changed` triggers a keyring refresh and conditional retry. `invalid_cursor` stops the stream and suggests `sync repair`; never reset a cursor silently |
+| `413` | `too_large` | Split the batch. If a single op is too large, retain it and adjust relay limits |
 | `429` | `rate_limited` | Respect `Retry-After` (seconds) and back off |
 | `503` | `unavailable` | Retry with bounded backoff and jitter |
 
@@ -187,9 +240,18 @@ When sync is never enabled or disabled, do not resolve hosts or open sockets.
 During enable, enrollment calls are explicitly authorized by that command;
 background work cannot run until it has an enabled account. Re-enable the same
 relay/account without deleting the outbox, keys or cursors. Do not repoint an
-existing enabled store to a different account or relay implicitly.
+existing enabled store to a different account or relay implicitly; see
+[repair](#relay-restore-and-repair) for the explicit command.
+
+A client that cannot reach the network is offline, which is normal and not a
+sync failure. DNS failures, refused connections and timeouts count as offline.
+Certificate errors, rejected credentials, quota errors, invalid records and
+repeated `5xx` responses are failures and trigger the warning in AC-29. Being
+offline for seven days with changes pending also triggers it.
 
 Automated acceptance tests cover invalid, expired and replayed proofs,
 invalid invites, bearer scope, concurrent appends, wrong cursors, interrupted
-push/pull, keyring compare-and-append, and database dumps from a seeded
+push/pull, keyring compare-and-append, mixed and rejected batches,
+a relay restored below and then past a client's cursor, repair after entry and
+account loss, moving to a new relay, unknown response fields, and database dumps from a seeded
 scenario containing no task or project plaintext (AC-27).
