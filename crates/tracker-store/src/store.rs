@@ -11,8 +11,8 @@ use crate::{
     view::{DEPENDENCY_SCHEMA, FTS_SCHEMA, OCCURRENCE_SCHEMA, RECURRENCE_SCHEMA, VIEW_SCHEMA},
 };
 
-// Version 9 rebuilds label and dependency registers with observed-add tags.
-const SCHEMA_VERSION: u32 = 9;
+// Version 10 rebuilds the view after changes to how the fold merges operations.
+const SCHEMA_VERSION: u32 = 10;
 
 #[derive(Debug)]
 pub struct Store {
@@ -124,7 +124,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
     }
 
     #[test]

@@ -758,6 +758,110 @@ mod tests {
         }
     }
 
+    /// Completes the fixture task as `device`, whose operations start at `first_id`.
+    fn complete_on(ops: &[crate::Op], device: u8, first_id: u8, wall_ms: u64) -> Vec<crate::Op> {
+        complete_task(
+            &fold(ops).expect("ops should fold"),
+            TASK,
+            wall_ms,
+            date(2026, 12, 13),
+            op_meta(first_id, device, wall_ms),
+            op_meta(first_id + 1, device, wall_ms + 1),
+        )
+        .expect("recurring task should complete")
+    }
+
+    #[test]
+    fn later_create_of_the_same_occurrence_keeps_explicit_changes() {
+        let base = recurring_ops();
+        let child = occurrence_id(TASK, date(2026, 12, 14));
+        let mut ops = base.clone();
+        ops.extend(complete_on(&base, 10, 10, 200));
+        ops.push(
+            set_task_fields(
+                &fold(&ops).expect("first completion should fold"),
+                child,
+                TaskPatch {
+                    title: Some("Renamed".to_owned()),
+                    ..TaskPatch::default()
+                },
+                op_meta(12, 10, 210),
+            )
+            .expect("child should be editable"),
+        );
+        ops.extend(
+            change_status(
+                &fold(&ops).expect("edit should fold"),
+                child,
+                TaskStatus::Done,
+                220,
+                op_meta(13, 10, 220),
+            )
+            .expect("child should complete"),
+        );
+        ops.extend(complete_on(&base, 11, 20, 300));
+
+        let merged = fold(&ops).expect("concurrent completions should fold");
+
+        assert_eq!(merged.tasks[&child].title, "Renamed");
+        assert_eq!(merged.tasks[&child].status, TaskStatus::Done);
+        assert_eq!(merged.tasks[&child].completed, Some(220));
+        let titles = &merged.task_meta[&(child, crate::TaskField::Title)];
+        assert!(
+            titles
+                .superseded
+                .iter()
+                .any(|version| version.stamp.op == op_meta(21, 11, 301).id),
+            "the losing create stays visible in the activity log"
+        );
+    }
+
+    #[test]
+    fn removing_an_initial_label_on_either_device_removes_it_from_both_creates() {
+        let mut base = recurring_ops();
+        base.push(
+            set_label(
+                &fold(&base).expect("base should fold"),
+                TASK,
+                "work".to_owned(),
+                LabelChange::Add,
+                op_meta(7, 4, 110),
+            )
+            .expect("label should be valid"),
+        );
+        let child = occurrence_id(TASK, date(2026, 12, 14));
+        let first = complete_on(&base, 10, 10, 200);
+        let second = complete_on(&base, 11, 20, 300);
+
+        for (own, device) in [(&first, 10), (&second, 11)] {
+            let mut ops = base.clone();
+            ops.extend(own.iter().cloned());
+            let remove = set_label(
+                &fold(&ops).expect("local completion should fold"),
+                child,
+                "work".to_owned(),
+                LabelChange::Remove,
+                op_meta(30, device, 400),
+            )
+            .expect("label should be removable");
+
+            let mut ops = base.clone();
+            ops.extend(first.iter().chain(&second).cloned());
+            assert!(
+                fold(&ops).expect("creates should fold").tasks[&child]
+                    .labels
+                    .contains("work")
+            );
+            ops.push(remove);
+            assert!(
+                !fold(&ops).expect("remove should fold").tasks[&child]
+                    .labels
+                    .contains("work"),
+                "label removed on device {device} came back"
+            );
+        }
+    }
+
     #[test]
     fn reopen_and_complete_again_does_not_create_another_occurrence() {
         let mut ops = recurring_ops();

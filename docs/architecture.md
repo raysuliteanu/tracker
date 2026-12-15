@@ -216,7 +216,7 @@ Each task field is a last-writer-wins register ordered by HLC. A losing value mo
 
 If two devices complete the same recurring task offline, each would create a next occurrence, violating AC-18 ("exactly one").
 
-- The next occurrence has a **deterministic `TaskId`** derived from `(parent TaskId, occurrence due date)`. Completions that calculate the same date produce the same ID, so their create ops merge into one task.
+- The next occurrence has a **deterministic `TaskId`** derived from `(parent TaskId, occurrence due date)`. Completions that calculate the same date produce the same ID, so their create ops merge into one task. The first create sets the initial values. Later creates of the same task are recorded as superseded and never undo an explicit change, and removing an initial label removes it from every create.
 - `done` on the parent records `occurrence_created = <child id>`. If devices calculate different dates, the parent's winning link selects the successor using the normal HLC and op-ID order. Replay presents any open child linked only by a superseded value as cancelled. It keeps the child's edits and log intact, and does not change an already completed child.
 - Reopening and completing a parent reuses its recorded successor rather than scheduling a second one.
 

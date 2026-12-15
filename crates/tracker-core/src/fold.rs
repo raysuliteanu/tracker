@@ -208,77 +208,77 @@ fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
 
     let id = body.task;
     let stamp = stamp(op);
-    update_task_field(
+    init_task_field(
         view,
         id,
         TaskField::Title,
         stamp,
         FieldValue::Text(body.title),
     );
-    update_task_field(
+    init_task_field(
         view,
         id,
         TaskField::Notes,
         stamp,
         optional(body.notes, FieldValue::Text),
     );
-    update_task_field(
+    init_task_field(
         view,
         id,
         TaskField::Status,
         stamp,
         FieldValue::Status(body.status),
     );
-    update_task_field(
+    init_task_field(
         view,
         id,
         TaskField::Due,
         stamp,
         optional(body.due, FieldValue::Date),
     );
-    update_task_field(
+    init_task_field(
         view,
         id,
         TaskField::Priority,
         stamp,
         optional(body.priority, FieldValue::Priority),
     );
-    update_task_field(
+    init_task_field(
         view,
         id,
         TaskField::Assignee,
         stamp,
         optional(body.assignee, FieldValue::Account),
     );
-    update_task_field(
+    init_task_field(
         view,
         id,
         TaskField::Created,
         stamp,
         FieldValue::Timestamp(body.created),
     );
-    update_task_field(
+    init_task_field(
         view,
         id,
         TaskField::Started,
         stamp,
         optional(body.started, FieldValue::Timestamp),
     );
-    update_task_field(
+    init_task_field(
         view,
         id,
         TaskField::Completed,
         stamp,
         optional(body.completed, FieldValue::Timestamp),
     );
-    update_task_field(
+    init_task_field(
         view,
         id,
         TaskField::ExplicitPosition,
         stamp,
         optional(body.explicit_position, FieldValue::Text),
     );
-    update_task_field(
+    init_task_field(
         view,
         id,
         TaskField::Recurrence,
@@ -286,7 +286,7 @@ fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
         optional(body.recurrence, FieldValue::Recurrence),
     );
     for label in body.labels {
-        apply_label(view, id, label, MembershipChange::Add(stamp));
+        apply_label(view, id, label, MembershipChange::InitialAdd(stamp));
     }
     Ok(())
 }
@@ -409,6 +409,7 @@ fn apply_task_set(view: &mut View, op: &Op) -> Result<(), Error> {
 
 enum MembershipChange {
     Add(Stamp),
+    InitialAdd(Stamp),
     LegacyRemove(Stamp),
     ObservedRemove(BTreeSet<OpId>),
 }
@@ -418,6 +419,10 @@ impl MembershipChange {
         match self {
             Self::Add(stamp) => {
                 register.adds.insert(stamp);
+            }
+            Self::InitialAdd(stamp) => {
+                register.adds.insert(stamp);
+                register.initial_adds.insert(stamp.op);
             }
             Self::LegacyRemove(stamp) => {
                 register.legacy_removed = register.legacy_removed.max(Some(stamp));
@@ -505,6 +510,23 @@ fn optional<T>(value: Option<T>, present: impl FnOnce(T) -> FieldValue) -> Field
     value.map_or(FieldValue::Null, present)
 }
 
+/// Two devices can create the same recurring occurrence. Only the first create
+/// sets a field; later ones are recorded but never undo an explicit change.
+fn init_task_field(
+    view: &mut View,
+    task: crate::TaskId,
+    field: TaskField,
+    stamp: Stamp,
+    value: FieldValue,
+) {
+    if let Some(meta) = view.task_meta.get_mut(&(task, field)) {
+        meta.superseded.push(VersionedValue { stamp, value });
+        meta.superseded.sort_by_key(|value| value.stamp);
+    } else {
+        update_task_field(view, task, field, stamp, value);
+    }
+}
+
 fn update_task_field(
     view: &mut View,
     task: crate::TaskId,
@@ -581,6 +603,7 @@ fn update_register<K: Ord>(
             if stamp > meta.winner.stamp {
                 let previous = std::mem::replace(&mut meta.winner, version);
                 meta.superseded.push(previous);
+                meta.superseded.sort_by_key(|value| value.stamp);
                 true
             } else if stamp < meta.winner.stamp {
                 if !meta.superseded.contains(&version) {

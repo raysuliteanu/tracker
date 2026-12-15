@@ -154,15 +154,26 @@ pub struct LabelRegister {
     pub adds: BTreeSet<Stamp>,
     pub legacy_removed: Option<Stamp>,
     pub removed_adds: BTreeSet<OpId>,
+    /// Adds made by `task.create`. Every create of one task describes the same
+    /// label, so removing any of them removes all of them.
+    pub initial_adds: BTreeSet<OpId>,
 }
 
 impl LabelRegister {
+    fn is_removed(&self, add: &Stamp) -> bool {
+        self.removed_adds.contains(&add.op)
+            || self
+                .legacy_removed
+                .is_some_and(|remove| add.hlc < remove.hlc)
+    }
+
     fn live_adds(&self) -> impl Iterator<Item = &Stamp> {
-        self.adds.iter().filter(|add| {
-            !self.removed_adds.contains(&add.op)
-                && self
-                    .legacy_removed
-                    .is_none_or(|remove| add.hlc >= remove.hlc)
+        let initial_removed = self
+            .adds
+            .iter()
+            .any(|add| self.initial_adds.contains(&add.op) && self.is_removed(add));
+        self.adds.iter().filter(move |add| {
+            !self.is_removed(add) && !(initial_removed && self.initial_adds.contains(&add.op))
         })
     }
 
