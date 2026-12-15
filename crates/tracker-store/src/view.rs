@@ -31,13 +31,14 @@ impl Store {
     pub fn rebuild(&mut self) -> Result<(), Error> {
         let transaction = self.connection_mut().transaction()?;
         transaction.execute_batch(
-            "DROP TABLE task_fts; DROP TABLE task_deps; DROP TABLE task_labels; DROP TABLE field_meta; DROP TABLE tasks; DROP TABLE projects;",
+            "DROP TABLE task_fts; DROP TABLE task_deps; DROP TABLE task_labels; DROP TABLE field_meta; DROP TABLE tasks; DROP TABLE projects; DROP TABLE former_names;",
         )?;
         transaction.execute_batch(VIEW_SCHEMA)?;
         transaction.execute_batch(RECURRENCE_SCHEMA)?;
         transaction.execute_batch(OCCURRENCE_SCHEMA)?;
         transaction.execute_batch(DEPENDENCY_SCHEMA)?;
         transaction.execute_batch(FTS_SCHEMA)?;
+        transaction.execute_batch(NAMES_SCHEMA)?;
         apply_op_to(&transaction)?;
         transaction.commit()?;
         Ok(())
@@ -51,10 +52,10 @@ pub(crate) fn apply_op_to(connection: &Connection) -> Result<(), Error> {
 
 fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
     connection.execute_batch(
-        "DELETE FROM task_fts; DELETE FROM task_deps; DELETE FROM task_labels; DELETE FROM field_meta; DELETE FROM tasks; DELETE FROM projects;",
+        "DELETE FROM task_fts; DELETE FROM task_deps; DELETE FROM task_labels; DELETE FROM field_meta; DELETE FROM tasks; DELETE FROM projects; DELETE FROM former_names;",
     )?;
     let mut project_statement = connection.prepare(
-        "INSERT INTO projects (id, name, owner, ranking, archived) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO projects (id, name, owner, ranking, archived, key) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?;
     for project in view.projects.values() {
         project_statement.execute(rusqlite::params![
@@ -66,14 +67,15 @@ fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
                 RankingMode::Explicit => "explicit",
             },
             project.archived,
+            project.key,
         ])?;
     }
 
     let mut task_statement = connection.prepare(
         "INSERT INTO tasks (
             id, project, title, notes, status, due, priority, assignee, created,
-            started, completed, explicit_position, recurrence, occurrence_created
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            started, completed, explicit_position, recurrence, occurrence_created, number
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
     )?;
     let mut fts_statement =
         connection.prepare("INSERT INTO task_fts (id, title, notes) VALUES (?1, ?2, ?3)")?;
@@ -105,7 +107,25 @@ fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
                 .map(serde_json::to_string)
                 .transpose()?,
             task.occurrence_created.map(|id| id.to_string()),
+            task.number,
         ])?;
+    }
+
+    let mut former_statement = connection
+        .prepare("INSERT INTO former_names (entity_kind, entity_id, value) VALUES (?1, ?2, ?3)")?;
+    for (project, keys) in &view.former_keys {
+        for key in keys {
+            former_statement.execute(rusqlite::params!["project", project.to_string(), key])?;
+        }
+    }
+    for (task, numbers) in &view.former_numbers {
+        for number in numbers {
+            former_statement.execute(rusqlite::params![
+                "task",
+                task.to_string(),
+                number.to_string()
+            ])?;
+        }
     }
 
     let mut label_statement = connection.prepare(
@@ -200,6 +220,7 @@ pub(crate) fn load_view(connection: &Connection, include_meta: bool) -> Result<V
             serde_json::from_str::<DependencyRegister>(&register)?,
         );
     }
+    load_former_names(connection, &mut view)?;
     if include_meta {
         load_meta(connection, &mut view)?;
     }
@@ -208,7 +229,7 @@ pub(crate) fn load_view(connection: &Connection, include_meta: bool) -> Result<V
 
 fn load_projects(connection: &Connection) -> Result<BTreeMap<ProjectId, Project>, Error> {
     let mut statement =
-        connection.prepare("SELECT id, name, owner, ranking, archived FROM projects")?;
+        connection.prepare("SELECT id, name, owner, ranking, archived, key FROM projects")?;
     let rows = statement.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -216,10 +237,11 @@ fn load_projects(connection: &Connection) -> Result<BTreeMap<ProjectId, Project>
             row.get::<_, String>(2)?,
             row.get::<_, String>(3)?,
             row.get::<_, bool>(4)?,
+            row.get::<_, Option<String>>(5)?,
         ))
     })?;
     rows.map(|row| {
-        let (id, name, owner, ranking, archived) = row?;
+        let (id, name, owner, ranking, archived, key) = row?;
         let id = ProjectId::from(Uuid::parse_str(&id)?);
         let ranking = match ranking.as_str() {
             "computed" => RankingMode::Computed,
@@ -229,6 +251,7 @@ fn load_projects(connection: &Connection) -> Result<BTreeMap<ProjectId, Project>
         Ok((
             id,
             Project {
+                key,
                 id,
                 name,
                 owner: AccountId::from(Uuid::parse_str(&owner)?),
@@ -243,7 +266,7 @@ fn load_projects(connection: &Connection) -> Result<BTreeMap<ProjectId, Project>
 fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> {
     let mut statement = connection.prepare(
         "SELECT id, project, title, notes, status, due, priority, assignee, created,
-                started, completed, explicit_position, recurrence, occurrence_created FROM tasks",
+                started, completed, explicit_position, recurrence, occurrence_created, number FROM tasks",
     )?;
     let rows = statement.query_map([], |row| {
         Ok((
@@ -261,6 +284,7 @@ fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> 
             row.get::<_, Option<String>>(11)?,
             row.get::<_, Option<String>>(12)?,
             row.get::<_, Option<String>>(13)?,
+            row.get::<_, Option<u32>>(14)?,
         ))
     })?;
     rows.map(|row| {
@@ -279,6 +303,7 @@ fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> 
             explicit_position,
             recurrence,
             occurrence_created,
+            number,
         ) = row?;
         let id = TaskId::from(Uuid::parse_str(&id)?);
         let status = match status.as_str() {
@@ -292,6 +317,7 @@ fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> 
         Ok((
             id,
             Task {
+                number,
                 id,
                 project: ProjectId::from(Uuid::parse_str(&project)?),
                 title,
@@ -365,6 +391,35 @@ fn load_meta(connection: &Connection, view: &mut View) -> Result<(), Error> {
     Ok(())
 }
 
+fn load_former_names(connection: &Connection, view: &mut View) -> Result<(), Error> {
+    let mut statement =
+        connection.prepare("SELECT entity_kind, entity_id, value FROM former_names")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let id = Uuid::parse_str(&row.get::<_, String>(1)?)?;
+        let value = row.get::<_, String>(2)?;
+        match row.get::<_, String>(0)?.as_str() {
+            "project" => {
+                view.former_keys
+                    .entry(ProjectId::from(id))
+                    .or_default()
+                    .insert(value);
+            }
+            "task" => {
+                let number = value
+                    .parse()
+                    .map_err(|_| Error::InvalidViewValue("former number"))?;
+                view.former_numbers
+                    .entry(TaskId::from(id))
+                    .or_default()
+                    .insert(number);
+            }
+            _ => return Err(Error::InvalidViewValue("entity_kind")),
+        }
+    }
+    Ok(())
+}
+
 fn to_u64(value: i64, field: &'static str) -> Result<u64, Error> {
     u64::try_from(value).map_err(|_| Error::ValueOutOfRange(field))
 }
@@ -385,6 +440,17 @@ CREATE TABLE task_deps (
     PRIMARY KEY (task_id, blocker_id)
 );
 CREATE INDEX task_deps_task ON task_deps (task_id, present);
+"#;
+
+pub(super) const NAMES_SCHEMA: &str = r#"
+ALTER TABLE projects ADD COLUMN key TEXT;
+ALTER TABLE tasks ADD COLUMN number INTEGER;
+CREATE TABLE former_names (
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (entity_kind, entity_id, value)
+);
 "#;
 
 pub(super) const VIEW_SCHEMA: &str = r#"
@@ -574,60 +640,62 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(8))]
-        #[test]
-        fn rebuild_matches_incremental_state_for_random_ops(titles in prop::collection::vec("[a-z]{1,12}", 0..12)) {
-            let temp = tempfile::tempdir().expect("temp directory");
-            let mut store = Store::open(temp.path().join("tracker.sqlite3")).expect("store should open");
-            let project = ProjectId::from_bytes([1; 16]);
-            let task = TaskId::from_bytes([2; 16]);
-            let device = DeviceId::from_bytes([4; 16]);
-            let make_op = |index: u8, kind, body: Vec<u8>| Op {
-                id: OpId::from_bytes([index; 16]),
-                device,
-                actor: ActorId::from_bytes([3; 16]),
-                hlc: Hlc::new(u64::from(index), 0, device),
-                project,
-                kind,
-                kind_ver: 1,
-                body,
-            };
-            let mut ops = vec![
-                make_op(1, OpKind::ProjectCreate, encode_body(&ProjectCreate {
-                    name: "Inbox".to_owned(),
-                    owner: AccountId::from_bytes([3; 16]),
-                }).expect("project should encode")),
-                make_op(2, OpKind::TaskCreate, encode_body(&TaskCreate {
-                    task,
-                    title: "Initial".to_owned(),
-                    notes: None,
-                    status: tracker_core::TaskStatus::Pending,
-                    due: None,
-                    priority: None,
-                    labels: BTreeSet::new(),
-                    assignee: None,
-                    created: 2,
-                    started: None,
-                    completed: None,
-                    explicit_position: None,
-                    recurrence: None,
-                }).expect("task should encode")),
-            ];
-            for (index, title) in titles.into_iter().enumerate() {
-                let mut set = TaskSet::new(task);
-                set.title = Some(title);
-                ops.push(make_op(index as u8 + 3, OpKind::TaskSet, encode_body(&set).expect("set should encode")));
-            }
-            for op in &ops {
-                store.commit_local(op, 100).expect("local commit should succeed");
-            }
-            let incremental = store.load_view().expect("incremental view should load");
-            let expected = fold(&ops).expect("random op set should fold");
-            assert_eq!(incremental, expected);
+            #![proptest_config(ProptestConfig::with_cases(8))]
+            #[test]
+            fn rebuild_matches_incremental_state_for_random_ops(titles in prop::collection::vec("[a-z]{1,12}", 0..12)) {
+                let temp = tempfile::tempdir().expect("temp directory");
+                let mut store = Store::open(temp.path().join("tracker.sqlite3")).expect("store should open");
+                let project = ProjectId::from_bytes([1; 16]);
+                let task = TaskId::from_bytes([2; 16]);
+                let device = DeviceId::from_bytes([4; 16]);
+                let make_op = |index: u8, kind, body: Vec<u8>| Op {
+                    id: OpId::from_bytes([index; 16]),
+                    device,
+                    actor: ActorId::from_bytes([3; 16]),
+                    hlc: Hlc::new(u64::from(index), 0, device),
+                    project,
+                    kind,
+                    kind_ver: 1,
+                    body,
+                };
+                let mut ops = vec![
+                    make_op(1, OpKind::ProjectCreate, encode_body(&ProjectCreate {
+    key: None,
+                        name: "Inbox".to_owned(),
+                        owner: AccountId::from_bytes([3; 16]),
+                    }).expect("project should encode")),
+                    make_op(2, OpKind::TaskCreate, encode_body(&TaskCreate {
+    number: None,
+                        task,
+                        title: "Initial".to_owned(),
+                        notes: None,
+                        status: tracker_core::TaskStatus::Pending,
+                        due: None,
+                        priority: None,
+                        labels: BTreeSet::new(),
+                        assignee: None,
+                        created: 2,
+                        started: None,
+                        completed: None,
+                        explicit_position: None,
+                        recurrence: None,
+                    }).expect("task should encode")),
+                ];
+                for (index, title) in titles.into_iter().enumerate() {
+                    let mut set = TaskSet::new(task);
+                    set.title = Some(title);
+                    ops.push(make_op(index as u8 + 3, OpKind::TaskSet, encode_body(&set).expect("set should encode")));
+                }
+                for op in &ops {
+                    store.commit_local(op, 100).expect("local commit should succeed");
+                }
+                let incremental = store.load_view().expect("incremental view should load");
+                let expected = fold(&ops).expect("random op set should fold");
+                assert_eq!(incremental, expected);
 
-            store.connection().execute("DELETE FROM field_meta", []).expect("damage field metadata");
-            store.rebuild().expect("rebuild should succeed");
-            assert_eq!(store.load_view().expect("rebuilt view should load"), expected);
+                store.connection().execute("DELETE FROM field_meta", []).expect("damage field metadata");
+                store.rebuild().expect("rebuild should succeed");
+                assert_eq!(store.load_view().expect("rebuilt view should load"), expected);
+            }
         }
-    }
 }

@@ -47,21 +47,12 @@ fn move_prints_the_new_id_and_links_the_original_to_it() {
     let work = json(home.path(), &["list", "--project", "Work"]);
     let copy = work[0]["id"].as_str().expect("copy ID");
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 output");
-    assert_eq!(
-        stdout,
-        format!("moved {} to {} Misfiled\n", prefix(&task), prefix(copy))
-    );
+    assert_eq!(stdout, "moved INBOX-1 to WOR-1 Misfiled\n");
     let original = json(home.path(), &["view", &task]);
     assert_eq!(original["status"], "cancelled");
     assert_eq!(original["moved_to"], serde_json::json!([copy]));
     let text = run(home.path(), &["view", &task]).stdout;
-    assert!(String::from_utf8_lossy(&text).contains(&format!("Moved to: {} (Work)", prefix(copy))));
-}
-
-/// Four characters are unique for the handful of tasks in these tests, except
-/// with negligible probability.
-fn prefix(id: &str) -> &str {
-    &id[..4]
+    assert!(String::from_utf8_lossy(&text).contains("Moved to: WOR-1 (Work)"));
 }
 
 #[test]

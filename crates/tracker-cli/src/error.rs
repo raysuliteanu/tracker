@@ -36,6 +36,7 @@ impl AppError {
                     tracker_core::Error::InvalidTransition { .. }
                     | tracker_core::Error::ProjectArchived(_)
                     | tracker_core::Error::ProjectAlreadyExists(_)
+                    | tracker_core::Error::ProjectKeyTaken(_)
                     | tracker_core::Error::TaskAlreadyExists(_)
                     | tracker_core::Error::TaskNotOpen { .. }
                     | tracker_core::Error::TaskAlreadyMoved { .. }

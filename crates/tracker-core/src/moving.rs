@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use crate::commands::{get_project, get_task, operation};
+use crate::commands::{get_project, get_task, named_operation, operation};
+use crate::naming::next_number;
 use crate::{
     Dependency, Error, Op, OpKind, OpMeta, ProjectId, Task, TaskCreate, TaskId, TaskStatus, View,
     change_status,
@@ -46,8 +47,9 @@ pub fn move_tasks<E: From<Error>>(
         .map(|task| (*task, moved_task_id(*task, target)))
         .collect();
     let mut result = MovedTasks::default();
+    let first_number = next_number(view, target);
 
-    for (&task, &copy) in &moved {
+    for ((&task, &copy), number) in moved.iter().zip(first_number..) {
         let current = get_task(view, task)?;
         if current.project == target {
             return Err(Error::InvalidField {
@@ -70,11 +72,12 @@ pub fn move_tasks<E: From<Error>>(
         let has_successor = current
             .occurrence_created
             .is_some_and(|child| view.tasks.contains_key(&child));
-        result.ops.push(operation(
+        result.ops.push(named_operation(
             next_meta()?,
             target,
             OpKind::TaskCreate,
             &TaskCreate {
+                number: Some(number),
                 task: copy,
                 title: current.title.clone(),
                 notes: current.notes.clone(),
@@ -248,6 +251,7 @@ mod tests {
                 id: copy,
                 project: TARGET,
                 explicit_position: None,
+                number: Some(1),
                 ..original
             }
         );

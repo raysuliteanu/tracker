@@ -7,8 +7,8 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 - Capture and change: `add`, `done`, `start`, `wait`, `cancel`, `reopen`, `edit`.
 - Move: `move <task> --project <target>` or `move --all-from <project> --project <target>`. See [Moving tasks](#moving-tasks).
 - Dependencies: `dep add <task> <blocker>`, `dep list <task>`, `dep remove <task> <blocker>`.
-- Read: `next`, `next --explain`, `list [--sort created|due|priority|title] [--reverse]`, `find <text> [--project <name-or-id>]`, `view <task-id-prefix>`. `view` shows full task details, including notes, project name, recurrence, timestamps, dependencies, and open blockers. `list` shows the oldest tasks first by default. Tasks without a due date or priority come last when sorting by that field, in both directions. Blocked tasks remain in `next`, below unblocked tasks, and show their open blockers by name.
-- Projects: `project add`, `project rename`, `project archive`, `project ranking`.
+- Read: `next`, `next --explain`, `list [--sort created|due|priority|title] [--reverse]`, `find <text> [--project <name-or-id>]`, `view <task>`. `view` shows full task details, including notes, project name, recurrence, timestamps, dependencies, and open blockers. `list` shows the oldest tasks first by default. Tasks without a due date or priority come last when sorting by that field, in both directions. Blocked tasks remain in `next`, below unblocked tasks, and show their open blockers by name.
+- Projects: `project add <name> [--key <key>]`, `project key <project> <key>`, `project rename`, `project archive`, `project ranking`.
 - Data: `export --format state|log`, `import <path>`, `admin rebuild`.
 - Configuration: `config show`, `config get`, `config set`, `config edit`, `config path`.
 - Version: `version`.
@@ -17,6 +17,16 @@ Set `default_project` with `tracker config set default_project <name-or-uuid>` t
 - Shells: `completions bash|zsh|fish`.
 
 Commands do not prompt. Notes and configuration open `$EDITOR` only when explicitly requested with `--edit-notes` or `config edit`.
+
+## Task names
+
+Tasks are shown as `<project key>-<number>`, for example `TRK-12`. Any command that takes a task accepts its name in any letter case, or any unambiguous prefix of its ID. `view` shows both. Options that take a project accept its name, key or full ID.
+
+A key has 1 to 10 letters or digits and starts with a letter. `project add` derives one from the project name unless you pass `--key`, and prints it. `project key` changes it; names with the old key still work, and no other project can take it.
+
+A number is never reused. If two devices give out the same number before they sync, both tasks keep it and are shown with part of their ID, such as `TRK-12.5c`. The plain name `TRK-12` then exits with code 4 and lists the choices, so a script never changes the wrong task.
+
+After an upgrade from a version without names, the first command that changes something names all existing projects and tasks, in creation order. Until then, tasks are shown by ID prefix.
 
 ## Moving tasks
 
@@ -52,6 +62,6 @@ Data is written to stdout. Warnings are written to stderr. `import` and `admin r
 | 4 | Conflict, including an invalid status transition or ambiguous ID |
 | 5 | Reserved for sync failure in M2 |
 
-Task IDs are shortest unique hexadecimal prefixes of at least four characters. JSON always contains full UUIDs.
+ID prefixes are shortest unique hexadecimal prefixes of at least four characters. JSON always contains full UUIDs, and the task's `name`.
 
 See [JSON schema](json-schema.md) and [data paths](data-paths.md).

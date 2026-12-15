@@ -43,7 +43,7 @@ Architecture is shaped by these PRD requirements, in priority order:
 | CLI | `clap` (derive) + `clap_complete` | AC-33. |
 | Config | `toml` + `serde`; paths via `directories` | AC-34. |
 | Local store | SQLite via `rusqlite` (bundled), WAL mode; raw SQL, no ORM | AC-20. Plain SQLite in v1 (§9.4). |
-| IDs | Random 128-bit IDs for tasks and projects; UUIDv7 for ops; CLI shows the shortest unique prefix | §5.1, §10. |
+| IDs | Random 128-bit IDs for tasks and projects; UUIDv7 for ops; CLI shows names such as `TRK-12` and accepts ID prefixes | §5.1, §10. |
 | Serialization | `serde`; ops as CBOR (`ciborium` or `minicbor`); sync envelope metadata, CLI output, and export as JSON | §5.2, §8.6. |
 | JSON schema | `schemars` generates the versioned output schema | AC-21. |
 | Server | `axum` + `tokio`; `tower` middleware | |
@@ -131,7 +131,7 @@ There is no local HTTP API in v1 (PRD §12.4). The CLI and TUI link the core dir
 | `AccountId` | Random 128-bit local account ID, generated at first run. A device that joins a sync account adopts that account's shared person ID ([ADR 0005](adr/0005-account-identity-and-inbox.md)). The M2 protocol separates this ID from the phrase-derived relay account ID ([ADR 0004](adr/0004-sync-identities.md)). |
 | `DeviceId` | Random 128-bit ID per device; a sync device registers a signing keypair for this ID. |
 | `ActorId` | The historical actor carried on every op. The local CLI uses its `AccountId` for new ops; sync does not rewrite existing actors (PRD §10.1). |
-| `ProjectId`, `TaskId` | Random 128-bit. **Not UUIDv7:** time-ordered IDs share their leading characters, so the short prefixes the CLI displays would be useless. Creation time is stored as a field. Newtypes in Rust. |
+| `ProjectId`, `TaskId` | Random 128-bit. **Not UUIDv7:** time-ordered IDs share their leading characters, so the short prefixes the CLI displays would be useless. Creation time is stored as a field. Newtypes in Rust. People see names such as `TRK-12`, which are stored fields and not identities ([ADR 0007](adr/0007-task-names.md)). |
 | `OpId` | UUIDv7 (never typed by users; time order helps storage locality). |
 
 All IDs and enums are newtypes or enums in `tracker-core`.
@@ -409,6 +409,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 - **Exit codes:** `0` success; `2` usage; `3` not found; `4` conflict (invalid transition, cycle, cross-project dep); `5` sync failure (for `sync now`); `1` other. Documented in `--help` and the docs.
 - **Non-interactive:** no prompts by default. The only prompts, such as confirming a destructive purge, have flags to skip them.
 - **Notes:** `$EDITOR` is launched only on request; web has an in-page editor.
+- **Task names:** lists show `<project key>-<number>` ([ADR 0007](adr/0007-task-names.md)). The ID options below still apply to IDs.
 - **Task IDs:** random 128-bit IDs, shown as the shortest unique prefix (minimum 4 characters, like git or jj), accepted anywhere as any unambiguous prefix. Example: `tracker done 7f3a`. JSON always carries the full ID. Trade-offs considered:
 
   | Option | User experience | Cost |
@@ -484,7 +485,7 @@ Companion documents: [encryption specification](sync-encryption.md), [sync wire 
 | ID | Decision | Where |
 | --- | --- | --- |
 | OPEN-1 | `rusqlite` with raw SQL, no ORM. | §3 |
-| OPEN-2 | Random 128-bit task IDs, shown as shortest unique prefix. | §5.1, §10 |
+| OPEN-2 | Random 128-bit task IDs, shown as shortest unique prefix. Names were added later ([ADR 0007](adr/0007-task-names.md)). | §5.1, §10 |
 | OPEN-4 | Per-user sync daemon, informed by Atuin; CLI works without it. | §8.5 |
 | OPEN-10 | Local store is plain SQLite in v1; SQLCipher left possible behind one open function. | §9.4 |
 | OPEN-12 | Export offers both `state` and `log`, chosen at export time. | §11 |

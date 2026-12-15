@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use jiff::civil::Date;
 use serde::Serialize;
 
+use crate::naming::{claim_key, derive_key, next_number};
 use crate::payload::ObservedRemove;
 use crate::{
     AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, Op, OpId, OpKind, Priority,
@@ -51,14 +52,34 @@ pub fn add_project(
     owner: AccountId,
     meta: OpMeta,
 ) -> Result<Op, Error> {
+    add_project_with_key(view, project, name, None, owner, meta)
+}
+
+/// Adds a project. Without a key, derives a free one from the name.
+pub fn add_project_with_key(
+    view: &View,
+    project: ProjectId,
+    name: String,
+    key: Option<&str>,
+    owner: AccountId,
+    meta: OpMeta,
+) -> Result<Op, Error> {
     if view.projects.contains_key(&project) {
         return Err(Error::ProjectAlreadyExists(project));
     }
-    operation(
+    let key = match key {
+        Some(key) => claim_key(view, project, key)?,
+        None => derive_key(view, project, &name),
+    };
+    named_operation(
         meta,
         project,
         OpKind::ProjectCreate,
-        &ProjectCreate { name, owner },
+        &ProjectCreate {
+            name,
+            owner,
+            key: Some(key),
+        },
     )
 }
 
@@ -124,11 +145,12 @@ pub fn add_task(view: &View, command: AddTask, meta: OpMeta) -> Result<Op, Error
         validate_label(label)?;
     }
 
-    operation(
+    named_operation(
         meta,
         command.project,
         OpKind::TaskCreate,
         &TaskCreate {
+            number: Some(next_number(view, command.project)),
             task: command.task,
             title: command.title,
             notes: command.notes,
@@ -173,6 +195,7 @@ pub fn set_task_fields(
             None => RecurrenceChange::Clear,
         }),
         occurrence_created: None,
+        number: None,
     };
     operation(meta, current.project, OpKind::TaskSet, &set)
 }
@@ -258,11 +281,12 @@ pub fn complete_task(
     if view.tasks.contains_key(&occurrence) {
         return Ok(ops);
     }
-    ops.push(operation(
+    ops.push(named_operation(
         occurrence_meta,
         current.project,
         OpKind::TaskCreate,
         &TaskCreate {
+            number: Some(next_number(view, current.project)),
             task: occurrence,
             title: current.title.clone(),
             notes: current.notes.clone(),
@@ -327,6 +351,18 @@ pub(crate) fn get_task(view: &View, task: TaskId) -> Result<&crate::Task, Error>
     view.tasks.get(&task).ok_or(Error::TaskNotFound(task))
 }
 
+/// Builds an op that carries a project key or task number, which needs version 2.
+pub(crate) fn named_operation<T: Serialize>(
+    meta: OpMeta,
+    project: ProjectId,
+    kind: OpKind,
+    body: &T,
+) -> Result<Op, Error> {
+    let mut op = operation(meta, project, kind, body)?;
+    op.kind_ver = 2;
+    Ok(op)
+}
+
 pub(crate) fn operation<T: Serialize>(
     meta: OpMeta,
     project: ProjectId,
@@ -382,6 +418,7 @@ mod tests {
             projects: BTreeMap::from([(
                 PROJECT,
                 Project {
+                    key: None,
                     id: PROJECT,
                     name: "Inbox".to_owned(),
                     owner,
@@ -392,6 +429,7 @@ mod tests {
             tasks: BTreeMap::from([(
                 TASK,
                 Task {
+                    number: None,
                     id: TASK,
                     project: PROJECT,
                     title: "Initial".to_owned(),

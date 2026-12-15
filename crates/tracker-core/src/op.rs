@@ -92,7 +92,8 @@ impl Op {
     pub fn is_supported(&self) -> bool {
         match (&self.kind, self.kind_ver) {
             (OpKind::Unknown(_), _) => false,
-            (_, 1) | (OpKind::TaskLabel | OpKind::DepRemove, 2) => true,
+            (_, 1) => true,
+            (kind, 2) => *kind != OpKind::DepAdd,
             _ => false,
         }
     }
@@ -101,10 +102,10 @@ impl Op {
     /// supported ops whose body does not.
     pub fn has_valid_body(&self) -> bool {
         match (&self.kind, self.kind_ver) {
-            (OpKind::ProjectCreate, 1) => self.body_is::<ProjectCreate>(),
-            (OpKind::ProjectSet, 1) => self.body_is::<ProjectSet>(),
-            (OpKind::TaskCreate, 1) => self.body_is::<TaskCreate>(),
-            (OpKind::TaskSet, 1) => self.body_is::<TaskSet>(),
+            (OpKind::ProjectCreate, 1 | 2) => self.body_is::<ProjectCreate>(),
+            (OpKind::ProjectSet, 1 | 2) => self.body_is::<ProjectSet>(),
+            (OpKind::TaskCreate, 1 | 2) => self.body_is::<TaskCreate>(),
+            (OpKind::TaskSet, 1 | 2) => self.body_is::<TaskSet>(),
             (OpKind::TaskLabel, 1) => self.body_is::<TaskLabel>(),
             (OpKind::TaskLabel, 2) => self.body_is::<ObservedRemove<TaskLabel>>(),
             (OpKind::DepAdd | OpKind::DepRemove, 1) => self.body_is::<Dependency>(),

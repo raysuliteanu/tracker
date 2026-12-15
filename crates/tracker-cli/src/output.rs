@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
-use tracker_core::{Project, RankedTask, RecurrenceRule, Task};
+use tracker_core::{Project, RankedTask, RecurrenceRule, Task, TaskNames};
 
 const SCHEMA_VERSION: u32 = 1;
 
@@ -49,6 +49,8 @@ pub enum ResultData {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct TaskJson {
     pub id: String,
+    /// Readable name such as `TRK-12`. Null until the task has been numbered.
+    pub name: Option<String>,
     pub project: String,
     pub title: String,
     pub notes: Option<String>,
@@ -65,10 +67,11 @@ pub struct TaskJson {
     pub occurrence_created: Option<String>,
 }
 
-impl From<&Task> for TaskJson {
-    fn from(task: &Task) -> Self {
+impl TaskJson {
+    pub fn new(task: &Task, names: &TaskNames) -> Self {
         Self {
             id: task.id.to_string(),
+            name: names.name(task.id),
             project: task.project.to_string(),
             title: task.title.clone(),
             notes: task.notes.clone(),
@@ -115,6 +118,7 @@ impl From<&RecurrenceRule> for RecurrenceJson {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DependencyJson {
     pub id: String,
+    pub name: Option<String>,
     pub title: String,
     pub status: String,
     pub state: String,
@@ -123,13 +127,15 @@ pub struct DependencyJson {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct BlockerJson {
     pub id: String,
+    pub name: Option<String>,
     pub title: String,
 }
 
-impl From<&Task> for BlockerJson {
-    fn from(task: &Task) -> Self {
+impl BlockerJson {
+    pub fn new(task: &Task, names: &TaskNames) -> Self {
         Self {
             id: task.id.to_string(),
+            name: names.name(task.id),
             title: task.title.clone(),
         }
     }
@@ -168,18 +174,18 @@ pub struct RankedTaskJson {
 }
 
 impl RankedTaskJson {
-    pub fn plain(task: &Task) -> Self {
+    pub fn plain(task: &Task, names: &TaskNames) -> Self {
         Self {
-            task: TaskJson::from(task),
+            task: TaskJson::new(task, names),
             score: None,
             factors: Vec::new(),
             blocked_by: Vec::new(),
         }
     }
 
-    pub fn ranked(task: &RankedTask<'_>) -> Self {
+    pub fn ranked(task: &RankedTask<'_>, names: &TaskNames) -> Self {
         Self {
-            task: TaskJson::from(task.task),
+            task: TaskJson::new(task.task, names),
             score: Some(task.score),
             factors: task
                 .factors
@@ -193,7 +199,7 @@ impl RankedTaskJson {
             blocked_by: task
                 .open_blockers
                 .iter()
-                .map(|blocker| BlockerJson::from(*blocker))
+                .map(|blocker| BlockerJson::new(blocker, names))
                 .collect(),
         }
     }
@@ -209,6 +215,8 @@ pub struct FactorJson {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ProjectJson {
     pub id: String,
+    /// Prefix of the project's task names.
+    pub key: Option<String>,
     pub name: String,
     pub owner: String,
     pub ranking: String,
@@ -219,6 +227,7 @@ impl From<&Project> for ProjectJson {
     fn from(project: &Project) -> Self {
         Self {
             id: project.id.to_string(),
+            key: project.key.clone(),
             name: project.name.clone(),
             owner: project.owner.to_string(),
             ranking: match project.ranking {

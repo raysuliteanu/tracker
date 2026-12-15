@@ -13,7 +13,9 @@ Tracker is an offline-first, non-interactive personal task CLI. Use it to record
 - Notes open `$EDITOR` only when `--edit-notes` is explicitly requested. `config edit` opens it only on request.
 - Put `--json` before a data command when automation needs structured output, for example `tracker --json next`.
 - Data is written to stdout. Warnings go to stderr; JSON stdout remains valid when warnings exist. Completing a blocked task succeeds and warns with the names of its open blockers. `import` and `admin rebuild` warn when they keep but skip operations they cannot use.
-- Task IDs displayed to humans are shortest unique hexadecimal prefixes of at least 4 characters. Any unambiguous prefix is accepted. JSON always contains full UUIDs; save and reuse those IDs in scripts.
+- Tasks are shown by name, such as `TRK-12`: a project key and a number. Use names when talking to people and in commit messages. Commands accept a name in any letter case, or an unambiguous prefix (at least 4 characters) of the hexadecimal task ID.
+- A name never silently changes meaning. If it is ambiguous, the command exits with 4, changes nothing, and lists longer names such as `TRK-12.5c`; use one of those.
+- JSON contains the `name` and the full UUID as `id`. Names can be null in data from older versions.
 - Never infer success from output text. Check the exit status.
 
 ## Commands
@@ -23,14 +25,14 @@ tracker add <title> [--project <name-or-id>] [--due YYYY-MM-DD]
                     [--priority low|medium|high] [--label <label>]
                     [--notes <text>] [--edit-notes]
                     [--recur daily|weekly:mon,wed|monthly:31|every:3]
-tracker done|start|wait|cancel|reopen <task-id-prefix>
-tracker edit <task-id-prefix> [--title <title>] [--notes <text>]
+tracker done|start|wait|cancel|reopen <task>
+tracker edit <task> [--title <title>] [--notes <text>]
                  [--due YYYY-MM-DD | --clear-due]
                  [--priority low|medium|high | --clear-priority]
                  [--label <label>] [--unlabel <label>] [--position <key>]
                  [--recur daily|weekly:mon,wed|monthly:31|every:3]
                  [--clear-recur]
-tracker move <task-id-prefix> --project <name-or-id>
+tracker move <task> --project <name-or-id>
 tracker move --all-from <name-or-id> --project <name-or-id>
 tracker next [--explain] [--project <name-or-id>] [--label <label>]
 tracker list [--project <name-or-id>] [--label <label>]
@@ -38,11 +40,12 @@ tracker list [--project <name-or-id>] [--label <label>]
              [--due YYYY-MM-DD] [--priority low|medium|high]
              [--sort created|due|priority|title] [--reverse]
 tracker find <text> [--project <name-or-id>]
-tracker view <task-id-prefix>
+tracker view <task>
 tracker dep add <task> <blocker>
 tracker dep list <task>
 tracker dep remove <task> <blocker>
-tracker project add <name>
+tracker project add <name> [--key <key>]
+tracker project key <name-or-key-or-id> <new-key>
 tracker project rename <name-or-id> <new-name>
 tracker project archive <name-or-id>
 tracker project ranking <name-or-id> computed|explicit
@@ -53,7 +56,7 @@ tracker config show|get|set|edit|path
 tracker completions bash|zsh|fish
 ```
 
-The first command creates an Inbox project and uses it as the fallback default. Set `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands in another project without `--project`. Projects default to computed ranking. Archived projects are hidden from active views. Save the full project UUID returned by `project add`; use it instead of the name if a project name is ambiguous.
+The first command creates an Inbox project and uses it as the fallback default. Set `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands in another project without `--project`. Projects default to computed ranking. Archived projects are hidden from active views. Anywhere a project is expected, use its name, its key, or its full UUID. `project add` prints the key; `--json` also returns the UUID, which you need only if a name is ambiguous. Without `--key`, Tracker derives one from the name.
 
 Completing a recurring task creates its next occurrence, due after both today and the task's own due date. Completing early therefore skips to the following date, and completing late does not create the missed ones. `tracker view` on the completed task shows the new one under "Occurrence created".
 
@@ -90,7 +93,7 @@ The generated command schema is `/Users/raysuliteanu/src/tracker/docs/json-schem
 - `1`: other error.
 - `2`: usage or invalid input.
 - `3`: task or project not found.
-- `4`: conflict, including invalid transitions, ambiguous ID prefixes, and moving a task that is closed or was already moved. Nothing was changed. If another process may have completed the task first, check it with `tracker view`.
+- `4`: conflict, including invalid transitions, ambiguous names or ID prefixes, a project key that is already used, and moving a task that is closed or was already moved. Nothing was changed. If another process may have completed the task first, check it with `tracker view`.
 
 ## Data path
 
@@ -99,18 +102,18 @@ On macOS, Tracker uses `~/Library/Application Support/tracker/tracker.sqlite3`. 
 ## Short workflow
 
 ```bash
-# Capture work and retain its full JSON ID.
+# Capture work; the output has the task's name.
 tracker --json add "Implement the requested change" --project contextus --label work
 
 # See what is next as JSON.
 tracker --json next --project contextus
 
-# Start the task using its full UUID or an unambiguous prefix.
-tracker start <task-id>
+# Start the task by name.
+tracker start <task>
 
 # Re-read or edit when necessary, then complete it.
 tracker --json next --explain --project contextus
-tracker done <task-id>
+tracker done <task>
 ```
 
 If a project name is not recognized, create it first with `tracker project add contextus`.

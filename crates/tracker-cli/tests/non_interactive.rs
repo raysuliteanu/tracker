@@ -28,8 +28,10 @@ fn every_command_runs_with_stdin_closed() {
     let project_id = String::from_utf8(project.stdout)
         .expect("project output")
         .strip_prefix("added ")
-        .expect("project ID")
-        .trim()
+        .expect("project output prefix")
+        .split(' ')
+        .next()
+        .expect("project key")
         .to_owned();
 
     let commands = vec![
@@ -71,6 +73,12 @@ fn every_command_runs_with_stdin_closed() {
             "Inbox".to_owned(),
             "--project".to_owned(),
             project_id.clone(),
+        ],
+        vec![
+            "project".to_owned(),
+            "key".to_owned(),
+            project_id.clone(),
+            "TM".to_owned(),
         ],
         vec!["project".to_owned(), "archive".to_owned(), project_id],
         vec!["admin".to_owned(), "rebuild".to_owned()],

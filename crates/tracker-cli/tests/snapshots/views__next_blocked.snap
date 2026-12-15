@@ -2,6 +2,6 @@
 source: crates/tracker-cli/tests/views.rs
 expression: "success(temp.path(), &[\"next\"])"
 ---
-[id] Unblocked task
-[id] Open blocker
-[id] Blocked task [blocked by: Open blocker]
+INBOX-2 Unblocked task
+INBOX-3 Open blocker
+INBOX-1 Blocked task [blocked by: Open blocker]

@@ -8,3 +8,4 @@
 | [0004](0004-sync-identities.md) | Keep relay identifiers separate from the local op log | accepted |
 | [0005](0005-account-identity-and-inbox.md) | Give each account one person ID and one Inbox | accepted |
 | [0006](0006-move-tasks-by-copy.md) | Move tasks between projects by copy and close | accepted |
+| [0007](0007-task-names.md) | Name tasks with a project key and a stored number | accepted |

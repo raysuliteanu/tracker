@@ -43,10 +43,13 @@ fn find_filters_results_by_project() {
 #[test]
 fn project_lifecycle_and_ranking_mode_work_through_cli() {
     let temp = tempfile::tempdir().expect("temp directory");
-    let project = success(temp.path(), &["project", "add", "Work"])
-        .strip_prefix("added ")
+    let added: serde_json::Value =
+        serde_json::from_str(&success(temp.path(), &["--json", "project", "add", "Work"]))
+            .expect("project JSON");
+    assert_eq!(added["result"]["data"]["key"], "WOR");
+    let project = added["result"]["data"]["id"]
+        .as_str()
         .expect("project ID")
-        .trim()
         .to_owned();
     let high = success(
         temp.path(),

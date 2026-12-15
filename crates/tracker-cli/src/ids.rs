@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
 
-use tracker_core::{TaskId, View};
+use tracker_core::{TaskId, TaskNames, View};
 
 use crate::error::AppError;
 
+/// How tasks are shown: by name, or by ID prefix until they have a name.
 pub(crate) struct DisplayIds {
+    pub names: TaskNames,
     prefixes: BTreeMap<TaskId, String>,
 }
 
@@ -29,10 +31,19 @@ impl DisplayIds {
             let length = 4.max(shared + 1).min(full.len());
             prefixes.insert(*id, full[..length].to_owned());
         }
-        Self { prefixes }
+        Self {
+            names: TaskNames::new(view),
+            prefixes,
+        }
     }
 
-    pub fn get(&self, task: TaskId) -> &str {
+    pub fn get(&self, task: TaskId) -> String {
+        self.names
+            .name(task)
+            .unwrap_or_else(|| self.prefix(task).to_owned())
+    }
+
+    pub fn prefix(&self, task: TaskId) -> &str {
         self.prefixes
             .get(&task)
             .map(String::as_str)
@@ -47,28 +58,37 @@ fn common_prefix(left: &str, right: &str) -> usize {
         .count()
 }
 
-pub(crate) fn display_id(task: TaskId, view: &View) -> String {
-    let full = task.to_simple_string();
-    for length in 4..=full.len() {
-        let prefix = &full[..length];
-        if !view
-            .tasks
-            .keys()
-            .any(|other| *other != task && other.to_simple_string().starts_with(prefix))
-        {
-            return prefix.to_owned();
-        }
-    }
-    full
-}
-
 pub(crate) fn resolve_id(input: &str, view: &View) -> anyhow::Result<TaskId> {
+    let names = TaskNames::new(view);
+    if let Some(tasks) = names.resolve(input) {
+        return match tasks.as_slice() {
+            [] => Err(AppError::not_found(format!("task {input} was not found")).into()),
+            [task] => Ok(*task),
+            _ => {
+                let choices: Vec<_> = tasks
+                    .iter()
+                    .map(|task| {
+                        let name = names.name(*task).unwrap_or_else(|| task.to_string());
+                        format!("{name} {}", view.tasks[task].title)
+                    })
+                    .collect();
+                Err(AppError::conflict(format!(
+                    "task name {input} is ambiguous; use one of: {}",
+                    choices.join(", ")
+                ))
+                .into())
+            }
+        };
+    }
     let normalized = input.replace('-', "");
     if normalized.is_empty()
         || normalized.len() > 32
         || !normalized.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
-        return Err(AppError::usage("task ID must be a hexadecimal UUID prefix").into());
+        return Err(AppError::usage(
+            "expected a task name such as TRK-12 or a hexadecimal ID prefix",
+        )
+        .into());
     }
     let normalized = normalized.to_ascii_lowercase();
     let mut matches = view
@@ -95,6 +115,7 @@ mod tests {
 
     fn task(id: TaskId) -> Task {
         Task {
+            number: None,
             id,
             project: tracker_core::ProjectId::from_bytes([1; 16]),
             title: "Test".to_owned(),
@@ -128,9 +149,9 @@ mod tests {
             TaskId::from_bytes([0xab, 0xcd, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
         let view = make_view(&[first, second]);
 
-        assert_eq!(display_id(first, &view), "abcd01");
-        assert_eq!(display_id(second, &view), "abcd02");
-        assert_eq!(display_id(first, &make_view(&[first])), "abcd");
+        assert_eq!(DisplayIds::new(&view).get(first), "abcd01");
+        assert_eq!(DisplayIds::new(&view).get(second), "abcd02");
+        assert_eq!(DisplayIds::new(&make_view(&[first])).get(first), "abcd");
     }
 
     #[test]

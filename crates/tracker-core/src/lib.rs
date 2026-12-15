@@ -7,6 +7,7 @@ mod fold;
 mod id;
 mod inbox;
 mod moving;
+mod naming;
 mod op;
 mod payload;
 mod ranking;
@@ -18,16 +19,17 @@ mod view;
 
 pub use clock::{Hlc, HlcClock};
 pub use commands::{
-    AddTask, OpMeta, TaskPatch, add_project, add_task, archive_project, change_status,
-    complete_task, rename_project, set_label, set_ranking_mode, set_task_fields,
+    AddTask, OpMeta, TaskPatch, add_project, add_project_with_key, add_task, archive_project,
+    change_status, complete_task, rename_project, set_label, set_ranking_mode, set_task_fields,
 };
 pub use dependency::{
     DependencyLink, add_dependency, list_dependencies, open_blockers, remove_dependency,
 };
-pub use fold::{apply, fold};
+pub use fold::{apply, decode_body, fold};
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use inbox::{INBOX_NAME, default_project, ensure_inbox};
 pub use moving::{MovedTasks, move_tasks, moved_task_id, moved_to};
+pub use naming::{TaskNames, assign_missing_names, normalize_key, set_project_key};
 pub use op::{Op, OpKind, encode_body};
 pub use payload::{
     Dependency, LabelChange, ProjectCreate, ProjectSet, RecurrenceChange, TaskCreate, TaskLabel,
@@ -64,6 +66,8 @@ pub enum Error {
     ProjectArchived(ProjectId),
     #[error("project {0} already exists")]
     ProjectAlreadyExists(ProjectId),
+    #[error("project key {0} is or was used by another project")]
+    ProjectKeyTaken(String),
     #[error("task {0} was not found")]
     TaskNotFound(TaskId),
     #[error("task {task} is {status}; only open tasks can be moved")]

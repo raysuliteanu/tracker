@@ -8,11 +8,14 @@ use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 use crate::{
     Error, StorePaths,
     log::LOG_SCHEMA,
-    view::{DEPENDENCY_SCHEMA, FTS_SCHEMA, OCCURRENCE_SCHEMA, RECURRENCE_SCHEMA, VIEW_SCHEMA},
+    view::{
+        DEPENDENCY_SCHEMA, FTS_SCHEMA, NAMES_SCHEMA, OCCURRENCE_SCHEMA, RECURRENCE_SCHEMA,
+        VIEW_SCHEMA,
+    },
 };
 
-// Version 10 rebuilds the view after changes to how the fold merges operations.
-const SCHEMA_VERSION: u32 = 10;
+// Version 11 adds project keys and task numbers.
+const SCHEMA_VERSION: u32 = 11;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -105,6 +108,9 @@ fn migrate(connection: &mut Connection) -> Result<(), Error> {
     if version < 7 {
         transaction.execute_batch(OCCURRENCE_SCHEMA)?;
     }
+    if version < 11 {
+        transaction.execute_batch(NAMES_SCHEMA)?;
+    }
     if version < SCHEMA_VERSION {
         // The fold writes the current view layout, so all DDL must run first.
         if version >= 2 {
@@ -142,7 +148,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
     }
 
     #[test]

@@ -62,6 +62,7 @@ fn view(fixture: &Fixture) -> View {
             (
                 id,
                 Project {
+                    key: None,
                     id,
                     name: project.name.clone(),
                     owner: AccountId::from_bytes([255; 16]),
@@ -83,6 +84,7 @@ fn view(fixture: &Fixture) -> View {
             (
                 id,
                 Task {
+                    number: None,
                     id,
                     project: ProjectId::from_bytes([task.project; 16]),
                     title: task.title.clone(),

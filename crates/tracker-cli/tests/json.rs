@@ -84,6 +84,7 @@ fn every_implemented_data_command_matches_the_schema() {
     validate(temp.path(), &["cancel", other_id]);
     validate(temp.path(), &["project", "add", "Work"]);
     validate(temp.path(), &["project", "rename", "Work", "Team"]);
+    validate(temp.path(), &["project", "key", "Team", "TM"]);
     validate(temp.path(), &["project", "ranking", "Team", "explicit"]);
     validate(temp.path(), &["move", &id, "--project", "Team"]);
     validate(temp.path(), &["view", &id]);

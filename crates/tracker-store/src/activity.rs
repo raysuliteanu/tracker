@@ -165,6 +165,7 @@ mod tests {
             first_actor,
             OpKind::ProjectCreate,
             ProjectCreate {
+                key: None,
                 name: "Inbox".to_owned(),
                 owner: AccountId::from_bytes([4; 16]),
             },
@@ -176,6 +177,7 @@ mod tests {
             first_actor,
             OpKind::TaskCreate,
             TaskCreate {
+                number: None,
                 task,
                 title: "Old title".to_owned(),
                 notes: None,

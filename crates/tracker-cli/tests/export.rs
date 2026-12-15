@@ -25,6 +25,7 @@ fn fixture(home: &std::path::Path) {
             3,
             OpKind::ProjectCreate,
             encode_body(&ProjectCreate {
+                key: None,
                 name: "Inbox".to_owned(),
                 owner: AccountId::from_bytes([4; 16]),
             })
@@ -34,6 +35,7 @@ fn fixture(home: &std::path::Path) {
             4,
             OpKind::TaskCreate,
             encode_body(&TaskCreate {
+                number: None,
                 task: TaskId::from_bytes([5; 16]),
                 title: "Exported".to_owned(),
                 notes: Some("Notes".to_owned()),

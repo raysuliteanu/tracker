@@ -204,7 +204,14 @@ pub struct DependencyArgs {
 #[derive(Debug, Subcommand)]
 pub enum ProjectCommand {
     /// Add a project.
-    Add { name: String },
+    Add {
+        name: String,
+        /// Prefix for task names, such as TRK in TRK-12. Derived from the name if omitted.
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Change the prefix of a project's task names. Names with the old one still work.
+    Key { id: String, key: String },
     /// Rename a project.
     Rename { id: String, name: String },
     /// Archive a project.

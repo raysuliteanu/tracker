@@ -9,6 +9,8 @@ use crate::{AccountId, OpId, Priority, RankingMode, RecurrenceRule, TaskId, Task
 pub struct ProjectCreate {
     pub name: String,
     pub owner: AccountId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +19,8 @@ pub struct ProjectSet {
     pub owner: Option<AccountId>,
     pub ranking: Option<RankingMode>,
     pub archived: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +40,8 @@ pub struct TaskCreate {
     pub explicit_position: Option<String>,
     #[serde(default)]
     pub recurrence: Option<RecurrenceRule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +68,8 @@ pub struct TaskSet {
     pub recurrence: Option<RecurrenceChange>,
     #[serde(default)]
     pub occurrence_created: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
 }
 
 impl TaskSet {
@@ -80,6 +88,7 @@ impl TaskSet {
             explicit_position: None,
             recurrence: None,
             occurrence_created: None,
+            number: None,
         }
     }
 }

@@ -136,10 +136,12 @@ fn make_op(
 
 fn base_ops() -> Vec<Op> {
     let project = ProjectCreate {
+        key: None,
         name: "Inbox".to_owned(),
         owner: AccountId::from_bytes([3; 16]),
     };
     let task = TaskCreate {
+        number: None,
         task: TASK,
         title: "Initial".to_owned(),
         notes: None,
@@ -514,6 +516,7 @@ proptest! {
     ) {
         let mut ops = base_ops();
         let other_task = TaskCreate {
+number: None,
             task: OTHER_TASK,
             title: "Other".to_owned(),
             notes: None,
@@ -577,6 +580,7 @@ proptest! {
     ) {
         let mut ops = base_ops();
         let other_task = TaskCreate {
+number: None,
             task: OTHER_TASK,
             title: "Other".to_owned(),
             notes: None,

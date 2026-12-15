@@ -2,5 +2,5 @@
 source: crates/tracker-cli/tests/views.rs
 expression: "success(temp.path(), &[\"next\"])"
 ---
-[id] Needle high
-[id] Other
+INBOX-1 Needle high
+INBOX-2 Other

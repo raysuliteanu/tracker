@@ -23,6 +23,12 @@
         "id": {
           "type": "string"
         },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "title": {
           "type": "string"
         }
@@ -37,6 +43,12 @@
       "properties": {
         "id": {
           "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "state": {
           "type": "string"
@@ -122,6 +134,13 @@
             "type": "string"
           }
         },
+        "name": {
+          "description": "Readable name such as `TRK-12`. Null until the task has been numbered.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "notes": {
           "type": [
             "string",
@@ -202,6 +221,13 @@
         "id": {
           "type": "string"
         },
+        "key": {
+          "description": "Prefix of the project's task names.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "type": "string"
         },
@@ -274,6 +300,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "name": {
+          "description": "Readable name such as `TRK-12`. Null until the task has been numbered.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "notes": {
           "type": [
@@ -687,6 +720,13 @@
             "type": "string"
           }
         },
+        "name": {
+          "description": "Readable name such as `TRK-12`. Null until the task has been numbered.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "notes": {
           "type": [
             "string",
@@ -790,6 +830,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "name": {
+          "description": "Readable name such as `TRK-12`. Null until the task has been numbered.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "notes": {
           "type": [

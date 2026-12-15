@@ -69,6 +69,8 @@ pub struct Project {
     pub owner: AccountId,
     pub ranking: RankingMode,
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +90,8 @@ pub struct Task {
     pub explicit_position: Option<String>,
     pub recurrence: Option<RecurrenceRule>,
     pub occurrence_created: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -107,6 +111,7 @@ pub enum FieldValue {
     Recurrence(RecurrenceRule),
     TaskRef(TaskId),
     Ranking(RankingMode),
+    Number(u32),
     Bool(bool),
     Null,
 }
@@ -130,6 +135,7 @@ pub enum ProjectField {
     Owner,
     Ranking,
     Archived,
+    Key,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -147,6 +153,7 @@ pub enum TaskField {
     ExplicitPosition,
     Recurrence,
     OccurrenceCreated,
+    Number,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,6 +223,9 @@ pub struct View {
     pub task_meta: BTreeMap<(TaskId, TaskField), FieldMeta>,
     pub labels: BTreeMap<(TaskId, String), LabelRegister>,
     pub dependencies: BTreeMap<(TaskId, TaskId), DependencyRegister>,
+    /// Project keys and task numbers that were replaced but still find the task.
+    pub former_keys: BTreeMap<ProjectId, BTreeSet<String>>,
+    pub former_numbers: BTreeMap<TaskId, BTreeSet<u32>>,
 }
 
 #[cfg(test)]
@@ -233,6 +243,7 @@ mod tests {
         let project_id = ProjectId::from_bytes([1; 16]);
         let task_id = TaskId::from_bytes([2; 16]);
         let project = Project {
+            key: None,
             id: project_id,
             name: "Inbox".to_owned(),
             owner: AccountId::from_bytes([3; 16]),
@@ -240,6 +251,7 @@ mod tests {
             archived: false,
         };
         let task = Task {
+            number: None,
             id: task_id,
             project: project_id,
             title: "Write tests".to_owned(),

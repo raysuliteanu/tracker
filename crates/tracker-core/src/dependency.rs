@@ -296,6 +296,7 @@ mod tests {
             (
                 id,
                 Project {
+                    key: None,
                     id,
                     name: name.to_owned(),
                     owner: AccountId::from_bytes([8; 16]),
@@ -308,6 +309,7 @@ mod tests {
             (
                 id,
                 Task {
+                    number: None,
                     id,
                     project,
                     title: "Task".to_owned(),

@@ -2,8 +2,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use tracker_core::{
-    AccountId, ActorId, DeviceId, HlcClock, Op, OpMeta, ProjectId, TaskId, View, default_project,
-    ensure_inbox,
+    AccountId, ActorId, DeviceId, HlcClock, Op, OpMeta, ProjectId, TaskId, View,
+    assign_missing_names, default_project, ensure_inbox,
 };
 use tracker_store::{Store, WriteTransaction};
 use uuid::Uuid;
@@ -23,8 +23,18 @@ impl Context {
     }
 
     /// Runs one command's checks and changes under a single write lock. Nothing
-    /// is stored if `change` fails.
+    /// is stored if `change` fails. Names older projects and tasks first.
     pub fn write<T>(
+        &mut self,
+        change: impl FnOnce(&mut Writer<'_>) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        self.write_without_naming(|writer| {
+            writer.assign_missing_names()?;
+            change(writer)
+        })
+    }
+
+    pub fn write_without_naming<T>(
         &mut self,
         change: impl FnOnce(&mut Writer<'_>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
@@ -69,7 +79,7 @@ impl Context {
     }
 
     pub fn display_task(&self, task: TaskId) -> anyhow::Result<String> {
-        Ok(crate::ids::display_id(task, &self.view()?))
+        Ok(crate::ids::DisplayIds::new(&self.view()?).get(task))
     }
 }
 
@@ -111,6 +121,23 @@ impl Writer<'_> {
             .context("append Tracker operation")
     }
 
+    pub fn assign_missing_names(&mut self) -> anyhow::Result<()> {
+        let is_named = self
+            .view()
+            .projects
+            .values()
+            .all(|project| project.key.is_some())
+            && self.view().tasks.values().all(|task| task.number.is_some());
+        if is_named {
+            return Ok(());
+        }
+        let view = self.view().clone();
+        for op in assign_missing_names(&view, || self.next_meta())? {
+            self.append(&op)?;
+        }
+        Ok(())
+    }
+
     pub fn ensure_inbox(&mut self) -> anyhow::Result<()> {
         let meta = self.next_meta()?;
         let project = ProjectId::from(Uuid::new_v4());
@@ -149,11 +176,25 @@ fn find_project(view: &View, value: Option<&str>) -> anyhow::Result<ProjectId> {
 }
 
 fn resolve_project(view: &View, value: &str) -> anyhow::Result<ProjectId> {
-    let matches: Vec<_> = view
+    let mut matches: Vec<_> = view
         .projects
         .values()
         .filter(|project| project.name == value)
         .collect();
+    if matches.is_empty() {
+        let key = value.to_ascii_uppercase();
+        matches = view
+            .projects
+            .values()
+            .filter(|project| {
+                project.key.as_ref() == Some(&key)
+                    || view
+                        .former_keys
+                        .get(&project.id)
+                        .is_some_and(|keys| keys.contains(&key))
+            })
+            .collect();
+    }
     let Some(first) = matches.first() else {
         return Err(
             crate::error::AppError::not_found(format!("project {value:?} was not found")).into(),
@@ -168,7 +209,7 @@ fn resolve_project(view: &View, value: &str) -> anyhow::Result<ProjectId> {
     };
     let Some(selected) = selected else {
         return Err(crate::error::AppError::conflict(format!(
-            "project name {value:?} is ambiguous"
+            "project {value:?} is ambiguous; use its full ID"
         ))
         .into());
     };
@@ -199,6 +240,7 @@ mod tests {
                     (
                         id,
                         Project {
+                            key: None,
                             id,
                             name: "contextus".to_owned(),
                             owner: AccountId::from_bytes([3; 16]),

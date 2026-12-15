@@ -93,6 +93,7 @@ mod tests {
                 project,
                 OpKind::ProjectCreate,
                 encode_body(&ProjectCreate {
+                    key: None,
                     name: name.to_owned(),
                     owner: AccountId::from_bytes([5; 16]),
                 })
@@ -160,6 +161,7 @@ mod tests {
                 project,
                 OpKind::TaskCreate,
                 encode_body(&TaskCreate {
+                    number: None,
                     task: TaskId::from_bytes([index; 16]),
                     title: title.to_owned(),
                     notes: None,

@@ -2,4 +2,4 @@
 source: crates/tracker-cli/tests/views.rs
 expression: "success(temp.path(),\n&[\"list\", \"--label\", \"work\", \"--status\", \"pending\", \"--priority\", \"high\"])"
 ---
-[id] Needle high [pending] due=none priority=high labels=work
+INBOX-1 Needle high [pending] due=none priority=high labels=work

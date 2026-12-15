@@ -260,7 +260,8 @@ exists, every historical actor in the account's log is the same person.
 
 Joining then resolves each other local project named Inbox. One that has never
 held a task is archived. Otherwise it is renamed `Inbox (xxxx)`, where `xxxx`
-is the start of its project ID, and stays an ordinary project. Both are normal
+is the start of its project ID, gets a new free project key, and stays an
+ordinary project. Both are normal
 `project.set` ops, and joining moves no tasks. The command names the renamed
 project and shows how to empty it with `tracker move`
 ([ADR 0006](adr/0006-move-tasks-by-copy.md)). The Inbox is found by ID from then

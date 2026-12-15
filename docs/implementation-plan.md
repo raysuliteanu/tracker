@@ -173,6 +173,7 @@ Added 2026-12-15, after the M1 exit criteria were met. **Done 2026-12-15.** It d
 | Task | Work | Done when |
 | --- | --- | --- |
 | M1-3.1 | `tracker move` for one task and `--all-from` for a project ([ADR 0006](adr/0006-move-tasks-by-copy.md)). Requires the fix for Tracker task `d422`. Update `docs/cli.md`, the JSON schemas and `skills/tracker/SKILL.md`. | AC-37 and AC-38 pass. A test moves the same task on two devices and gets one copy. An interrupted move changes nothing. |
+| M1-3.2 | **Done 2026-12-15.** Task names such as `TRK-12` ([ADR 0007](adr/0007-task-names.md)). | AC-41 to AC-43 pass. |
 
 ### M1 exit criteria
 
@@ -452,6 +453,7 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 | AC-35, AC-36 | M2 | M2-D.9, M2-F.7 |
 | AC-39, AC-40 | M2 | M2-F.8, M2-F.1 |
 | AC-37, AC-38 | M1 addition | M1-3.1 |
+| AC-41 to AC-43 | M1 addition | M1-3.2 |
 | AC-33, AC-34 | M0 | M0-5.9, M0-5.10 |
 
 Every acceptance criterion in the PRD is covered by at least one task.

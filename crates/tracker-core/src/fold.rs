@@ -93,7 +93,7 @@ fn cancel_superseded_occurrences(view: &mut View) {
     }
 }
 
-fn decode_body<T: DeserializeOwned>(op: &Op) -> Result<T, Error> {
+pub fn decode_body<T: DeserializeOwned>(op: &Op) -> Result<T, Error> {
     Ok(ciborium::de::from_reader(op.body.as_slice())?)
 }
 
@@ -115,6 +115,7 @@ fn stamp(op: &Op) -> Stamp {
 fn apply_project_create(view: &mut View, op: &Op) -> Result<(), Error> {
     let body: ProjectCreate = decode_body(op)?;
     view.projects.entry(op.project).or_insert_with(|| Project {
+        key: None,
         id: op.project,
         name: String::new(),
         owner: body.owner,
@@ -149,6 +150,15 @@ fn apply_project_create(view: &mut View, op: &Op) -> Result<(), Error> {
         stamp(op),
         FieldValue::Bool(false),
     );
+    if let Some(key) = body.key {
+        update_project_field(
+            view,
+            op.project,
+            ProjectField::Key,
+            stamp(op),
+            FieldValue::Text(key),
+        );
+    }
     Ok(())
 }
 
@@ -193,6 +203,15 @@ fn apply_project_set(view: &mut View, op: &Op) -> Result<(), Error> {
             FieldValue::Bool(archived),
         );
     }
+    if let Some(key) = body.key {
+        update_project_field(
+            view,
+            op.project,
+            ProjectField::Key,
+            stamp(op),
+            FieldValue::Text(key),
+        );
+    }
     Ok(())
 }
 
@@ -215,6 +234,14 @@ fn update_project_field(
             (ProjectField::Owner, FieldValue::Account(owner)) => project.owner = owner,
             (ProjectField::Ranking, FieldValue::Ranking(ranking)) => project.ranking = ranking,
             (ProjectField::Archived, FieldValue::Bool(archived)) => project.archived = archived,
+            (ProjectField::Key, FieldValue::Text(key)) => {
+                if let Some(former) = project.key.replace(key) {
+                    view.former_keys
+                        .entry(project.id)
+                        .or_default()
+                        .insert(former);
+                }
+            }
             _ => {}
         }
     }
@@ -226,6 +253,7 @@ fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
         return Ok(());
     }
     view.tasks.entry(body.task).or_insert_with(|| Task {
+        number: None,
         id: body.task,
         project: op.project,
         title: String::new(),
@@ -322,6 +350,15 @@ fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
         stamp,
         optional(body.recurrence, FieldValue::Recurrence),
     );
+    if let Some(number) = body.number {
+        init_task_field(
+            view,
+            id,
+            TaskField::Number,
+            stamp,
+            FieldValue::Number(number),
+        );
+    }
     for label in body.labels {
         apply_label(view, id, label, MembershipChange::InitialAdd(stamp));
     }
@@ -441,6 +478,15 @@ fn apply_task_set(view: &mut View, op: &Op) -> Result<(), Error> {
             FieldValue::TaskRef(occurrence),
         );
     }
+    if let Some(number) = body.number {
+        update_task_field(
+            view,
+            id,
+            TaskField::Number,
+            stamp,
+            FieldValue::Number(number),
+        );
+    }
     Ok(())
 }
 
@@ -549,6 +595,9 @@ fn init_task_field(
     value: FieldValue,
 ) {
     if let Some(meta) = view.task_meta.get_mut(&(task, field)) {
+        if let FieldValue::Number(number) = value {
+            view.former_numbers.entry(task).or_default().insert(number);
+        }
         meta.superseded.push(VersionedValue { stamp, value });
         meta.superseded.sort_by_key(|value| value.stamp);
     } else {
@@ -592,6 +641,14 @@ fn update_task_field(
             (TaskField::Recurrence, FieldValue::Null) => task.recurrence = None,
             (TaskField::OccurrenceCreated, FieldValue::TaskRef(occurrence)) => {
                 task.occurrence_created = Some(occurrence);
+            }
+            (TaskField::Number, FieldValue::Number(number)) => {
+                if let Some(former) = task.number.replace(number) {
+                    view.former_numbers
+                        .entry(task.id)
+                        .or_default()
+                        .insert(former);
+                }
             }
             _ => {}
         }
@@ -686,6 +743,7 @@ mod tests {
                 1,
                 OpKind::ProjectCreate,
                 &ProjectCreate {
+                    key: None,
                     name: "Inbox".to_owned(),
                     owner: AccountId::from_bytes([3; 16]),
                 },
@@ -695,6 +753,7 @@ mod tests {
                 2,
                 OpKind::TaskCreate,
                 &TaskCreate {
+                    number: None,
                     task: TASK,
                     title: "Initial".to_owned(),
                     notes: None,
@@ -830,6 +889,7 @@ mod tests {
             3,
             OpKind::TaskCreate,
             &TaskCreate {
+                number: None,
                 task: OTHER_TASK,
                 title: "Blocker".to_owned(),
                 notes: None,
@@ -872,6 +932,7 @@ mod tests {
             7,
             OpKind::ProjectCreate,
             &ProjectCreate {
+                key: None,
                 name: "Other".to_owned(),
                 owner: AccountId::from_bytes([3; 16]),
             },
@@ -883,6 +944,7 @@ mod tests {
             8,
             OpKind::TaskCreate,
             &TaskCreate {
+                number: None,
                 task: CROSS_TASK,
                 title: "Other project task".to_owned(),
                 notes: None,
@@ -922,6 +984,7 @@ mod tests {
             3,
             OpKind::TaskCreate,
             &TaskCreate {
+                number: None,
                 task: OTHER_TASK,
                 title: "Blocker".to_owned(),
                 notes: None,
@@ -1007,6 +1070,7 @@ mod tests {
             3,
             OpKind::ProjectCreate,
             &ProjectCreate {
+                key: None,
                 name: "Other".to_owned(),
                 owner: AccountId::from_bytes([3; 16]),
             },

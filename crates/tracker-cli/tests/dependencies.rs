@@ -43,11 +43,7 @@ fn dependency_add_list_and_remove_work_through_cli() {
 
     let added = success(temp.path(), &["dep", "add", &task, &blocker]);
     assert!(added.contains("blocked by"));
-    insta::with_settings!({
-        filters => vec![(r"(?m)^[0-9a-f]{4,32} ", "[id] ")]
-    }, {
-        insta::assert_snapshot!("dep_list", success(temp.path(), &["dep", "list", &task]));
-    });
+    insta::assert_snapshot!("dep_list", success(temp.path(), &["dep", "list", &task]));
 
     let removed = success(temp.path(), &["dep", "remove", &task, &blocker]);
     assert!(removed.contains("removed"));

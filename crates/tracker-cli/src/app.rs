@@ -3,11 +3,11 @@ use std::{collections::BTreeSet, io::Write as _};
 use anyhow::Context as _;
 use clap::CommandFactory as _;
 use tracker_core::{
-    AddTask, LabelChange, ProjectId, RankFilter, RankingMode, RecurrenceRule, TaskId, TaskPatch,
-    TaskSort, TaskStatus, Weekday, add_dependency, add_project, add_task, archive_project,
-    change_status, complete_task, list_dependencies, move_tasks, moved_to, open_blockers,
-    parse_due_date, rank, remove_dependency, rename_project, set_label, set_ranking_mode,
-    set_task_fields, sort_tasks, validate_recurrence,
+    AddTask, LabelChange, ProjectId, RankFilter, RankingMode, RecurrenceRule, TaskId, TaskNames,
+    TaskPatch, TaskSort, TaskStatus, Weekday, add_dependency, add_project_with_key, add_task,
+    archive_project, change_status, complete_task, list_dependencies, move_tasks, moved_to,
+    open_blockers, parse_due_date, rank, remove_dependency, rename_project, set_label,
+    set_project_key, set_ranking_mode, set_task_fields, sort_tasks, validate_recurrence,
 };
 
 use crate::{
@@ -280,6 +280,7 @@ fn move_to_project(args: MoveArgs, json: bool) -> anyhow::Result<()> {
             title(blocker)
         );
     }
+    let names = TaskNames::new(&view);
     if json {
         return print_json(ResultData::Moved(
             result
@@ -287,7 +288,7 @@ fn move_to_project(args: MoveArgs, json: bool) -> anyhow::Result<()> {
                 .iter()
                 .map(|(from, copy)| MovedTaskJson {
                     from: from.to_string(),
-                    task: TaskJson::from(&view.tasks[copy]),
+                    task: TaskJson::new(&view.tasks[copy], &names),
                 })
                 .collect(),
         ));
@@ -309,15 +310,34 @@ fn move_to_project(args: MoveArgs, json: bool) -> anyhow::Result<()> {
 
 fn project(command: ProjectCommand, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
-    let (project, action) = context.write(|writer| {
+    let (project, action) = context.write_without_naming(|writer| {
+        if !matches!(command, ProjectCommand::Key { .. }) {
+            writer.assign_missing_names()?;
+        }
         Ok(match command {
-            ProjectCommand::Add { name } => {
+            ProjectCommand::Add { name, key } => {
                 writer.ensure_inbox()?;
                 let project = ProjectId::from(uuid::Uuid::new_v4());
                 let meta = writer.next_meta()?;
-                let op = add_project(writer.view(), project, name, writer.owner(), meta)?;
+                let op = add_project_with_key(
+                    writer.view(),
+                    project,
+                    name,
+                    key.as_deref(),
+                    writer.owner(),
+                    meta,
+                )?;
                 writer.append(&op)?;
                 (project, "added".to_owned())
+            }
+            ProjectCommand::Key { id, key } => {
+                let project = writer.project(Some(&id))?;
+                let meta = writer.next_meta()?;
+                let op = set_project_key(writer.view(), project, &key, meta)?;
+                writer.append(&op)?;
+                // Afterwards, so an unnamed project never gets a derived key first.
+                writer.assign_missing_names()?;
+                (project, "key".to_owned())
             }
             ProjectCommand::Rename { id, name } => {
                 let project = writer.project(Some(&id))?;
@@ -349,7 +369,13 @@ fn project(command: ProjectCommand, json: bool) -> anyhow::Result<()> {
     if json {
         print_project(&context, project)
     } else {
-        println!("{action} {project}");
+        let view = context.view()?;
+        let project = &view.projects[&project];
+        println!(
+            "{action} {} {}",
+            project.key.as_deref().unwrap_or_default(),
+            project.name
+        );
         Ok(())
     }
 }
@@ -372,8 +398,12 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
         },
     );
     if json {
+        let names = TaskNames::new(&view);
         return print_json(ResultData::Tasks(
-            ranked.iter().map(RankedTaskJson::ranked).collect(),
+            ranked
+                .iter()
+                .map(|task| RankedTaskJson::ranked(task, &names))
+                .collect(),
         ));
     }
     let display_ids = crate::ids::DisplayIds::new(&view);
@@ -430,8 +460,12 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
     };
     sort_tasks(&mut tasks, sort, args.reverse);
     if json {
+        let names = TaskNames::new(&view);
         return print_json(ResultData::Tasks(
-            tasks.iter().map(RankedTaskJson::plain).collect(),
+            tasks
+                .iter()
+                .map(|task| RankedTaskJson::plain(task, &names))
+                .collect(),
         ));
     }
     let display_ids = crate::ids::DisplayIds::new(&view);
@@ -461,8 +495,12 @@ fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
     let view = context.view()?;
     let tasks = context.store.find(&args.text, project)?;
     if json {
+        let names = TaskNames::new(&view);
         return print_json(ResultData::Tasks(
-            tasks.iter().map(RankedTaskJson::plain).collect(),
+            tasks
+                .iter()
+                .map(|task| RankedTaskJson::plain(task, &names))
+                .collect(),
         ));
     }
     let display_ids = crate::ids::DisplayIds::new(&view);
@@ -487,7 +525,10 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
         .context("task project should exist")?;
     let display_ids = crate::ids::DisplayIds::new(&view);
     println!("{}", task.title);
-    println!("ID: {}", display_ids.get(task.id));
+    if let Some(name) = display_ids.names.name(task.id) {
+        println!("Name: {name}");
+    }
+    println!("ID: {}", display_ids.prefix(task.id));
     println!("Project: {}", project.name);
     println!("Status: {}", task.status);
     for copy in moved_to(&view, task.id) {
@@ -561,7 +602,7 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
         "Occurrence created: {}",
         task.occurrence_created.map_or_else(
             || "none".to_owned(),
-            |occurrence| display_ids.get(occurrence).to_string()
+            |occurrence| display_ids.get(occurrence)
         )
     );
     if let Some(notes) = &task.notes {
@@ -610,13 +651,14 @@ fn task_details_data(view: &tracker_core::View, task: TaskId) -> anyhow::Result<
         .projects
         .get(&current.project)
         .context("task project should exist")?;
+    let names = TaskNames::new(view);
     Ok(ResultData::TaskDetails(Box::new(TaskDetailsJson {
-        task: TaskJson::from(current),
+        task: TaskJson::new(current, &names),
         project_name: project.name.clone(),
         dependencies: dependencies_json(view, task),
         blocked_by: open_blockers(view, task)
             .into_iter()
-            .map(BlockerJson::from)
+            .map(|blocker| BlockerJson::new(blocker, &names))
             .collect(),
         moved_to: moved_to(view, task)
             .into_iter()
@@ -699,10 +741,12 @@ fn dependency_data(view: &tracker_core::View, task: TaskId) -> ResultData {
 }
 
 fn dependencies_json(view: &tracker_core::View, task: TaskId) -> Vec<DependencyJson> {
+    let names = TaskNames::new(view);
     list_dependencies(view, task)
         .into_iter()
         .map(|dependency| DependencyJson {
             id: dependency.blocker.id.to_string(),
+            name: names.name(dependency.blocker.id),
             title: dependency.blocker.title.clone(),
             status: dependency.blocker.status.as_str().to_owned(),
             state: if dependency.dropped {
@@ -783,7 +827,8 @@ fn import_state(
     tasks: Vec<tracker_core::Task>,
     dependencies: Vec<crate::export::StateDependency>,
 ) -> anyhow::Result<usize> {
-    Context::open()?.write(|writer| import_state_to(writer, projects, tasks, dependencies))
+    Context::open()?
+        .write_without_naming(|writer| import_state_to(writer, projects, tasks, dependencies))
 }
 
 fn import_state_to(
@@ -831,8 +876,9 @@ fn import_state_to(
             hlc: meta.hlc,
             project: project.id,
             kind: tracker_core::OpKind::ProjectCreate,
-            kind_ver: 1,
+            kind_ver: if project.key.is_some() { 2 } else { 1 },
             body: tracker_core::encode_body(&tracker_core::ProjectCreate {
+                key: project.key,
                 name: project.name,
                 owner: project.owner,
             })?,
@@ -854,6 +900,7 @@ fn import_state_to(
                     owner: None,
                     ranking: Some(project.ranking),
                     archived: Some(project.archived),
+                    key: None,
                 })?,
             };
             writer.append(&set)?;
@@ -869,8 +916,9 @@ fn import_state_to(
             hlc: meta.hlc,
             project: task.project,
             kind: tracker_core::OpKind::TaskCreate,
-            kind_ver: 1,
+            kind_ver: if task.number.is_some() { 2 } else { 1 },
             body: tracker_core::encode_body(&tracker_core::TaskCreate {
+                number: task.number,
                 task: task.id,
                 title: task.title,
                 notes: task.notes,
@@ -1169,7 +1217,10 @@ fn print_task(context: &Context, task: TaskId) -> anyhow::Result<()> {
         .tasks
         .get(&task)
         .context("task should exist after commit")?;
-    print_json(ResultData::Task(Box::new(TaskJson::from(task))))
+    print_json(ResultData::Task(Box::new(TaskJson::new(
+        task,
+        &TaskNames::new(&view),
+    ))))
 }
 
 fn print_project(context: &Context, project: ProjectId) -> anyhow::Result<()> {

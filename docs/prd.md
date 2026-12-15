@@ -119,6 +119,13 @@ Transitions:
 - The next occurrence copies title, notes, project, priority, labels, and recurrence. It does not copy dependencies or assignee, and it starts as pending.
 - Missed occurrences are not created in bulk. Only one next occurrence exists at a time.
 
+### 6.5 Task names
+
+- Each project has a key and each task a number in its project. Together they form the task's name, such as `TRK-12`.
+- Numbers follow creation order in a project and are never reused.
+- A name never changes meaning. If two devices give out the same number before syncing, both tasks keep it, are shown with a suffix, and the plain name is refused as ambiguous.
+- Changing a project's key changes its task names. The old names still find the same tasks.
+
 ## 7. The "next" list
 
 The next list is the default view. It shows the tasks the user can act on now, in an order the user can understand.
@@ -155,7 +162,7 @@ Each criterion is testable. "Shown" means present in CLI output, and in the TUI 
 
 ### 8.1 Capture
 
-- AC-1: `tracker add "Title"` creates a pending task in the inbox project and prints its ID. No prompts are shown.
+- AC-1: `tracker add "Title"` creates a pending task in the inbox project and prints its name. No prompts are shown.
 - AC-2: Options set project, due date, priority, and labels in the same command.
 - AC-3: Capture works fully offline.
 - AC-4: `tracker add` with `--json` prints the created task as JSON.
@@ -181,6 +188,9 @@ Each criterion is testable. "Shown" means present in CLI output, and in the TUI 
 - AC-15: `tracker find <text>` searches titles and notes.
 - AC-37: `tracker move <task> --project <target>` moves an open task to another project. The new task keeps its details and status, and gets a new ID, which the command prints. The original is cancelled. Dependencies that cannot follow are named in a warning.
 - AC-38: `tracker move --all-from <project> --project <target>` moves every open task in one step, and keeps dependencies between the moved tasks.
+- AC-41: Wherever a command takes a task, it accepts the task's name, in any letter case, or a prefix of its ID. Lists show names, and JSON has both.
+- AC-42: An ambiguous name exits with the conflict code, names the choices, and changes nothing.
+- AC-43: `tracker project add` takes an optional `--key` and derives one otherwise. `tracker project key` changes it.
 
 ### 8.5 Dependencies and recurrence
 

@@ -63,11 +63,11 @@ describes where a multi-container test can fit.
 ```sh
 tracker add "Write my first task"
 tracker next
-tracker start <task-id-prefix>
-tracker done <task-id-prefix>
+tracker start <task>
+tracker done <task>
 ```
 
-The first command creates an Inbox project. Task IDs are shown as the shortest unique prefix of at least four characters; any unambiguous hexadecimal prefix is accepted.
+The first command creates an Inbox project. Tasks are named by project key and number, such as `INBOX-1`; see [task names](docs/cli.md#task-names).
 
 Use `--json` before any data command for versioned JSON:
 

@@ -103,6 +103,7 @@ fn seed(path: &Path, count: u32) {
         0,
         OpKind::ProjectCreate,
         encode_body(&ProjectCreate {
+            key: None,
             name: "Inbox".to_owned(),
             owner: AccountId::from_bytes([3; 16]),
         })
@@ -113,6 +114,7 @@ fn seed(path: &Path, count: u32) {
             number,
             OpKind::TaskCreate,
             encode_body(&TaskCreate {
+                number: None,
                 task: TaskId::from_bytes(
                     (u128::from(number.wrapping_mul(0x9e37_79b1)) << 96).to_be_bytes(),
                 ),

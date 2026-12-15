@@ -2,7 +2,8 @@
 
 ## Tracking work with Tracker
 
-This project tracks its own work in Tracker, in the `tracker` project. Always
+This project tracks its own work in Tracker, in the `tracker` project, whose tasks
+are named `TRK-<number>`. Use these names in commit messages, docs and messages. Always
 pass `--project tracker`; the default project is usually a different one. See
 `skills/tracker/SKILL.md` for the full command reference.
 
@@ -12,19 +13,19 @@ Choose a task that is not marked blocked:
 
 ```sh
 tracker next --project tracker --label m2
-tracker view <task-id>
+tracker view <task>
 ```
 
 1. If `view` shows the task as active, someone else may be working on it; ask
    first. `tracker start` does not warn about this. Otherwise run
-   `tracker start <task-id>` before changing anything.
+   `tracker start <task>` before changing anything.
 2. Read what the notes point to. For milestone tasks, the row in
    `docs/implementation-plan.md` is authoritative, not the task title.
 3. Write a failing test, implement, and run `just ci`.
-4. Run `tracker done <task-id>` only after verification succeeds.
+4. Run `tracker done <task>` only after verification succeeds.
 
 If you stop before finishing, do not mark the task done. Run
-`tracker wait <task-id>` if it needs a decision or an outside event, otherwise
+`tracker wait <task>` if it needs a decision or an outside event, otherwise
 leave it active, and tell the user what remains.
 
 Label every new task:

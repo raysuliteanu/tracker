@@ -89,7 +89,6 @@ fn text_view_snapshots() {
 
     insta::with_settings!({
         filters => vec![
-            (r"(?m)^[0-9a-f]{4,32} ", "[id] "),
             (r"(?m)^  Age: [0-9]+ \(0\)$", "  Age: [created] (0)"),
         ]
     }, {
@@ -137,7 +136,6 @@ fn view_shows_full_task_details() {
     insta::with_settings!({
         filters => vec![
             (r"(?m)^ID: [0-9a-f]{4,32}$", "ID: [id]"),
-            (r"(?m)^  [0-9a-f]{4,32} ", "  [id] "),
             (r"(?m)^(Created|Started|Completed): [0-9]{4}-.*$", "$1: [timestamp]"),
         ]
     }, {
@@ -153,11 +151,7 @@ fn next_marks_blocked_tasks_and_names_open_blockers() {
     success(temp.path(), &["add", "Open blocker"]);
     add_dependency(temp.path(), "Blocked task", "Open blocker");
 
-    insta::with_settings!({
-        filters => vec![(r"(?m)^[0-9a-f]{4,32} ", "[id] ")]
-    }, {
-        insta::assert_snapshot!("next_blocked", success(temp.path(), &["next"]));
-    });
+    insta::assert_snapshot!("next_blocked", success(temp.path(), &["next"]));
 
     let output = run(temp.path(), &["--json", "next"]);
     assert!(output.status.success());

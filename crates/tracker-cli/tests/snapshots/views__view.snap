@@ -3,6 +3,7 @@ source: crates/tracker-cli/tests/views.rs
 expression: "success(temp.path(), &[\"view\", &id])"
 ---
 Detailed task
+Name: WOR-2
 ID: [id]
 Project: Work
 Status: active
@@ -20,6 +21,6 @@ Notes:
   first line
   second line
 Dependencies:
-  [id] Open blocker [pending, active]
+  WOR-1 Open blocker [pending, active]
 Blocked by:
-  [id] Open blocker
+  WOR-1 Open blocker
