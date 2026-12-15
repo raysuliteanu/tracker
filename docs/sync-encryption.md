@@ -3,7 +3,9 @@
 Status: **proposed; owner acceptance required before implementation**. This
 specification and the [wire protocol](sync-wire-protocol.md) instantiate
 [architecture §§8–9](architecture.md#8-sync). Neither is an independent
-security review or authorization to release sync.
+security review or authorization to release sync. See the
+[Atuin source review](atuin-sync-encryption-review.md) for implementation
+lessons on enrollment, recovery, and secret storage.
 
 ## Threat model
 
@@ -197,17 +199,32 @@ zeroize it. Persist recovery-safe enrollment intent, certificate and keys
 before sending requests. An interrupted enrollment must reuse that intent for a
 committed or possibly committed registration, not create another account. A
 local draft for which phrase display did not finish must not register remotely.
+Use secret types with redacted debug output and no general-purpose serialization;
+expose raw bytes only at the crypto and credential-storage boundaries.
 
 Use macOS Keychain or Linux Secret Service. On headless systems without the
 credential service, use a secret file in an owner-only directory (`0700`),
 owner-only regular files (`0600`), atomic writes, and checks against symlinks or
-wrong ownership. A locked or failing credential store is an error, not a
-reason to silently downgrade. Persist only wrapped project keys outside the
-credential store. Do not include secrets, decrypted ops, raw responses or
+wrong ownership. Concurrent enrollment attempts for the same store must not
+clobber credentials or diverge on enrollment intent. Serialize initialization
+or resume the intent that was persisted first. A locked or failing credential
+store is an error, not a reason to silently downgrade. Persist only wrapped
+project keys outside the credential store. Do not include secrets, decrypted ops, raw responses or
 credential-store payloads in diagnostics. Disable stops network use and retains
 local data and pending work; re-enabling the same account resumes it.
 
 A fresh device with the phrase and relay address can re-enroll and decrypt the
-uploaded keyring and history. Unsynced local changes cannot be restored from the
-relay. Losing both the phrase and all usable device credentials means there is
-no server-side way to decrypt recovery data.
+uploaded keyring and history. Before enabling project uploads, check the returned
+account and keyring identities against the phrase-derived values and verify the
+keyring through the reported head. A confirmed empty keyring is valid for an
+account with no keyring records, but is not evidence of recoverable history.
+Distinguish that case from an unreachable relay or an identity or keyring
+validation failure; never silently replace credentials or reset a cursor to
+recover from those errors.
+
+Tests must cover concurrent first enrollment, restarting after a committed
+registration whose response was lost, and recovery with an empty keyring,
+network failure, a mismatched identity, or an invalid keyring record. Unsynced
+local changes cannot be restored from the relay. Losing both the phrase and all
+usable device credentials means there is no server-side way to decrypt recovery
+data.
