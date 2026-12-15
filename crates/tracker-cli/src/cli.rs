@@ -38,6 +38,8 @@ pub enum Command {
     List(ListArgs),
     /// Search task titles and notes.
     Find(FindArgs),
+    /// Show full details for one task.
+    View(IdArgs),
     /// Manage task dependencies.
     #[command(subcommand)]
     Dep(DepCommand),

@@ -104,6 +104,48 @@ fn text_view_snapshots() {
 }
 
 #[test]
+fn view_shows_full_task_details() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    success(temp.path(), &["project", "add", "Work"]);
+    success(temp.path(), &["add", "Open blocker", "--project", "Work"]);
+    let id = success(
+        temp.path(),
+        &[
+            "add",
+            "Detailed task",
+            "--project",
+            "Work",
+            "--due",
+            "2026-12-31",
+            "--priority",
+            "high",
+            "--label",
+            "work",
+            "--notes",
+            "first line\nsecond line",
+            "--recur",
+            "weekly:mon,wed",
+        ],
+    )
+    .strip_prefix("added ")
+    .expect("task ID")
+    .trim()
+    .to_owned();
+    success(temp.path(), &["start", &id]);
+    add_dependency(temp.path(), "Detailed task", "Open blocker");
+
+    insta::with_settings!({
+        filters => vec![
+            (r"(?m)^ID: [0-9a-f]{4,32}$", "ID: [id]"),
+            (r"(?m)^  [0-9a-f]{4,32} ", "  [id] "),
+            (r"(?m)^(Created|Started|Completed): [0-9]{4}-.*$", "$1: [timestamp]"),
+        ]
+    }, {
+        insta::assert_snapshot!("view", success(temp.path(), &["view", &id]));
+    });
+}
+
+#[test]
 fn next_marks_blocked_tasks_and_names_open_blockers() {
     let temp = tempfile::tempdir().expect("temp directory");
     success(temp.path(), &["add", "Blocked task", "--priority", "high"]);

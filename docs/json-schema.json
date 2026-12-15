@@ -328,6 +328,22 @@
           "type": "object",
           "properties": {
             "data": {
+              "$ref": "#/$defs/TaskDetailsJson"
+            },
+            "kind": {
+              "type": "string",
+              "const": "task_details"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
               "type": "array",
               "items": {
                 "$ref": "#/$defs/RankedTaskJson"
@@ -485,6 +501,122 @@
             "data"
           ]
         }
+      ]
+    },
+    "TaskDetailsJson": {
+      "type": "object",
+      "properties": {
+        "assignee": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "blocked_by": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BlockerJson"
+          }
+        },
+        "completed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "created": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DependencyJson"
+          }
+        },
+        "due": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "explicit_position": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "occurrence_created": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": "string"
+        },
+        "project_name": {
+          "type": "string"
+        },
+        "recurrence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecurrenceJson"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "status": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "title",
+        "status",
+        "labels",
+        "created",
+        "project_name",
+        "dependencies",
+        "blocked_by"
       ]
     },
     "TaskJson": {

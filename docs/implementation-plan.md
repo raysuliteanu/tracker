@@ -101,7 +101,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M0-5.2 | Capture and change: `add`, `done`, `start`, `wait`, `cancel`, `reopen`, `edit` (one or more named fields, AC-8). Notes open `$EDITOR` on request. | AC-1, AC-2, AC-5, AC-7, AC-8 pass as CLI tests. No command prompts. |
 | M0-5.3 | Task ID display: the shortest unique prefix of at least 4 characters, and any unambiguous prefix accepted (§10). | Tests for prefix growth and for ambiguity errors. |
 | M0-5.4 | Projects: `project add`, `project rename`, `project archive`, and setting the ranking mode (AC-11, AC-13). Archived projects are hidden from active views. | CLI tests. A mode change reorders the next list on the next command (AC-11). |
-| M0-5.5 | Views: `next` (AC-9), `next --explain` (AC-10), `list` with filters (AC-14), `find` (AC-15). | Snapshot tests of the text output. |
+| M0-5.5 | Views: `next` (AC-9), `next --explain` (AC-10), `list` with filters (AC-14), `find` (AC-15), and `view <task-id-prefix>` for full task details, including notes, project name, recurrence, timestamps, dependencies, and open blockers. | Snapshot tests of the text output and JSON schema validation. |
 | M0-5.6 | JSON output (AC-21): typed results that derive `Serialize` and `JsonSchema`, with a `schema_version`. The schema is generated into `docs/` on each build. | Every command's `--json` output validates against the schema. |
 | M0-5.7 | Streams and exit codes (§10, AC-23): data on stdout, warnings on stderr. Codes: 0 success, 1 other error, 2 usage, 3 not found, 4 conflict. | A table test for the exit codes. `--json` stdout stays valid when a warning is printed. |
 | M0-5.8 | Non-interactive by default (AC-22). | A test runs every command with stdin closed. |
@@ -300,7 +300,6 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 
 - **One-shot add with dependencies** (Tracker task `87f9abe4`): support a command such as `tracker add "Title" --deps fce8,fb5c` to create a task and its dependency edges without a separate `dep add`. Validate blocker IDs, same-project rules, and cycles before committing so invalid input does not leave a partial capture. Decide whether `--deps` is comma-separated, repeatable, or both during implementation.
 - **Pager for long result lists** (Tracker task `fcacf55d`): when human-readable views such as `list`, `next`, `find`, and `dep list` exceed the terminal height and stdout is a terminal, send them through `$PAGER`. Never invoke a pager for JSON, redirected output, completions, or non-interactive automation. Decide terminal-height fallbacks and explicit pager overrides during implementation, and test with a fake pager.
-- **Show full task details** (Tracker task `7e06fc59`): add a command such as `tracker show <id>` or `tracker view <id>` to display a single task's formatted details—including notes, project name, metadata, recurrence, timestamps, and dependencies/blockers—plus `--json` output. While `tracker list --json` already returns all stored `TaskJson` fields, it does not accept a task ID argument or format a single task for terminal reading. Decide primary command name and alias, activity-log inclusion, and JSON schema shape during implementation.
 
 ### M3 — TUI (outlined)
 

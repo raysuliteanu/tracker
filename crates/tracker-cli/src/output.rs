@@ -25,6 +25,7 @@ impl JsonResult {
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum ResultData {
     Task(Box<TaskJson>),
+    TaskDetails(Box<TaskDetailsJson>),
     Tasks(Vec<RankedTaskJson>),
     Project(ProjectJson),
     Paths(PathsJson),
@@ -131,6 +132,15 @@ impl From<&Task> for BlockerJson {
             title: task.title.clone(),
         }
     }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct TaskDetailsJson {
+    #[serde(flatten)]
+    pub task: TaskJson,
+    pub project_name: String,
+    pub dependencies: Vec<DependencyJson>,
+    pub blocked_by: Vec<BlockerJson>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

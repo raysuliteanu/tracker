@@ -25,6 +25,8 @@ fn exit_code_table_matches_the_contract() {
         Some(2)
     );
     assert_eq!(run(temp.path(), &["done", "ffff"]).status.code(), Some(3));
+    assert_eq!(run(temp.path(), &["view"]).status.code(), Some(2));
+    assert_eq!(run(temp.path(), &["view", "ffff"]).status.code(), Some(3));
 
     let added = run(temp.path(), &["add", "Test"]);
     assert!(added.status.success());

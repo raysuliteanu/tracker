@@ -16,7 +16,8 @@ use crate::{
     },
     context::Context,
     output::{
-        DependencyJson, JsonResult, PathsJson, ProjectJson, RankedTaskJson, ResultData, TaskJson,
+        BlockerJson, DependencyJson, JsonResult, PathsJson, ProjectJson, RankedTaskJson,
+        ResultData, TaskDetailsJson, TaskJson,
     },
 };
 
@@ -37,6 +38,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Next(args)) => next(args, json),
         Some(Command::List(args)) => list(args, json),
         Some(Command::Find(args)) => find(args, json),
+        Some(Command::View(args)) => view_task(args, json),
         Some(Command::Dep(command)) => dependency(command, json),
         Some(Command::Project(command)) => project(command, json),
         Some(Command::Admin(AdminCommand::Rebuild)) => {
@@ -405,6 +407,156 @@ fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
+    let context = Context::open()?;
+    let task = context.task(&args.id)?;
+    let view = context.view()?;
+    if json {
+        return print_json(task_details_data(&view, task)?);
+    }
+
+    let task = view.tasks.get(&task).context("task should exist")?;
+    let project = view
+        .projects
+        .get(&task.project)
+        .context("task project should exist")?;
+    let display_ids = crate::ids::DisplayIds::new(&view);
+    println!("{}", task.title);
+    println!("ID: {}", display_ids.get(task.id));
+    println!("Project: {}", project.name);
+    println!("Status: {}", task.status);
+    println!(
+        "Due: {}",
+        task.due
+            .map_or_else(|| "none".to_owned(), |date| date.to_string())
+    );
+    println!(
+        "Priority: {}",
+        task.priority.map_or("none", tracker_core::Priority::as_str)
+    );
+    println!(
+        "Labels: {}",
+        if task.labels.is_empty() {
+            "none".to_owned()
+        } else {
+            task.labels.iter().cloned().collect::<Vec<_>>().join(", ")
+        }
+    );
+    println!(
+        "Assignee: {}",
+        task.assignee
+            .map_or_else(|| "none".to_owned(), |id| id.to_string())
+    );
+    println!(
+        "Position: {}",
+        task.explicit_position.as_deref().unwrap_or("none")
+    );
+    println!(
+        "Recurrence: {}",
+        task.recurrence.as_ref().map_or_else(
+            || "none".to_owned(),
+            |rule| match rule {
+                RecurrenceRule::Daily => "daily".to_owned(),
+                RecurrenceRule::Weekly { weekdays } => format!(
+                    "weekly ({})",
+                    weekdays
+                        .iter()
+                        .map(|weekday| format!("{weekday:?}").to_lowercase())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                RecurrenceRule::Monthly { day } => format!("monthly (day {day})"),
+                RecurrenceRule::EveryNDays { days } => format!("every {days} days"),
+            }
+        )
+    );
+    println!("Created: {}", format_timestamp(task.created)?);
+    println!(
+        "Started: {}",
+        task.started
+            .map(format_timestamp)
+            .transpose()?
+            .unwrap_or_else(|| "none".to_owned())
+    );
+    println!(
+        "Completed: {}",
+        task.completed
+            .map(format_timestamp)
+            .transpose()?
+            .unwrap_or_else(|| "none".to_owned())
+    );
+    println!(
+        "Occurrence created: {}",
+        task.occurrence_created.map_or_else(
+            || "none".to_owned(),
+            |occurrence| display_ids.get(occurrence).to_string()
+        )
+    );
+    if let Some(notes) = &task.notes {
+        println!("Notes:");
+        for line in notes.lines() {
+            println!("  {line}");
+        }
+    } else {
+        println!("Notes: none");
+    }
+
+    let dependencies = list_dependencies(&view, task.id);
+    if dependencies.is_empty() {
+        println!("Dependencies: none");
+    } else {
+        println!("Dependencies:");
+        for dependency in dependencies {
+            let state = if dependency.dropped {
+                "dropped to resolve a cycle"
+            } else {
+                "active"
+            };
+            println!(
+                "  {} {} [{}, {state}]",
+                display_ids.get(dependency.blocker.id),
+                dependency.blocker.title,
+                dependency.blocker.status
+            );
+        }
+    }
+    let blockers = open_blockers(&view, task.id);
+    if blockers.is_empty() {
+        println!("Blocked by: none");
+    } else {
+        println!("Blocked by:");
+        for blocker in blockers {
+            println!("  {} {}", display_ids.get(blocker.id), blocker.title);
+        }
+    }
+    Ok(())
+}
+
+fn task_details_data(view: &tracker_core::View, task: TaskId) -> anyhow::Result<ResultData> {
+    let current = view.tasks.get(&task).context("task should exist")?;
+    let project = view
+        .projects
+        .get(&current.project)
+        .context("task project should exist")?;
+    Ok(ResultData::TaskDetails(Box::new(TaskDetailsJson {
+        task: TaskJson::from(current),
+        project_name: project.name.clone(),
+        dependencies: dependencies_json(view, task),
+        blocked_by: open_blockers(view, task)
+            .into_iter()
+            .map(BlockerJson::from)
+            .collect(),
+    })))
+}
+
+fn format_timestamp(value: u64) -> anyhow::Result<String> {
+    let milliseconds =
+        i64::try_from(value).context("task timestamp exceeds the supported range")?;
+    Ok(jiff::Timestamp::from_millisecond(milliseconds)
+        .context("task timestamp is outside the supported range")?
+        .to_string())
+}
+
 fn dependency(command: DepCommand, json: bool) -> anyhow::Result<()> {
     match command {
         DepCommand::Add(args) => change_dependency(args, true, json),
@@ -464,20 +616,24 @@ fn change_dependency(args: DependencyArgs, add: bool, json: bool) -> anyhow::Res
 fn dependency_data(view: &tracker_core::View, task: TaskId) -> ResultData {
     ResultData::Dependencies {
         task: task.to_string(),
-        dependencies: list_dependencies(view, task)
-            .into_iter()
-            .map(|dependency| DependencyJson {
-                id: dependency.blocker.id.to_string(),
-                title: dependency.blocker.title.clone(),
-                status: dependency.blocker.status.as_str().to_owned(),
-                state: if dependency.dropped {
-                    "dropped to resolve a cycle".to_owned()
-                } else {
-                    "active".to_owned()
-                },
-            })
-            .collect(),
+        dependencies: dependencies_json(view, task),
     }
+}
+
+fn dependencies_json(view: &tracker_core::View, task: TaskId) -> Vec<DependencyJson> {
+    list_dependencies(view, task)
+        .into_iter()
+        .map(|dependency| DependencyJson {
+            id: dependency.blocker.id.to_string(),
+            title: dependency.blocker.title.clone(),
+            status: dependency.blocker.status.as_str().to_owned(),
+            state: if dependency.dropped {
+                "dropped to resolve a cycle".to_owned()
+            } else {
+                "active".to_owned()
+            },
+        })
+        .collect()
 }
 
 fn import(path: &std::path::Path, json: bool) -> anyhow::Result<()> {
