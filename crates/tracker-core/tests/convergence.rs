@@ -1,12 +1,16 @@
+#![allow(clippy::expect_used)]
+
 use std::collections::BTreeSet;
 
 use proptest::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use tracker_core::{
     AccountId, ActorId, Dependency, DeviceId, Hlc, LabelChange, Op, OpId, OpKind, Priority,
-    ProjectCreate, ProjectId, RecurrenceChange, RecurrenceRule, TaskCreate, TaskId, TaskLabel,
-    TaskSet, TaskStatus, Weekday, encode_body, fold,
+    ProjectCreate, ProjectId, ProjectSet, RecurrenceChange, RecurrenceRule, TaskCreate, TaskId,
+    TaskLabel, TaskSet, TaskStatus, Weekday, encode_body, fold,
 };
+
+use tracker_core::{OpMeta, add_dependency, remove_dependency, set_label};
 
 const PROJECT: ProjectId = ProjectId::from_bytes([1; 16]);
 const TASK: TaskId = TaskId::from_bytes([2; 16]);
@@ -170,6 +174,276 @@ fn base_ops() -> Vec<Op> {
     ]
 }
 
+fn meta(index: usize, wall_ms: u64, remote: bool) -> OpMeta {
+    let op = make_op(index, wall_ms, 0, remote, OpKind::TaskSet, Vec::new());
+    OpMeta {
+        id: op.id,
+        actor: op.actor,
+        device: op.device,
+        hlc: op.hlc,
+    }
+}
+
+fn observed_remove_race(remove_time: u64) -> Vec<Op> {
+    let mut ops = base_ops();
+    let mut task: TaskCreate =
+        ciborium::de::from_reader(ops[1].body.as_slice()).expect("fixture task should decode");
+    task.task = OTHER_TASK;
+    ops.push(make_op(
+        2,
+        1,
+        1,
+        false,
+        OpKind::TaskCreate,
+        encode_body(&task).expect("task body"),
+    ));
+    let view = fold(&ops).expect("base ops should fold");
+    ops.push(add_dependency(&view, TASK, OTHER_TASK, meta(3, 2, false)).expect("shared edge"));
+    let shared = fold(&ops).expect("shared edges and labels");
+    ops.extend([
+        set_label(
+            &shared,
+            TASK,
+            "seed".to_owned(),
+            LabelChange::Add,
+            meta(4, 20, true),
+        )
+        .expect("new label tag"),
+        add_dependency(&shared, TASK, OTHER_TASK, meta(5, 20, true)).expect("new edge tag"),
+        set_label(
+            &shared,
+            TASK,
+            "seed".to_owned(),
+            LabelChange::Remove,
+            meta(6, remove_time, false),
+        )
+        .expect("remove known label tags"),
+        remove_dependency(&shared, TASK, OTHER_TASK, meta(7, remove_time, false))
+            .expect("remove known edge tags"),
+    ]);
+    ops
+}
+
+#[test]
+fn concurrent_label_and_dependency_adds_survive_a_later_unobserving_remove() {
+    let ops = observed_remove_race(30);
+    let view = fold(&ops).expect("merged ops");
+    assert!(view.tasks[&TASK].labels.contains("seed"));
+    assert!(view.dependencies[&(TASK, OTHER_TASK)].is_present());
+}
+
+#[test]
+fn architecture_merge_rules_cover_registers_ties_and_status_conflicts() {
+    let mut ops = observed_remove_race(30);
+    let shared = fold(&ops[..3]).expect("seed ops");
+    let low_device = DeviceId::from_bytes([1; 16]);
+    let high_device = DeviceId::from_bytes([2; 16]);
+    let mut title_a = TaskSet::new(TASK);
+    title_a.title = Some("Device A".to_owned());
+    let mut title_b = TaskSet::new(TASK);
+    title_b.title = Some("Device B".to_owned());
+    let mut notes_a = TaskSet::new(TASK);
+    notes_a.notes = Some(Some("Offline notes".to_owned()));
+    let mut start = TaskSet::new(TASK);
+    start.status = Some(TaskStatus::Active);
+    start.started = Some(Some(50));
+    let mut cancel = TaskSet::new(TASK);
+    cancel.status = Some(TaskStatus::Cancelled);
+    cancel.completed = Some(Some(60));
+    let mut pos_a = TaskSet::new(TASK);
+    pos_a.explicit_position = Some(Some("a0".to_owned()));
+    let mut pos_b = TaskSet::new(OTHER_TASK);
+    pos_b.explicit_position = Some(Some("a0".to_owned()));
+    let archive = ProjectSet {
+        archived: Some(true),
+        ..Default::default()
+    };
+
+    ops.extend([
+        make_op(
+            20,
+            40,
+            0,
+            false,
+            OpKind::TaskSet,
+            encode_body(&title_a).expect("title"),
+        ),
+        make_op(
+            21,
+            40,
+            0,
+            true,
+            OpKind::TaskSet,
+            encode_body(&title_b).expect("title"),
+        ),
+        make_op(
+            22,
+            45,
+            0,
+            false,
+            OpKind::TaskSet,
+            encode_body(&notes_a).expect("notes"),
+        ),
+        make_op(
+            23,
+            50,
+            0,
+            false,
+            OpKind::TaskSet,
+            encode_body(&start).expect("start"),
+        ),
+        make_op(
+            24,
+            60,
+            0,
+            true,
+            OpKind::TaskSet,
+            encode_body(&cancel).expect("cancel"),
+        ),
+        make_op(
+            25,
+            70,
+            0,
+            false,
+            OpKind::TaskSet,
+            encode_body(&pos_a).expect("pos"),
+        ),
+        make_op(
+            26,
+            70,
+            0,
+            true,
+            OpKind::TaskSet,
+            encode_body(&pos_b).expect("pos"),
+        ),
+        make_op(
+            27,
+            80,
+            0,
+            false,
+            OpKind::ProjectSet,
+            encode_body(&archive).expect("archive"),
+        ),
+        set_label(
+            &shared,
+            TASK,
+            "seed".to_owned(),
+            LabelChange::Remove,
+            meta(28, 10, false),
+        )
+        .expect("remove initial seed"),
+    ]);
+    let mid = fold(&ops).expect("mid view");
+    ops.push(
+        set_label(
+            &mid,
+            TASK,
+            "ephemeral".to_owned(),
+            LabelChange::Add,
+            meta(29, 90, false),
+        )
+        .expect("add"),
+    );
+    let with_ephemeral = fold(&ops).expect("ephemeral view");
+    ops.push(
+        set_label(
+            &with_ephemeral,
+            TASK,
+            "ephemeral".to_owned(),
+            LabelChange::Remove,
+            meta(30, 91, true),
+        )
+        .expect("observed remove"),
+    );
+
+    let merged = fold(&ops).expect("merged view");
+    assert!(low_device < high_device);
+    assert_eq!(merged.tasks[&TASK].title, "Device B");
+    assert_eq!(merged.tasks[&TASK].notes.as_deref(), Some("Offline notes"));
+    assert_eq!(merged.tasks[&TASK].status, TaskStatus::Cancelled);
+    assert_eq!(merged.tasks[&TASK].started, Some(50));
+    assert_eq!(merged.tasks[&TASK].completed, Some(60));
+    assert!(merged.projects[&PROJECT].archived);
+    assert!(!merged.tasks[&TASK].labels.contains("ephemeral"));
+    let title_meta = &merged.task_meta[&(TASK, tracker_core::TaskField::Title)];
+    assert!(
+        title_meta
+            .superseded
+            .iter()
+            .any(|v| v.value == tracker_core::FieldValue::Text("Device A".to_owned()))
+    );
+    assert!(
+        tracker_core::rank(
+            &merged,
+            jiff::civil::date(2026, 12, 14),
+            &tracker_core::RankFilter::default(),
+        )
+        .is_empty()
+    );
+    let mut explicit_view = merged;
+    explicit_view
+        .projects
+        .get_mut(&PROJECT)
+        .expect("project")
+        .archived = false;
+    explicit_view
+        .projects
+        .get_mut(&PROJECT)
+        .expect("project")
+        .ranking = tracker_core::RankingMode::Explicit;
+    explicit_view.tasks.get_mut(&TASK).expect("task").status = TaskStatus::Pending;
+    explicit_view
+        .tasks
+        .get_mut(&OTHER_TASK)
+        .expect("other task")
+        .status = TaskStatus::Pending;
+    // Clear dependencies here so equal explicit_position tie-breaking by TaskId is tested cleanly.
+    explicit_view.dependencies.clear();
+    let explicit_ranked = tracker_core::rank(
+        &explicit_view,
+        jiff::civil::date(2026, 12, 14),
+        &tracker_core::RankFilter::default(),
+    );
+    assert_eq!(
+        explicit_ranked
+            .iter()
+            .map(|r| r.task.id)
+            .collect::<Vec<_>>(),
+        vec![TASK, OTHER_TASK]
+    );
+    let expected = fold(&ops).expect("rules case should fold");
+    ops.extend_from_within(..);
+    ops.reverse();
+    assert_eq!(
+        fold(&ops).expect("reordered rules case should fold"),
+        expected
+    );
+}
+
+fn apply_for_ops(ops: &[Op], change: &Change, index: usize) -> Op {
+    let view = fold(ops).unwrap_or_default();
+    let m = meta(index, change.wall_ms, change.device);
+    match &change.kind {
+        ChangeKind::Label(label, LabelChange::Remove) => {
+            return set_label(&view, TASK, label.clone(), LabelChange::Remove, m)
+                .expect("label remove");
+        }
+        ChangeKind::Dependency {
+            reverse,
+            add: false,
+        } => {
+            let (task, blocker) = if *reverse {
+                (OTHER_TASK, TASK)
+            } else {
+                (TASK, OTHER_TASK)
+            };
+            return remove_dependency(&view, task, blocker, m).expect("dep remove");
+        }
+        _ => {}
+    }
+    change_op(index, change)
+}
+
 fn change_op(index: usize, change: &Change) -> Op {
     let kind = match change.kind {
         ChangeKind::Label(_, _) => OpKind::TaskLabel,
@@ -262,7 +536,20 @@ proptest! {
             OpKind::TaskCreate,
             encode_body(&other_task).expect("other task should encode"),
         ));
-        ops.extend(changes.iter().enumerate().map(|(index, change)| change_op(index + 3, change)));
+        for (index, change) in changes.iter().enumerate() {
+            let next = apply_for_ops(&ops, change, index + 3);
+            ops.push(next);
+        }
+        ops.extend(
+            observed_remove_race(30)
+                .into_iter()
+                .skip(3)
+                .enumerate()
+                .map(|(i, mut op)| {
+                    op.id = id(10_000 + i);
+                    op
+                }),
+        );
         let expected = fold(&ops).expect("original operation set should fold");
 
         let mut shuffled: Vec<_> = ops.iter().cloned().chain(ops.clone()).collect();
@@ -342,7 +629,7 @@ proptest! {
         let dropped = &expected.dependencies[&(OTHER_TASK, TASK)];
         prop_assert!(!dropped.is_present());
         prop_assert!(dropped.is_dropped());
-        prop_assert_eq!(dropped.dropped.expect("dropped stamp").hlc, ops[4].hlc);
+        prop_assert_eq!(dropped.dropped.first().expect("dropped stamp").hlc, ops[4].hlc);
 
         let mut rng = StdRng::seed_from_u64(seed);
         ops.shuffle(&mut rng);

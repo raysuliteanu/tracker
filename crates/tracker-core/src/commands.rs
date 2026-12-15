@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use jiff::civil::Date;
 use serde::Serialize;
 
+use crate::payload::ObservedRemove;
 use crate::{
     AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, Op, OpId, OpKind, Priority,
     ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceChange, RecurrenceRule,
@@ -285,16 +286,31 @@ pub fn set_label(
 ) -> Result<Op, Error> {
     validate_label(&label)?;
     let current = get_task(view, task)?;
-    operation(
+    let target = TaskLabel {
+        task: current.id,
+        label,
+        change,
+    };
+    if change == LabelChange::Add {
+        return operation(meta, current.project, OpKind::TaskLabel, &target);
+    }
+    let observed_adds = view
+        .labels
+        .get(&(task, target.label.clone()))
+        .into_iter()
+        .flat_map(|register| register.observed_adds())
+        .collect();
+    let mut op = operation(
         meta,
         current.project,
         OpKind::TaskLabel,
-        &TaskLabel {
-            task: current.id,
-            label,
-            change,
+        &ObservedRemove {
+            target,
+            observed_adds,
         },
-    )
+    )?;
+    op.kind_ver = 2;
+    Ok(op)
 }
 
 fn get_project(view: &View, project: ProjectId) -> Result<&crate::Project, Error> {

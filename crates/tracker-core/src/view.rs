@@ -151,43 +151,49 @@ pub enum TaskField {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LabelRegister {
-    pub added: Option<Stamp>,
-    pub removed: Option<Stamp>,
+    pub adds: BTreeSet<Stamp>,
+    pub legacy_removed: Option<Stamp>,
+    pub removed_adds: BTreeSet<OpId>,
 }
 
 impl LabelRegister {
+    fn live_adds(&self) -> impl Iterator<Item = &Stamp> {
+        self.adds.iter().filter(|add| {
+            !self.removed_adds.contains(&add.op)
+                && self
+                    .legacy_removed
+                    .is_none_or(|remove| add.hlc >= remove.hlc)
+        })
+    }
+
+    pub(crate) fn observed_adds(&self) -> impl Iterator<Item = OpId> {
+        self.live_adds().map(|add| add.op)
+    }
+
     pub fn is_present(&self) -> bool {
-        match (self.added, self.removed) {
-            (Some(added), Some(removed)) => added.hlc >= removed.hlc,
-            (Some(_), None) => true,
-            (None, _) => false,
-        }
+        self.live_adds().next().is_some()
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DependencyRegister {
-    pub added: Option<Stamp>,
-    pub removed: Option<Stamp>,
-    #[serde(default)]
-    pub dropped: Option<Stamp>,
+    pub membership: LabelRegister,
+    pub dropped: BTreeSet<Stamp>,
 }
 
 impl DependencyRegister {
     pub fn is_present(&self) -> bool {
-        let added_wins = match (self.added, self.removed) {
-            (Some(added), Some(removed)) => added.hlc >= removed.hlc,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        added_wins
-            && self
-                .dropped
-                .is_none_or(|dropped| self.added.is_some_and(|added| added > dropped))
+        self.membership
+            .live_adds()
+            .any(|add| !self.dropped.contains(add))
     }
 
     pub fn is_dropped(&self) -> bool {
-        self.added.is_some() && self.added == self.dropped
+        !self.is_present()
+            && self
+                .membership
+                .live_adds()
+                .any(|add| self.dropped.contains(add))
     }
 }
 

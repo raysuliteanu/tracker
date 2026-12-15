@@ -160,7 +160,13 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 ### M1 exit criteria
 
 - [x] AC-6, AC-16, AC-17 and AC-18 pass as CLI integration tests for local workflows (`capture` and `dependencies`).
-- [ ] Every applicable merge rule in architecture §6 has a named test and is covered by the convergence proptest. Same-date and different-date recurring completions now have named tests, including shuffled and duplicated replay for different dates (Tracker bug `5bfe347c`).
+- [x] Every applicable merge rule in architecture §6 has a named test and is covered by the convergence proptest (clock skew quarantine belongs to M2-D.4):
+  - §6.1 HLC ordering: `timestamps_order_by_wall_counter_then_device`
+  - §6.2 per-field LWW, superseded values, status conflicts, and explicit-position tie-breaks: `task_fields_merge_independently_and_keep_superseded_values`, `architecture_merge_rules_cover_registers_ties_and_status_conflicts`, and `shuffled_and_duplicated_ops_converge`
+  - §6.3 add-wins labels/dependencies, concurrent cycle deactivation, and cross-project isolation: `labels_are_add_wins`, `dependency_edges_are_add_wins_and_project_scoped`, `concurrent_label_and_dependency_adds_survive_a_later_unobserving_remove`, `concurrent_dependency_cycle_drops_highest_hlc_edge`, `concurrent_dependency_cycles_converge_and_drop_the_highest_hlc_edge`, and `shuffled_and_duplicated_ops_converge` (see [ADR 0003](adr/0003-observed-add-set-removals.md))
+  - §6.4 same-date and different-date recurring completions and reopen idempotence: `concurrent_completions_create_one_deterministic_occurrence`, `concurrent_completions_on_different_dates_leave_one_open_successor`, `reopen_and_complete_again_does_not_create_another_occurrence`, and `different_date_completions_converge_when_shuffled_and_duplicated`
+  - §6.5 project archive exclusion without deletion: `architecture_merge_rules_cover_registers_ties_and_status_conflicts` and `project_fields_use_last_writer_wins`
+  - §6.6 order/duplication convergence: `shuffled_and_duplicated_ops_converge`, `concurrent_dependency_cycles_converge_and_drop_the_highest_hlc_edge`, and `different_date_completions_converge_when_shuffled_and_duplicated`
 - [x] The repository-stored synthetic [M0/M1 op-log corpus](../crates/tracker-cli/tests/fixtures/replay/) replays to its expected state. Automated tests also check M0 database migration and rebuild equivalence.
 - [x] Still no known networking crates in the runtime dependency tree (`cargo tree --locked --workspace -e normal`).
 

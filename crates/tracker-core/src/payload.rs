@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountId, Priority, RankingMode, RecurrenceRule, TaskId, TaskStatus};
+use crate::{AccountId, OpId, Priority, RankingMode, RecurrenceRule, TaskId, TaskStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectCreate {
@@ -102,4 +102,10 @@ pub struct TaskLabel {
 pub struct Dependency {
     pub task: TaskId,
     pub blocker: TaskId,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ObservedRemove<T> {
+    pub target: T,
+    pub observed_adds: BTreeSet<OpId>,
 }

@@ -44,9 +44,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             let skipped = store
                 .all_ops()?
                 .iter()
-                .filter(|op| {
-                    op.kind_ver != 1 || matches!(op.kind, tracker_core::OpKind::Unknown(_))
-                })
+                .filter(|op| !op.is_supported())
                 .count();
             if skipped > 0 {
                 eprintln!("warning: skipped {skipped} operations with unknown kind or version");

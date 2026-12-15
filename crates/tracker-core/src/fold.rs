@@ -2,12 +2,12 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use serde::de::DeserializeOwned;
 
-use crate::dependency::dependency_cycle;
 use crate::{
-    Dependency, Error, FieldMeta, FieldValue, LabelChange, Op, OpKind, Project, ProjectCreate,
-    ProjectField, ProjectSet, RankingMode, Stamp, Task, TaskCreate, TaskField, TaskLabel, TaskSet,
-    TaskStatus, VersionedValue, View,
+    Dependency, Error, FieldMeta, FieldValue, LabelChange, LabelRegister, Op, OpId, OpKind,
+    Project, ProjectCreate, ProjectField, ProjectSet, RankingMode, Stamp, Task, TaskCreate,
+    TaskField, TaskLabel, TaskSet, TaskStatus, VersionedValue, View,
 };
+use crate::{dependency::dependency_cycle, payload::ObservedRemove};
 
 pub fn fold(ops: &[Op]) -> Result<View, Error> {
     let mut ordered: Vec<&Op> = ops.iter().collect();
@@ -16,7 +16,7 @@ pub fn fold(ops: &[Op]) -> Result<View, Error> {
     let mut view = View::default();
     let mut seen = BTreeSet::new();
     for op in ordered {
-        if !seen.insert(op.id) || op.kind_ver != 1 {
+        if !seen.insert(op.id) || !op.is_supported() {
             continue;
         }
 
@@ -286,7 +286,7 @@ fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
         optional(body.recurrence, FieldValue::Recurrence),
     );
     for label in body.labels {
-        apply_label(view, op, id, label, LabelChange::Add);
+        apply_label(view, id, label, MembershipChange::Add(stamp));
     }
     Ok(())
 }
@@ -407,16 +407,62 @@ fn apply_task_set(view: &mut View, op: &Op) -> Result<(), Error> {
     Ok(())
 }
 
+enum MembershipChange {
+    Add(Stamp),
+    LegacyRemove(Stamp),
+    ObservedRemove(BTreeSet<OpId>),
+}
+
+impl MembershipChange {
+    fn apply(self, register: &mut LabelRegister) {
+        match self {
+            Self::Add(stamp) => {
+                register.adds.insert(stamp);
+            }
+            Self::LegacyRemove(stamp) => {
+                register.legacy_removed = register.legacy_removed.max(Some(stamp));
+            }
+            Self::ObservedRemove(adds) => register.removed_adds.extend(adds),
+        }
+    }
+}
+
 fn apply_task_label(view: &mut View, op: &Op) -> Result<(), Error> {
-    let body: TaskLabel = decode_body(op)?;
+    let (body, change) = if op.kind_ver == 2 {
+        let body: ObservedRemove<TaskLabel> = decode_body(op)?;
+        (
+            body.target,
+            MembershipChange::ObservedRemove(body.observed_adds),
+        )
+    } else {
+        let body: TaskLabel = decode_body(op)?;
+        let change = match body.change {
+            LabelChange::Add => MembershipChange::Add(stamp(op)),
+            LabelChange::Remove => MembershipChange::LegacyRemove(stamp(op)),
+        };
+        (body, change)
+    };
     if view.tasks.contains_key(&body.task) {
-        apply_label(view, op, body.task, body.label, body.change);
+        apply_label(view, body.task, body.label, change);
     }
     Ok(())
 }
 
 fn apply_dependency(view: &mut View, op: &Op, add: bool) -> Result<(), Error> {
-    let body: Dependency = decode_body(op)?;
+    let (body, change) = if op.kind_ver == 2 {
+        let body: ObservedRemove<Dependency> = decode_body(op)?;
+        (
+            body.target,
+            MembershipChange::ObservedRemove(body.observed_adds),
+        )
+    } else {
+        let change = if add {
+            MembershipChange::Add(stamp(op))
+        } else {
+            MembershipChange::LegacyRemove(stamp(op))
+        };
+        (decode_body::<Dependency>(op)?, change)
+    };
     let task_matches = view
         .tasks
         .get(&body.task)
@@ -435,30 +481,16 @@ fn apply_dependency(view: &mut View, op: &Op, add: bool) -> Result<(), Error> {
         .dependencies
         .entry((body.task, body.blocker))
         .or_default();
-    let previous = if add {
-        &mut register.added
-    } else {
-        &mut register.removed
-    };
-    if previous.is_none_or(|current| stamp > current) {
-        *previous = Some(stamp);
-    }
-    if creates_cycle && register.dropped.is_none_or(|current| stamp > current) {
-        register.dropped = Some(stamp);
+    change.apply(&mut register.membership);
+    if creates_cycle {
+        register.dropped.insert(stamp);
     }
     Ok(())
 }
 
-fn apply_label(view: &mut View, op: &Op, task: crate::TaskId, label: String, change: LabelChange) {
-    let stamp = stamp(op);
+fn apply_label(view: &mut View, task: crate::TaskId, label: String, change: MembershipChange) {
     let register = view.labels.entry((task, label.clone())).or_default();
-    let previous = match change {
-        LabelChange::Add => &mut register.added,
-        LabelChange::Remove => &mut register.removed,
-    };
-    if previous.is_none_or(|current| stamp > current) {
-        *previous = Some(stamp);
-    }
+    change.apply(register);
     let present = register.is_present();
     if let Some(task) = view.tasks.get_mut(&task) {
         if present {
@@ -885,17 +917,21 @@ mod tests {
         let dropped = &view.dependencies[&(OTHER_TASK, TASK)];
         assert!(!dropped.is_present());
         assert!(dropped.is_dropped());
-        assert_eq!(dropped.dropped, Some(dropped_stamp));
+        assert_eq!(dropped.dropped, BTreeSet::from([dropped_stamp]));
 
-        ops.push(op(
-            15,
-            5,
-            OpKind::DepRemove,
-            &Dependency {
-                task: TASK,
-                blocker: OTHER_TASK,
+        let remove = crate::remove_dependency(
+            &view,
+            TASK,
+            OTHER_TASK,
+            crate::OpMeta {
+                id: OpId::from_bytes([15; 16]),
+                device: remote,
+                actor: ActorId::from_bytes([3; 16]),
+                hlc: Hlc::new(5, 0, remote),
             },
-        ));
+        )
+        .expect("observed remove should build");
+        ops.push(remove);
         ops.push(op(
             16,
             6,

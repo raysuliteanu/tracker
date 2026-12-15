@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use crate::payload::ObservedRemove;
 use crate::{Dependency, Error, Op, OpKind, OpMeta, Task, TaskId, View, encode_body};
 
 pub struct DependencyLink<'a> {
@@ -67,19 +68,34 @@ fn dependency_op(
     if add && let Some(cycle) = dependency_cycle(view, task, blocker) {
         return Err(Error::DependencyCycle { cycle });
     }
+    let target = Dependency { task, blocker };
+    let (kind, kind_ver, body) = if add {
+        (OpKind::DepAdd, 1, encode_body(&target)?)
+    } else {
+        let observed_adds = view
+            .dependencies
+            .get(&(task, blocker))
+            .into_iter()
+            .flat_map(|register| register.membership.observed_adds())
+            .collect();
+        (
+            OpKind::DepRemove,
+            2,
+            encode_body(&ObservedRemove {
+                target,
+                observed_adds,
+            })?,
+        )
+    };
     Ok(Op {
         id: meta.id,
         device: meta.device,
         actor: meta.actor,
         hlc: meta.hlc,
         project: current.project,
-        kind: if add {
-            OpKind::DepAdd
-        } else {
-            OpKind::DepRemove
-        },
-        kind_ver: 1,
-        body: encode_body(&Dependency { task, blocker })?,
+        kind,
+        kind_ver,
+        body,
     })
 }
 
@@ -184,12 +200,14 @@ mod tests {
             hlc: Hlc::new(1, 0, device),
         };
         let present = DependencyRegister {
-            added: Some(Stamp {
-                hlc: meta.hlc,
-                op: meta.id,
-            }),
-            removed: None,
-            dropped: None,
+            membership: crate::LabelRegister {
+                adds: BTreeSet::from([Stamp {
+                    hlc: meta.hlc,
+                    op: meta.id,
+                }]),
+                ..Default::default()
+            },
+            ..DependencyRegister::default()
         };
         view.dependencies.insert((task, blocker), present.clone());
         view.dependencies.insert((third, task), present);
@@ -250,15 +268,18 @@ mod tests {
         view.dependencies.insert(
             (task, blocker),
             DependencyRegister {
-                added: Some(Stamp {
-                    hlc: Hlc::new(1, 0, device),
-                    op: meta.id,
-                }),
-                removed: Some(Stamp {
-                    hlc: Hlc::new(2, 0, device),
-                    op: meta.id,
-                }),
-                dropped: None,
+                membership: crate::LabelRegister {
+                    adds: BTreeSet::from([Stamp {
+                        hlc: Hlc::new(1, 0, device),
+                        op: meta.id,
+                    }]),
+                    legacy_removed: Some(Stamp {
+                        hlc: Hlc::new(2, 0, device),
+                        op: meta.id,
+                    }),
+                    ..Default::default()
+                },
+                ..DependencyRegister::default()
             },
         );
 

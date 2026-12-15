@@ -128,12 +128,14 @@ fn add_dependency(view: &mut View, task: u8, blocker: u8) {
             TaskId::from_bytes([blocker; 16]),
         ),
         DependencyRegister {
-            added: Some(Stamp {
-                hlc: Hlc::new(1, 0, device),
-                op: OpId::from_bytes([255; 16]),
-            }),
-            removed: None,
-            dropped: None,
+            membership: tracker_core::LabelRegister {
+                adds: BTreeSet::from([Stamp {
+                    hlc: Hlc::new(1, 0, device),
+                    op: OpId::from_bytes([255; 16]),
+                }]),
+                ..Default::default()
+            },
+            ..DependencyRegister::default()
         },
     );
 }

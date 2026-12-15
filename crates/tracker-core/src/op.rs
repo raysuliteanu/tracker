@@ -85,6 +85,14 @@ where
 }
 
 impl Op {
+    pub fn is_supported(&self) -> bool {
+        match (&self.kind, self.kind_ver) {
+            (OpKind::Unknown(_), _) => false,
+            (_, 1) | (OpKind::TaskLabel | OpKind::DepRemove, 2) => true,
+            _ => false,
+        }
+    }
+
     pub fn to_cbor(&self) -> Result<Vec<u8>, Error> {
         let mut encoded = Vec::new();
         ciborium::ser::into_writer(self, &mut encoded)?;
