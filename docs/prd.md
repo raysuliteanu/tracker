@@ -177,7 +177,7 @@ Each criterion is testable. "Shown" means present in CLI output, and in the TUI 
 ### 8.4 Projects, labels, and search
 
 - AC-13: Projects can be created, renamed, and archived. Archiving hides a project's tasks from active views without deleting them.
-- AC-14: `tracker list` filters by project, label, status, due date, and priority, and combinations of these.
+- AC-14: `tracker list` filters by project, label, status, due date, and priority, and combinations of these. Tasks are listed oldest first, or sorted by due date, priority or title with `--sort`, in either direction.
 - AC-15: `tracker find <text>` searches titles and notes.
 - AC-37: `tracker move <task> --project <target>` moves an open task to another project. The new task keeps its details and status, and gets a new ID, which the command prints. The original is cancelled. Dependencies that cannot follow are named in a warning.
 - AC-38: `tracker move --all-from <project> --project <target>` moves every open task in one step, and keeps dependencies between the moved tasks.

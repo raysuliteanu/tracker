@@ -165,6 +165,24 @@ pub struct ListArgs {
     pub due: Option<String>,
     #[arg(long)]
     pub priority: Option<String>,
+    /// Order the tasks. Ties are ordered oldest first.
+    #[arg(long, value_enum, default_value_t = SortArg::Created)]
+    pub sort: SortArg,
+    /// Reverse the order. Tasks without a due date or priority stay last.
+    #[arg(long)]
+    pub reverse: bool,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum SortArg {
+    /// Oldest first.
+    Created,
+    /// Soonest first.
+    Due,
+    /// Highest first.
+    Priority,
+    /// Alphabetical, ignoring case.
+    Title,
 }
 
 #[derive(Debug, Subcommand)]

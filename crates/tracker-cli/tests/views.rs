@@ -179,3 +179,52 @@ fn next_marks_blocked_tasks_and_names_open_blockers() {
     assert_eq!(blocked["blocked_by"][0]["title"], "Open blocker");
     assert_eq!(tasks.last().expect("blocked task should be last"), blocked);
 }
+
+#[test]
+fn list_sorts_by_creation_time_or_a_chosen_field() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    for args in [
+        &["add", "banana", "--due", "2030-01-03", "--priority", "low"][..],
+        &["add", "Cherry"],
+        &["add", "apple", "--due", "2030-01-01", "--priority", "high"],
+        &["add", "Elder", "--priority", "medium"],
+        &["add", "date", "--due", "2030-01-02", "--priority", "high"],
+    ] {
+        success(temp.path(), args);
+    }
+    let titles = |args: &[&str]| -> Vec<String> {
+        success(temp.path(), &[&["list"], args].concat())
+            .lines()
+            .map(|line| line.split(' ').nth(1).expect("title").to_owned())
+            .collect()
+    };
+
+    let created = ["banana", "Cherry", "apple", "Elder", "date"];
+    assert_eq!(titles(&[]), created);
+    assert_eq!(titles(&["--sort", "created"]), created);
+    assert_eq!(
+        titles(&["--reverse"]),
+        ["date", "Elder", "apple", "Cherry", "banana"]
+    );
+    assert_eq!(
+        titles(&["--sort", "title"]),
+        ["apple", "banana", "Cherry", "date", "Elder"]
+    );
+    // Tasks without the field stay last, oldest first, in both directions.
+    assert_eq!(
+        titles(&["--sort", "due"]),
+        ["apple", "date", "banana", "Cherry", "Elder"]
+    );
+    assert_eq!(
+        titles(&["--sort", "due", "--reverse"]),
+        ["banana", "date", "apple", "Cherry", "Elder"]
+    );
+    assert_eq!(
+        titles(&["--sort", "priority"]),
+        ["apple", "date", "Elder", "banana", "Cherry"]
+    );
+    assert_eq!(
+        titles(&["--sort", "priority", "--reverse"]),
+        ["banana", "Elder", "apple", "date", "Cherry"]
+    );
+}

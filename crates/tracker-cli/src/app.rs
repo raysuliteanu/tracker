@@ -4,17 +4,17 @@ use anyhow::Context as _;
 use clap::CommandFactory as _;
 use tracker_core::{
     AddTask, LabelChange, ProjectId, RankFilter, RankingMode, RecurrenceRule, TaskId, TaskPatch,
-    TaskStatus, Weekday, add_dependency, add_project, add_task, archive_project, change_status,
-    complete_task, list_dependencies, move_tasks, moved_to, open_blockers, parse_due_date, rank,
-    remove_dependency, rename_project, set_label, set_ranking_mode, set_task_fields,
-    validate_recurrence,
+    TaskSort, TaskStatus, Weekday, add_dependency, add_project, add_task, archive_project,
+    change_status, complete_task, list_dependencies, move_tasks, moved_to, open_blockers,
+    parse_due_date, rank, remove_dependency, rename_project, set_label, set_ranking_mode,
+    set_task_fields, sort_tasks, validate_recurrence,
 };
 
 use crate::{
     cli::{
         AddArgs, AdminCommand, Cli, Command, ConfigCommand, DepCommand, DependencyArgs, EditArgs,
         ExportFormat, FindArgs, IdArgs, ListArgs, MoveArgs, NextArgs, ProjectCommand,
-        RankingModeArg,
+        RankingModeArg, SortArg,
     },
     context::{Context, Writer, now_ms},
     output::{
@@ -421,7 +421,14 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
         priority: args.priority.as_deref().map(str::parse).transpose()?,
     };
     let view = context.view()?;
-    let tasks = context.store.list(&filter)?;
+    let mut tasks = context.store.list(&filter)?;
+    let sort = match args.sort {
+        SortArg::Created => TaskSort::Created,
+        SortArg::Due => TaskSort::Due,
+        SortArg::Priority => TaskSort::Priority,
+        SortArg::Title => TaskSort::Title,
+    };
+    sort_tasks(&mut tasks, sort, args.reverse);
     if json {
         return print_json(ResultData::Tasks(
             tasks.iter().map(RankedTaskJson::plain).collect(),

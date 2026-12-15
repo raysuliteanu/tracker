@@ -7,7 +7,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 - Capture and change: `add`, `done`, `start`, `wait`, `cancel`, `reopen`, `edit`.
 - Move: `move <task> --project <target>` or `move --all-from <project> --project <target>`. See [Moving tasks](#moving-tasks).
 - Dependencies: `dep add <task> <blocker>`, `dep list <task>`, `dep remove <task> <blocker>`.
-- Read: `next`, `next --explain`, `list`, `find <text> [--project <name-or-id>]`, `view <task-id-prefix>`. `view` shows full task details, including notes, project name, recurrence, timestamps, dependencies, and open blockers. Blocked tasks remain in `next`, below unblocked tasks, and show their open blockers by name.
+- Read: `next`, `next --explain`, `list [--sort created|due|priority|title] [--reverse]`, `find <text> [--project <name-or-id>]`, `view <task-id-prefix>`. `view` shows full task details, including notes, project name, recurrence, timestamps, dependencies, and open blockers. `list` shows the oldest tasks first by default. Tasks without a due date or priority come last when sorting by that field, in both directions. Blocked tasks remain in `next`, below unblocked tasks, and show their open blockers by name.
 - Projects: `project add`, `project rename`, `project archive`, `project ranking`.
 - Data: `export --format state|log`, `import <path>`, `admin rebuild`.
 - Configuration: `config show`, `config get`, `config set`, `config edit`, `config path`.

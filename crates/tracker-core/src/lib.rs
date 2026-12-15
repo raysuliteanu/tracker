@@ -11,6 +11,7 @@ mod op;
 mod payload;
 mod ranking;
 mod recurrence;
+mod sorting;
 mod transition;
 mod validation;
 mod view;
@@ -34,6 +35,7 @@ pub use payload::{
 };
 pub use ranking::{Factor, FactorName, RankFilter, RankedTask, rank};
 pub use recurrence::{RecurrenceRule, Weekday, next_due_date, occurrence_id, validate_recurrence};
+pub use sorting::{TaskSort, sort_tasks};
 pub use transition::{TaskState, transition};
 pub use validation::{parse_due_date, validate_label, validate_title};
 pub use view::{

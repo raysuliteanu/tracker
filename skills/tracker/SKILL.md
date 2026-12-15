@@ -36,6 +36,7 @@ tracker next [--explain] [--project <name-or-id>] [--label <label>]
 tracker list [--project <name-or-id>] [--label <label>]
              [--status pending|active|waiting|done|cancelled]
              [--due YYYY-MM-DD] [--priority low|medium|high]
+             [--sort created|due|priority|title] [--reverse]
 tracker find <text> [--project <name-or-id>]
 tracker view <task-id-prefix>
 tracker dep add <task> <blocker>
@@ -55,6 +56,8 @@ tracker completions bash|zsh|fish
 The first command creates an Inbox project and uses it as the fallback default. Set `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands in another project without `--project`. Projects default to computed ranking. Archived projects are hidden from active views. Save the full project UUID returned by `project add`; use it instead of the name if a project name is ambiguous.
 
 Completing a recurring task creates its next occurrence, due after both today and the task's own due date. Completing early therefore skips to the following date, and completing late does not create the missed ones. `tracker view` on the completed task shows the new one under "Occurrence created".
+
+`list` shows the oldest tasks first unless `--sort` is given. Use `next`, not `list`, to decide what to work on.
 
 ## JSON and schema
 
