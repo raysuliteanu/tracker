@@ -20,15 +20,21 @@ pub fn fold(ops: &[Op]) -> Result<View, Error> {
             continue;
         }
 
-        match op.kind {
-            OpKind::ProjectCreate => apply_project_create(&mut view, op)?,
-            OpKind::ProjectSet => apply_project_set(&mut view, op)?,
-            OpKind::TaskCreate => apply_task_create(&mut view, op)?,
-            OpKind::TaskSet => apply_task_set(&mut view, op)?,
-            OpKind::TaskLabel => apply_task_label(&mut view, op)?,
-            OpKind::DepAdd => apply_dependency(&mut view, op, true)?,
-            OpKind::DepRemove => apply_dependency(&mut view, op, false)?,
-            OpKind::Unknown(_) => {}
+        let applied = match op.kind {
+            OpKind::ProjectCreate => apply_project_create(&mut view, op),
+            OpKind::ProjectSet => apply_project_set(&mut view, op),
+            OpKind::TaskCreate => apply_task_create(&mut view, op),
+            OpKind::TaskSet => apply_task_set(&mut view, op),
+            OpKind::TaskLabel => apply_task_label(&mut view, op),
+            OpKind::DepAdd => apply_dependency(&mut view, op, true),
+            OpKind::DepRemove => apply_dependency(&mut view, op, false),
+            OpKind::Unknown(_) => Ok(()),
+        };
+        match applied {
+            // The log is append-only, so one bad body must not make it unusable.
+            // Each apply function decodes before it changes the view.
+            Err(Error::CborDecode(_)) => {}
+            other => other?,
         }
     }
     cancel_superseded_occurrences(&mut view);
@@ -1032,6 +1038,39 @@ mod tests {
                 expected,
                 "{kind:?} from another project was applied"
             );
+        }
+    }
+
+    #[test]
+    fn undecodable_bodies_are_skipped_without_losing_other_ops() {
+        for kind in [
+            OpKind::ProjectCreate,
+            OpKind::ProjectSet,
+            OpKind::TaskCreate,
+            OpKind::TaskSet,
+            OpKind::TaskLabel,
+            OpKind::DepAdd,
+            OpKind::DepRemove,
+        ] {
+            let mut ops = base_ops();
+            let mut bad = op(12, 3, kind.clone(), &());
+            bad.body = vec![0xff];
+            assert!(!bad.has_valid_body(), "{kind:?}");
+            ops.push(bad);
+            let edit = op(
+                13,
+                4,
+                OpKind::TaskSet,
+                &TaskSet {
+                    title: Some("Edited".to_owned()),
+                    ..TaskSet::new(TASK)
+                },
+            );
+            assert!(edit.has_valid_body());
+            ops.push(edit);
+
+            let view = fold(&ops).expect("a bad body must not fail the fold");
+            assert_eq!(view.tasks[&TASK].title, "Edited", "{kind:?}");
         }
     }
 

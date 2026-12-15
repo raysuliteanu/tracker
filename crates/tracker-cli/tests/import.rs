@@ -273,3 +273,49 @@ fn edits_apply_after_importing_a_log_from_a_faster_clock() {
         "completion time must be real time, not the absorbed logical clock"
     );
 }
+
+#[test]
+fn an_undecodable_op_is_reported_and_does_not_block_later_commands() {
+    let source = tempfile::tempdir().expect("source directory");
+    let destination = tempfile::tempdir().expect("destination directory");
+    success(source.path(), &["add", "Original"]);
+    let mut log: serde_json::Value =
+        serde_json::from_slice(&success(source.path(), &["export", "--format", "log"]))
+            .expect("log export should parse");
+    let ops = log["ops"].as_array_mut().expect("ops array");
+    let mut bad = ops.last().expect("task create").clone();
+    bad["id"] = uuid::Uuid::new_v4().to_string().into();
+    bad["kind"] = "task.set".into();
+    bad["body"] = serde_json::json!([255]);
+    ops.push(bad);
+    let path = source.path().join("log.json");
+    std::fs::write(&path, log.to_string()).expect("log should be written");
+
+    for args in [
+        &["import", path.to_str().expect("UTF-8 path")][..],
+        &["admin", "rebuild"][..],
+    ] {
+        let output = run(destination.path(), args);
+        assert!(output.status.success(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("skipped 1 operation"),
+            "{args:?} did not report the skipped operation"
+        );
+    }
+    let id = view(destination.path())
+        .1
+        .keys()
+        .next()
+        .expect("imported task")
+        .to_string();
+    success(destination.path(), &["edit", &id, "--title", "Edited"]);
+    assert_eq!(
+        view(destination.path())
+            .1
+            .values()
+            .next()
+            .expect("task")
+            .title,
+        "Edited"
+    );
+}

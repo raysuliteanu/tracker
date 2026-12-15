@@ -43,14 +43,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Project(command)) => project(command, json),
         Some(Command::Admin(AdminCommand::Rebuild)) => {
             let mut store = tracker_store::Store::open_default().context("open Tracker store")?;
-            let skipped = store
-                .all_ops()?
-                .iter()
-                .filter(|op| !op.is_supported())
-                .count();
-            if skipped > 0 {
-                eprintln!("warning: skipped {skipped} operations with unknown kind or version");
-            }
+            warn_skipped(&store.all_ops()?);
             store.rebuild().context("rebuild Tracker view")?;
             if json {
                 print_json(ResultData::Message {
@@ -687,7 +680,17 @@ fn import_log(ops: Vec<crate::export::LogOp>) -> anyhow::Result<usize> {
     }
     let count = ops.len();
     store.import_log(&ops)?;
+    warn_skipped(ops.iter().map(|stored| &stored.op));
     Ok(count)
+}
+
+fn warn_skipped<'a>(ops: impl IntoIterator<Item = &'a tracker_core::Op>) {
+    let skipped = ops.into_iter().filter(|op| !op.has_valid_body()).count();
+    if skipped > 0 {
+        eprintln!(
+            "warning: skipped {skipped} operation(s) with an unknown kind or version, or an invalid body"
+        );
+    }
 }
 
 fn import_state(
