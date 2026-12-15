@@ -210,6 +210,7 @@ Each task field is a last-writer-wins register ordered by HLC. A losing value mo
 - **Labels:** add-wins set (an add with a later or concurrent HLC beats a remove). Concurrent add/remove resolves to present.
 - **Dependencies:** add-wins edge set within a project.
 - **Cycles from concurrent adds.** The local command rejects a cycle (AC-17). Two devices can each add one edge of a cycle offline. The fold detects a cycle when applying an edge and **deactivates the edge with the highest HLC in the cycle**. The edge stays in the log; the activity log and `tracker dep list` show it as "dropped to resolve a cycle." The rule is deterministic, so every device converges.
+- **Ops are project-scoped.** A fold ignores any task op whose project differs from the task's project. The first create decides a task's project.
 - **Cross-project edges** are impossible by construction: `dep.add` is a project-scoped op, and a fold ignores an edge whose endpoints are not both in its project.
 
 ### 6.4 Recurrence under concurrency

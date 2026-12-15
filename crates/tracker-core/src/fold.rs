@@ -82,6 +82,14 @@ fn decode_body<T: DeserializeOwned>(op: &Op) -> Result<T, Error> {
     Ok(ciborium::de::from_reader(op.body.as_slice())?)
 }
 
+/// Projects are separate sharing boundaries, so an op may only touch tasks of
+/// its own project.
+fn owns_task(view: &View, op: &Op, task: crate::TaskId) -> bool {
+    view.tasks
+        .get(&task)
+        .is_some_and(|task| task.project == op.project)
+}
+
 fn stamp(op: &Op) -> Stamp {
     Stamp {
         hlc: op.hlc,
@@ -199,6 +207,9 @@ fn update_project_field(
 
 fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
     let body: TaskCreate = decode_body(op)?;
+    if view.tasks.contains_key(&body.task) && !owns_task(view, op, body.task) {
+        return Ok(());
+    }
     view.tasks.entry(body.task).or_insert_with(|| Task {
         id: body.task,
         project: op.project,
@@ -304,7 +315,7 @@ fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
 
 fn apply_task_set(view: &mut View, op: &Op) -> Result<(), Error> {
     let body: TaskSet = decode_body(op)?;
-    if !view.tasks.contains_key(&body.task) {
+    if !owns_task(view, op, body.task) {
         return Ok(());
     }
     let id = body.task;
@@ -458,7 +469,7 @@ fn apply_task_label(view: &mut View, op: &Op) -> Result<(), Error> {
         };
         (body, change)
     };
-    if view.tasks.contains_key(&body.task) {
+    if owns_task(view, op, body.task) {
         apply_label(view, body.task, body.label, change);
     }
     Ok(())
@@ -479,15 +490,7 @@ fn apply_dependency(view: &mut View, op: &Op, add: bool) -> Result<(), Error> {
         };
         (decode_body::<Dependency>(op)?, change)
     };
-    let task_matches = view
-        .tasks
-        .get(&body.task)
-        .is_some_and(|task| task.project == op.project);
-    let blocker_matches = view
-        .tasks
-        .get(&body.blocker)
-        .is_some_and(|task| task.project == op.project);
-    if !task_matches || !blocker_matches {
+    if !owns_task(view, op, body.task) || !owns_task(view, op, body.blocker) {
         return Ok(());
     }
 
@@ -979,6 +982,57 @@ mod tests {
         let readded = &view.dependencies[&(OTHER_TASK, TASK)];
         assert!(readded.is_present());
         assert!(!readded.is_dropped());
+    }
+
+    #[test]
+    fn ops_from_another_project_do_not_change_a_task() {
+        let mut ops = base_ops();
+        let mut other_project = op(
+            12,
+            3,
+            OpKind::ProjectCreate,
+            &ProjectCreate {
+                name: "Other".to_owned(),
+                owner: AccountId::from_bytes([3; 16]),
+            },
+        );
+        other_project.project = OTHER_PROJECT;
+        ops.push(other_project);
+        let expected = fold(&ops).expect("base fold should succeed");
+
+        let set = op(
+            13,
+            4,
+            OpKind::TaskSet,
+            &TaskSet {
+                title: Some("Foreign".to_owned()),
+                ..TaskSet::new(TASK)
+            },
+        );
+        let label = op(
+            14,
+            5,
+            OpKind::TaskLabel,
+            &TaskLabel {
+                task: TASK,
+                label: "foreign".to_owned(),
+                change: LabelChange::Add,
+            },
+        );
+        let mut create = ops[1].clone();
+        create.id = OpId::from_bytes([15; 16]);
+        create.hlc = Hlc::new(6, 0, create.device);
+        for mut foreign in [set, label, create] {
+            foreign.project = OTHER_PROJECT;
+            let mut ops = ops.clone();
+            let kind = foreign.kind.clone();
+            ops.push(foreign);
+            assert_eq!(
+                fold(&ops).expect("foreign op should fold"),
+                expected,
+                "{kind:?} from another project was applied"
+            );
+        }
     }
 
     #[test]
