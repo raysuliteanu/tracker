@@ -245,7 +245,11 @@ pub fn complete_task(
         // Completing again must not give an existing branch a newer merge stamp.
         return change_status(view, task, TaskStatus::Done, now_ms, meta);
     }
-    let due = next_due_date(&rule, completion_date)?;
+    // Completing early must not schedule the same date again.
+    let from = current
+        .due
+        .map_or(completion_date, |due| due.max(completion_date));
+    let due = next_due_date(&rule, from)?;
     let occurrence = current
         .occurrence_created
         .unwrap_or_else(|| occurrence_id(task, due));
@@ -615,6 +619,57 @@ mod tests {
         assert_eq!(child.created, 100);
         assert_eq!(child.started, None);
         assert_eq!(child.completed, None);
+    }
+
+    #[test]
+    fn next_occurrence_is_after_both_the_due_date_and_the_completion_date() {
+        let friday = RecurrenceRule::Weekly {
+            weekdays: BTreeSet::from([crate::Weekday::Friday]),
+        };
+        let every_ten = RecurrenceRule::EveryNDays { days: 10 };
+        for (rule, due, completed, expected) in [
+            // Early: Friday's task done on Tuesday moves to the following Friday.
+            (
+                &friday,
+                date(2026, 12, 18),
+                date(2026, 12, 15),
+                date(2026, 12, 25),
+            ),
+            (
+                &every_ten,
+                date(2026, 12, 18),
+                date(2026, 12, 15),
+                date(2026, 12, 28),
+            ),
+            // Late: missed occurrences are not created.
+            (
+                &friday,
+                date(2026, 12, 4),
+                date(2026, 12, 15),
+                date(2026, 12, 18),
+            ),
+            (
+                &every_ten,
+                date(2026, 12, 4),
+                date(2026, 12, 15),
+                date(2026, 12, 25),
+            ),
+        ] {
+            let mut view = view();
+            let task = view.tasks.get_mut(&TASK).expect("task exists");
+            task.recurrence = Some(rule.clone());
+            task.due = Some(due);
+
+            let ops = complete_task(&view, TASK, 100, completed, meta(), meta())
+                .expect("recurring task should complete");
+
+            let child: TaskCreate = body(&ops[1]);
+            assert_eq!(
+                child.due,
+                Some(expected),
+                "{rule:?} due {due} done {completed}"
+            );
+        }
     }
 
     #[test]

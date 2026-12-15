@@ -115,7 +115,7 @@ Transitions:
 ### 6.4 Recurrence
 
 - A recurring task has a rule. Rules in v1 cover daily, weekly (chosen weekdays), monthly (day of month), and every N days. Rules are no more complex than this.
-- Recurrence is reschedule-on-complete. Completing a recurring task marks it done and creates the next occurrence with the next due date.
+- Recurrence is reschedule-on-complete. Completing a recurring task marks it done and creates the next occurrence. Its due date is the first one the rule allows after the later of the completion date and the task's due date, so completing early does not repeat the same date.
 - The next occurrence copies title, notes, project, priority, labels, and recurrence. It does not copy dependencies or assignee, and it starts as pending.
 - Missed occurrences are not created in bulk. Only one next occurrence exists at a time.
 

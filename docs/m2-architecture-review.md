@@ -219,7 +219,7 @@ These are expected gaps, listed so that M2-D includes them:
 
 - **S-8** requires *hybrid* post-quantum key establishment. The spec uses a pre-shared 256-bit secret instead, which is sound for one person's devices. Amend S-8 to allow it, so the deviation is yours and not the spec's.
 - **AC-29** prints a warning on every command while sync fails. Read literally, that includes every command on a plane. Exclude being offline.
-- **§6.4** should say what completing a recurring task *early* does. Completing Friday's weekly task on Tuesday creates another one due the same Friday. That follows the documented rule, but looks wrong to a user. Consider scheduling after the later of the completion date and the due date.
+- **§6.4** should say what completing a recurring task *early* does. Completing Friday's weekly task on Tuesday creates another one due the same Friday. That follows the documented rule, but looks wrong to a user. Consider scheduling after the later of the completion date and the due date. *Done 2026-12-15.*
 
 **Out of date or inconsistent**
 

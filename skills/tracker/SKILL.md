@@ -12,7 +12,7 @@ Tracker is an offline-first, non-interactive personal task CLI. Use it to record
 - Do not prompt the user through Tracker; commands never ask for interactive input.
 - Notes open `$EDITOR` only when `--edit-notes` is explicitly requested. `config edit` opens it only on request.
 - Put `--json` before a data command when automation needs structured output, for example `tracker --json next`.
-- Data is written to stdout. Warnings go to stderr; JSON stdout remains valid when warnings exist. Completing a blocked task succeeds and warns with the names of its open blockers.
+- Data is written to stdout. Warnings go to stderr; JSON stdout remains valid when warnings exist. Completing a blocked task succeeds and warns with the names of its open blockers. `import` and `admin rebuild` warn when they keep but skip operations they cannot use.
 - Task IDs displayed to humans are shortest unique hexadecimal prefixes of at least 4 characters. Any unambiguous prefix is accepted. JSON always contains full UUIDs; save and reuse those IDs in scripts.
 - Never infer success from output text. Check the exit status.
 
@@ -54,6 +54,8 @@ tracker completions bash|zsh|fish
 
 The first command creates an Inbox project and uses it as the fallback default. Set `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands in another project without `--project`. Projects default to computed ranking. Archived projects are hidden from active views. Save the full project UUID returned by `project add`; use it instead of the name if a project name is ambiguous.
 
+Completing a recurring task creates its next occurrence, due after both today and the task's own due date. Completing early therefore skips to the following date, and completing late does not create the missed ones. `tracker view` on the completed task shows the new one under "Occurrence created".
+
 ## JSON and schema
 
 Every data command accepts `--json` and emits an object with `schema_version: 1` and a tagged `result`. Example:
@@ -85,7 +87,7 @@ The generated command schema is `/Users/raysuliteanu/src/tracker/docs/json-schem
 - `1`: other error.
 - `2`: usage or invalid input.
 - `3`: task or project not found.
-- `4`: conflict, including invalid transitions and ambiguous ID prefixes.
+- `4`: conflict, including invalid transitions, ambiguous ID prefixes, and moving a task that is closed or was already moved. Nothing was changed. If another process may have completed the task first, check it with `tracker view`.
 
 ## Data path
 

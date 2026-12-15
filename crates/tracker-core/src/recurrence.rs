@@ -51,15 +51,15 @@ pub fn occurrence_id(parent: TaskId, due: Date) -> TaskId {
     ))
 }
 
-/// Returns the first scheduled date strictly after the completion date.
+/// Returns the first scheduled date strictly after the given date.
 /// Monthly dates clamp to the last day of shorter months.
-pub fn next_due_date(rule: &RecurrenceRule, completion: Date) -> Result<Date, Error> {
+pub fn next_due_date(rule: &RecurrenceRule, after: Date) -> Result<Date, Error> {
     validate_recurrence(rule)?;
     match rule {
-        RecurrenceRule::Daily => add_days(completion, 1),
+        RecurrenceRule::Daily => add_days(after, 1),
         RecurrenceRule::Weekly { weekdays } => {
             for offset in 1..=7 {
-                let candidate = add_days(completion, offset)?;
+                let candidate = add_days(after, offset)?;
                 if weekdays.contains(&Weekday::from_civil(candidate.weekday())) {
                     return Ok(candidate);
                 }
@@ -67,17 +67,17 @@ pub fn next_due_date(rule: &RecurrenceRule, completion: Date) -> Result<Date, Er
             Err(invalid("weekly rule has no matching weekday"))
         }
         RecurrenceRule::Monthly { day } => {
-            let current = monthly_date(completion, *day)?;
-            if current > completion {
+            let current = monthly_date(after, *day)?;
+            if current > after {
                 return Ok(current);
             }
-            let next_month = completion
+            let next_month = after
                 .first_of_month()
                 .checked_add(Span::new().months(1))
                 .map_err(|error| invalid(error.to_string()))?;
             monthly_date(next_month, *day)
         }
-        RecurrenceRule::EveryNDays { days } => add_days(completion, i64::from(*days)),
+        RecurrenceRule::EveryNDays { days } => add_days(after, i64::from(*days)),
     }
 }
 
