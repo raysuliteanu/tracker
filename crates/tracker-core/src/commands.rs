@@ -758,6 +758,64 @@ mod tests {
         }
     }
 
+    /// One device completes a daily task and its successor; another, offline,
+    /// completes the original a day later. `ahead_wall` orders the two devices.
+    fn forked_daily_chain(ahead_wall: u64, behind_wall: u64) -> Vec<crate::Op> {
+        let base = recurring_ops();
+        let complete = |ops: &[crate::Op], task, first_id, device, wall_ms, day| {
+            complete_task(
+                &fold(ops).expect("ops should fold"),
+                task,
+                wall_ms,
+                day,
+                op_meta(first_id, device, wall_ms),
+                op_meta(first_id + 1, device, wall_ms + 1),
+            )
+            .expect("recurring task should complete")
+        };
+        let mut ops = base.clone();
+        let tuesday = occurrence_id(TASK, date(2026, 12, 15));
+        ops.extend(complete(&ops, TASK, 10, 10, ahead_wall, date(2026, 12, 14)));
+        ops.extend(complete(
+            &ops,
+            tuesday,
+            20,
+            10,
+            ahead_wall + 10,
+            date(2026, 12, 15),
+        ));
+        ops.extend(complete(
+            &base,
+            TASK,
+            30,
+            11,
+            behind_wall,
+            date(2026, 12, 16),
+        ));
+        ops
+    }
+
+    #[test]
+    fn forked_recurring_chain_leaves_one_open_successor() {
+        for (ahead, behind) in [(200, 300), (300, 200)] {
+            let merged = fold(&forked_daily_chain(ahead, behind)).expect("fork should fold");
+            let open: Vec<_> = merged
+                .tasks
+                .values()
+                .filter(|task| task.status.blocks_dependency())
+                .map(|task| task.due)
+                .collect();
+            let expected = if ahead > behind {
+                date(2026, 12, 16)
+            } else {
+                date(2026, 12, 17)
+            };
+            assert_eq!(open, [Some(expected)], "ahead={ahead} behind={behind}");
+            let tuesday = occurrence_id(TASK, date(2026, 12, 15));
+            assert_eq!(merged.tasks[&tuesday].status, TaskStatus::Done);
+        }
+    }
+
     /// Completes the fixture task as `device`, whose operations start at `first_id`.
     fn complete_on(ops: &[crate::Op], device: u8, first_id: u8, wall_ms: u64) -> Vec<crate::Op> {
         complete_task(

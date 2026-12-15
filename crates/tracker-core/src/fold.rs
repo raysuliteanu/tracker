@@ -53,15 +53,26 @@ fn cancel_superseded_occurrences(view: &mut View) {
             continue;
         }
         for link in &links.superseded {
-            if let FieldValue::TaskRef(child) = link.value
-                && child != winner
-                && child != parent
-                && let Some(task) = view.tasks.get_mut(&child)
-                && task.project == project
-                && task.status.blocks_dependency()
-            {
-                // Project the conflict into status without overwriting the child's logged edits.
-                task.status = TaskStatus::Cancelled;
+            let FieldValue::TaskRef(child) = link.value else {
+                continue;
+            };
+            // The losing device may have completed its child and moved on, so
+            // the open task can be further down its chain.
+            let mut seen = BTreeSet::from([parent, winner]);
+            let mut next = Some(child);
+            while let Some(id) = next.filter(|id| seen.insert(*id)) {
+                let Some(task) = view
+                    .tasks
+                    .get_mut(&id)
+                    .filter(|task| task.project == project)
+                else {
+                    break;
+                };
+                if task.status.blocks_dependency() {
+                    // Project the conflict into status without overwriting the child's logged edits.
+                    task.status = TaskStatus::Cancelled;
+                }
+                next = task.occurrence_created;
             }
         }
     }
