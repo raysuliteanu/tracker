@@ -1,28 +1,80 @@
 # Tracker project instructions
 
-## Dogfood workflow
+## Tracking work with Tracker
 
-Record bugs discovered in Tracker as tasks in the `tracker` project, using the
-`bug` label and reproduction notes:
+This project tracks its own work in Tracker, in the `tracker` project. Always
+pass `--project tracker`; the default project is usually a different one. See
+`skills/tracker/SKILL.md` for the full command reference.
+
+### Regular work
+
+Choose a task that is not marked blocked:
 
 ```sh
+tracker next --project tracker --label m2
+tracker view <task-id>
+```
+
+1. If `view` shows the task as active, someone else may be working on it; ask
+   first. `tracker start` does not warn about this. Otherwise run
+   `tracker start <task-id>` before changing anything.
+2. Read what the notes point to. For milestone tasks, the row in
+   `docs/implementation-plan.md` is authoritative, not the task title.
+3. Write a failing test, implement, and run `just ci`.
+4. Run `tracker done <task-id>` only after verification succeeds.
+
+If you stop before finishing, do not mark the task done. Run
+`tracker wait <task-id>` if it needs a decision or an outside event, otherwise
+leave it active, and tell the user what remains.
+
+Label every new task:
+
+| Label | Use for |
+| --- | --- |
+| `m1`, `m2`, `m3`, ... | Work from the implementation plan, by milestone |
+| `bug` | Defects in Tracker; add the milestone label too if it blocks one |
+| `enhancement` | Improvements that are not in the plan |
+
+Start the title of a plan task with its ID, such as `M2-B.1`, and point its
+notes to the plan row instead of copying the text. When you add, remove or
+change a plan task, update the plan and Tracker together, including
+dependencies (`tracker dep add <task> <blocker>`).
+
+Record work you discover but will not do now as a new task, instead of leaving a
+TODO or widening the current change.
+
+### Bugs
+
+Record every bug you find in Tracker, even if you fix it right away or find it
+while working in another project. Check for an existing report first:
+
+```sh
+tracker find "<keyword>" --project tracker
 tracker add "Bug: <short description>" \
   --project tracker \
   --label bug \
   --notes $'Steps to reproduce:\n1. ...\n\nExpected:\n...\n\nActual:\n...'
 ```
 
-The agent working a bug should also update its status:
+To fix one, follow the steps for regular work, and reproduce the bug with a
+failing regression test before changing the code.
 
-1. Run `tracker start <task-id>` before implementing the fix.
-2. Add or update the regression test and verify the fix.
-3. Run `tracker done <task-id>` only after verification succeeds.
+### Protecting the real data
 
-Use `--project tracker` explicitly for bugs found while working in another
-project. Check open bug work with `tracker list --project tracker --label bug`.
-Dogfooding is ongoing parallel validation, not a fixed-duration milestone gate.
-Keep M0-7.6 active while dogfooding; do not complete it based on elapsed time
-alone.
+- Use the installed `tracker` for task tracking. A development build can upgrade
+  the user's database to a schema that the installed version cannot open.
+- Run development builds only against a temporary store:
+  `TRACKER_HOME="$(mktemp -d)" cargo run -p tracker-cli -- <command>`.
+- Do not run `just dogfood-reset`, `tracker import` or `just install` against
+  the real store unless the user asks.
+- Never edit the database directly.
+
+### Dogfooding
+
+Using Tracker for this work is also how it is tested. Report confusing output,
+missing features and slow commands as `enhancement` or `bug` tasks. Dogfooding
+is ongoing validation, not a fixed-duration milestone gate: keep M0-7.6 and
+M1-2.4 active, and do not complete them based on elapsed time alone.
 
 ## Architecture decision records
 
