@@ -8,12 +8,14 @@ mod query;
 mod search;
 mod store;
 mod view;
+mod write;
 
 pub use activity::{ActivityChange, ActivityEntity, ActivityRecord};
 pub use log::{Origin, StoredOp};
 pub use path::StorePaths;
 pub use query::ListFilter;
 pub use store::Store;
+pub use write::WriteTransaction;
 
 use thiserror::Error;
 

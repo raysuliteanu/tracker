@@ -319,3 +319,30 @@ fn an_undecodable_op_is_reported_and_does_not_block_later_commands() {
         "Edited"
     );
 }
+
+#[test]
+fn a_failed_state_import_changes_nothing_and_can_be_retried() {
+    let source = tempfile::tempdir().expect("source directory");
+    let destination = tempfile::tempdir().expect("destination directory");
+    success(source.path(), &["add", "One"]);
+    success(source.path(), &["add", "Two"]);
+    let export = success(source.path(), &["export"]);
+    let mut broken: serde_json::Value =
+        serde_json::from_slice(&export).expect("state export should parse");
+    // SQLite cannot store this value, so the import fails after earlier operations.
+    broken["tasks"][1]["created"] = u64::MAX.into();
+    let path = source.path().join("state.json");
+    std::fs::write(&path, broken.to_string()).expect("broken export should be written");
+    let path_arg = path.to_str().expect("UTF-8 path");
+
+    assert!(
+        !run(destination.path(), &["import", path_arg])
+            .status
+            .success()
+    );
+    assert!(view(destination.path()).0.is_empty());
+
+    std::fs::write(&path, export).expect("export should be written");
+    success(destination.path(), &["import", path_arg]);
+    assert_eq!(view(source.path()), view(destination.path()));
+}

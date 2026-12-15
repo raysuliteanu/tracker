@@ -22,7 +22,7 @@ pub use commands::{
 pub use dependency::{
     DependencyLink, add_dependency, list_dependencies, open_blockers, remove_dependency,
 };
-pub use fold::fold;
+pub use fold::{apply, fold};
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use inbox::{INBOX_NAME, default_project, ensure_inbox};
 pub use op::{Op, OpKind, encode_body};

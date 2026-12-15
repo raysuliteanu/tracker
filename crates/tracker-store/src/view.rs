@@ -154,7 +154,7 @@ fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
     Ok(())
 }
 
-fn load_view(connection: &Connection, include_meta: bool) -> Result<View, Error> {
+pub(crate) fn load_view(connection: &Connection, include_meta: bool) -> Result<View, Error> {
     let mut view = View {
         projects: load_projects(connection)?,
         tasks: load_tasks(connection)?,

@@ -60,35 +60,9 @@ impl Store {
     }
 
     pub fn commit_local(&mut self, op: &Op, received_at: u64) -> Result<(), Error> {
-        self.commit_inner(op, received_at, None)
-    }
-
-    fn commit_inner(
-        &mut self,
-        op: &Op,
-        received_at: u64,
-        fail_after: Option<usize>,
-    ) -> Result<(), Error> {
-        let transaction = self
-            .connection_mut()
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        append_op_to(&transaction, op, Origin::Local, received_at)?;
-        if fail_after == Some(1) {
-            return Err(std::io::Error::other("injected failure after op append").into());
-        }
-        crate::view::apply_op_to(&transaction)?;
-        if fail_after == Some(2) {
-            return Err(std::io::Error::other("injected failure after view update").into());
-        }
-        transaction.execute(
-            "INSERT INTO outbox (op_id, created_at) VALUES (?1, ?2)",
-            rusqlite::params![op.id.to_string(), to_i64(received_at, "received_at")?],
-        )?;
-        if fail_after == Some(3) {
-            return Err(std::io::Error::other("injected failure after outbox append").into());
-        }
-        transaction.commit()?;
-        Ok(())
+        let mut write = self.begin_write()?;
+        write.append(op, received_at)?;
+        write.commit()
     }
 }
 
@@ -283,8 +257,7 @@ mod tests {
         )
         .expect("project command should be valid");
 
-        for step in 1..=3 {
-            assert!(store.commit_inner(&op, 100, Some(step)).is_err());
+        let assert_empty = |store: &Store, failure: &str| {
             for table in ["ops", "projects", "outbox"] {
                 let count: i64 = store
                     .connection()
@@ -292,8 +265,34 @@ mod tests {
                         row.get(0)
                     })
                     .expect("table should be queryable");
-                assert_eq!(count, 0, "{table} changed after failure at step {step}");
+                assert_eq!(count, 0, "{table} changed after {failure}");
             }
+        };
+
+        let mut write = store.begin_write().expect("write should begin");
+        write.append(&op, 100).expect("op should append");
+        assert_eq!(write.view().projects.len(), 1);
+        drop(write);
+        assert_empty(&store, "an abandoned transaction");
+
+        for (table, failure) in [
+            ("ops", "a failed op append"),
+            ("outbox", "a failed outbox append"),
+            ("projects", "a failed view update"),
+        ] {
+            store
+                .connection()
+                .execute_batch(&format!(
+                    "CREATE TRIGGER injected BEFORE INSERT ON {table}
+                     BEGIN SELECT RAISE(ABORT, 'injected failure'); END;"
+                ))
+                .expect("trigger should install");
+            assert!(store.commit_local(&op, 100).is_err(), "{failure}");
+            store
+                .connection()
+                .execute_batch("DROP TRIGGER injected")
+                .expect("trigger should drop");
+            assert_empty(&store, failure);
         }
 
         store.commit_local(&op, 100).expect("commit should succeed");

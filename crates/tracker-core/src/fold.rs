@@ -16,29 +16,38 @@ pub fn fold(ops: &[Op]) -> Result<View, Error> {
     let mut view = View::default();
     let mut seen = BTreeSet::new();
     for op in ordered {
-        if !seen.insert(op.id) || !op.is_supported() {
+        if !seen.insert(op.id) {
             continue;
         }
 
-        let applied = match op.kind {
-            OpKind::ProjectCreate => apply_project_create(&mut view, op),
-            OpKind::ProjectSet => apply_project_set(&mut view, op),
-            OpKind::TaskCreate => apply_task_create(&mut view, op),
-            OpKind::TaskSet => apply_task_set(&mut view, op),
-            OpKind::TaskLabel => apply_task_label(&mut view, op),
-            OpKind::DepAdd => apply_dependency(&mut view, op, true),
-            OpKind::DepRemove => apply_dependency(&mut view, op, false),
-            OpKind::Unknown(_) => Ok(()),
-        };
-        match applied {
-            // The log is append-only, so one bad body must not make it unusable.
-            // Each apply function decodes before it changes the view.
-            Err(Error::CborDecode(_)) => {}
-            other => other?,
-        }
+        apply(&mut view, op)?;
     }
     cancel_superseded_occurrences(&mut view);
     Ok(view)
+}
+
+/// Applies one op that is newer than everything already in the view. Use [`fold`]
+/// for ops that can arrive in any order.
+pub fn apply(view: &mut View, op: &Op) -> Result<(), Error> {
+    if !op.is_supported() {
+        return Ok(());
+    }
+    let applied = match op.kind {
+        OpKind::ProjectCreate => apply_project_create(view, op),
+        OpKind::ProjectSet => apply_project_set(view, op),
+        OpKind::TaskCreate => apply_task_create(view, op),
+        OpKind::TaskSet => apply_task_set(view, op),
+        OpKind::TaskLabel => apply_task_label(view, op),
+        OpKind::DepAdd => apply_dependency(view, op, true),
+        OpKind::DepRemove => apply_dependency(view, op, false),
+        OpKind::Unknown(_) => Ok(()),
+    };
+    match applied {
+        // The log is append-only, so one bad body must not make it unusable.
+        // Each apply function decodes before it changes the view.
+        Err(Error::CborDecode(_)) => Ok(()),
+        other => other,
+    }
 }
 
 fn cancel_superseded_occurrences(view: &mut View) {

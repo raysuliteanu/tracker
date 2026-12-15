@@ -14,7 +14,7 @@ use crate::{
         AddArgs, AdminCommand, Cli, Command, ConfigCommand, DepCommand, DependencyArgs, EditArgs,
         ExportFormat, FindArgs, IdArgs, ListArgs, NextArgs, ProjectCommand, RankingModeArg,
     },
-    context::{Context, now_ms},
+    context::{Context, Writer, now_ms},
     output::{
         BlockerJson, DependencyJson, JsonResult, PathsJson, ProjectJson, RankedTaskJson,
         ResultData, TaskDetailsJson, TaskJson,
@@ -73,84 +73,90 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
 
 fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
+    // Reject a bad project before opening an editor, and never hold the write
+    // lock while one is open.
     context.ensure_inbox()?;
-    let project = context.project(args.project.as_deref())?;
-    let meta = context.next_meta()?;
+    context.project(args.project.as_deref())?;
     let notes = if args.edit_notes {
         Some(edit_notes(args.notes.as_deref().unwrap_or_default())?)
     } else {
         args.notes
     };
-    let op = add_task(
-        &context.view()?,
-        AddTask {
-            project,
-            task: TaskId::from(uuid::Uuid::new_v4()),
-            title: args.title,
-            notes,
-            due: args
-                .due
-                .as_deref()
-                .map(parse_due_date)
-                .transpose()
-                .context("parse due date")?,
-            priority: args
-                .priority
-                .as_deref()
-                .map(str::parse)
-                .transpose()
-                .context("parse priority")?,
-            labels: BTreeSet::from_iter(args.labels),
-            assignee: None,
-            created: now_ms()?,
-            recurrence: args.recur.as_deref().map(parse_recurrence).transpose()?,
-        },
-        meta,
-    )?;
-    context.commit(&op)?;
-    let created: tracker_core::TaskCreate = decode_body(&op)?;
+    let due = args
+        .due
+        .as_deref()
+        .map(parse_due_date)
+        .transpose()
+        .context("parse due date")?;
+    let priority = args
+        .priority
+        .as_deref()
+        .map(str::parse)
+        .transpose()
+        .context("parse priority")?;
+    let recurrence = args.recur.as_deref().map(parse_recurrence).transpose()?;
+    let task = TaskId::from(uuid::Uuid::new_v4());
+    context.write(|writer| {
+        let meta = writer.next_meta()?;
+        let op = add_task(
+            writer.view(),
+            AddTask {
+                project: writer.project(args.project.as_deref())?,
+                task,
+                title: args.title,
+                notes,
+                due,
+                priority,
+                labels: BTreeSet::from_iter(args.labels),
+                assignee: None,
+                created: now_ms()?,
+                recurrence,
+            },
+            meta,
+        )?;
+        writer.append(&op)
+    })?;
     if json {
-        print_task(&context, created.task)
+        print_task(&context, task)
     } else {
-        println!("added {}", context.display_task(created.task)?);
+        println!("added {}", context.display_task(task)?);
         Ok(())
     }
 }
 
 fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
-    let task = context.task(&args.id)?;
-    let meta = context.next_meta()?;
-    let view = context.view()?;
-    let blockers = if status == TaskStatus::Done {
-        open_blockers(&view, task)
-    } else {
-        Vec::new()
-    };
-    let ops = if status == TaskStatus::Done {
-        let occurrence_meta = context.next_meta()?;
-        complete_task(
-            &view,
-            task,
-            now_ms()?,
-            jiff::ZonedDateTime::now().date(),
-            meta,
-            occurrence_meta,
-        )?
-    } else {
-        change_status(&view, task, status, now_ms()?, meta)?
-    };
-    for op in &ops {
-        context.commit(op)?;
-    }
+    let (task, blockers) = context.write(|writer| {
+        let task = writer.task(&args.id)?;
+        let meta = writer.next_meta()?;
+        let mut blockers = Vec::new();
+        let ops = if status == TaskStatus::Done {
+            let occurrence_meta = writer.next_meta()?;
+            blockers.extend(
+                open_blockers(writer.view(), task)
+                    .iter()
+                    .map(|blocker| blocker.title.clone()),
+            );
+            complete_task(
+                writer.view(),
+                task,
+                now_ms()?,
+                jiff::ZonedDateTime::now().date(),
+                meta,
+                occurrence_meta,
+            )?
+        } else {
+            change_status(writer.view(), task, status, now_ms()?, meta)?
+        };
+        for op in &ops {
+            writer.append(op)?;
+        }
+        Ok((task, blockers))
+    })?;
     if !blockers.is_empty() {
         eprintln!(
             "warning: completed blocked task; open blockers: {}",
-            blockers
-                .iter()
-                .map(|blocker| blocker.title.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+            blockers.join(", ")
         );
     }
     if json {
@@ -206,23 +212,28 @@ fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
     if !has_patch && !has_labels {
         return Err(crate::error::AppError::usage("no fields were named for editing").into());
     }
-    if has_patch {
-        let op = set_task_fields(&context.view()?, task, patch, context.next_meta()?)?;
-        context.commit(&op)?;
-    }
-    for (label, change) in args
-        .labels
-        .into_iter()
-        .map(|label| (label, LabelChange::Add))
-        .chain(
-            args.unlabels
-                .into_iter()
-                .map(|label| (label, LabelChange::Remove)),
-        )
-    {
-        let op = set_label(&context.view()?, task, label, change, context.next_meta()?)?;
-        context.commit(&op)?;
-    }
+    context.write(|writer| {
+        if has_patch {
+            let meta = writer.next_meta()?;
+            let op = set_task_fields(writer.view(), task, patch, meta)?;
+            writer.append(&op)?;
+        }
+        for (label, change) in args
+            .labels
+            .into_iter()
+            .map(|label| (label, LabelChange::Add))
+            .chain(
+                args.unlabels
+                    .into_iter()
+                    .map(|label| (label, LabelChange::Remove)),
+            )
+        {
+            let meta = writer.next_meta()?;
+            let op = set_label(writer.view(), task, label, change, meta)?;
+            writer.append(&op)?;
+        }
+        Ok(())
+    })?;
     if json {
         print_task(&context, task)
     } else {
@@ -233,60 +244,49 @@ fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
 
 fn project(command: ProjectCommand, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
-    match command {
-        ProjectCommand::Add { name } => {
-            context.ensure_inbox()?;
-            let project = ProjectId::from(uuid::Uuid::new_v4());
-            let op = add_project(
-                &context.view()?,
-                project,
-                name,
-                context.owner(),
-                context.next_meta()?,
-            )?;
-            context.commit(&op)?;
-            if json {
-                print_project(&context, project)?;
-            } else {
-                println!("added {project}");
+    let (project, action) = context.write(|writer| {
+        Ok(match command {
+            ProjectCommand::Add { name } => {
+                writer.ensure_inbox()?;
+                let project = ProjectId::from(uuid::Uuid::new_v4());
+                let meta = writer.next_meta()?;
+                let op = add_project(writer.view(), project, name, writer.owner(), meta)?;
+                writer.append(&op)?;
+                (project, "added".to_owned())
             }
-        }
-        ProjectCommand::Rename { id, name } => {
-            let project = context.project(Some(&id))?;
-            let op = rename_project(&context.view()?, project, name, context.next_meta()?)?;
-            context.commit(&op)?;
-            if json {
-                print_project(&context, project)?;
-            } else {
-                println!("renamed {project}");
+            ProjectCommand::Rename { id, name } => {
+                let project = writer.project(Some(&id))?;
+                let meta = writer.next_meta()?;
+                let op = rename_project(writer.view(), project, name, meta)?;
+                writer.append(&op)?;
+                (project, "renamed".to_owned())
             }
-        }
-        ProjectCommand::Archive { id } => {
-            let project = context.project(Some(&id))?;
-            let op = archive_project(&context.view()?, project, context.next_meta()?)?;
-            context.commit(&op)?;
-            if json {
-                print_project(&context, project)?;
-            } else {
-                println!("archived {project}");
+            ProjectCommand::Archive { id } => {
+                let project = writer.project(Some(&id))?;
+                let meta = writer.next_meta()?;
+                let op = archive_project(writer.view(), project, meta)?;
+                writer.append(&op)?;
+                (project, "archived".to_owned())
             }
-        }
-        ProjectCommand::Ranking { id, mode } => {
-            let project = context.project(Some(&id))?;
-            let mode = match mode {
-                RankingModeArg::Computed => RankingMode::Computed,
-                RankingModeArg::Explicit => RankingMode::Explicit,
-            };
-            let op = set_ranking_mode(&context.view()?, project, mode, context.next_meta()?)?;
-            context.commit(&op)?;
-            if json {
-                print_project(&context, project)?;
-            } else {
-                println!("ranking {} {}", mode_name(mode), project);
+            ProjectCommand::Ranking { id, mode } => {
+                let project = writer.project(Some(&id))?;
+                let mode = match mode {
+                    RankingModeArg::Computed => RankingMode::Computed,
+                    RankingModeArg::Explicit => RankingMode::Explicit,
+                };
+                let meta = writer.next_meta()?;
+                let op = set_ranking_mode(writer.view(), project, mode, meta)?;
+                writer.append(&op)?;
+                (project, format!("ranking {}", mode_name(mode)))
             }
-        }
+        })
+    })?;
+    if json {
+        print_project(&context, project)
+    } else {
+        println!("{action} {project}");
+        Ok(())
     }
-    Ok(())
 }
 
 fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
@@ -582,16 +582,18 @@ fn dependency(command: DepCommand, json: bool) -> anyhow::Result<()> {
 
 fn change_dependency(args: DependencyArgs, add: bool, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
-    let task = context.task(&args.task)?;
-    let blocker = context.task(&args.blocker)?;
-    let view = context.view()?;
-    let meta = context.next_meta()?;
-    let op = if add {
-        add_dependency(&view, task, blocker, meta)?
-    } else {
-        remove_dependency(&view, task, blocker, meta)?
-    };
-    context.commit(&op)?;
+    let (task, blocker) = context.write(|writer| {
+        let task = writer.task(&args.task)?;
+        let blocker = writer.task(&args.blocker)?;
+        let meta = writer.next_meta()?;
+        let op = if add {
+            add_dependency(writer.view(), task, blocker, meta)?
+        } else {
+            remove_dependency(writer.view(), task, blocker, meta)?
+        };
+        writer.append(&op)?;
+        Ok((task, blocker))
+    })?;
     if json {
         print_json(dependency_data(&context.view()?, task))
     } else {
@@ -698,8 +700,16 @@ fn import_state(
     tasks: Vec<tracker_core::Task>,
     dependencies: Vec<crate::export::StateDependency>,
 ) -> anyhow::Result<usize> {
-    let mut context = Context::open()?;
-    let current = context.view()?;
+    Context::open()?.write(|writer| import_state_to(writer, projects, tasks, dependencies))
+}
+
+fn import_state_to(
+    writer: &mut Writer<'_>,
+    projects: Vec<tracker_core::Project>,
+    tasks: Vec<tracker_core::Task>,
+    dependencies: Vec<crate::export::StateDependency>,
+) -> anyhow::Result<usize> {
+    let current = writer.view();
     let expected_projects = projects
         .iter()
         .map(|project| (project.id, project.clone()))
@@ -708,11 +718,11 @@ fn import_state(
     let expected_dependencies: BTreeSet<_> = dependencies.iter().cloned().collect();
     if current.projects == expected_projects
         && current.tasks == expected_tasks
-        && dependency_states(&current) == expected_dependencies
+        && dependency_states(current) == expected_dependencies
     {
         return Ok(0);
     }
-    if !context.store.all_ops()?.is_empty() {
+    if !writer.is_empty()? {
         return Err(crate::error::AppError::conflict(
             "cannot import state into a different nonempty store",
         )
@@ -730,7 +740,7 @@ fn import_state(
         tasks.iter().map(|task| (task.id, task.project)).collect();
     let mut count = 0;
     for project in projects {
-        let meta = context.next_meta()?;
+        let meta = writer.next_meta()?;
         let create = tracker_core::Op {
             id: meta.id,
             device: meta.device,
@@ -744,10 +754,10 @@ fn import_state(
                 owner: project.owner,
             })?,
         };
-        context.commit(&create)?;
+        writer.append(&create)?;
         count += 1;
         if project.ranking != tracker_core::RankingMode::Computed || project.archived {
-            let meta = context.next_meta()?;
+            let meta = writer.next_meta()?;
             let set = tracker_core::Op {
                 id: meta.id,
                 device: meta.device,
@@ -763,12 +773,12 @@ fn import_state(
                     archived: Some(project.archived),
                 })?,
             };
-            context.commit(&set)?;
+            writer.append(&set)?;
             count += 1;
         }
     }
     for task in tasks {
-        let meta = context.next_meta()?;
+        let meta = writer.next_meta()?;
         let op = tracker_core::Op {
             id: meta.id,
             device: meta.device,
@@ -793,11 +803,11 @@ fn import_state(
                 recurrence: task.recurrence,
             })?,
         };
-        context.commit(&op)?;
+        writer.append(&op)?;
         count += 1;
     }
     for (project, parent, occurrence) in occurrence_links {
-        let meta = context.next_meta()?;
+        let meta = writer.next_meta()?;
         let mut set = tracker_core::TaskSet::new(parent);
         set.occurrence_created = Some(occurrence);
         let op = tracker_core::Op {
@@ -810,7 +820,7 @@ fn import_state(
             kind_ver: 1,
             body: tracker_core::encode_body(&set)?,
         };
-        context.commit(&op)?;
+        writer.append(&op)?;
         count += 1;
     }
     for dependency in dependencies
@@ -818,7 +828,7 @@ fn import_state(
         .filter(|dependency| !dependency.dropped)
         .chain(dependencies.iter().filter(|dependency| dependency.dropped))
     {
-        let meta = context.next_meta()?;
+        let meta = writer.next_meta()?;
         let op = tracker_core::Op {
             id: meta.id,
             device: meta.device,
@@ -832,7 +842,7 @@ fn import_state(
                 blocker: dependency.blocker,
             })?,
         };
-        context.commit(&op)?;
+        writer.append(&op)?;
         count += 1;
     }
     Ok(count)
@@ -1115,8 +1125,4 @@ fn edit_notes(initial: &str) -> anyhow::Result<String> {
         anyhow::bail!("EDITOR exited with {status}");
     }
     std::fs::read_to_string(file.path()).context("read edited notes")
-}
-
-fn decode_body<T: serde::de::DeserializeOwned>(op: &tracker_core::Op) -> anyhow::Result<T> {
-    ciborium::de::from_reader(op.body.as_slice()).context("decode operation body")
 }

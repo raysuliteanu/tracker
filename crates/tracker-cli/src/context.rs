@@ -5,100 +5,63 @@ use tracker_core::{
     AccountId, ActorId, DeviceId, HlcClock, Op, OpMeta, ProjectId, TaskId, View, default_project,
     ensure_inbox,
 };
-use tracker_store::Store;
+use tracker_store::{Store, WriteTransaction};
 use uuid::Uuid;
 
 pub(crate) struct Context {
     pub store: Store,
-    account: AccountId,
-    device: DeviceId,
-    actor: ActorId,
-    clock: HlcClock,
 }
 
 impl Context {
     pub fn open() -> anyhow::Result<Self> {
         let store = Store::open_default().context("open Tracker store")?;
-        let (account, device) = match store.local_identity()? {
-            Some(identity) => identity,
-            None => {
-                let account = AccountId::from(Uuid::new_v4());
-                let device = DeviceId::from(Uuid::new_v4());
-                store.register_identity(account, device)?;
-                (account, device)
-            }
-        };
-        let clock = store.last_hlc()?.map_or_else(
-            || HlcClock::new(device),
-            |last| HlcClock::resume(device, last),
-        );
-        let actor = ActorId::from(account.into_uuid());
-        Ok(Self {
-            store,
-            account,
-            device,
-            actor,
-            clock,
-        })
-    }
-
-    pub fn owner(&self) -> AccountId {
-        self.account
+        Ok(Self { store })
     }
 
     pub fn view(&self) -> anyhow::Result<View> {
         self.store.load_summary().context("load Tracker view")
     }
 
-    pub fn next_meta(&mut self) -> anyhow::Result<OpMeta> {
-        Ok(OpMeta {
-            id: tracker_core::OpId::from(Uuid::now_v7()),
-            device: self.device,
-            actor: self.actor,
-            hlc: self
-                .clock
-                .tick(now_ms()?)
-                .context("advance logical clock")?,
-        })
+    /// Runs one command's checks and changes under a single write lock. Nothing
+    /// is stored if `change` fails.
+    pub fn write<T>(
+        &mut self,
+        change: impl FnOnce(&mut Writer<'_>) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let transaction = self.store.begin_write().context("lock Tracker store")?;
+        let (account, device) = transaction
+            .ensure_identity(
+                AccountId::from(Uuid::new_v4()),
+                DeviceId::from(Uuid::new_v4()),
+            )
+            .context("load local identity")?;
+        let clock = transaction.last_hlc()?.map_or_else(
+            || HlcClock::new(device),
+            |last| HlcClock::resume(device, last),
+        );
+        let mut writer = Writer {
+            transaction,
+            account,
+            device,
+            clock,
+        };
+        let result = change(&mut writer)?;
+        writer
+            .transaction
+            .commit()
+            .context("commit Tracker operations")?;
+        Ok(result)
     }
 
-    pub fn commit(&mut self, op: &Op) -> anyhow::Result<()> {
-        self.store
-            .commit_local(op, op.hlc.wall_ms())
-            .context("commit Tracker operation")
-    }
-
-    pub fn ensure_inbox(&mut self) -> anyhow::Result<ProjectId> {
-        if let Some(project) = default_project(&self.view()?) {
-            return Ok(project);
+    pub fn ensure_inbox(&mut self) -> anyhow::Result<()> {
+        if default_project(&self.view()?).is_none() {
+            self.write(|writer| writer.ensure_inbox())?;
         }
-        let project = ProjectId::from(Uuid::new_v4());
-        let meta = self.next_meta()?;
-        let ops = ensure_inbox(&self.view()?, project, self.account, meta)?;
-        for op in &ops {
-            self.commit(op)?;
-        }
-        Ok(project)
+        Ok(())
     }
 
     pub fn project(&self, value: Option<&str>) -> anyhow::Result<ProjectId> {
-        let Some(value) = value else {
-            let paths = tracker_store::StorePaths::discover()?;
-            if let Some(project) = crate::config::Config::load(&paths)?.default_project {
-                return self.project(Some(&project));
-            }
-            return default_project(&self.view()?).ok_or_else(|| {
-                crate::error::AppError::not_found("inbox project was not found").into()
-            });
-        };
-        let view = self.view()?;
-        if let Ok(id) = Uuid::parse_str(value) {
-            let id = ProjectId::from(id);
-            if view.projects.contains_key(&id) {
-                return Ok(id);
-            }
-        }
-        resolve_project(&view, value)
+        find_project(&self.view()?, value)
     }
 
     pub fn task(&self, value: &str) -> anyhow::Result<TaskId> {
@@ -108,6 +71,81 @@ impl Context {
     pub fn display_task(&self, task: TaskId) -> anyhow::Result<String> {
         Ok(crate::ids::display_id(task, &self.view()?))
     }
+}
+
+pub(crate) struct Writer<'a> {
+    transaction: WriteTransaction<'a>,
+    account: AccountId,
+    device: DeviceId,
+    clock: HlcClock,
+}
+
+impl Writer<'_> {
+    pub fn owner(&self) -> AccountId {
+        self.account
+    }
+
+    pub fn view(&self) -> &View {
+        self.transaction.view()
+    }
+
+    pub fn is_empty(&self) -> anyhow::Result<bool> {
+        Ok(self.transaction.last_hlc()?.is_none())
+    }
+
+    pub fn next_meta(&mut self) -> anyhow::Result<OpMeta> {
+        Ok(OpMeta {
+            id: tracker_core::OpId::from(Uuid::now_v7()),
+            device: self.device,
+            actor: ActorId::from(self.account.into_uuid()),
+            hlc: self
+                .clock
+                .tick(now_ms()?)
+                .context("advance logical clock")?,
+        })
+    }
+
+    pub fn append(&mut self, op: &Op) -> anyhow::Result<()> {
+        self.transaction
+            .append(op, now_ms()?)
+            .context("append Tracker operation")
+    }
+
+    pub fn ensure_inbox(&mut self) -> anyhow::Result<()> {
+        let meta = self.next_meta()?;
+        let project = ProjectId::from(Uuid::new_v4());
+        for op in ensure_inbox(self.view(), project, self.account, meta)? {
+            self.append(&op)?;
+        }
+        Ok(())
+    }
+
+    pub fn project(&self, value: Option<&str>) -> anyhow::Result<ProjectId> {
+        find_project(self.view(), value)
+    }
+
+    pub fn task(&self, value: &str) -> anyhow::Result<TaskId> {
+        crate::ids::resolve_id(value, self.view())
+    }
+}
+
+fn find_project(view: &View, value: Option<&str>) -> anyhow::Result<ProjectId> {
+    let Some(value) = value else {
+        let paths = tracker_store::StorePaths::discover()?;
+        if let Some(project) = crate::config::Config::load(&paths)?.default_project {
+            return find_project(view, Some(&project));
+        }
+        return default_project(view).ok_or_else(|| {
+            crate::error::AppError::not_found("inbox project was not found").into()
+        });
+    };
+    if let Ok(id) = Uuid::parse_str(value) {
+        let id = ProjectId::from(id);
+        if view.projects.contains_key(&id) {
+            return Ok(id);
+        }
+    }
+    resolve_project(view, value)
 }
 
 fn resolve_project(view: &View, value: &str) -> anyhow::Result<ProjectId> {

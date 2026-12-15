@@ -1,9 +1,9 @@
 use std::{
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 use crate::{
     Error, StorePaths,
@@ -13,6 +13,7 @@ use crate::{
 
 // Version 10 rebuilds the view after changes to how the fold merges operations.
 const SCHEMA_VERSION: u32 = 10;
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub struct Store {
@@ -29,8 +30,8 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let mut connection = Connection::open(&path)?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        enable_wal(&connection)?;
         migrate(&mut connection)?;
         Ok(Self { connection, path })
     }
@@ -49,6 +50,23 @@ impl Store {
 
     pub fn connection_mut(&mut self) -> &mut Connection {
         &mut self.connection
+    }
+}
+
+/// SQLite does not wait for its busy timeout when several connections switch a
+/// new database to WAL at once, so retry here.
+fn enable_wal(connection: &Connection) -> Result<(), Error> {
+    let deadline = Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match connection.pragma_update(None, "journal_mode", "WAL") {
+            Err(error)
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            result => return Ok(result?),
+        }
     }
 }
 
