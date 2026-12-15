@@ -14,7 +14,7 @@ use crate::{
         AddArgs, AdminCommand, Cli, Command, ConfigCommand, DepCommand, DependencyArgs, EditArgs,
         ExportFormat, FindArgs, IdArgs, ListArgs, NextArgs, ProjectCommand, RankingModeArg,
     },
-    context::Context,
+    context::{Context, now_ms},
     output::{
         BlockerJson, DependencyJson, JsonResult, PathsJson, ProjectJson, RankedTaskJson,
         ResultData, TaskDetailsJson, TaskJson,
@@ -109,7 +109,7 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
                 .context("parse priority")?,
             labels: BTreeSet::from_iter(args.labels),
             assignee: None,
-            created: meta.hlc.wall_ms(),
+            created: now_ms()?,
             recurrence: args.recur.as_deref().map(parse_recurrence).transpose()?,
         },
         meta,
@@ -139,13 +139,13 @@ fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
         complete_task(
             &view,
             task,
-            meta.hlc.wall_ms(),
+            now_ms()?,
             jiff::ZonedDateTime::now().date(),
             meta,
             occurrence_meta,
         )?
     } else {
-        change_status(&view, task, status, meta.hlc.wall_ms(), meta)?
+        change_status(&view, task, status, now_ms()?, meta)?
     };
     for op in &ops {
         context.commit(op)?;

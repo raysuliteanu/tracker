@@ -28,9 +28,10 @@ impl Context {
                 (account, device)
             }
         };
-        let clock = store
-            .last_hlc(device)?
-            .map_or_else(|| HlcClock::new(device), HlcClock::resume);
+        let clock = store.last_hlc()?.map_or_else(
+            || HlcClock::new(device),
+            |last| HlcClock::resume(device, last),
+        );
         let actor = ActorId::from(account.into_uuid());
         Ok(Self {
             store,
@@ -136,7 +137,7 @@ fn resolve_project(view: &View, value: &str) -> anyhow::Result<ProjectId> {
     Ok(selected.id)
 }
 
-fn now_ms() -> anyhow::Result<u64> {
+pub(crate) fn now_ms() -> anyhow::Result<u64> {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .context("system clock is before the Unix epoch")?;

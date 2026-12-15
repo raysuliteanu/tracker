@@ -231,3 +231,45 @@ fn import_rejects_a_different_nonempty_store() {
     );
     assert_eq!(output.status.code(), Some(4));
 }
+
+#[test]
+fn edits_apply_after_importing_a_log_from_a_faster_clock() {
+    let source = tempfile::tempdir().expect("source directory");
+    let destination = tempfile::tempdir().expect("destination directory");
+    success(source.path(), &["add", "Original"]);
+    let mut log: serde_json::Value =
+        serde_json::from_slice(&success(source.path(), &["export", "--format", "log"]))
+            .expect("log export should parse");
+    for op in log["ops"].as_array_mut().expect("ops array") {
+        let wall_ms = op["hlc"]["wall_ms"].as_u64().expect("wall time");
+        op["hlc"]["wall_ms"] = (wall_ms + 2 * 60 * 60 * 1_000).into();
+    }
+    let path = source.path().join("log.json");
+    std::fs::write(&path, log.to_string()).expect("log should be written");
+    success(
+        destination.path(),
+        &["import", path.to_str().expect("UTF-8 path")],
+    );
+    let id = view(destination.path())
+        .1
+        .keys()
+        .next()
+        .expect("imported task")
+        .to_string();
+
+    success(destination.path(), &["edit", &id, "--title", "Edited"]);
+    success(destination.path(), &["done", &id]);
+
+    let tasks = view(destination.path()).1;
+    let task = tasks.values().next().expect("imported task");
+    assert_eq!(task.title, "Edited");
+    assert_eq!(task.status, tracker_core::TaskStatus::Done);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock after epoch")
+        .as_millis();
+    assert!(
+        u128::from(task.completed.expect("completion time")) <= now,
+        "completion time must be real time, not the absorbed logical clock"
+    );
+}

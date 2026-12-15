@@ -32,15 +32,17 @@ impl Store {
         Ok(())
     }
 
-    pub fn last_hlc(&self, device: DeviceId) -> Result<Option<Hlc>, Error> {
+    /// The newest timestamp across every device, so the local clock absorbs remote ones.
+    pub fn last_hlc(&self) -> Result<Option<Hlc>, Error> {
         let mut statement = self.connection().prepare(
-            "SELECT wall_ms, counter FROM ops WHERE device = ?1
-             ORDER BY wall_ms DESC, counter DESC LIMIT 1",
+            "SELECT wall_ms, counter, device FROM ops
+             ORDER BY wall_ms DESC, counter DESC, device DESC LIMIT 1",
         )?;
-        let mut rows = statement.query([device.to_string()])?;
+        let mut rows = statement.query([])?;
         if let Some(row) = rows.next()? {
             let wall_ms = u64::try_from(row.get::<_, i64>(0)?)
                 .map_err(|_| Error::ValueOutOfRange("wall_ms"))?;
+            let device = DeviceId::from(Uuid::parse_str(&row.get::<_, String>(2)?)?);
             Ok(Some(Hlc::new(wall_ms, row.get(1)?, device)))
         } else {
             Ok(None)

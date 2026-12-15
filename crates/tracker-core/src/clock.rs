@@ -57,8 +57,11 @@ impl HlcClock {
         }
     }
 
-    pub const fn resume(last: Hlc) -> Self {
-        Self { last }
+    /// Continues after `last`, which may have been issued by another device.
+    pub const fn resume(device: DeviceId, last: Hlc) -> Self {
+        Self {
+            last: Hlc::new(last.wall_ms, last.counter, device),
+        }
     }
 
     pub const fn last(&self) -> Hlc {
@@ -138,6 +141,17 @@ mod tests {
             clock.tick(101).expect("third tick should work"),
             Hlc::new(101, 0, LOCAL)
         );
+    }
+
+    #[test]
+    fn resume_continues_after_another_device() {
+        let last = Hlc::new(1_000, 7, REMOTE);
+        let mut clock = HlcClock::resume(LOCAL, last);
+
+        let next = clock.tick(100).expect("tick should work");
+
+        assert_eq!(next, Hlc::new(1_000, 8, LOCAL));
+        assert!(next > last);
     }
 
     #[test]
