@@ -24,6 +24,12 @@ Dogfooding is ongoing parallel validation, not a fixed-duration milestone gate.
 Keep M0-7.6 active while dogfooding; do not complete it based on elapsed time
 alone.
 
+## Architecture decision records
+
+Update the ADR index at `docs/adr/README.md` in the same change that adds an
+ADR or changes its status. List ADRs in numeric order with their title, status,
+and a link to the record.
+
 ## CLI documentation
 
 Whenever a CLI command or its options change, keep `skills/tracker/SKILL.md` in

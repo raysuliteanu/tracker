@@ -1,0 +1,195 @@
+# Tracker personal sync wire protocol, v1
+
+Status: **proposed**. See the [encryption specification](sync-encryption.md)
+for byte frames, keys and trust assumptions. V1 handles one person's devices;
+there is no sharing, email verification, server-side merge or telemetry.
+
+## Transport and types
+
+Use HTTPS with certificate and hostname verification against the configured
+relay origin. Clients do not follow redirects or fall back to HTTP, a different
+origin, or an older version. Secure local test transports can exercise the same
+contract in process. Routes are under `/v1`; incompatible changes require a new
+major version. Every envelope also has `v: 1`; reject unknown versions before
+using any record. HTTP requests with bodies and all protocol responses use
+`application/json` (UTF-8). Reject duplicate keys, fields not defined for this
+version, missing required fields or invalid types, and trailing input.
+
+All byte strings use canonical, unpadded [RFC 4648 §5 base64url](https://www.rfc-editor.org/rfc/rfc4648#section-5),
+including path IDs. The same decoded bytes must have exactly one wire encoding
+(no whitespace, padding, or nonzero pad bits). Lengths below are decoded byte
+lengths. Sequence numbers, cursors, and stream heads are canonical decimal
+strings in `0..=9223372036854775807`, with no sign or leading zero except `"0"`.
+String encoding avoids loss on clients whose JSON numbers are IEEE doubles.
+`v`, `key_epoch`, `expires_in` (seconds) and page `limit` are integers.
+
+| Object | JSON fields |
+| --- | --- |
+| `Envelope` | `v`, `stream` (32), `op_id` (32), `key_epoch` (u32), `device` (16), `ciphertext` (at least 40), `sig` (64) |
+| `Device` | `device_id` (16), `device_key` (Ed25519 public key, 32), `certificate` (account signature, 64) |
+| `ChallengeRequest` | `action` (`create`, `join`, or `session`), `account_id` (32), `device_id` (16), `device_key` (32) |
+| `ChallengeResponse` | `challenge` (32), `expires_in` |
+| `CreateAccount` | `challenge` (32), `proof` (64), `account_key` (Ed25519 public key, 32), `certificate` (64), optional `invite_code` (32) |
+| `JoinDevice` | `challenge` (32), `proof` (64), `certificate` (64) |
+| `SessionRequest` | `challenge` (32), `proof` (64) |
+| `Account` | `account_id` (32), `keyring_stream` (32) |
+| `Session` | `token` (32), `expires_in` |
+| `Stream` | `id` (32), `head`, `kind` (`keyring` or `project`) |
+| `StreamList` | `streams` (array of `Stream`), `next_after` (32 or `null`) |
+| `Push` | `envelope` (`Envelope`), `if_head` (required only for a keyring push, forbidden otherwise) |
+| `Entry` | `seq` (positive sequence), `envelope` (`Envelope`) |
+| `Pull` | `head`, `entries` (array of `Entry`) |
+| `Error` | `code` (see below); no backend text or echoed values |
+
+## Enrollment and sessions
+
+| Method and path | Request → success response | Authorization |
+| --- | --- | --- |
+| `POST /v1/challenges` | `ChallengeRequest` → `200 ChallengeResponse` | IP-limited, no bearer |
+| `POST /v1/accounts` | `CreateAccount` → `200 Account` | `create` proof plus valid device certificate and invite if required |
+| `POST /v1/devices` | `JoinDevice` → `200 Account` | `join` proof plus valid device certificate |
+| `POST /v1/sessions` | `SessionRequest` → `200 Session` | `session` proof for enrolled device |
+| `GET /v1/devices/{device_id}` | → `200 Device` | bearer for the device's account |
+
+The server generates a fresh 32-byte CSPRNG challenge, persists the original
+request and expiry (60 seconds), and returns the same response shape even if
+an account or device is unknown. Do not let the request change the relay's
+configured public origin. The client uses its own configured origin and
+original request to sign this proof, not fields returned by the relay:
+
+```
+Ed25519(device_seed, "tracker/v1/auth-proof" || action[1]
+                     || origin_len_be[2] || origin[origin_len]
+                     || account_id[32] || device_id[16] || device_key[32]
+                     || challenge[32])
+```
+
+`action` is `01`, `02`, or `03` (one binary byte for create, join, or session).
+`origin` is the ASCII HTTPS origin: lowercase scheme and canonical ASCII host
+(IDNA ASCII for domain names), URL-serialized IP literal if used, explicit port
+only if not 443, no userinfo, path, trailing slash, query or fragment. The
+deployment config supplies this value, including behind a TLS proxy. Cap it at
+512 bytes. Origin and nonce bind the proof to this service and attempt;
+operation and key binding prevent reusing it for another purpose or device.
+
+Verify expiry, expected action and the strict device signature from the
+outstanding challenge. For create, verify `SHA256(account_key) == account_id`,
+then verify the account-signed device certificate. In a single transaction,
+consume the challenge, validate/redeem a required invite, create the account
+and first device, and create the empty keyring stream. Self-host invite
+checking is off by default; hosted deployments enable it. Invites are random,
+single-use, stored by SHA-256 digest, and never returned or logged. A client
+must verify that the account and keyring IDs in an enrollment response match
+the IDs it derived locally.
+Create with a *fresh* challenge is idempotent for a matching account key and
+original first device/key/certificate and does not spend another invite. A
+conflicting existing account is not overwritten. A join requires an existing
+account, verifies the certificate under its pinned account key and requires
+the device key to match the proof; retrying the exact registration with a fresh
+challenge is safe. A device ID cannot be rebound to a different key. An expired
+or consumed challenge never authorizes a request, even on retry. Expire unused
+challenges and bound outstanding challenges per IP.
+
+For session issuance, verify the challenge tuple matches an enrolled key.
+Consume a successful challenge atomically with registration or token issuance
+so concurrent submissions cannot both succeed. Issue a 32-byte random bearer
+token with a 15-minute expiry; persist only its SHA-256 digest, device binding
+and expiry. Use `Authorization: Bearer <token>`; never send the token in a URL.
+Renew by a fresh challenge, not by reusing a proof. A missing, expired or
+invalid token is unauthorized. Set `Cache-Control: no-store` on protocol
+responses; do not log credentials, proofs, or request bodies.
+
+## Streams and sequences
+
+| Method and path | Request → success response |
+| --- | --- |
+| `GET /v1/streams?after=ID&limit=N` | Optional `after` (32-byte ID, exclusive), `limit` (default 100, max 256) → `200 StreamList`, ordered lexicographically by decoded ID; `next_after` is the last returned ID if more entries exist, else `null` |
+| `GET /v1/streams/{id}?after=N&limit=N` | Required `after` (cursor; `"0"` initially), optional `limit` (default 100, max 256) → `200 Pull` |
+| `POST /v1/streams/{id}/ops` | `Push` → `200 Entry` (original committed entry, even on retry) |
+
+All stream operations require a bearer for the owning account. The relay scopes
+storage lookups to `(account_id, stream)`; a stream outside that scope is
+indistinguishable from a nonexistent stream. The project stream is created
+lazily on its first successful push. The keyring is created at enrollment and
+has one well-known ID for that account. The relay does not use the encrypted
+keyring contents for access control or discover project metadata from them.
+Clients use the verified keyring, not relay stream discovery, as the authority
+for which project streams they may apply. A project known from the keyring may
+legitimately have no relay stream until its first op is uploaded. Treat a
+missing stream as an empty project only before any entry has been committed
+for it; a missing keyring or previously committed stream is an error.
+
+On push, require path and envelope stream equality, matching signer and bearer
+device, an enrolled key, a valid signature, and epoch 0 only for the keyring
+(positive epoch otherwise). Check `(account, stream, op_id)` for an existing
+record before comparing heads or charging append quotas. The existing entry
+wins; never replace it. Device retries persist and resend the exact envelope.
+An independently encrypted copy of the same op (e.g. an imported history) can
+receive an existing envelope from a different device. Before acknowledging its
+outbox op, the client verifies the returned entry and, if it differs, decrypts
+it and compares the immutable op. A mismatched op is an error and remains
+pending; the relay cannot make that comparison itself.
+
+For a new keyring entry, compare `if_head` with the current stream head. If
+unequal, return `409 head_changed`. Refresh and verify the keyring before
+retrying or choosing a different proposal. The client must not use a proposal
+until it has pulled and committed the matching keyring record. A returned
+existing record for the same random keyring ID must be the same authenticated
+logical record, else error.
+
+New entries get sequence `head + 1`, starting at 1. Append and update the
+head and quota counters in one DB transaction; there are no holes on rollback.
+Use a database lock or transactional write serialization, plus unique
+constraints on both sequence and op ID within the stream. No process-local
+counter can allocate sequences or enforce account quotas. Sequence exhaustion
+fails without mutation. A pull observes a consistent snapshot of `head` and
+entries. Reject `after > head`; otherwise return a contiguous nonempty prefix
+starting at `after + 1` when `after < head`, subject to the page count and byte
+limits. It is empty only if `after == head`. Request the next page after the
+last **committed** entry, not after `head`.
+
+A client verifies the device certificate, envelope and opaque ID as specified
+in the encryption spec, and checks the expected contiguous sequence. It commits the accepted op, fold/view,
+and cursor together in a local transaction. An authenticated op more than 24 h
+ahead of local time can advance the cursor only with a durable quarantine entry
+in that transaction; it does not advance the local HLC or affect the view
+until released by time or explicit acceptance. Quarantine must survive restart.
+Invalid entries do not advance the cursor; missing keys trigger a keyring pull
+first. Relay-assigned sequence is never used to choose a conflict winner.
+
+## Limits and failures
+
+Bound request bytes before parsing or decoding, ciphertext and batch sizes,
+challenge creation and request rate per IP, and persisted bytes and new ops per
+account. Only trust forwarded client IP information from a configured trusted
+proxy. IP throttling includes duplicate requests; quota charges for stored
+bytes and new ops are on successful append only. An oversized historical op
+must stay in the outbox with an actionable error indicating the relay limit;
+never silently truncate or drop it. Operators can raise the configurable
+single-op limit to admit existing history. Pull byte limits must still allow
+returning one committed entry, even if upload limits were lowered since append.
+
+| HTTP status | `code` | Treatment |
+| --- | --- | --- |
+| `400` | `invalid_request`, `unsupported_version` | Fix input or upgrade; no downgrade retry |
+| `401` | `invalid_proof`, `invalid_token` | Start a new challenge once, or surface the error |
+| `403` | `invalid_invite`, `invalid_envelope`, `quota_exceeded` | Surface the problem; keep local pending records |
+| `404` | `not_found` | Missing or out-of-scope resource; absent project stream can be empty as above |
+| `409` | `identity_conflict`, `head_changed`, `invalid_cursor`, `sequence_exhausted` | Only `head_changed` triggers a keyring refresh and conditional retry; never reset a cursor silently |
+| `413` | `too_large` | Pending op is retained; adjust relay limits |
+| `429` | `rate_limited` | Respect `Retry-After` (seconds) and back off |
+| `503` | `unavailable` | Retry with bounded backoff and jitter |
+
+On a timeout or lost response, write outcome may be unknown. Retry push by
+stored envelope ID; retry enrollment/session with a fresh challenge and the
+same local enrollment intent. No ordinary local command waits on these calls.
+When sync is never enabled or disabled, do not resolve hosts or open sockets.
+During enable, enrollment calls are explicitly authorized by that command;
+background work cannot run until it has an enabled account. Re-enable the same
+relay/account without deleting the outbox, keys or cursors. Do not repoint an
+existing enabled store to a different account or relay implicitly.
+
+Automated acceptance tests cover invalid, expired and replayed proofs,
+invalid invites, bearer scope, concurrent appends, wrong cursors, interrupted
+push/pull, keyring compare-and-append, and database dumps from a seeded
+scenario containing no task or project plaintext (AC-27).

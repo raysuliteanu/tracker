@@ -128,9 +128,9 @@ There is no local HTTP API in v1 (PRD §12.4). The CLI and TUI link the core dir
 
 | Name | What it is |
 | --- | --- |
-| `AccountId` | Hash of the account public key derived from the recovery phrase (§9.2). Not an email. Local-only accounts have one too, generated at first run, so enabling sync later does not change identities. |
-| `DeviceId` | Random 128-bit ID per device; also owns a device keypair. |
-| `ActorId` | The person who made a change. In v1 it equals `AccountId`; in sharing it is the member's account. Carried on every op (PRD §10.1). |
+| `AccountId` | Random 128-bit local account ID, generated at first run. The proposed M2 protocol separates this ID from the phrase-derived relay account ID ([ADR 0004](adr/0004-sync-identities.md)). |
+| `DeviceId` | Random 128-bit ID per device; a sync device registers a signing keypair for this ID. |
+| `ActorId` | The historical actor carried on every op. The local CLI uses its `AccountId` for new ops; sync does not rewrite existing actors (PRD §10.1). |
 | `ProjectId`, `TaskId` | Random 128-bit. **Not UUIDv7:** time-ordered IDs share their leading characters, so the short prefixes the CLI displays would be useless. Creation time is stored as a field. Newtypes in Rust. |
 | `OpId` | UUIDv7 (never typed by users; time order helps storage locality). |
 
@@ -254,11 +254,11 @@ Golden fixtures for ranking are shared by the native and WASM builds (§12).
 
 ### 8.1 Model
 
-Sync is replication of encrypted ops. The server is a dumb, append-only relay of opaque envelopes grouped into **streams**. It does not merge, validate, or interpret ops.
+Sync is replication of encrypted ops. The server is an append-only relay of opaque envelopes grouped into **streams**. It checks authorization and envelope signatures, but does not merge, validate, or interpret the encrypted ops.
 
 - **One stream per project**, plus one **keyring stream** per account (holds wrapped project keys; §9). Per-project streams are what make sharing a matter of key distribution instead of a data migration.
 - The server assigns each envelope in a stream a monotonic **sequence number**. Clients keep one cursor per stream.
-- **Push:** the client uploads outbox envelopes. The server appends and returns assigned sequence numbers. Uploads are idempotent by `OpId`.
+- **Push:** the client uploads outbox envelopes. The server appends and returns assigned sequence numbers. Uploads are idempotent by opaque envelope op ID ([ADR 0004](adr/0004-sync-identities.md)).
 - **Pull:** the client asks for envelopes after its cursor, in order, and applies them via the fold.
 - Merge is entirely client side. Order of arrival does not matter (§6.6).
 
@@ -267,15 +267,16 @@ Sync is replication of encrypted ops. The server is a dumb, append-only relay of
 ```
 Envelope {
   stream:     StreamId
-  op_id:      OpId
-  key_epoch:  u32           // which project key encrypted this
-  device:     DeviceId
-  sig:        Signature     // device signature over (stream, op_id, key_epoch, ciphertext)
-  ciphertext: bytes         // AEAD(op), with stream/op_id/epoch as associated data
+  v:          version
+  op_id:      opaque ID     // not the raw UUIDv7 from the log
+  key_epoch:  u32           // which key encrypted this
+  device:     DeviceId      // upload signer, not necessarily the op's creator
+  sig:        Signature     // covers the account, envelope metadata and ciphertext
+  ciphertext: bytes         // nonce and AEAD output, with envelope metadata authenticated
 }
 ```
 
-Visible to the server: stream ID, op ID, key epoch, device ID, sizes, arrival time. Not visible: kind, fields, titles, notes, labels, project names, actor, HLC.
+Visible to the server: stream ID, opaque op ID, key epoch, upload signer, sizes, arrival time. Not visible: raw op ID, kind, fields, titles, notes, labels, project names, actor, HLC. See the [proposed encryption specification](sync-encryption.md#envelope-and-record-types) for the exact frames.
 
 Because signing and encryption wrap the stored op bytes, history created in M0 (before sync exists) is uploaded at first enable with no format change. M0 ops are never "retrofitted."
 
@@ -319,7 +320,7 @@ Cost accepted: a long-lived process to package, supervise, upgrade, and test, an
 
 ### 8.6 Protocol shape
 
-HTTPS, JSON envelope with CBOR ciphertext payloads (§5.2), versioned in the path (`/v1`). Endpoints, roughly: `POST /accounts`, `POST /devices`, `GET /streams/{id}?after=N`, `POST /streams/{id}/ops`, `GET /streams`. Long-poll or SSE for server-to-client wake-up is optional; polling with backoff is sufficient for M2. The wire format is specified separately (§15).
+HTTPS, JSON envelopes with encrypted CBOR ops (§5.2), versioned in the path (`/v1`). See the [proposed wire protocol](sync-wire-protocol.md) for authentication, endpoints and sequence semantics. Polling with backoff is sufficient for M2.
 
 ### 8.7 Server
 
@@ -332,7 +333,7 @@ HTTPS, JSON envelope with CBOR ciphertext payloads (§5.2), versioned in the pat
 
 ## 9. Security and cryptography
 
-> **This section states structure and candidates. It is not the encryption specification.** The PRD (§14) requires a separate spec and independent review before M2 ships. Nothing here should be implemented until that spec is accepted. All named primitives and libraries must be verified for current maturity and audit status before selection.
+> **This section states structure and candidates.** See the [proposed encryption specification](sync-encryption.md) for the concrete choices and audit evidence. Do not implement it until accepted. The independent review required by PRD §14 remains a separate release gate.
 
 ### 9.1 Threat model (initial)
 
@@ -347,7 +348,7 @@ Recovery phrase (high-entropy, e.g. 256-bit, human-encoded)
                 ├─► Keyring encryption key    (encrypts the keyring stream)
                 └─► (reserved) key-wrapping keys
 
-Per device:    device signing keypair + device KEM keypair (hybrid classical + PQ)
+Per device:    device signing keypair (hybrid KEM deferred to sharing)
 Per project:   random 256-bit content key, one per key epoch
 ```
 
@@ -468,7 +469,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 | **M4** | `tracker-web`: WASM build, browser store, hosted assets, delivery-trust review. |
 | **Later** | Sharing: membership ops, grants, hybrid-KEM key distribution, rotation, owner transfer, export window. |
 
-Companion documents to write: encryption specification; sync wire protocol; CLI JSON schema and exit-code reference; telemetry spec.
+Companion documents: [proposed encryption specification](sync-encryption.md), [proposed sync wire protocol](sync-wire-protocol.md), and [CLI JSON schema and exit-code reference](cli.md). Telemetry spec remains to be written.
 
 ## 16. Decisions from review and open questions
 

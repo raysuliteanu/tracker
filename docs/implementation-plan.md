@@ -176,7 +176,11 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 
 **Entry criteria:** M1 exit criteria met. Dogfooding continues in parallel and is not an entry gate. `architecture.md` §8 and §9 are the baseline. If a change to them is needed, it is recorded as an ADR.
 
-**Gate status:** build and test are complete without the independent security review, which is deferred. **Release to other users is blocked** until the owner decides on the review. The owner may run sync between their own devices.
+**Gate status:** Phase A specifications are drafted; implementation awaits
+acceptance of the encryption specification. Build and test do not require the
+independent security review, which is deferred. **Release to other users is
+blocked** until that gate is resolved. Once implemented, the owner may run
+sync between their own devices.
 
 ### Phase A — Specifications (no product code)
 
@@ -185,6 +189,26 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M2-A.1 | Encryption specification: the key hierarchy (§9.2), chosen primitives with their audit status (§9.3), key and phrase formats, the envelope format (§8.2), rotation format (epoch), and the threat model (§9.1). | The document is in `docs/`. Every primitive and library named has a recorded rationale. |
 | M2-A.2 | Wire protocol specification (§8.6): endpoints, request and response types, error codes, versioning, idempotency rules, and stream sequence semantics. | The document is in `docs/`. |
 | M2-A.3 | Review the two specifications in-house against a checklist of known failure classes: nonce reuse, key confusion, replay, downgrade, wrong-epoch decryption, and metadata leaks. Findings are fixed in the specs. | Checklist results are recorded. This is **not** the independent review and does not lift the release gate. |
+
+#### Phase A specification review (M2-A.3)
+
+This was a specification self-review, not an implementation audit or the
+independent review. The proposals and fixes are in the
+[encryption specification](sync-encryption.md), [wire protocol](sync-wire-protocol.md)
+and [ADR 0004](adr/0004-sync-identities.md).
+
+| Failure class | Finding and specification fix | Verification to add during implementation |
+| --- | --- | --- |
+| Nonce reuse | Offline devices cannot share a counter, and retries cannot use op IDs as nonces. Require a fresh 192-bit OS-random nonce for every encryption; retry the exact persisted envelope. | Known-answer AEAD tests, injected entropy errors, independent encryptions and a lost push response. |
+| Key confusion | A relay-only device registry would let a compromised relay substitute a device key. Require an account-signed certificate and strict verification. Domain-separate key derivation, certificates, proofs, envelope signatures and AAD; authenticate account, stream, signer, op ID and epoch. | Reject swapped device keys, wrong account/stream, substituted payloads and a proof reused as a certificate. |
+| Replay | A signed enroll request or valid envelope alone does not show freshness. Require nonce/expiry/purpose/origin binding with atomic challenge consumption, stable append idempotency, and transactionally committed pull cursors. Distinguish replay from legitimate unseen old entries. | Race the same challenge, resend an accepted push, reopen after a dropped response, and reject skipped or regressed cursors. A compromised relay can still hide history or present a stale history to a new device. |
+| Downgrade | Require both the v1 transport route and v1 envelope with versioned cryptographic domains. Reject unknown versions, redirects and transport fallback. | Modify route or envelope version and assert no state changes or fallback requests. |
+| Wrong epoch | Guessing a key or uploading before a concurrent keyring proposal wins could make history unreadable. Compare-and-append the keyring, require verified mappings and bind the epoch to the envelope. Retain old, immutable epoch records. | Race first writers for one project; reject conflicting mappings, wrong epoch and tamper; verify valid historical entries after an epoch change. |
+| Metadata leaks | Raw UUIDv7 exposes offline creation time and `ProjectId` is unnecessary for routing. Use keyed op IDs and random project stream IDs. Keep the full op and project/key mapping encrypted and redact logs. | Test that only approved fields reach the relay and scan its database and logs for synthetic content and credentials. Sizes, grouping and traffic timing remain visible. |
+
+Review of the selected dependency versions and Tracker's running implementation
+is still required. No external audit evidence is asserted beyond the recorded
+scope of each source.
 
 ### Phase B — Crypto crate
 
