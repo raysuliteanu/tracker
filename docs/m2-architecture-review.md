@@ -153,6 +153,8 @@ ADR 0004 is right to keep relay and local identities separate, but it leaves thi
 
 `just ci` passes. The structure matches the architecture: the core has no I/O, the CLI holds almost no rules, the log is protected by triggers, and tests are broad. The convergence tests prove that every order of the same ops gives the same result. They don't check that the result is the *right* one, which is how C2 and C3 got through.
 
+**Update 2026-12-15:** C1–C7 are fixed, each with a regression test. §5.3 and §5.4 are still open, as tasks M2-D.12, M2-D.1, M2-D.3 and M2-D.6 in the [implementation plan](implementation-plan.md#5-milestone-m2--personal-sync). The text below describes the code as reviewed.
+
 I reproduced C1–C7 with tests outside the repository or with the real binary on isolated stores. Each is recorded in Tracker.
 
 ### 5.1 Fix before a second device syncs

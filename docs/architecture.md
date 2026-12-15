@@ -1,8 +1,8 @@
 # Tracker — Architecture (Draft v0.1)
 
-**Status:** First draft for review. Not approved. Only two open items remain, both deferred by the owner (OPEN-16, OPEN-18). Open questions are marked **[OPEN-n]** and collected in §16.
+**Status:** Accepted baseline for M0 to M2, amended by the [ADRs](adr/README.md) and the M2 specifications. Only two open items remain, both deferred by the owner (OPEN-16, OPEN-18). Open questions are marked **[OPEN-n]** and collected in §16.
 **Inputs:** [`prd.md`](prd.md), [`product-brief.md`](product-brief.md), [`web-ui-wasm-investigation.md`](web-ui-wasm-investigation.md), and the archived [`old/design-local-first.md`](old/design-local-first.md) (concepts only; the product brief says to start fresh).
-**Decision records:** Until this document is accepted, decisions and trade-offs are recorded here. After acceptance, changes are recorded as ADRs (`adr` skill) that reference the affected section.
+**Decision records:** Decisions up to M1 are recorded here. Later changes are recorded as ADRs (`adr` skill) that reference the affected section.
 **Language:** Rust. Section 3 records the stack. Algorithm and library names in §9 are *candidates* for the encryption specification, not decisions.
 **Scope:** system structure, data and sync design, and the technical decisions needed to start M0 without blocking M1–M4 or sharing. Detailed crypto specs, the wire protocol, and the UI designs are separate documents (§15).
 

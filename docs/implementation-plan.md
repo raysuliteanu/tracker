@@ -1,6 +1,6 @@
 # Tracker — v1 Implementation Plan (Draft v0.1)
 
-**Status:** Draft for review. Not approved.
+**Status:** In use. M0, M1 and the M1 addition are done; dogfooding continues. The M2 specifications are accepted and M2 implementation has not started.
 **Inputs:** [`architecture.md`](architecture.md) (references are `§n` below) and [`prd.md`](prd.md) (acceptance criteria are `AC-n`).
 **Scope:** task-level plan for v1, which the PRD defines as milestones M0, M1 and M2 (§15 of the PRD). M3 (TUI) and M4 (web UI) are outlined only. Sharing is out of scope.
 
@@ -13,13 +13,22 @@
   - Code is formatted and `clippy -D warnings` is clean.
   - New behavior has tests. Bug fixes get a test that fails before the fix.
   - Each task is its own commit or small set of commits, with a conventional commit message.
-- **Order:** tasks are listed in dependency order. Tasks marked (p) can run in parallel with the task before them.
+- **Order:** tasks are listed in dependency order. For M2, the [dependency table](#task-dependencies) takes precedence. Tasks marked (p) can run in parallel with the task before them.
 - **Tracking:** once M0 passes, this plan's remaining work is tracked in Tracker itself (the PRD M0 gate). Until then it is tracked here. The first dogfood project is another project of the owner's (`~/src/contextus`), whose coding agent uses Tracker through an agent skill (M0-7.5).
-- **Architecture:** if a task needs a decision that `architecture.md` does not cover, record it as an ADR, because the architecture is the accepted baseline. No ADRs exist yet.
+- **Architecture:** if a task needs a decision that `architecture.md` does not cover, record it as an ADR, because the architecture is the accepted baseline. Existing decisions are in the [ADR index](adr/README.md).
 - **Deviations from the PRD, agreed by the owner:**
   1. Ranking and the next list (AC-9 to AC-12) are in M0. PRD §15 leaves them out, but the M0 gate is dogfooding, and the next list is the default view.
   2. The independent security review that gates M2 release (PRD S-8, §14.1) is deferred. M2 is built and tested without it. It is **not released to other users** until the owner decides on the review.
   3. AC-6 (completing a blocked task shows a warning) is verified in M1, because M0 has no dependencies.
+
+### Picking up a task
+
+1. Run `tracker next --project tracker --label m2`. Tasks marked blocked wait for others; take an unblocked one and run `tracker start <id>`.
+2. Read its row in this plan. The row and the documents it names are authoritative; Tracker notes only point here.
+3. For M2, read [sync-encryption.md](sync-encryption.md), [sync-wire-protocol.md](sync-wire-protocol.md) and ADRs [0004](adr/0004-sync-identities.md) to [0006](adr/0006-move-tasks-by-copy.md) first. The [architecture review](m2-architecture-review.md) explains why they are the way they are. If a spec is wrong or silent, raise it with the owner; do not settle it in code.
+4. Write a failing test, implement, run `just ci`, then run `tracker done <id>`. Building `tracker-cli` regenerates the JSON schemas in `docs/`.
+
+Use the installed `tracker` for task tracking. A development build can upgrade the owner's database to a schema the installed version cannot open, so run it only with `TRACKER_HOME` set to a temporary directory.
 
 ## 2. Milestone overview
 
@@ -159,7 +168,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 
 ### M1 addition — Moving tasks
 
-Added 2026-12-15, after the M1 exit criteria were met. It does not depend on sync, but must be done before M2-D.9.
+Added 2026-12-15, after the M1 exit criteria were met. **Done 2026-12-15.** It does not depend on sync.
 
 | Task | Work | Done when |
 | --- | --- | --- |
@@ -189,6 +198,73 @@ implementation may start. Build and test do not require the
 independent security review, which is deferred. **Release to other users is
 blocked** until that gate is resolved. Once implemented, the owner may run
 sync between their own devices.
+
+### Task dependencies
+
+Phases group related work, and are not strictly sequential. These dependencies are also recorded in Tracker. M2-B.1, M2-C.1 and M2-D.12 can start now.
+
+| Task | Depends on |
+| --- | --- |
+| M2-B.1 | — |
+| M2-B.2 | M2-B.1 |
+| M2-B.3 | M2-B.1 |
+| M2-B.4 | M2-B.3, M2-C.1 |
+| M2-B.5 | M2-B.3, M2-C.1 |
+| M2-B.6 | M2-B.4, M2-B.5 |
+| M2-B.7 | M2-B.2, M2-B.6 |
+| M2-C.1 | — |
+| M2-C.2 | M2-C.1 |
+| M2-C.3 | M2-C.2 |
+| M2-C.4 | M2-C.3 |
+| M2-C.5 | M2-C.3 |
+| M2-C.6 | M2-C.5 |
+| M2-C.7 | M2-C.6 |
+| M2-C.8 | M2-C.6, M2-D.2 |
+| M2-C.9 | M2-C.4, M2-C.7 |
+| M2-D.1 | M2-B.6 |
+| M2-D.2 | M2-D.5 |
+| M2-D.3 | M2-D.5 |
+| M2-D.4 | M2-D.3 |
+| M2-D.5 | M2-D.1, M2-C.6 |
+| M2-D.6 | M2-D.2 |
+| M2-D.7 | M2-B.3 |
+| M2-D.8 | M2-D.2, M2-D.3 |
+| M2-D.9 | M2-D.5 |
+| M2-D.10 | M2-D.3 |
+| M2-D.12 | — |
+| M2-E.1 | M2-D.2, M2-D.3, M2-D.12 |
+| M2-E.2 | M2-E.1 |
+| M2-E.3 | M2-E.1 |
+| M2-E.4 | M2-E.3 |
+| M2-E.5 | M2-E.2, M2-E.3 |
+| M2-E.6 | M2-E.1 |
+| M2-F.1 | M2-D.6, M2-D.7, M2-D.9 |
+| M2-F.2 | M2-F.1 |
+| M2-F.3 | M2-F.1 |
+| M2-F.4 | M2-F.1, M2-D.4, M2-D.10 |
+| M2-F.5 | M2-F.4 |
+| M2-F.6 | M2-F.2 |
+| M2-F.7 | M2-F.3 |
+| M2-G.1 | M2-D.6, M2-D.8, M2-D.10 |
+| M2-G.2 | M2-F.3, M2-C.9 |
+| M2-G.3 | M2-F.7 |
+| M2-G.4 | M2-E.5, M2-F.5 |
+| M2-G.5 | M2-F.7, M2-C.9 |
+
+### Details the specifications leave open
+
+The review raised these and the owner has not decided them. Confirm the suggestion with the owner when you reach the task.
+
+| Task | Open detail | Suggestion |
+| --- | --- | --- |
+| M2-C.5 | No way to list devices | Add `GET /v1/devices`, so a user can notice one they do not recognize |
+| M2-C.9 | No way to delete a relay account | Required before the hosted service opens to others |
+| M2-D.1 | Which certificate authorities are trusted | Accept those trusted by the operating system, for self-hosters |
+| M2-D.4 | What accepting a quarantined op does to the local clock | Apply the op without advancing the clock. Warn when the system clock is far behind the last HLC |
+| M2-D.7 | Whether the macOS Keychain prompts after each `cargo install` upgrade | Test first. Record the chosen backend at enrollment, and allow choosing the file |
+| M2-E.1 | Polling interval | 60 seconds when idle |
+| M2-F.1 | Entering the phrase without a prompt (AC-22) | `--phrase-stdin` |
+| M2-G.5 | What to do after a leaked phrase or stolen device | Document: export the log, import it into a new store, enroll with a new phrase, delete the old account |
 
 ### Phase A — Specifications (no product code)
 
@@ -233,9 +309,9 @@ scope of each source.
 
 | Task | Work | Done when |
 | --- | --- | --- |
-| M2-B.1 | `tracker-crypto` crate skeleton. It has no I/O and no dependency on other workspace crates. Randomness comes from a trait supplied by the caller. | Compiles for `wasm32-unknown-unknown`. |
-| M2-B.2 | Recovery phrase: generation with OS randomness, encoding, checksum, and parsing with useful errors (§9.3). | Known-answer and round-trip tests. Invalid checksums and unknown words are rejected. |
-| M2-B.3 | Key hierarchy (§9.2): account root from the phrase with HKDF, account signing key, keyring key, random project keys, and key epochs. | Known-answer tests for each derivation. |
+| M2-B.1 | `tracker-crypto` crate skeleton. It has no I/O and no dependency on other workspace crates. Randomness comes from a trait supplied by the caller. CI enforces the dependency rules in architecture §4.1; `deny.toml` does not do so today. | Compiles for `wasm32-unknown-unknown`. |
+| M2-B.2 | Recovery phrase: generation with OS randomness, encoding, checksum, and parsing with useful errors (§9.3). The format is `tracker-v1` plus 24 BIP-39 words, using the decoded entropy and not the BIP-39 seed. Secret types are redacted, zeroized and not serializable. | Known-answer and round-trip tests. Invalid checksums and unknown words are rejected. |
+| M2-B.3 | Key hierarchy (§9.2): account root from the phrase with HKDF, account signing key, keyring key, random project keys, and key epochs. Includes one op-ID key per project stream and account-signed device certificates. | Known-answer tests for each derivation. The specification's derivation vector passes. |
 | M2-B.4 | AEAD encrypt and decrypt of op bytes, with the stream ID, op ID and epoch as associated data (§8.2). | Round-trip tests. Tampered ciphertext and wrong associated data fail. |
 | M2-B.5 | Device signatures (Ed25519) over the envelope. | Tampering tests. Cross-device verification test. |
 | M2-B.6 | Keyring format: typed records under the keyring key. Project keys have one record per project and epoch; one record holds the account's person ID and Inbox. Unknown types are kept and skipped. | Round-trip test. A wrong key fails cleanly. |
@@ -247,7 +323,7 @@ scope of each source.
 | --- | --- | --- |
 | M2-C.1 | `tracker-proto`: versioned request and response types, plus the public byte frames for AAD, certificates, proofs and envelope signatures. Serialization and encoding dependencies only. Needed by M2-B.4 and M2-B.5 callers. | Types round-trip through JSON. Frame known-answer vectors pass for client and server. |
 | M2-C.2 | `tracker-server` skeleton with `axum`. It depends on `tracker-proto` and nothing else from the workspace, and uses `ed25519-dalek` directly to verify signatures. CI fails if it imports `tracker-core` or `tracker-crypto`. | A dependency check in CI. |
-| M2-C.3 | Storage trait: append envelope, read a stream after a sequence, create account, register device. Postgres backend with migrations. | Integration tests against Postgres. Sequence numbers are assigned in the database, so two server instances are safe. |
+| M2-C.3 | Storage trait: append envelope, read a stream after a sequence, create account, register device. Postgres backend with migrations. Appending a batch is atomic, and each stream exposes its `head_op`. | Integration tests against Postgres. Sequence numbers are assigned in the database, so two server instances are safe. |
 | M2-C.4 | SQLite backend for the same trait. | The same integration tests pass against SQLite. |
 | M2-C.5 | Account and device registration with signed challenges or tokens (§8.3). Invite-code enforcement, which is configurable and off by default for self-host. | Tests for valid, invalid and replayed signatures, and for valid and invalid codes. |
 | M2-C.6 | Stream endpoints: batch push with idempotency by op ID, pull after a cursor and its op ID (§8.1), and `GET /v1/info`. | Tests for duplicate push, mixed and rejected batches, pull from a cursor, and wrong-cursor errors. |
@@ -259,17 +335,18 @@ scope of each source.
 
 | Task | Work | Done when |
 | --- | --- | --- |
-| M2-D.1 | `tracker-sync` crate: sync state per stream (cursor), the outbox, and the engine that pushes and pulls. Network transport is behind a small trait so tests run in process. | Unit tests with an in-memory transport. |
-| M2-D.2 | Push: read the outbox, encrypt and sign each op, upload, and mark it acknowledged. An interrupted push is safe to retry (idempotent by op ID). | A fault-injection test drops the connection mid-push and retries without duplicates. |
-| M2-D.3 | Pull: fetch envelopes after the cursor, verify, decrypt, append to the log, apply through the same fold, and advance the cursor only after the commit. | A crash between fetch and commit loses nothing. The incremental view equals a rebuild. |
+| M2-D.1 | `tracker-sync` crate: sync state per stream (cursor), the outbox, and the engine that pushes and pulls. Network transport is behind a small trait so tests run in process. Adds the store schema that sync needs: the exact encrypted envelope for each outbox entry, quarantined ops, rejected envelopes, keyring records, enrollment state, and a marker for the current device. Create the database with mode `0600`. Only one sync engine may run per store, so take a lock shared by the daemon, `sync now`, `sync repair` and the fallback worker. | Unit tests with an in-memory transport. |
+| M2-D.2 | Push: read the outbox, encrypt and sign each op, upload, and mark it acknowledged. An interrupted push is safe to retry (idempotent by op ID). Uploads are batched within the relay's advertised limits. Verify each returned entry before acknowledging it. | A fault-injection test drops the connection mid-push and retries without duplicates. |
+| M2-D.3 | Pull: fetch envelopes after the cursor, verify, decrypt, append to the log, apply through the same fold, and advance the cursor only after the commit. Send `after_op` with each cursor. Decode strictly: reject trailing bytes, and an op whose `device` differs from its HLC device. `Op::from_cbor` accepts both today. | A crash between fetch and commit loses nothing. The incremental view equals a rebuild. |
 | M2-D.4 | Skew quarantine (§6.1): remote ops more than 24 hours ahead are held, shown in `sync status`, retried, and accepted on request. | Tests for quarantine, release by time passing, and release by the user. |
-| M2-D.5 | Keyring sync: on first sync, upload the keyring stream. When a project key is needed and missing, fetch the keyring before the project's ops. | A new device decrypts all history. |
-| M2-D.6 | M0 history: when sync is enabled, every existing local op is encrypted and uploaded, with no format change (§8.2). | A test enables sync on a store with M0 data and checks a second device sees all of it (AC-26). |
+| M2-D.5 | Keyring sync: on first sync, upload the keyring stream. When a project key is needed and missing, fetch the keyring before the project's ops. Confirm a project's key record, and the account identity record, before uploading any of its ops. | A new device decrypts all history. |
+| M2-D.6 | M0 history: when sync is enabled, every existing local op is encrypted and uploaded, with no format change (§8.2). Enumerate `ops`, not the outbox: log import adds no outbox rows. | A test enables sync on a store with M0 data and checks a second device sees all of it (AC-26). |
 | M2-D.7 | Local key storage (§9.4): OS credential store with a restricted-permission file fallback for headless hosts. Keys never appear in logs. | Tests on macOS and Linux. A log scan in tests finds no key bytes. |
 | M2-D.8 | Merge acceptance: two simulated clients edit different fields of one task offline, then sync (AC-25). The losing value of a same-field edit appears in the activity log (S-5). | AC-25 passes. |
 | M2-D.9 | Account identity and Inbox on join ([ADR 0005](adr/0005-account-identity-and-inbox.md)). | AC-35 passes. |
 | M2-D.10 | Store and report records that cannot be applied. | One bad record does not stop a stream or a fresh recovery. |
-| M2-D.11 | Before this phase starts, fix the merge defects C1 to C5 in the [architecture review](m2-architecture-review.md#51-fix-before-a-second-device-syncs). | Tracker tasks `d656`, `d422`, `5259`, `409a` and `dc41` are done, with regression tests. |
+| M2-D.11 | **Done 2026-12-15.** Fix the merge defects C1 to C5 in the [architecture review](m2-architecture-review.md#51-fix-before-a-second-device-syncs). | Tracker tasks `d656`, `d422`, `5259`, `409a` and `dc41` are done, with regression tests. |
+| M2-D.12 | Update view tables incrementally. Every commit now refolds the whole log under the write lock: `add` takes about 75 ms at 2,000 tasks, and it grows with the log. `tracker_core::apply` covers ops newer than the view; pulled ops can be older and need the general case. | The view equals a rebuild for random ops in random arrival order. `add` stays under 100 ms at 20,000 tasks (`TRACKER_SCALE_TASKS=20000 just test-scale`). |
 
 ### Phase E — Daemon
 
@@ -286,11 +363,11 @@ scope of each source.
 
 | Task | Work | Done when |
 | --- | --- | --- |
-| M2-F.1 | `tracker sync enable`: new account with a recovery phrase shown once with the loss warning (S-7), or join with an existing phrase (S-2, S-11). | A test for each path. The phrase is not written to disk or logs. |
+| M2-F.1 | `tracker sync enable`: new account with a recovery phrase shown once with the loss warning (S-7), or join with an existing phrase (S-2, S-11). If joining renames a local Inbox, name it and show the `tracker move` command that empties it. | A test for each path. The phrase is not written to disk or logs. |
 | M2-F.2 | `tracker sync disable`: stops all network activity and keeps local data and the outbox. Re-enabling syncs the pending changes (AC-31). | A socket-level test shows no connection while disabled. |
 | M2-F.3 | `tracker sync now`: runs a sync and exits non-zero on failure (AC-30). | Test for success, failure, and disabled states. |
-| M2-F.4 | `tracker sync status` and `--json`: enabled state, last success, pending count, last error (AC-32). | Snapshot tests for text and JSON. |
-| M2-F.5 | Failure warning: while sync fails, every command prints one line to stderr naming the problem, until a sync succeeds (AC-29). Local commands still succeed and are not slowed (S-12). | Tests with a failing server. A timing test shows a command does not wait on the network. |
+| M2-F.4 | `tracker sync status` and `--json`: enabled state, last success, pending count, last error (AC-32). Also counts quarantined and rejected records. | Snapshot tests for text and JSON. |
+| M2-F.5 | Failure warning: while sync fails, every command prints one line to stderr naming the problem, until a sync succeeds (AC-29). Local commands still succeed and are not slowed (S-12). Being offline is not a failure until seven days have passed with changes pending (S-13). | Tests with a failing server. A timing test shows a command does not wait on the network. |
 | M2-F.6 | Network silence with sync disabled or never enabled (AC-24). | An integration test with a blocked network namespace or a transport that panics on use. |
 | M2-F.7 | `tracker sync repair`, with `--relay` to move to another relay. | AC-36 passes. An interrupted repair can be run again. |
 
@@ -300,9 +377,9 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 
 | Task | Work | Done when |
 | --- | --- | --- |
-| M2-G.1 | End-to-end test harness: an in-process server and three simulated clients with partitions, delays, duplicates and reordering. | The scenario suite passes: offline edits on all three, reconnect in different orders, identical views. |
+| M2-G.1 | End-to-end test harness: an in-process server and three simulated clients with partitions, delays, duplicates and reordering. Include the scenarios listed at the end of both specifications. | The scenario suite passes: offline edits on all three, reconnect in different orders, identical views. |
 | M2-G.2 | Real-device test: two physical devices (macOS and Linux) against one self-hosted server. | AC-25 and AC-26 pass manually. Steps are documented. |
-| M2-G.3 | Recovery test: a device is wiped and re-enrolled from the phrase. A lost phrase with no device is confirmed unrecoverable (S-7). | Documented results. |
+| M2-G.3 | Recovery test: a device is wiped and re-enrolled from the phrase. A lost phrase with no device is confirmed unrecoverable (S-7). Also restore a relay from an old backup and repair it (AC-36). | Documented results. |
 | M2-G.4 | Dogfood with sync on two or more devices in parallel with later development, including long offline periods. | Ongoing validation, not a fixed-duration or release gate. No convergence failure and no silent data loss. |
 | M2-G.5 | Documentation: sync setup, self-hosting, recovery, and what the server can and cannot see. | A second person could follow the self-hosting guide (tested once). |
 
