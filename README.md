@@ -40,7 +40,7 @@ just ci
 ## Isolated M0/M1 checks
 
 With Docker running, use `just docker-test` to build a release test image and run
-historical replay plus the 2,000-task latency check. The test container runs
+CLI capture tests, historical replay, and the 2,000-task latency check. The test container runs
 without networking or host mounts and never reads the dogfood store. Building
 the image may download Rust dependencies. Replay also runs in the regular test
 suite; latency is opt-in because timings vary with hardware and load.

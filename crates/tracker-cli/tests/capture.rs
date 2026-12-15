@@ -123,6 +123,38 @@ fn add_captures_all_fields_in_the_inbox() {
 }
 
 #[test]
+fn add_sets_project_due_priority_and_label_in_one_command() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    success(temp.path(), &["project", "add", "Work"]);
+    let output = success(
+        temp.path(),
+        &[
+            "--json",
+            "add",
+            "Offline capture",
+            "--project",
+            "Work",
+            "--due",
+            "2030-01-01",
+            "--priority",
+            "high",
+            "--label",
+            "test",
+        ],
+    );
+    let result: serde_json::Value = serde_json::from_str(&output).expect("capture JSON");
+    let store = Store::open(temp.path().join("tracker.sqlite3")).expect("store should open");
+    let view = store.load_summary().expect("view should load");
+    let task = view.tasks.values().next().expect("captured task");
+    assert_eq!(result["result"]["data"]["id"], task.id.to_string());
+    assert_eq!(view.projects[&task.project].name, "Work");
+    assert_eq!(task.status, TaskStatus::Pending);
+    assert_eq!(task.due.expect("due date").to_string(), "2030-01-01");
+    assert_eq!(task.priority, Some(tracker_core::Priority::High));
+    assert!(task.labels.contains("test"));
+}
+
+#[test]
 fn status_commands_apply_transitions_and_completion_time() {
     let temp = tempfile::tempdir().expect("temp directory");
     let id = add(temp.path());
@@ -266,7 +298,9 @@ fn completing_daily_recurrence_through_cli_creates_pending_successor() {
         .as_str()
         .expect("task ID")
         .to_owned();
+    let before = jiff::ZonedDateTime::now().date();
     let done = run(temp.path(), &["done", &id]);
+    let after = jiff::ZonedDateTime::now().date();
     assert!(done.status.success());
 
     let view = Store::open(temp.path().join("tracker.sqlite3"))
@@ -284,13 +318,12 @@ fn completing_daily_recurrence_through_cli_creates_pending_successor() {
         .iter()
         .find(|task| task.status == TaskStatus::Pending)
         .expect("pending successor");
-    let today = jiff::ZonedDateTime::now().date();
-    assert_eq!(
-        next.due,
-        Some(
-            tracker_core::next_due_date(&tracker_core::RecurrenceRule::Daily, today)
-                .expect("next due")
-        )
+    assert!(
+        [before, after].into_iter().any(|completion| {
+            tracker_core::next_due_date(&tracker_core::RecurrenceRule::Daily, completion).ok()
+                == next.due
+        }),
+        "successor should be due the day after completion"
     );
 }
 

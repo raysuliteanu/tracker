@@ -3,5 +3,5 @@ WORKDIR /workspace
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
 COPY docs/ docs/
-RUN cargo test --release --locked -p tracker-cli --test replay --test scale --no-run
-ENTRYPOINT ["cargo", "test", "--release", "--locked", "--offline", "-p", "tracker-cli", "--test", "replay", "--test", "scale", "--", "--include-ignored", "--nocapture"]
+RUN cargo test --release --locked -p tracker-cli --test capture --test replay --test scale --no-run
+ENTRYPOINT ["cargo", "test", "--release", "--locked", "--offline", "-p", "tracker-cli", "--test", "capture", "--test", "replay", "--test", "scale", "--", "--include-ignored", "--nocapture"]
