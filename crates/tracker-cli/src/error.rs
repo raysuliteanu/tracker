@@ -37,6 +37,8 @@ impl AppError {
                     | tracker_core::Error::ProjectArchived(_)
                     | tracker_core::Error::ProjectAlreadyExists(_)
                     | tracker_core::Error::TaskAlreadyExists(_)
+                    | tracker_core::Error::TaskNotOpen { .. }
+                    | tracker_core::Error::TaskAlreadyMoved { .. }
                     | tracker_core::Error::CrossProjectDependency { .. }
                     | tracker_core::Error::DependencyCycle { .. },
                 ) => 4,

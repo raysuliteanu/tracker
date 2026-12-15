@@ -5,19 +5,21 @@ use clap::CommandFactory as _;
 use tracker_core::{
     AddTask, LabelChange, ProjectId, RankFilter, RankingMode, RecurrenceRule, TaskId, TaskPatch,
     TaskStatus, Weekday, add_dependency, add_project, add_task, archive_project, change_status,
-    complete_task, list_dependencies, open_blockers, parse_due_date, rank, remove_dependency,
-    rename_project, set_label, set_ranking_mode, set_task_fields, validate_recurrence,
+    complete_task, list_dependencies, move_tasks, moved_to, open_blockers, parse_due_date, rank,
+    remove_dependency, rename_project, set_label, set_ranking_mode, set_task_fields,
+    validate_recurrence,
 };
 
 use crate::{
     cli::{
         AddArgs, AdminCommand, Cli, Command, ConfigCommand, DepCommand, DependencyArgs, EditArgs,
-        ExportFormat, FindArgs, IdArgs, ListArgs, NextArgs, ProjectCommand, RankingModeArg,
+        ExportFormat, FindArgs, IdArgs, ListArgs, MoveArgs, NextArgs, ProjectCommand,
+        RankingModeArg,
     },
     context::{Context, Writer, now_ms},
     output::{
-        BlockerJson, DependencyJson, JsonResult, PathsJson, ProjectJson, RankedTaskJson,
-        ResultData, TaskDetailsJson, TaskJson,
+        BlockerJson, DependencyJson, JsonResult, MovedTaskJson, PathsJson, ProjectJson,
+        RankedTaskJson, ResultData, TaskDetailsJson, TaskJson,
     },
 };
 
@@ -35,6 +37,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Cancel(args)) => change(args, TaskStatus::Cancelled, json),
         Some(Command::Reopen(args)) => change(args, TaskStatus::Pending, json),
         Some(Command::Edit(args)) => edit(args, json),
+        Some(Command::Move(args)) => move_to_project(args, json),
         Some(Command::Next(args)) => next(args, json),
         Some(Command::List(args)) => list(args, json),
         Some(Command::Find(args)) => find(args, json),
@@ -242,6 +245,68 @@ fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
     }
 }
 
+fn move_to_project(args: MoveArgs, json: bool) -> anyhow::Result<()> {
+    let mut context = Context::open()?;
+    let result = context.write(|writer| {
+        let view = writer.view().clone();
+        let target = writer.project(Some(&args.project))?;
+        let tasks = match (&args.id, &args.all_from) {
+            (Some(id), _) => vec![writer.task(id)?],
+            (None, Some(source)) => {
+                let source = writer.project(Some(source))?;
+                view.tasks
+                    .values()
+                    .filter(|task| task.project == source && task.status.blocks_dependency())
+                    .map(|task| task.id)
+                    .collect()
+            }
+            (None, None) => {
+                return Err(crate::error::AppError::usage("name a task or --all-from").into());
+            }
+        };
+        let result = move_tasks(&view, &tasks, target, now_ms()?, || writer.next_meta())?;
+        for op in &result.ops {
+            writer.append(op)?;
+        }
+        Ok(result)
+    })?;
+
+    let view = context.view()?;
+    let title = |task: &TaskId| view.tasks[task].title.as_str();
+    for (task, blocker) in &result.lost_dependencies {
+        eprintln!(
+            "warning: {:?} no longer depends on {:?}",
+            title(task),
+            title(blocker)
+        );
+    }
+    if json {
+        return print_json(ResultData::Moved(
+            result
+                .moved
+                .iter()
+                .map(|(from, copy)| MovedTaskJson {
+                    from: from.to_string(),
+                    task: TaskJson::from(&view.tasks[copy]),
+                })
+                .collect(),
+        ));
+    }
+    if result.moved.is_empty() {
+        println!("no open tasks to move");
+    }
+    let display_ids = crate::ids::DisplayIds::new(&view);
+    for (from, copy) in &result.moved {
+        println!(
+            "moved {} to {} {}",
+            display_ids.get(*from),
+            display_ids.get(*copy),
+            title(copy)
+        );
+    }
+    Ok(())
+}
+
 fn project(command: ProjectCommand, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     let (project, action) = context.write(|writer| {
@@ -418,6 +483,13 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
     println!("ID: {}", display_ids.get(task.id));
     println!("Project: {}", project.name);
     println!("Status: {}", task.status);
+    for copy in moved_to(&view, task.id) {
+        let project = view
+            .projects
+            .get(&copy.project)
+            .context("copy's project should exist")?;
+        println!("Moved to: {} ({})", display_ids.get(copy.id), project.name);
+    }
     println!(
         "Due: {}",
         task.due
@@ -538,6 +610,10 @@ fn task_details_data(view: &tracker_core::View, task: TaskId) -> anyhow::Result<
         blocked_by: open_blockers(view, task)
             .into_iter()
             .map(BlockerJson::from)
+            .collect(),
+        moved_to: moved_to(view, task)
+            .into_iter()
+            .map(|copy| copy.id.to_string())
             .collect(),
     })))
 }

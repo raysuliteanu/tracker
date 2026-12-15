@@ -313,17 +313,17 @@ pub fn set_label(
     Ok(op)
 }
 
-fn get_project(view: &View, project: ProjectId) -> Result<&crate::Project, Error> {
+pub(crate) fn get_project(view: &View, project: ProjectId) -> Result<&crate::Project, Error> {
     view.projects
         .get(&project)
         .ok_or(Error::ProjectNotFound(project))
 }
 
-fn get_task(view: &View, task: TaskId) -> Result<&crate::Task, Error> {
+pub(crate) fn get_task(view: &View, task: TaskId) -> Result<&crate::Task, Error> {
     view.tasks.get(&task).ok_or(Error::TaskNotFound(task))
 }
 
-fn operation<T: Serialize>(
+pub(crate) fn operation<T: Serialize>(
     meta: OpMeta,
     project: ProjectId,
     kind: OpKind,

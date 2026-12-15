@@ -6,6 +6,7 @@ mod dependency;
 mod fold;
 mod id;
 mod inbox;
+mod moving;
 mod op;
 mod payload;
 mod ranking;
@@ -25,6 +26,7 @@ pub use dependency::{
 pub use fold::{apply, fold};
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use inbox::{INBOX_NAME, default_project, ensure_inbox};
+pub use moving::{MovedTasks, move_tasks, moved_task_id, moved_to};
 pub use op::{Op, OpKind, encode_body};
 pub use payload::{
     Dependency, LabelChange, ProjectCreate, ProjectSet, RecurrenceChange, TaskCreate, TaskLabel,
@@ -62,6 +64,10 @@ pub enum Error {
     ProjectAlreadyExists(ProjectId),
     #[error("task {0} was not found")]
     TaskNotFound(TaskId),
+    #[error("task {task} is {status}; only open tasks can be moved")]
+    TaskNotOpen { task: TaskId, status: TaskStatus },
+    #[error("task {task} was already moved there as {copy}")]
+    TaskAlreadyMoved { task: TaskId, copy: TaskId },
     #[error("task {0} already exists")]
     TaskAlreadyExists(TaskId),
     #[error("tasks {task} and {blocker} belong to different projects")]

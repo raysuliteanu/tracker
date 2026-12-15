@@ -32,6 +32,8 @@ pub enum Command {
     Reopen(IdArgs),
     /// Change one or more task fields.
     Edit(EditArgs),
+    /// Move open tasks to another project. Each moved task gets a new ID.
+    Move(MoveArgs),
     /// Show actionable tasks in rank order.
     Next(NextArgs),
     /// List tasks with optional filters.
@@ -120,6 +122,18 @@ pub struct EditArgs {
     /// Remove the recurrence rule.
     #[arg(long, conflicts_with = "recur")]
     pub clear_recur: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct MoveArgs {
+    #[arg(required_unless_present = "all_from", conflicts_with = "all_from")]
+    pub id: Option<String>,
+    /// Move every open task of this project instead of one task.
+    #[arg(long, value_name = "PROJECT")]
+    pub all_from: Option<String>,
+    /// The project to move to.
+    #[arg(long)]
+    pub project: String,
 }
 
 #[derive(Debug, Args)]

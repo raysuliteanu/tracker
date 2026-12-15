@@ -27,6 +27,7 @@ pub enum ResultData {
     Task(Box<TaskJson>),
     TaskDetails(Box<TaskDetailsJson>),
     Tasks(Vec<RankedTaskJson>),
+    Moved(Vec<MovedTaskJson>),
     Project(ProjectJson),
     Paths(PathsJson),
     Message {
@@ -141,6 +142,17 @@ pub struct TaskDetailsJson {
     pub project_name: String,
     pub dependencies: Vec<DependencyJson>,
     pub blocked_by: Vec<BlockerJson>,
+    /// IDs of the copies made when this task was moved to another project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_to: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MovedTaskJson {
+    /// ID of the original task, which is now cancelled.
+    pub from: String,
+    #[serde(flatten)]
+    pub task: TaskJson,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

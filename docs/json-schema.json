@@ -75,6 +75,109 @@
         "contribution"
       ]
     },
+    "MovedTaskJson": {
+      "type": "object",
+      "properties": {
+        "assignee": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "completed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "created": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "due": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "explicit_position": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "ID of the original task, which is now cancelled.",
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "occurrence_created": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project": {
+          "type": "string"
+        },
+        "recurrence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RecurrenceJson"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "status": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "id",
+        "project",
+        "title",
+        "status",
+        "labels",
+        "created"
+      ]
+    },
     "PathsJson": {
       "type": "object",
       "properties": {
@@ -363,6 +466,25 @@
           "type": "object",
           "properties": {
             "data": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MovedTaskJson"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "moved"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
               "$ref": "#/$defs/ProjectJson"
             },
             "kind": {
@@ -553,6 +675,13 @@
           "type": "string"
         },
         "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "moved_to": {
+          "description": "IDs of the copies made when this task was moved to another project.",
           "type": "array",
           "items": {
             "type": "string"

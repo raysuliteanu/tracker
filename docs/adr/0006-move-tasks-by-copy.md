@@ -55,6 +55,11 @@ the warning covers both directions. Until both streams have synced, another
 device can briefly show both tasks or neither. `view` can find the copy from the
 derived ID, so no link field is stored.
 
+A reopened recurring task that already has a successor is copied without its
+recurrence, so it does not start a second chain. If one device moves a recurring
+task's successor while another, offline, completes the same parent on a different
+date, both chains continue, because merge rules do not reach across projects.
+
 ## Links
 
 - [PRD §8.4](../prd.md#84-projects-labels-and-search)

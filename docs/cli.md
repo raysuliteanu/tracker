@@ -5,6 +5,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 ## Commands
 
 - Capture and change: `add`, `done`, `start`, `wait`, `cancel`, `reopen`, `edit`.
+- Move: `move <task> --project <target>` or `move --all-from <project> --project <target>`. See [Moving tasks](#moving-tasks).
 - Dependencies: `dep add <task> <blocker>`, `dep list <task>`, `dep remove <task> <blocker>`.
 - Read: `next`, `next --explain`, `list`, `find <text> [--project <name-or-id>]`, `view <task-id-prefix>`. `view` shows full task details, including notes, project name, recurrence, timestamps, dependencies, and open blockers. Blocked tasks remain in `next`, below unblocked tasks, and show their open blockers by name.
 - Projects: `project add`, `project rename`, `project archive`, `project ranking`.
@@ -16,6 +17,14 @@ Set `default_project` with `tracker config set default_project <name-or-uuid>` t
 - Shells: `completions bash|zsh|fish`.
 
 Commands do not prompt. Notes and configuration open `$EDITOR` only when explicitly requested with `--edit-notes` or `config edit`.
+
+## Moving tasks
+
+`tracker move` copies open tasks to another project and cancels the originals. Each copy keeps its title, notes, due date, priority, labels, recurrence, status, and created and started times. It gets a new ID, which the command prints, and loses its explicit position. `tracker view` on the original shows where it went.
+
+`--all-from` moves every open task of a project and keeps the dependencies between them. A dependency on an open task that stays behind is dropped, and the command names it in a warning. If a reopened recurring task already has a successor, its copy does not repeat.
+
+Moving a done or cancelled task, moving to an archived project, or repeating a move exits with code 4. Moving a task to its own project exits with code 2.
 
 ## Recurrence
 
@@ -32,7 +41,7 @@ State exports include active and dropped dependencies and recurrence links. Log 
 
 ## Output and exit codes
 
-Data is written to stdout. Warnings are written to stderr. `--json` stdout remains valid JSON when warnings are present. Completing a blocked task succeeds and warns with the names of its open blockers.
+Data is written to stdout. Warnings are written to stderr. `import` and `admin rebuild` warn about operations that were kept but skipped because their kind, version or body is not usable. `--json` stdout remains valid JSON when warnings are present. Completing a blocked task succeeds and warns with the names of its open blockers.
 
 | Code | Meaning |
 | --- | --- |

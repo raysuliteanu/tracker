@@ -65,6 +65,13 @@ fn every_command_runs_with_stdin_closed() {
             project_id.clone(),
             "explicit".to_owned(),
         ],
+        vec![
+            "move".to_owned(),
+            "--all-from".to_owned(),
+            "Inbox".to_owned(),
+            "--project".to_owned(),
+            project_id.clone(),
+        ],
         vec!["project".to_owned(), "archive".to_owned(), project_id],
         vec!["admin".to_owned(), "rebuild".to_owned()],
         vec!["config".to_owned(), "show".to_owned()],

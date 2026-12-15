@@ -85,6 +85,8 @@ fn every_implemented_data_command_matches_the_schema() {
     validate(temp.path(), &["project", "add", "Work"]);
     validate(temp.path(), &["project", "rename", "Work", "Team"]);
     validate(temp.path(), &["project", "ranking", "Team", "explicit"]);
+    validate(temp.path(), &["move", &id, "--project", "Team"]);
+    validate(temp.path(), &["view", &id]);
     validate(temp.path(), &["project", "archive", "Team"]);
     validate(temp.path(), &["admin", "rebuild"]);
     let export = run(temp.path(), &["export"]);
