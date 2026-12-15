@@ -300,6 +300,7 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 
 - **One-shot add with dependencies** (Tracker task `87f9abe4`): support a command such as `tracker add "Title" --deps fce8,fb5c` to create a task and its dependency edges without a separate `dep add`. Validate blocker IDs, same-project rules, and cycles before committing so invalid input does not leave a partial capture. Decide whether `--deps` is comma-separated, repeatable, or both during implementation.
 - **Pager for long result lists** (Tracker task `fcacf55d`): when human-readable views such as `list`, `next`, `find`, and `dep list` exceed the terminal height and stdout is a terminal, send them through `$PAGER`. Never invoke a pager for JSON, redirected output, completions, or non-interactive automation. Decide terminal-height fallbacks and explicit pager overrides during implementation, and test with a fake pager.
+- **Show full task details** (Tracker task `7e06fc59`): add a command such as `tracker show <id>` or `tracker view <id>` to display a single task's formatted details—including notes, project name, metadata, recurrence, timestamps, and dependencies/blockers—plus `--json` output. While `tracker list --json` already returns all stored `TaskJson` fields, it does not accept a task ID argument or format a single task for terminal reading. Decide primary command name and alias, activity-log inclusion, and JSON schema shape during implementation.
 
 ### M3 — TUI (outlined)
 
