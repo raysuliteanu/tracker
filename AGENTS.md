@@ -77,6 +77,16 @@ missing features and slow commands as `enhancement` or `bug` tasks. Dogfooding
 is ongoing validation, not a fixed-duration milestone gate: keep M0-7.6 and
 M1-2.4 active, and do not complete them based on elapsed time alone.
 
+## After every push
+
+1. Use `gh run list --branch <branch> --commit <sha>` to find the GitHub
+   Actions CI runs for the pushed commit, not an earlier run. If a run has not
+   appeared yet, check again.
+2. Watch each run to completion with `gh run watch <run-id> --exit-status`.
+3. If CI fails, inspect `gh run view <run-id> --log-failed`, fix the cause, and
+   run `just ci`. Push the fix and watch the new run. Repeat until CI passes;
+   if blocked, report the failure and link to the run.
+
 ## Architecture decision records
 
 Update the ADR index at `docs/adr/README.md` in the same change that adds an
