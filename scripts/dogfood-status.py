@@ -57,9 +57,14 @@ def main():
         for task in state["tasks"]
         if "bug" in task["labels"] and task["status"] not in {"done", "cancelled"}
     ]
-    print(f"open bugs: {len(open_bugs)}")
-    for bug in open_bugs:
-        print(f"  {bug['status']}: {bug['title']}")
+    if not open_bugs:
+        print("open bugs: 0")
+    for owner in state["projects"]:
+        bugs = [bug for bug in open_bugs if bug["project"] == owner["id"]]
+        if bugs:
+            print(f"open {owner['name']} bugs: {len(bugs)}")
+        for bug in bugs:
+            print(f"  {bug['status']}: {bug['title']}")
 
 
 if __name__ == "__main__":
