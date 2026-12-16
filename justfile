@@ -20,7 +20,7 @@ audit:
 wasm-check:
     cargo check --target wasm32-unknown-unknown -p tracker-core
 
-# Back up the log, then start dogfood with an empty Inbox and contextus project.
+# Back up the log, then start dogfood with an empty Inbox and texeron project.
 dogfood-reset:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -36,12 +36,12 @@ dogfood-reset:
     tracker export --format log > "$backup"
     echo "backup: $backup"
     rm -f "$home/tracker.sqlite3" "$home/tracker.sqlite3-wal" "$home/tracker.sqlite3-shm"
-    tracker project add contextus
-    tracker config set default_project contextus
+    tracker project add texeron
+    tracker config set default_project texeron
 
 # Summarize daily dogfood activity and open bugs from the local operation log.
 dogfood-status:
-    python3 scripts/dogfood-status.py --project contextus --start 2026-12-13 --days 7
+    python3 scripts/dogfood-status.py --project texeron --start 2026-12-13 --days 7
 
 # Run the M0 latency check on the host using a synthetic dataset.
 test-scale:

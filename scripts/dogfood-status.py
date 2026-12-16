@@ -15,7 +15,7 @@ def export(format_name):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--project", default="contextus")
+    parser.add_argument("--project", default="texeron")
     parser.add_argument("--start", required=True, help="First dogfood day, YYYY-MM-DD")
     parser.add_argument("--days", type=int, default=7)
     args = parser.parse_args()
