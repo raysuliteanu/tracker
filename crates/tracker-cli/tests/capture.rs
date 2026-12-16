@@ -302,7 +302,15 @@ fn recurrence_options_parse_edit_and_clear() {
         .expect("clear JSON should parse");
     assert!(cleared["result"]["data"]["recurrence"].is_null());
 
-    for invalid in ["weekly:", "monthly:0", "monthly:32", "every:0", "sometimes"] {
+    for invalid in [
+        "weekly:",
+        "monthly:0",
+        "monthly:32",
+        "monthly:abc",
+        "every:0",
+        "every:abc",
+        "sometimes",
+    ] {
         assert_eq!(
             run(temp.path(), &["add", "Invalid", "--recur", invalid])
                 .status
@@ -375,4 +383,41 @@ fn editor_is_used_only_when_requested() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(task(temp.path()).notes.as_deref(), Some("from editor"));
+}
+
+#[test]
+fn editor_failures_report_missing_or_failing_editor() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let missing = Command::new(env!("CARGO_BIN_EXE_tracker"))
+        .args(["add", "Test task", "--edit-notes"])
+        .env("TRACKER_HOME", temp.path())
+        .env_remove("EDITOR")
+        .output()
+        .expect("tracker should run");
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("EDITOR must be set"));
+
+    let editor = temp.path().join("fail-editor.sh");
+    std::fs::write(
+        &editor,
+        "#!/bin/sh
+exit 1
+",
+    )
+    .expect("failing editor script");
+    let mut permissions = std::fs::metadata(&editor)
+        .expect("editor metadata")
+        .permissions();
+    use std::os::unix::fs::PermissionsExt as _;
+    permissions.set_mode(0o700);
+    std::fs::set_permissions(&editor, permissions).expect("editor permissions");
+
+    let failed = Command::new(env!("CARGO_BIN_EXE_tracker"))
+        .args(["add", "Test task", "--edit-notes"])
+        .env("TRACKER_HOME", temp.path())
+        .env("EDITOR", &editor)
+        .output()
+        .expect("tracker should run");
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("EDITOR exited with"));
 }

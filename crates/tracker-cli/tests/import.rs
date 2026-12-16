@@ -346,3 +346,39 @@ fn a_failed_state_import_changes_nothing_and_can_be_retried() {
     success(destination.path(), &["import", path_arg]);
     assert_eq!(view(source.path()), view(destination.path()));
 }
+
+#[test]
+fn state_import_preserves_explicit_ranking_and_archived_projects() {
+    let source = tempfile::tempdir().expect("source directory");
+    let destination = tempfile::tempdir().expect("destination directory");
+    let explicit: serde_json::Value = serde_json::from_slice(&success(
+        source.path(),
+        &["--json", "project", "add", "Focus"],
+    ))
+    .expect("project add JSON");
+    let explicit_id = explicit["result"]["data"]["id"]
+        .as_str()
+        .expect("explicit project ID");
+    success(
+        source.path(),
+        &["project", "ranking", explicit_id, "explicit"],
+    );
+    let archived: serde_json::Value = serde_json::from_slice(&success(
+        source.path(),
+        &["--json", "project", "add", "Old"],
+    ))
+    .expect("project add JSON");
+    let archived_id = archived["result"]["data"]["id"]
+        .as_str()
+        .expect("archived project ID");
+    success(source.path(), &["project", "archive", archived_id]);
+
+    let path = source.path().join("state.json");
+    std::fs::write(&path, success(source.path(), &["export"])).expect("state export should write");
+    success(
+        destination.path(),
+        &["import", path.to_str().expect("UTF-8 path")],
+    );
+
+    assert_eq!(view(source.path()), view(destination.path()));
+}

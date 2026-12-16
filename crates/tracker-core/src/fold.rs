@@ -1164,4 +1164,71 @@ mod tests {
 
         assert_eq!(fold(&ops).expect("fold should succeed"), expected);
     }
+
+    #[test]
+    fn out_of_order_register_update_keeps_newer_winner_and_records_superseded() {
+        let mut ops = base_ops();
+        ops.push(op(
+            13,
+            10,
+            OpKind::TaskSet,
+            &TaskSet {
+                title: Some("Newer".to_owned()),
+                ..TaskSet::new(TASK)
+            },
+        ));
+        ops.push(op(
+            12,
+            5,
+            OpKind::TaskSet,
+            &TaskSet {
+                title: Some("Older".to_owned()),
+                ..TaskSet::new(TASK)
+            },
+        ));
+
+        let view = fold(&ops).expect("out-of-order fold should succeed");
+        assert_eq!(view.tasks[&TASK].title, "Newer");
+        let meta = &view.task_meta[&(TASK, TaskField::Title)];
+        assert_eq!(meta.winner.value, FieldValue::Text("Newer".to_owned()));
+        assert!(
+            meta.superseded
+                .iter()
+                .any(|version| version.value == FieldValue::Text("Older".to_owned()))
+        );
+    }
+
+    #[test]
+    fn project_owner_and_task_due_assignee_created_fields_merge() {
+        let new_owner = AccountId::from_bytes([7; 16]);
+        let due = crate::parse_due_date("2027-01-15").expect("valid due date");
+        let mut ops = base_ops();
+        ops.push(op(
+            12,
+            3,
+            OpKind::ProjectSet,
+            &ProjectSet {
+                owner: Some(new_owner),
+                ..ProjectSet::default()
+            },
+        ));
+        ops.push(op(
+            13,
+            4,
+            OpKind::TaskSet,
+            &TaskSet {
+                due: Some(Some(due)),
+                assignee: Some(Some(new_owner)),
+                created: Some(99),
+                ..TaskSet::new(TASK)
+            },
+        ));
+
+        let view = fold(&ops).expect("fold should succeed");
+        assert_eq!(view.projects[&PROJECT].owner, new_owner);
+        let task = &view.tasks[&TASK];
+        assert_eq!(task.due, Some(due));
+        assert_eq!(task.assignee, Some(new_owner));
+        assert_eq!(task.created, 99);
+    }
 }

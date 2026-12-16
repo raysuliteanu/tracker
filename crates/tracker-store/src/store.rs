@@ -154,6 +154,7 @@ mod tests {
     #[test]
     fn paths_use_the_tracker_home_directory() {
         let paths = StorePaths::new("/tmp/tracker-test");
+        assert_eq!(paths.home(), std::path::Path::new("/tmp/tracker-test"));
         assert_eq!(
             paths.database(),
             std::path::Path::new("/tmp/tracker-test/tracker.sqlite3")
