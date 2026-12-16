@@ -35,7 +35,7 @@ cargo install cargo-deny cargo-nextest cargo-audit
 just ci
 ```
 
-`just ci` runs formatting, Clippy with warnings denied, `nextest`, `cargo deny`, `cargo audit`, and the WebAssembly compatibility check for `tracker-core`.
+`just ci` runs formatting, Clippy with warnings denied, `nextest`, `cargo deny`, `cargo audit`, and the WebAssembly compatibility check for `tracker-core`. For local line coverage (`just coverage`), install `rustup component add llvm-tools` and `cargo-llvm-cov >= 0.9.3` (earlier releases miss test binaries produced under Cargo 1.100's `build-dir` layout).
 
 ## Isolated M0/M1 checks
 

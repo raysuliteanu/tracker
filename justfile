@@ -52,8 +52,8 @@ docker-test:
     docker build -f Dockerfile.test -t tracker-test:local .
     docker run --rm --network none -e TRACKER_SCALE_TASKS tracker-test:local
 
-# Run line-coverage check manually (requires cargo-llvm-cov and llvm-tools).
+# Run line-coverage check manually (requires cargo-llvm-cov >= 0.9.3 and llvm-tools).
 coverage:
-    cargo llvm-cov --locked --fail-under-lines 80
+    cargo llvm-cov --locked --fail-under-lines 90
 
 ci: fmt-check lint test deny audit wasm-check

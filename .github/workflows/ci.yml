@@ -36,6 +36,8 @@ jobs:
           toolchain: 1.100.1
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov@0.9.4
       - run: sudo apt-get update && sudo apt-get install -y zsh fish
-      - run: cargo llvm-cov --locked --fail-under-lines 80
+      - run: cargo llvm-cov --locked --fail-under-lines 90
