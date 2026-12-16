@@ -78,7 +78,7 @@ pub struct AddArgs {
     pub priority: Option<String>,
     #[arg(long = "label")]
     pub labels: Vec<String>,
-    #[arg(long, conflicts_with = "edit_notes")]
+    #[arg(long, conflicts_with = "edit_notes", allow_hyphen_values = true)]
     pub notes: Option<String>,
     /// Open $EDITOR to write notes.
     #[arg(long)]
@@ -98,7 +98,7 @@ pub struct EditArgs {
     pub id: String,
     #[arg(long)]
     pub title: Option<String>,
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     pub notes: Option<String>,
     #[arg(long)]
     pub edit_notes: bool,

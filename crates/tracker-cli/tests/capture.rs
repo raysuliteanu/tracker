@@ -123,6 +123,30 @@ fn add_captures_all_fields_in_the_inbox() {
 }
 
 #[test]
+fn add_preserves_notes_starting_with_a_hyphen() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let notes = "- first item\n- second item";
+    success(
+        temp.path(),
+        &["add", "Example", "--notes", notes, "--priority", "high"],
+    );
+
+    let task = task(temp.path());
+    assert_eq!(task.notes.as_deref(), Some(notes));
+    assert_eq!(task.priority, Some(tracker_core::Priority::High));
+}
+
+#[test]
+fn edit_preserves_notes_starting_with_a_hyphen() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let id = add(temp.path());
+    let notes = "- revised item";
+    success(temp.path(), &["edit", &id, "--notes", notes]);
+
+    assert_eq!(task(temp.path()).notes.as_deref(), Some(notes));
+}
+
+#[test]
 fn add_sets_project_due_priority_and_label_in_one_command() {
     let temp = tempfile::tempdir().expect("temp directory");
     success(temp.path(), &["project", "add", "Work"]);

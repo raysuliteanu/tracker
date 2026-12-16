@@ -10,7 +10,7 @@ Tracker is an offline-first, non-interactive personal task CLI. Use it to record
 ## Rules
 
 - Do not prompt the user through Tracker; commands never ask for interactive input.
-- Notes open `$EDITOR` only when `--edit-notes` is explicitly requested. `config edit` opens it only on request.
+- Notes open `$EDITOR` only when `--edit-notes` is explicitly requested. `config edit` opens it only on request. `add` and `edit` accept `--notes` values that start with a hyphen, such as `--notes "- first item"`.
 - Put `--json` before a data command when automation needs structured output, for example `tracker --json next`.
 - Data is written to stdout. Warnings go to stderr; JSON stdout remains valid when warnings exist. Completing a blocked task succeeds and warns with the names of its open blockers. `import` and `admin rebuild` warn when they keep but skip operations they cannot use.
 - Tasks are shown by name, such as `TRK-12`: a project key and a number. Use names when talking to people and in commit messages. Commands accept a name in any letter case, or an unambiguous prefix (at least 4 characters) of the hexadecimal task ID.
