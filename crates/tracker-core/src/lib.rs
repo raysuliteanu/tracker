@@ -25,7 +25,7 @@ pub use commands::{
 pub use dependency::{
     DependencyLink, add_dependency, list_dependencies, open_blockers, remove_dependency,
 };
-pub use fold::{apply, decode_body, fold};
+pub use fold::{Entity, affected_entities, apply, decode_body, fold};
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use inbox::{INBOX_NAME, default_project, ensure_inbox};
 pub use moving::{MovedTasks, move_tasks, moved_task_id, moved_to};

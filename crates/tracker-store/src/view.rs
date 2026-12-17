@@ -1,21 +1,24 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
 use tracker_core::{
-    AccountId, DependencyRegister, FieldMeta, LabelRegister, Op, Priority, Project, ProjectField,
-    ProjectId, RankingMode, Task, TaskField, TaskId, TaskStatus, View, fold, parse_due_date,
+    AccountId, DependencyRegister, Entity, FieldMeta, LabelRegister, Op, Priority, Project,
+    ProjectField, ProjectId, RankingMode, Task, TaskField, TaskId, TaskStatus, View,
+    affected_entities, fold, parse_due_date,
 };
 use uuid::Uuid;
 
 use crate::{
     Error, Store,
-    log::{all_ops_from, to_i64},
+    log::{StoredOp, all_ops_from, read_ops, to_i64},
 };
 
 impl Store {
-    pub fn apply_op(&mut self, _op: &Op) -> Result<(), Error> {
+    /// Updates the view for an op that is already in the log. It may be older than
+    /// ops that the view includes.
+    pub fn apply_op(&mut self, op: &Op) -> Result<(), Error> {
         let transaction = self.connection_mut().transaction()?;
-        apply_op_to(&transaction)?;
+        refold_affected(&transaction, affected_entities(op))?;
         transaction.commit()?;
         Ok(())
     }
@@ -31,7 +34,7 @@ impl Store {
     pub fn rebuild(&mut self) -> Result<(), Error> {
         let transaction = self.connection_mut().transaction()?;
         transaction.execute_batch(
-            "DROP TABLE task_fts; DROP TABLE task_deps; DROP TABLE task_labels; DROP TABLE field_meta; DROP TABLE tasks; DROP TABLE projects; DROP TABLE former_names;",
+            "DROP TABLE task_fts; DROP TABLE task_deps; DROP TABLE task_labels; DROP TABLE field_meta; DROP TABLE tasks; DROP TABLE projects; DROP TABLE former_names; DROP TABLE op_entities;",
         )?;
         transaction.execute_batch(VIEW_SCHEMA)?;
         transaction.execute_batch(RECURRENCE_SCHEMA)?;
@@ -39,21 +42,124 @@ impl Store {
         transaction.execute_batch(DEPENDENCY_SCHEMA)?;
         transaction.execute_batch(FTS_SCHEMA)?;
         transaction.execute_batch(NAMES_SCHEMA)?;
-        apply_op_to(&transaction)?;
+        transaction.execute_batch(ENTITY_SCHEMA)?;
+        reindex_and_refold_all(&transaction)?;
         transaction.commit()?;
         Ok(())
     }
 }
 
-pub(crate) fn apply_op_to(connection: &Connection) -> Result<(), Error> {
-    let view = fold(&all_ops_from(connection)?)?;
-    replace_view(connection, &view)
-}
-
-fn replace_view(connection: &Connection, view: &View) -> Result<(), Error> {
+/// Replaces the whole view. The entity index must be complete.
+pub(crate) fn refold_all(connection: &Connection) -> Result<(), Error> {
     connection.execute_batch(
         "DELETE FROM task_fts; DELETE FROM task_deps; DELETE FROM task_labels; DELETE FROM field_meta; DELETE FROM tasks; DELETE FROM projects; DELETE FROM former_names;",
     )?;
+    insert_view(connection, &fold(&all_ops_from(connection)?)?)
+}
+
+pub(crate) fn reindex_and_refold_all(connection: &Connection) -> Result<(), Error> {
+    connection.execute_batch("DELETE FROM op_entities;")?;
+    for op in all_ops_from(connection)? {
+        index_op(connection, &op)?;
+    }
+    refold_all(connection)
+}
+
+/// Replaces the view of the given entities and of everything linked to them. It
+/// reads only their ops, not the whole log.
+pub(crate) fn refold_affected(
+    connection: &Connection,
+    changed: BTreeSet<Entity>,
+) -> Result<(), Error> {
+    let mut pending: Vec<Entity> = changed.iter().copied().collect();
+    let mut entities = changed;
+    let mut ops = BTreeMap::new();
+    let mut statement = connection.prepare(
+        "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body,
+                received_at, origin
+         FROM op_entities JOIN ops ON ops.id = op_entities.op_id
+         WHERE entity_kind = ?1 AND entity_id = ?2",
+    )?;
+    while let Some(entity) = pending.pop() {
+        let (kind, id) = entity_key(entity);
+        for StoredOp { op, .. } in read_ops(&mut statement, [kind, &id])? {
+            if ops.contains_key(&op.id) {
+                continue;
+            }
+            for linked in affected_entities(&op) {
+                if entities.insert(linked) {
+                    pending.push(linked);
+                }
+            }
+            ops.insert(op.id, op);
+        }
+    }
+    if entities.is_empty() {
+        return Ok(());
+    }
+    delete_entities(connection, &entities)?;
+    let ops: Vec<Op> = ops.into_values().collect();
+    insert_view(connection, &fold(&ops)?)
+}
+
+/// Records which entities an op affects. Every op in the log must be indexed.
+pub(crate) fn index_op(connection: &Connection, op: &Op) -> Result<(), Error> {
+    let mut statement = connection
+        .prepare("INSERT INTO op_entities (entity_kind, entity_id, op_id) VALUES (?1, ?2, ?3)")?;
+    for entity in affected_entities(op) {
+        let (kind, id) = entity_key(entity);
+        statement.execute([kind, &id, &op.id.to_string()])?;
+    }
+    Ok(())
+}
+
+fn entity_key(entity: Entity) -> (&'static str, String) {
+    match entity {
+        Entity::Project(project) => ("project", project.to_string()),
+        Entity::Task(task) => ("task", task.to_string()),
+    }
+}
+
+fn delete_entities(connection: &Connection, entities: &BTreeSet<Entity>) -> Result<(), Error> {
+    let mut project = connection.prepare("DELETE FROM projects WHERE id = ?1")?;
+    let mut task = connection.prepare("DELETE FROM tasks WHERE id = ?1")?;
+    let mut labels = connection.prepare("DELETE FROM task_labels WHERE task_id = ?1")?;
+    // Both ends of a dependency are linked, so its other end is also in `entities`.
+    let mut dependencies = connection.prepare("DELETE FROM task_deps WHERE task_id = ?1")?;
+    let mut meta =
+        connection.prepare("DELETE FROM field_meta WHERE entity_kind = ?1 AND entity_id = ?2")?;
+    let mut names =
+        connection.prepare("DELETE FROM former_names WHERE entity_kind = ?1 AND entity_id = ?2")?;
+    let mut indexed_tasks = Vec::new();
+    for entity in entities {
+        let (kind, id) = entity_key(*entity);
+        meta.execute([kind, &id])?;
+        names.execute([kind, &id])?;
+        match entity {
+            Entity::Project(_) => {
+                project.execute([&id])?;
+            }
+            Entity::Task(_) => {
+                labels.execute([&id])?;
+                dependencies.execute([&id])?;
+                if task.execute([&id])? > 0 {
+                    indexed_tasks.push(id);
+                }
+            }
+        }
+    }
+    if !indexed_tasks.is_empty() {
+        // FTS5 cannot look up a row by `id`, so find all of them in one scan.
+        connection.execute(
+            "DELETE FROM task_fts WHERE id IN (SELECT value FROM json_each(?1))",
+            [serde_json::to_string(&indexed_tasks)?],
+        )?;
+    }
+    Ok(())
+}
+
+/// Adds every row of `view`. The caller has deleted any rows it replaces.
+fn insert_view(connection: &Connection, view: &View) -> Result<(), Error> {
     let mut project_statement = connection.prepare(
         "INSERT INTO projects (id, name, owner, ranking, archived, key) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?;
@@ -451,6 +557,15 @@ CREATE TABLE former_names (
     value TEXT NOT NULL,
     PRIMARY KEY (entity_kind, entity_id, value)
 );
+"#;
+
+pub(super) const ENTITY_SCHEMA: &str = r#"
+CREATE TABLE op_entities (
+    entity_kind TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    op_id TEXT NOT NULL REFERENCES ops(id),
+    PRIMARY KEY (entity_kind, entity_id, op_id)
+) WITHOUT ROWID;
 "#;
 
 pub(super) const VIEW_SCHEMA: &str = r#"

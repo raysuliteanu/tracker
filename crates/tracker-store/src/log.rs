@@ -1,8 +1,8 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, Params, Statement};
 use tracker_core::{ActorId, DeviceId, Hlc, Op, OpId, OpKind, ProjectId};
 use uuid::Uuid;
 
-use crate::{Error, Store};
+use crate::{Error, Store, view::index_op};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -50,7 +50,8 @@ impl Store {
         for stored in ops {
             append_op_to(&transaction, &stored.op, stored.origin, stored.received_at)?;
         }
-        crate::view::apply_op_to(&transaction)?;
+        // An import is usually most of the log, so one fold of everything is cheaper.
+        crate::view::refold_all(&transaction)?;
         transaction.commit()?;
         Ok(())
     }
@@ -93,7 +94,7 @@ pub(crate) fn append_op_to(
             origin.as_str(),
         ],
     )?;
-    Ok(())
+    index_op(connection, op)
 }
 
 pub(crate) fn to_i64(value: u64, field: &'static str) -> Result<i64, Error> {
@@ -108,12 +109,22 @@ pub(crate) fn all_ops_from(connection: &Connection) -> Result<Vec<Op>, Error> {
 }
 
 pub(crate) fn all_stored_ops_from(connection: &Connection) -> Result<Vec<StoredOp>, Error> {
-    let mut statement = connection.prepare(
-        "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body,
-                received_at, origin
-         FROM ops ORDER BY wall_ms, counter, device, id",
-    )?;
-    let rows = statement.query_map([], |row| {
+    read_ops(
+        &mut connection.prepare(
+            "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body,
+                    received_at, origin
+             FROM ops ORDER BY wall_ms, counter, device, id",
+        )?,
+        [],
+    )
+}
+
+/// Reads ops from a query that selects every column of `ops` in table order.
+pub(crate) fn read_ops(
+    statement: &mut Statement<'_>,
+    parameters: impl Params,
+) -> Result<Vec<StoredOp>, Error> {
+    let rows = statement.query_map(parameters, |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,

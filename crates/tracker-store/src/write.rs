@@ -1,11 +1,13 @@
+use std::collections::BTreeSet;
+
 use rusqlite::{Transaction, TransactionBehavior};
-use tracker_core::{AccountId, DeviceId, Hlc, Op, View, apply};
+use tracker_core::{AccountId, DeviceId, Entity, Hlc, Op, View, affected_entities, apply};
 
 use crate::{
     Error, Origin, Store,
     identity::{last_hlc_from, local_identity_from, register_identity_to},
     log::{append_op_to, to_i64},
-    view::{apply_op_to, load_view},
+    view::{load_view, refold_affected},
 };
 
 /// Holds the write lock from the first read to the commit, so a command checks
@@ -13,7 +15,7 @@ use crate::{
 pub struct WriteTransaction<'a> {
     transaction: Transaction<'a>,
     view: View,
-    changed: bool,
+    changed: BTreeSet<Entity>,
 }
 
 impl Store {
@@ -25,7 +27,7 @@ impl Store {
         Ok(WriteTransaction {
             transaction,
             view,
-            changed: false,
+            changed: BTreeSet::new(),
         })
     }
 }
@@ -61,14 +63,12 @@ impl WriteTransaction<'_> {
             rusqlite::params![op.id.to_string(), to_i64(received_at, "received_at")?],
         )?;
         apply(&mut self.view, op)?;
-        self.changed = true;
+        self.changed.extend(affected_entities(op));
         Ok(())
     }
 
     pub fn commit(self) -> Result<(), Error> {
-        if self.changed {
-            apply_op_to(&self.transaction)?;
-        }
+        refold_affected(&self.transaction, self.changed)?;
         self.transaction.commit()?;
         Ok(())
     }

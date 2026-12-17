@@ -4,8 +4,8 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     Dependency, Error, FieldMeta, FieldValue, LabelChange, LabelRegister, Op, OpId, OpKind,
-    Project, ProjectCreate, ProjectField, ProjectSet, RankingMode, Stamp, Task, TaskCreate,
-    TaskField, TaskLabel, TaskSet, TaskStatus, VersionedValue, View,
+    Project, ProjectCreate, ProjectField, ProjectId, ProjectSet, RankingMode, Stamp, Task,
+    TaskCreate, TaskField, TaskId, TaskLabel, TaskSet, TaskStatus, VersionedValue, View,
 };
 use crate::{dependency::dependency_cycle, payload::ObservedRemove};
 
@@ -91,6 +91,50 @@ fn cancel_superseded_occurrences(view: &mut View) {
             }
         }
     }
+}
+
+/// A project or task whose folded state an op can affect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Entity {
+    Project(ProjectId),
+    Task(TaskId),
+}
+
+/// Returns every entity that [`fold`] reads or changes because of this op. An op
+/// that the fold skips has none.
+///
+/// Entities that share an op are linked. Folding all the ops of a linked group
+/// gives those entities the same state as folding the whole log, so a new rule
+/// that makes one entity depend on another must also link them here.
+pub fn affected_entities(op: &Op) -> BTreeSet<Entity> {
+    if !op.is_supported() {
+        return BTreeSet::new();
+    }
+    let entities = match op.kind {
+        OpKind::ProjectCreate | OpKind::ProjectSet => Ok(vec![Entity::Project(op.project)]),
+        OpKind::TaskCreate => {
+            decode_body::<TaskCreate>(op).map(|body| vec![Entity::Task(body.task)])
+        }
+        OpKind::TaskSet => decode_body::<TaskSet>(op).map(|body| {
+            [Some(body.task), body.occurrence_created]
+                .into_iter()
+                .flatten()
+                .map(Entity::Task)
+                .collect()
+        }),
+        OpKind::TaskLabel if op.kind_ver == 2 => decode_body::<ObservedRemove<TaskLabel>>(op)
+            .map(|body| vec![Entity::Task(body.target.task)]),
+        OpKind::TaskLabel => decode_body::<TaskLabel>(op).map(|body| vec![Entity::Task(body.task)]),
+        OpKind::DepAdd | OpKind::DepRemove => if op.kind_ver == 2 {
+            decode_body::<ObservedRemove<Dependency>>(op).map(|body| body.target)
+        } else {
+            decode_body::<Dependency>(op)
+        }
+        .map(|body| vec![Entity::Task(body.task), Entity::Task(body.blocker)]),
+        OpKind::Unknown(_) => Ok(Vec::new()),
+    };
+    // The fold skips a body that does not decode.
+    entities.unwrap_or_default().into_iter().collect()
 }
 
 pub fn decode_body<T: DeserializeOwned>(op: &Op) -> Result<T, Error> {

@@ -63,11 +63,14 @@ impl Context {
         Ok(result)
     }
 
-    pub fn ensure_inbox(&mut self) -> anyhow::Result<()> {
-        if default_project(&self.view()?).is_none() {
-            self.write(|writer| writer.ensure_inbox())?;
+    /// Returns the view that has the Inbox, so a caller need not load it again.
+    pub fn ensure_inbox(&mut self) -> anyhow::Result<View> {
+        let view = self.view()?;
+        if default_project(&view).is_some() {
+            return Ok(view);
         }
-        Ok(())
+        self.write(|writer| writer.ensure_inbox())?;
+        self.view()
     }
 
     pub fn project(&self, value: Option<&str>) -> anyhow::Result<ProjectId> {
@@ -156,7 +159,7 @@ impl Writer<'_> {
     }
 }
 
-fn find_project(view: &View, value: Option<&str>) -> anyhow::Result<ProjectId> {
+pub(crate) fn find_project(view: &View, value: Option<&str>) -> anyhow::Result<ProjectId> {
     let Some(value) = value else {
         let paths = tracker_store::StorePaths::discover()?;
         if let Some(project) = crate::config::Config::load(&paths)?.default_project {

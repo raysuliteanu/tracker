@@ -202,7 +202,7 @@ sync between their own devices.
 
 ### Task dependencies
 
-Phases group related work, and are not strictly sequential. These dependencies are also recorded in Tracker. M2-B.1, M2-C.1 and M2-D.12 can start now.
+Phases group related work, and are not strictly sequential. These dependencies are also recorded in Tracker. M2-B.1, M2-C.1 and M2-D.12 are done.
 
 | Task | Depends on |
 | --- | --- |
@@ -312,7 +312,7 @@ scope of each source.
 
 | Task | Work | Done when |
 | --- | --- | --- |
-| M2-B.1 | `tracker-crypto` crate skeleton. It has no I/O and no dependency on other workspace crates. Randomness comes from a trait supplied by the caller. CI enforces the dependency rules in architecture §4.1; `deny.toml` does not do so today. | Compiles for `wasm32-unknown-unknown`. |
+| M2-B.1 | **Done 2026-12-17.** `tracker-crypto` crate skeleton. It has no I/O and no dependency on other workspace crates. Randomness comes from a trait supplied by the caller. CI enforces the dependency rules in architecture §4.1; `deny.toml` does not do so today. | Compiles for `wasm32-unknown-unknown`. |
 | M2-B.2 | Recovery phrase: generation with OS randomness, encoding, checksum, and parsing with useful errors (§9.3). The format is `tracker-v1` plus 24 BIP-39 words, using the decoded entropy and not the BIP-39 seed. Secret types are redacted, zeroized and not serializable. | Known-answer and round-trip tests. Invalid checksums and unknown words are rejected. |
 | M2-B.3 | Key hierarchy (§9.2): account root from the phrase with HKDF, account signing key, keyring key, random project keys, and key epochs. Includes one op-ID key per project stream and account-signed device certificates. | Known-answer tests for each derivation. The specification's derivation vector passes. |
 | M2-B.4 | AEAD encrypt and decrypt of op bytes, with the stream ID, op ID and epoch as associated data (§8.2). | Round-trip tests. Tampered ciphertext and wrong associated data fail. |
@@ -324,7 +324,7 @@ scope of each source.
 
 | Task | Work | Done when |
 | --- | --- | --- |
-| M2-C.1 | `tracker-proto`: versioned request and response types, plus the public byte frames for AAD, certificates, proofs and envelope signatures. Serialization and encoding dependencies only. Needed by M2-B.4 and M2-B.5 callers. | Types round-trip through JSON. Frame known-answer vectors pass for client and server. |
+| M2-C.1 | **Done 2026-12-17.** `tracker-proto`: versioned request and response types, plus the public byte frames for AAD, certificates, proofs and envelope signatures. Serialization and encoding dependencies only. Needed by M2-B.4 and M2-B.5 callers. | Types round-trip through JSON. Frame known-answer vectors pass for client and server. |
 | M2-C.2 | `tracker-server` skeleton with `axum`. It depends on `tracker-proto` and nothing else from the workspace, and uses `ed25519-dalek` directly to verify signatures. CI fails if it imports `tracker-core` or `tracker-crypto`. | A dependency check in CI. |
 | M2-C.3 | Storage trait: append envelope, read a stream after a sequence, create account, register device. Postgres backend with migrations. Appending a batch is atomic, and each stream exposes its `head_op`. | Integration tests against Postgres. Sequence numbers are assigned in the database, so two server instances are safe. |
 | M2-C.4 | SQLite backend for the same trait. | The same integration tests pass against SQLite. |
@@ -349,7 +349,7 @@ scope of each source.
 | M2-D.9 | Account identity and Inbox on join ([ADR 0005](adr/0005-account-identity-and-inbox.md)). | AC-35 passes. |
 | M2-D.10 | Store and report records that cannot be applied. | One bad record does not stop a stream or a fresh recovery. |
 | M2-D.11 | **Done 2026-12-15.** Fix the merge defects C1 to C5 in the [architecture review](m2-architecture-review.md#51-fix-before-a-second-device-syncs). | Tracker tasks `d656`, `d422`, `5259`, `409a` and `dc41` are done, with regression tests. |
-| M2-D.12 | Update view tables incrementally. Every commit now refolds the whole log under the write lock: `add` takes about 75 ms at 2,000 tasks, and it grows with the log. `tracker_core::apply` covers ops newer than the view; pulled ops can be older and need the general case. | The view equals a rebuild for random ops in random arrival order. `add` stays under 100 ms at 20,000 tasks (`TRACKER_SCALE_TASKS=20000 just test-scale`). |
+| M2-D.12 | **Done 2026-12-17.** Update view tables incrementally. Every commit used to refold the whole log under the write lock: `add` took about 75 ms at 2,000 tasks, and it grew with the log. A commit now folds only the ops of the tasks it affects ([architecture §5.3](architecture.md#53-local-store-sqlite)), in any arrival order. | The view equals a rebuild for random ops in random arrival order. `add` stays under 100 ms at 20,000 tasks (`TRACKER_SCALE_TASKS=20000 just test-scale`). |
 
 ### Phase E — Daemon
 

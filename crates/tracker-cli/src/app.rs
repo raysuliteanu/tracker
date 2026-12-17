@@ -16,7 +16,7 @@ use crate::{
         ExportFormat, FindArgs, IdArgs, ListArgs, MoveArgs, NextArgs, ProjectCommand,
         RankingModeArg, SortArg,
     },
-    context::{Context, Writer, now_ms},
+    context::{Context, Writer, find_project, now_ms},
     output::{
         BlockerJson, DependencyJson, JsonResult, MovedTaskJson, PathsJson, ProjectJson,
         RankedTaskJson, ResultData, TaskDetailsJson, TaskJson,
@@ -78,8 +78,7 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     // Reject a bad project before opening an editor, and never hold the write
     // lock while one is open.
-    context.ensure_inbox()?;
-    context.project(args.project.as_deref())?;
+    find_project(&context.ensure_inbox()?, args.project.as_deref())?;
     let notes = if args.edit_notes {
         Some(edit_notes(args.notes.as_deref().unwrap_or_default())?)
     } else {
@@ -99,7 +98,7 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
         .context("parse priority")?;
     let recurrence = args.recur.as_deref().map(parse_recurrence).transpose()?;
     let task = TaskId::from(uuid::Uuid::new_v4());
-    context.write(|writer| {
+    let name = context.write(|writer| {
         let meta = writer.next_meta()?;
         let op = add_task(
             writer.view(),
@@ -117,12 +116,13 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
             },
             meta,
         )?;
-        writer.append(&op)
+        writer.append(&op)?;
+        Ok(crate::ids::DisplayIds::new(writer.view()).get(task))
     })?;
     if json {
         print_task(&context, task)
     } else {
-        println!("added {}", context.display_task(task)?);
+        println!("added {name}");
         Ok(())
     }
 }

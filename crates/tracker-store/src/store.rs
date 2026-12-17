@@ -9,13 +9,17 @@ use crate::{
     Error, StorePaths,
     log::LOG_SCHEMA,
     view::{
-        DEPENDENCY_SCHEMA, FTS_SCHEMA, NAMES_SCHEMA, OCCURRENCE_SCHEMA, RECURRENCE_SCHEMA,
-        VIEW_SCHEMA,
+        DEPENDENCY_SCHEMA, ENTITY_SCHEMA, FTS_SCHEMA, NAMES_SCHEMA, OCCURRENCE_SCHEMA,
+        RECURRENCE_SCHEMA, VIEW_SCHEMA,
     },
 };
 
-// Version 11 adds project keys and task numbers.
-const SCHEMA_VERSION: u32 = 11;
+// Version 12 adds the index of entities that each op affects.
+//
+// Opening an older store refolds its whole log. Nothing else does, so increase
+// this whenever the fold changes its result for ops that a store may already
+// hold, including when it starts to support a kind or version that it skipped.
+const SCHEMA_VERSION: u32 = 12;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -111,10 +115,13 @@ fn migrate(connection: &mut Connection) -> Result<(), Error> {
     if version < 11 {
         transaction.execute_batch(NAMES_SCHEMA)?;
     }
+    if version < 12 {
+        transaction.execute_batch(ENTITY_SCHEMA)?;
+    }
     if version < SCHEMA_VERSION {
         // The fold writes the current view layout, so all DDL must run first.
         if version >= 2 {
-            crate::view::apply_op_to(&transaction)?;
+            crate::view::reindex_and_refold_all(&transaction)?;
         }
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
@@ -148,7 +155,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
     }
 
     #[test]

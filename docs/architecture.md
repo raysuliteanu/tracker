@@ -175,9 +175,11 @@ Rules:
 Two groups of tables, kept apart:
 
 1. **Log tables (authoritative):** `ops` (above, plus `received_at`, `origin`), `device`, `account`, `sync_state` (per-stream cursors), `outbox` (op IDs not yet acknowledged by the server), `keys` (wrapped key material; §9.4).
-2. **View tables (derived, droppable):** `projects`, `tasks`, `task_labels`, `task_deps`, `field_meta` (the winning `(hlc, device)` and the superseded values for each field), search index (FTS5).
+2. **View tables (derived, droppable):** `projects`, `tasks`, `task_labels`, `task_deps`, `field_meta` (the winning `(hlc, device)` and the superseded values for each field), search index (FTS5), and `op_entities` (the projects and tasks that each op affects).
 
 A local command runs in **one transaction**: validate against the view, append the op, apply it to the view, append an outbox row. Either all happen or none, so a change and its outbound operation are durable together (web-ui investigation §2). `tracker admin rebuild` drops the view tables and replays `ops` in order; a test proves it matches the incremental result.
+
+The view is updated by folding part of the log again. Tasks are linked when one op names both, as dependencies and recurrence do. A commit finds the group linked to its ops through `op_entities`, folds all of that group's ops, and replaces its rows. This gives the same result for ops that arrive late as for new ones, with one set of merge rules, and it does not read the rest of the log. The whole log is folded only by `import`, `admin rebuild` and a schema upgrade, so a change to the fold's result needs a new schema version.
 
 Concurrency: SQLite WAL, `busy_timeout`, short transactions. CLI, TUI, and the sync worker can all use the file at once. The TUI detects changes through `PRAGMA data_version` polling.
 
