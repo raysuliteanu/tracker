@@ -9,6 +9,21 @@ wildcards = "warn"
 version = 2
 allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "MPL-2.0"]
 
+# CC0-1.0 grants no patent licence, so it is not allowed in general. The
+# encryption specification selects `bip39` for the recovery phrase, which uses it
+# with two of its dependencies.
+[[licenses.exceptions]]
+crate = "bip39"
+allow = ["CC0-1.0"]
+
+[[licenses.exceptions]]
+crate = "bitcoin_hashes"
+allow = ["CC0-1.0"]
+
+[[licenses.exceptions]]
+crate = "hex-conservative"
+allow = ["CC0-1.0"]
+
 [licenses.private]
 ignore = true
 
