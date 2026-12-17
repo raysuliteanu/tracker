@@ -88,6 +88,10 @@ impl RecoveryPhrase {
         }
         text
     }
+
+    pub(crate) fn entropy(&self) -> &[u8; 32] {
+        &self.entropy
+    }
 }
 
 impl fmt::Debug for RecoveryPhrase {

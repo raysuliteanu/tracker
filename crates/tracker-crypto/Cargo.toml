@@ -10,6 +10,10 @@ workspace = true
 
 [dependencies]
 bip39 = { version = "3.0.0", default-features = false, features = ["zeroize"] }
+ed25519-dalek = { version = "3.0", default-features = false, features = ["fast", "zeroize"] }
+hkdf = "0.13"
+hmac = "0.13"
+sha2 = "0.11"
 thiserror = "2.0.21"
 zeroize = "1"
 
