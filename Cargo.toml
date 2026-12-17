@@ -6,6 +6,7 @@ members = [
     "crates/tracker-proto",
     "crates/tracker-server",
     "crates/tracker-store",
+    "crates/tracker-sync",
 ]
 resolver = "3"
 

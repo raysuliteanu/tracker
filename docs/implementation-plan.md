@@ -264,7 +264,7 @@ The owner decided these on 2026-12-15. The specifications and PRD include them.
 | M2-C.9 | Account deletion is required before the hosted service opens to others, and is not part of M2 |
 | M2-D.1 | Trust the operating system's certificate authorities |
 | M2-D.4 | Accepting a future op does not advance the local clock. A local change that could not win against it is refused |
-| M2-D.7 | Keychain or Secret Service by default, with a file as an explicit choice, behind an interface that allows more backends later. First test whether the Keychain prompts after a `cargo install` upgrade. If that blocks the daemon, ask the owner before changing the default |
+| M2-D.7 | Keychain or Secret Service by default, with a file as an explicit choice, behind an interface that allows more backends later. First test whether the Keychain prompts after a `cargo install` upgrade. If that blocks the daemon, ask the owner before changing the default. Tested 2026-12-17: a rebuilt binary gets a Keychain prompt before it can read an item that the previous build saved, so each `cargo install` upgrade blocks the daemon until someone answers it. The default is waiting for the owner's decision |
 | M2-E.1 | Poll every five minutes by default, set by `sync_poll_seconds` |
 | M2-F.1 | Hidden prompt in a terminal, `--phrase-stdin` otherwise |
 | M2-G.5 | After a leaked phrase or stolen device, document starting over with a new account |
