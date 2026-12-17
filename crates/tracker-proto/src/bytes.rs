@@ -1,0 +1,168 @@
+use std::borrow::Cow;
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use thiserror::Error;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum InvalidBytes {
+    #[error("value is not canonical unpadded base64url")]
+    Encoding,
+    #[error("value has the wrong length")]
+    Length,
+}
+
+/// The engine rejects padding, whitespace and nonzero pad bits, so each value
+/// has exactly one encoding.
+fn decode(text: &str) -> Result<Vec<u8>, InvalidBytes> {
+    URL_SAFE_NO_PAD
+        .decode(text)
+        .map_err(|_| InvalidBytes::Encoding)
+}
+
+macro_rules! byte_string {
+    ($(#[$meta:meta])* $name:ident, $length:literal) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name([u8; $length]);
+
+        impl $name {
+            pub const fn from_bytes(bytes: [u8; $length]) -> Self {
+                Self(bytes)
+            }
+
+            pub const fn as_bytes(&self) -> &[u8; $length] {
+                &self.0
+            }
+
+            pub fn to_base64url(&self) -> String {
+                URL_SAFE_NO_PAD.encode(self.0)
+            }
+        }
+
+        impl std::str::FromStr for $name {
+            type Err = InvalidBytes;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                decode(text)?
+                    .try_into()
+                    .map(Self)
+                    .map_err(|_| InvalidBytes::Length)
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&self.to_base64url())
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                Cow::<'de, str>::deserialize(deserializer)?
+                    .parse()
+                    .map_err(de::Error::custom)
+            }
+        }
+    };
+}
+
+/// A byte string that may appear in output.
+macro_rules! public_bytes {
+    ($($(#[$meta:meta])* $name:ident: $length:literal;)*) => {$(
+        byte_string!($(#[$meta])* $name, $length);
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(&self.to_base64url())
+            }
+        }
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(formatter, "{}({self})", stringify!($name))
+            }
+        }
+    )*};
+}
+
+/// A byte string that must not reach logs or error messages.
+macro_rules! credential_bytes {
+    ($($(#[$meta:meta])* $name:ident: $length:literal;)*) => {$(
+        byte_string!($(#[$meta])* $name, $length);
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(concat!(stringify!($name), "(redacted)"))
+            }
+        }
+    )*};
+}
+
+public_bytes! {
+    /// The relay account: the SHA-256 digest of [`AccountKey`]. It is not the
+    /// local `AccountId` (ADR 0004).
+    SyncAccountId: 32;
+    StreamId: 32;
+    /// The opaque operation ID that the relay sees, not the local `OpId`.
+    WireOpId: 32;
+    DeviceId: 16;
+    /// A device's Ed25519 public key.
+    DeviceKey: 32;
+    /// An account's Ed25519 public key.
+    AccountKey: 32;
+    /// The account's signature over a device certificate frame.
+    Certificate: 64;
+    /// A device's signature over an envelope signature frame.
+    EnvelopeSignature: 64;
+    Challenge: 32;
+}
+
+credential_bytes! {
+    /// A device's signature over an authentication proof frame.
+    Proof: 64;
+    InviteCode: 32;
+    SessionToken: 32;
+}
+
+/// A 24-byte nonce, then sealed data that ends with a 16-byte tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ciphertext(Vec<u8>);
+
+impl Ciphertext {
+    const MIN_LENGTH: usize = 24 + 16;
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+impl TryFrom<Vec<u8>> for Ciphertext {
+    type Error = InvalidBytes;
+
+    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+        if bytes.len() < Self::MIN_LENGTH {
+            return Err(InvalidBytes::Length);
+        }
+        Ok(Self(bytes))
+    }
+}
+
+impl Serialize for Ciphertext {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&URL_SAFE_NO_PAD.encode(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Ciphertext {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = Cow::<'de, str>::deserialize(deserializer)?;
+        decode(&text)
+            .and_then(Self::try_from)
+            .map_err(de::Error::custom)
+    }
+}

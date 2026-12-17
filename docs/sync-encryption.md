@@ -172,6 +172,8 @@ the existing op.
 The header, AAD, certificate, authentication-proof and envelope-signature
 frames contain no secrets. Their encoders live in `tracker-proto`, so the client
 and relay share one implementation and one set of known-answer vectors.
+The vectors are in
+[`frames.json`](../crates/tracker-proto/vectors/frames.json).
 `tracker-crypto` signs, verifies and seals the bytes it is given. The relay
 verifies signatures with `ed25519-dalek` directly and contains no AEAD,
 key-derivation or phrase code.
