@@ -247,6 +247,7 @@ Phases group related work, and are not strictly sequential. These dependencies a
 | M2-F.6 | M2-F.2 |
 | M2-F.7 | M2-F.3 |
 | M2-F.8 | M2-F.1 |
+| M2-F.9 | M2-E.5, M2-E.6, M2-F.5, M2-F.6, M2-F.7, M2-F.8 |
 | M2-G.1 | M2-D.6, M2-D.8, M2-D.10 |
 | M2-G.2 | M2-F.3, M2-C.9 |
 | M2-G.3 | M2-F.7 |
@@ -373,6 +374,7 @@ scope of each source.
 | M2-F.6 | Network silence with sync disabled or never enabled (AC-24). | An integration test with a blocked network namespace or a transport that panics on use. |
 | M2-F.7 | `tracker sync repair`, with `--relay` to move to another relay. | AC-36 passes. An interrupted repair can be run again. |
 | M2-F.8 | `tracker sync devices` and `--json`: list enrolled devices, check their certificates, and mark the current one. | AC-39 passes. A device with an invalid certificate is reported as a relay fault. |
+| M2-F.9 | Gate sync, daemon, and sync CLI commands behind a Cargo `sync` feature flag (omitting optional sync, crypto, and network dependencies when disabled; future `sharing` feature implies `sync`). Decide default features during implementation, and verify both `--no-default-features` and `--features sync` builds, CLI help/completions/JSON schemas, and `cargo tree`. | Both feature builds pass tests; without `sync`, `sync`/`daemon` commands and sync/crypto/network crates are absent from the binary and `cargo tree`. |
 
 ### Phase G — Multi-device verification and dogfooding
 
@@ -395,6 +397,7 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 - [ ] A crash at any point in push, pull, or enrollment loses no data and needs no manual repair.
 - [ ] Local commands never wait on the network (timing test), with and without the daemon.
 - [ ] `tracker-crypto` and `tracker-core` compile for `wasm32-unknown-unknown`.
+- [ ] A build without the `sync` feature omits `sync`/`daemon` commands and sync/network/crypto crates, and passes local tests.
 - [ ] **Release gate (open):** independent security review, deferred by the owner. v1 is **not released** to other users until this is resolved.
 
 ## 6. After v1
@@ -419,7 +422,7 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 ### Sharing (outlined, after M4)
 
 - Entry criteria: a security review of the sharing key model (PRD §15).
-- Work: membership and grant ops, hybrid key establishment to member devices, key rotation, invitations by email, the export window, and owner transfer.
+- Work: membership and grant ops, hybrid key establishment to member devices, key rotation, invitations by email, the export window, and owner transfer, gated behind a `sharing` Cargo feature that implies `sync` so personal-sync builds can exclude sharing.
 
 ## 7. Risks and watch items
 
