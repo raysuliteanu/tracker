@@ -24,6 +24,17 @@ wasm-check:
 crate-deps:
     scripts/check-crate-deps
 
+# Run the server storage tests against a throwaway Postgres in Docker.
+test-postgres:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    container="$(docker run -d --rm -e POSTGRES_PASSWORD=postgres -p 127.0.0.1::5432 postgres:18)"
+    trap 'docker stop "$container" >/dev/null' EXIT
+    port="$(docker port "$container" 5432/tcp | head -n 1 | cut -d: -f2)"
+    until docker exec "$container" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 0.2; done
+    TRACKER_TEST_POSTGRES_URL="host=127.0.0.1 port=$port user=postgres password=postgres dbname=postgres" \
+        cargo nextest run -p tracker-server --no-tests=pass
+
 # Back up the log, then start dogfood with an empty Inbox and texeron project.
 dogfood-reset:
     #!/usr/bin/env bash

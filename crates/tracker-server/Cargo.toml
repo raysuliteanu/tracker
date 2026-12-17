@@ -10,9 +10,12 @@ workspace = true
 
 [dependencies]
 axum = "0.8.9"
+deadpool-postgres = "0.15"
+thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net"] }
+tokio-postgres = "0.7"
 tracker-proto = { version = "0.1.0", path = "../tracker-proto" }
 
 [dev-dependencies]
-tokio = { version = "1.54.2", features = ["macros", "rt"] }
+tokio = { version = "1.54.2", features = ["macros", "rt", "rt-multi-thread"] }
 tower = { version = "0.5.3", features = ["util"] }

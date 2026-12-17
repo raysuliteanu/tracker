@@ -37,6 +37,8 @@ just ci
 
 `just ci` runs formatting, Clippy with warnings denied, `nextest`, `cargo deny`, `cargo audit`, the crate dependency rules, and the WebAssembly compatibility check for `tracker-core` and `tracker-crypto`. For local line coverage (`just coverage`), install `rustup component add llvm-tools` and `cargo-llvm-cov >= 0.9.3` (earlier releases miss test binaries produced under Cargo 1.100's `build-dir` layout).
 
+The server's storage tests need Postgres. `just test-postgres` runs them against a throwaway Postgres in Docker; elsewhere they are skipped, except in CI, where `TRACKER_TEST_POSTGRES_URL` must be set.
+
 ## Isolated M0/M1 checks
 
 With Docker running, use `just docker-test` to build a release test image and run

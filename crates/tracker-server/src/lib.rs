@@ -10,6 +10,12 @@ use axum::{
 };
 use tracker_proto::{Error, ErrorCode};
 
+mod postgres;
+mod storage;
+
+pub use postgres::PostgresStorage;
+pub use storage::{NewAccount, Registered, Storage, StorageError, StoredAccount, StreamPage};
+
 pub fn router() -> Router {
     Router::new()
         .fallback(not_found)
