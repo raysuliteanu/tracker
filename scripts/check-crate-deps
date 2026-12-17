@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Enforce the workspace dependency rules in docs/architecture.md §4.1.
+# Dev-dependencies are not checked: they do not reach a shipped crate.
+set -euo pipefail
+
+# Workspace crates that each crate may use. Every crate needs an entry, so an
+# indirect path to a forbidden crate also breaks a rule.
+rules='{
+  "tracker-core": [],
+  "tracker-crypto": [],
+  "tracker-proto": [],
+  "tracker-store": ["tracker-core"],
+  "tracker-sync": ["tracker-core", "tracker-crypto", "tracker-proto", "tracker-store"],
+  "tracker-server": ["tracker-proto"],
+  "tracker-cli": ["tracker-core", "tracker-store", "tracker-sync"]
+}'
+
+violations="$(cargo metadata --locked --no-deps --format-version 1 | jq -r --argjson rules "$rules" '
+  [.packages[].name] as $workspace
+  | .packages[]
+  | .name as $crate
+  | if $rules | has($crate) then
+      .dependencies[]
+      | select(.kind != "dev")
+      | .name
+      | select(IN($workspace[]) and (IN($rules[$crate][]) | not))
+      | "\($crate) must not depend on \(.)"
+    else
+      "\($crate) has no rule in scripts/check-crate-deps"
+    end
+')"
+
+if [[ -n "$violations" ]]; then
+    echo "crate dependency rules (docs/architecture.md §4.1) are broken:" >&2
+    echo "$violations" >&2
+    exit 1
+fi

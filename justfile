@@ -18,7 +18,11 @@ audit:
     cargo audit
 
 wasm-check:
-    cargo check --target wasm32-unknown-unknown -p tracker-core
+    cargo check --target wasm32-unknown-unknown -p tracker-core -p tracker-crypto
+
+# Enforce the crate dependency rules in docs/architecture.md §4.1.
+crate-deps:
+    scripts/check-crate-deps
 
 # Back up the log, then start dogfood with an empty Inbox and texeron project.
 dogfood-reset:
@@ -56,4 +60,4 @@ docker-test:
 coverage:
     cargo llvm-cov --locked --fail-under-lines 90
 
-ci: fmt-check lint test deny audit wasm-check
+ci: fmt-check lint test deny audit crate-deps wasm-check

@@ -1,6 +1,6 @@
 # Tracker — v1 Implementation Plan (Draft v0.1)
 
-**Status:** In use. M0, M1 and the M1 addition are done; dogfooding continues. The M2 specifications are accepted and M2 implementation has not started.
+**Status:** In use. M0, M1 and the M1 addition are done; dogfooding continues. The M2 specifications are accepted and M2 implementation has started.
 **Inputs:** [`architecture.md`](architecture.md) (references are `§n` below) and [`prd.md`](prd.md) (acceptance criteria are `AC-n`).
 **Scope:** task-level plan for v1, which the PRD defines as milestones M0, M1 and M2 (§15 of the PRD). M3 (TUI) and M4 (web UI) are outlined only. Sharing is out of scope.
 

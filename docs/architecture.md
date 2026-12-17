@@ -101,7 +101,7 @@ crates/
   tracker-web/      (M4) browser peer; deferred.
 ```
 
-Dependency rules (enforced by `cargo deny`/a CI check):
+Dependency rules (enforced in CI by `scripts/check-crate-deps`):
 
 - `tracker-core` and `tracker-crypto` depend on no other workspace crate (`tracker-core` may not depend on `tracker-crypto` or vice versa).
 - `tracker-store` depends on `tracker-core`.
