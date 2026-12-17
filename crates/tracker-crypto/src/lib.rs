@@ -1,10 +1,12 @@
 //! Keys, encryption and signatures for sync. This crate has no I/O and depends
 //! on no other workspace crate; see `docs/sync-encryption.md`.
 
+mod aead;
 mod keys;
 mod phrase;
 mod random;
 
+pub use aead::OpenError;
 pub use keys::{
     AccountSecrets, DeviceSigningKey, EpochOverflow, InvalidSignature, KeyEpoch, KeyringKey,
     OpIdKey, ProjectKey, ProjectOpIdKey, StoredKeys, keyring_stream, sync_account_id,
