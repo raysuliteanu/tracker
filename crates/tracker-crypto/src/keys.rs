@@ -179,6 +179,12 @@ impl DeviceSigningKey {
     pub fn public(&self) -> [u8; 32] {
         self.0.verifying_key().to_bytes()
     }
+
+    /// Signs a frame that `tracker-proto` encodes, such as an envelope
+    /// signature frame or an authentication proof.
+    pub fn sign(&self, frame: &[u8]) -> [u8; 64] {
+        self.0.sign(frame).to_bytes()
+    }
 }
 
 impl fmt::Debug for DeviceSigningKey {
