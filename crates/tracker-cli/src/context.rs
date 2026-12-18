@@ -39,6 +39,13 @@ impl Context {
         change: impl FnOnce(&mut Writer<'_>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
         let database = self.store.path().to_owned();
+        // Read before the write locks the store; only the daemon needs it.
+        let enabled = self
+            .store
+            .enrollment()
+            .ok()
+            .flatten()
+            .is_some_and(|enrollment| enrollment.state == tracker_store::EnrollmentState::Enrolled);
         let transaction = self.store.begin_write().context("lock Tracker store")?;
         let (account, device) = transaction
             .ensure_identity(
@@ -61,7 +68,7 @@ impl Context {
             .transaction
             .commit()
             .context("commit Tracker operations")?;
-        crate::daemon::nudge(&database);
+        crate::daemon::nudge(&database, enabled);
         Ok(result)
     }
 

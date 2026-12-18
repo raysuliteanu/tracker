@@ -39,6 +39,8 @@ fn tracker(home: &std::path::Path, url: &str, args: &[&str], stdin: Option<&str>
         .args(args)
         .env("TRACKER_HOME", home)
         .env("TRACKER_RELAY_URL", url)
+        // Tests start daemons only on purpose; see on_demand below.
+        .env("TRACKER_DAEMON", "off")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -729,5 +731,113 @@ fn daemon_install_writes_a_user_service_that_runs_the_daemon() {
             "{}",
             String::from_utf8_lossy(&lint.stdout)
         );
+    }
+}
+
+/// Runs tracker with daemons started on demand, as users get by default.
+fn on_demand(home: &std::path::Path, url: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tracker"))
+        .args(args)
+        .env("TRACKER_HOME", home)
+        .env("TRACKER_RELAY_URL", url)
+        .env_remove("TRACKER_DAEMON")
+        .output()
+        .expect("tracker should run")
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn a_write_starts_the_daemon_when_sync_is_enabled() {
+    let (_runtime, url) = relay();
+    let off = tempfile::tempdir().expect("home");
+    assert!(
+        on_demand(off.path(), &url, &["add", "no sync here"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        daemon_status(off.path(), &url)["running"],
+        false,
+        "not without sync"
+    );
+
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+    let _guard = StopDaemon(home.path(), url.clone());
+    assert_eq!(daemon_status(home.path(), &url)["running"], false);
+
+    let added = on_demand(home.path(), &url, &["add", "starts it"]);
+
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    wait_until("the daemon", || {
+        daemon_status(home.path(), &url)["running"] == true
+    });
+    wait_until("the push", || {
+        let status = serde_json::from_str::<serde_json::Value>(&success(
+            home.path(),
+            &url,
+            &["--json", "sync", "status"],
+            None,
+        ))
+        .expect("JSON");
+        status["result"]["data"]["pending"] == 0
+    });
+}
+
+#[test]
+fn without_a_usable_socket_a_short_lived_worker_still_syncs() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+    let _guard = StopDaemon(home.path(), url.clone());
+    // Something else occupies the socket's path, so the daemon cannot listen.
+    std::fs::create_dir(home.path().join("tracker.sqlite3.daemon.sock")).expect("block the socket");
+
+    let added = on_demand(home.path(), &url, &["add", "synced by the worker"]);
+
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    wait_until("the fallback sync", || {
+        let status = serde_json::from_str::<serde_json::Value>(&success(
+            home.path(),
+            &url,
+            &["--json", "sync", "status"],
+            None,
+        ))
+        .expect("JSON");
+        status["result"]["data"]["pending"] == 0
+    });
+    wait_until("the worker to exit", || {
+        daemon_status(home.path(), &url)["running"] == false
+    });
+}
+
+#[test]
+fn sync_now_waits_for_a_running_daemon_instead_of_failing() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+    let _guard = StopDaemon(home.path(), url.clone());
+    success(home.path(), &url, &["daemon", "start"], None);
+    for n in 0..5 {
+        success(home.path(), &url, &["add", &format!("task {n}")], None);
+        success(home.path(), &url, &["sync", "now"], None);
     }
 }

@@ -88,11 +88,18 @@ fn socket(database: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-/// Wakes the daemon after a write, so the change syncs at once. A daemon of
-/// another version stops, and a new one is started without waiting for it.
-/// Nothing here can fail the command or hold it up for long (S-12).
-pub(crate) fn nudge(database: &Path) {
-    if wake_daemon(&socket(database), &version()) == Wake::Replace {
+/// Wakes the daemon after a write, so the change syncs at once. If none is
+/// running and sync is enabled, or one of another version is stopping, a new
+/// one is started without waiting for it. `TRACKER_DAEMON=off` prevents
+/// starting one. Nothing here can fail the command or hold it up (S-12).
+pub(crate) fn nudge(database: &Path, sync_enabled: bool) {
+    let start = match wake_daemon(&socket(database), &version()) {
+        Wake::Woken => false,
+        Wake::Replace => true,
+        Wake::NotRunning => sync_enabled,
+    };
+    let allowed = std::env::var("TRACKER_DAEMON").map_or(true, |value| value != "off");
+    if start && allowed {
         let _ = spawn_run(database.parent().unwrap_or(Path::new(".")));
     }
 }
@@ -140,13 +147,31 @@ fn run(paths: &StorePaths) -> anyhow::Result<()> {
     let settings = DaemonSettings::new(Duration::from_secs(u64::from(poll)));
     let stop = Arc::new(AtomicBool::new(false));
     let (wake, woken) = mpsc::channel();
-    let _socket = IpcServer::listen(
+    let listening = IpcServer::listen(
         &socket(&paths.database()),
         &version(),
         wake,
         Arc::clone(&stop),
-    )
-    .context("listen for wake-ups")?;
+    );
+    let _socket = match listening {
+        Ok(socket) => socket,
+        Err(error) => {
+            // Without a socket the daemon cannot be woken or replaced, so it
+            // runs one sync, as a short-lived worker, and exits (M2-E.6).
+            eprintln!("cannot listen for wake-ups ({error}); syncing once instead");
+            let now = crate::context::now_ms()?;
+            let mut random = tracker_sync::OsRandom;
+            return tracker_sync::sync_once(
+                &mut context.store,
+                &transport,
+                secrets.as_ref(),
+                &mut random,
+                now,
+            )
+            .map(|_| ())
+            .context("sync once");
+        }
+    };
     run_daemon_with_wake(
         &mut context.store,
         &transport,

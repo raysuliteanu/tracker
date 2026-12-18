@@ -107,6 +107,10 @@ pub fn run_daemon_with_wake<T: Transport + ?Sized>(
     let mut next_poll = Instant::now();
     let mut woken = false;
     while !stop.load(Ordering::SeqCst) {
+        // A store deleted under it, as a test's temporary one, ends the daemon.
+        if !store.path().exists() {
+            return Ok(());
+        }
         // Only other connections change data_version, so the daemon's own
         // pulls do not wake it.
         let version = store.data_version()?;

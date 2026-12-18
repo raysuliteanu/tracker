@@ -337,15 +337,27 @@ fn sync_recorded(
 ) -> anyhow::Result<(usize, tracker_sync::SyncOutcome)> {
     let (origin, secrets) = recorded(paths, enrollment)?;
     let transport = transport(&origin)?;
-    let outcome = sync_once(
-        &mut context.store,
-        &transport,
-        secrets.as_ref(),
-        &mut OsRandom,
-        now_ms()?,
-    )
-    .map_err(|error| AppError::Sync(format!("sync failed: {error}")))?;
-    Ok((outcome.push.pushed, outcome))
+    // The daemon may be syncing; wait for it rather than fail.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let result = sync_once(
+            &mut context.store,
+            &transport,
+            secrets.as_ref(),
+            &mut OsRandom,
+            now_ms()?,
+        );
+        match result {
+            Err(SyncError::Busy) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => {
+                let outcome =
+                    result.map_err(|error| AppError::Sync(format!("sync failed: {error}")))?;
+                return Ok((outcome.push.pushed, outcome));
+            }
+        }
+    }
 }
 
 pub fn now(json: bool) -> anyhow::Result<()> {
