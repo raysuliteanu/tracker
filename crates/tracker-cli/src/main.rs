@@ -6,7 +6,11 @@ use tracker_cli::{Cli, error::AppError};
 fn main() {
     init_tracing();
     tracing::debug!("tracker logging initialized");
-    if let Err(error) = tracker_cli::run(Cli::parse()).context("run tracker command") {
+    let result = tracker_cli::run(Cli::parse()).context("run tracker command");
+    if let Some(warning) = tracker_cli::sync_warning() {
+        eprintln!("{warning}");
+    }
+    if let Err(error) = result {
         eprintln!("{error:#}");
         std::process::exit(AppError::exit_code(&error));
     }

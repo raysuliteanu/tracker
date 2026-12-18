@@ -419,3 +419,117 @@ fn sync_status_reports_state_last_success_pending_and_errors() {
     success(home.path(), &url, &["sync", "disable"], None);
     assert_eq!(status(&url)["state"], "disabled");
 }
+
+/// A relay that answers every request with 503 unavailable, once.
+fn refuse_once() -> (String, std::thread::JoinHandle<()>) {
+    let refusing = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", refusing.local_addr().expect("address"));
+    let server = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let (mut socket, _) = refusing.accept().expect("accept");
+        let mut buffer = [0; 4096];
+        let _ = socket.read(&mut buffer);
+        let body = r#"{"code":"unavailable"}"#;
+        let _ = write!(
+            socket,
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    });
+    (url, server)
+}
+
+#[test]
+fn every_command_warns_while_sync_fails_until_a_sync_succeeds() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+    let quiet = tracker(home.path(), &url, &["list"], None);
+    assert!(
+        String::from_utf8_lossy(&quiet.stderr).is_empty(),
+        "no warning while healthy"
+    );
+
+    let (refusing, server) = refuse_once();
+    assert_eq!(
+        tracker(home.path(), &refusing, &["sync", "now"], None)
+            .status
+            .code(),
+        Some(5)
+    );
+    server.join().expect("server");
+
+    for args in [&["list"][..], &["--json", "add", "still works"][..]] {
+        let output = tracker(home.path(), &url, args, None);
+        assert!(output.status.success(), "local commands still succeed");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains("sync is failing") && stderr.contains("503"),
+            "{stderr}"
+        );
+    }
+    success(home.path(), &url, &["sync", "now"], None);
+    let healed = tracker(home.path(), &url, &["list"], None);
+    assert!(
+        String::from_utf8_lossy(&healed.stderr).is_empty(),
+        "{}",
+        String::from_utf8_lossy(&healed.stderr)
+    );
+}
+
+#[test]
+fn being_offline_warns_only_after_seven_days_with_changes_pending() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+    success(home.path(), &url, &["add", "pending"], None);
+    let store = tracker_store::Store::open(home.path().join("tracker.sqlite3")).expect("store");
+    let day = 24 * 60 * 60 * 1000;
+    let now = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_millis(),
+    )
+    .expect("ms");
+
+    store.record_sync_success(now - 6 * day).expect("record");
+    assert!(
+        String::from_utf8_lossy(&tracker(home.path(), &url, &["list"], None).stderr).is_empty()
+    );
+    store.record_sync_success(now - 8 * day).expect("record");
+    let stderr =
+        String::from_utf8_lossy(&tracker(home.path(), &url, &["list"], None).stderr).into_owned();
+    assert!(
+        stderr.contains("8 days") && stderr.contains("1 change"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_command_never_waits_on_the_network() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+    // A relay address that accepts connections and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    silent.set_nonblocking(true).expect("nonblocking");
+    let silent_url = format!("http://{}", silent.local_addr().expect("address"));
+
+    let started = std::time::Instant::now();
+    for args in [&["add", "fast"][..], &["list"][..], &["sync", "status"][..]] {
+        assert!(
+            tracker(home.path(), &silent_url, args, None)
+                .status
+                .success()
+        );
+    }
+
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(silent.accept().is_err(), "no command connected");
+}

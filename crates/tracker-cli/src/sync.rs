@@ -272,6 +272,39 @@ pub fn accept(json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How long sync may go without a success, with changes pending, before
+/// being offline counts as a failure (S-13).
+const OFFLINE_LIMIT_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// One line naming why sync needs attention, if it does (AC-29). It reads
+/// only the local store, so it never slows a command down (S-12).
+pub fn warning() -> Option<String> {
+    let paths = StorePaths::discover().ok()?;
+    if !paths.database().exists() {
+        return None;
+    }
+    let store = tracker_store::Store::open(paths.database()).ok()?;
+    let enrolled = store.enrollment().ok()??.state == EnrollmentState::Enrolled;
+    if !enrolled {
+        return None;
+    }
+    let status = store.sync_status().ok()?;
+    if let Some(error) = status.last_error {
+        return Some(format!(
+            "warning: sync is failing: {error}; run tracker sync status"
+        ));
+    }
+    let (pending, _, _) = store.sync_counts().ok()?;
+    let since = now_ms().ok()?.checked_sub(status.last_success?)?;
+    (pending > 0 && since > OFFLINE_LIMIT_MS).then(|| {
+        let days = since / (24 * 60 * 60 * 1000);
+        let changes = if pending == 1 { "change" } else { "changes" };
+        format!(
+            "warning: sync has not succeeded for {days} days and {pending} {changes} are waiting; check the network, then run tracker sync now"
+        )
+    })
+}
+
 /// The enrollment, if sync is enabled.
 fn enrolled(context: &Context) -> anyhow::Result<tracker_store::Enrollment> {
     Ok(context

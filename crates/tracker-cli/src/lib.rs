@@ -10,3 +10,4 @@ mod sync;
 
 pub use app::run;
 pub use cli::Cli;
+pub use sync::warning as sync_warning;
