@@ -185,6 +185,88 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         Ok(report)
     }
 
+    /// Pulls every project stream the keyring maps, and applies new ops
+    /// through the fold. Each page is committed with its cursor, so a crash
+    /// loses nothing and the page is pulled again. Returns how many ops were
+    /// new. `now` is the receive time, in Unix milliseconds.
+    pub fn pull(&mut self, now: u64) -> Result<usize, SyncError> {
+        let mut applied = 0;
+        let projects: Vec<[u8; 16]> = self.keyring.projects().copied().collect();
+        for project in projects {
+            applied += self.pull_project(project, now)?;
+        }
+        Ok(applied)
+    }
+
+    fn pull_project(&mut self, project: [u8; 16], now: u64) -> Result<usize, SyncError> {
+        let Some((stream, _, _)) = self.keyring.latest(&project) else {
+            return Ok(0);
+        };
+        let stream = StreamId::from_bytes(stream);
+        let op_id_key = self.secrets.op_id_key.for_stream(stream.as_bytes());
+        let mut applied = 0;
+        loop {
+            let cursor = self.cursor(&stream)?;
+            let Some(pull) = self.fetch_page(&stream, &cursor)? else {
+                return Ok(applied);
+            };
+            let mut ops = Vec::with_capacity(pull.entries.len());
+            for entry in &pull.entries {
+                let envelope = &entry.envelope;
+                let header = self.verify_envelope(envelope, stream, false)?;
+                let epoch = KeyEpoch::new(envelope.key_epoch).ok_or_else(|| {
+                    SyncError::RelayFault("a project envelope has epoch 0".to_owned())
+                })?;
+                if self.keyring.key(&project, epoch).is_none() {
+                    // The key may be newer than this device's keyring.
+                    self.pull_keyring()?;
+                }
+                let Some(key) = self.keyring.key(&project, epoch) else {
+                    return Err(SyncError::Keyring(
+                        "a project's key for an epoch is missing; the stream waits".to_owned(),
+                    ));
+                };
+                let plaintext = key
+                    .open(&header.aad(), envelope.ciphertext.as_bytes())
+                    .map_err(|_| SyncError::Unapplicable("it does not decrypt".to_owned()))?;
+                let op = Op::from_received_cbor(&plaintext)
+                    .map_err(|error| SyncError::Unapplicable(error.to_string()))?;
+                if *op.project.as_bytes() != project {
+                    return Err(SyncError::Unapplicable(
+                        "it belongs to another project".to_owned(),
+                    ));
+                }
+                if op_id_key.wire_op_id(op.id.as_bytes()) != *envelope.op_id.as_bytes() {
+                    return Err(SyncError::Unapplicable(
+                        "its op ID does not match".to_owned(),
+                    ));
+                }
+                ops.push(op);
+            }
+            let Some(last) = pull.entries.last() else {
+                return Ok(applied);
+            };
+            let next = StreamCursor {
+                stream: *stream.as_bytes(),
+                kind: StreamKind::Project,
+                seq: last.seq.get(),
+                op: Some(*last.envelope.op_id.as_bytes()),
+            };
+            applied += self
+                .store
+                .apply_pulled(&ops, now, &next)
+                .map_err(|error| match error {
+                    tracker_store::Error::OpConflict(op) => SyncError::Unapplicable(format!(
+                        "op {op} differs from the local op with its ID"
+                    )),
+                    other => SyncError::Store(other),
+                })?;
+            if last.seq == pull.head {
+                return Ok(applied);
+            }
+        }
+    }
+
     /// Whether another device's envelope for an op's ID holds the same op, as
     /// when two devices upload one imported history.
     fn holds_same_op(

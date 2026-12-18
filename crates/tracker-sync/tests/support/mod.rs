@@ -269,3 +269,56 @@ impl<T: Transport> Transport for Tampering<T> {
         Ok(response)
     }
 }
+
+/// Adds a task to a project, as the CLI would.
+pub fn add_task(store: &mut Store, project: [u8; 16], title: &str) {
+    use tracker_core::{ActorId, AddTask, HlcClock, OpId, OpMeta, ProjectId, TaskId, add_task};
+    fn random_id() -> [u8; 16] {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).expect("random");
+        bytes
+    }
+    let now = 1_700_000_000_000;
+    let mut write = store.begin_write().expect("write");
+    let (account, device) = store_identity(&write);
+    let mut clock = match write.last_hlc().expect("clock") {
+        Some(last) => HlcClock::resume(device, last),
+        None => HlcClock::new(device),
+    };
+    let meta = OpMeta {
+        id: OpId::from_bytes(random_id()),
+        device,
+        actor: ActorId::from_bytes(*account.as_bytes()),
+        hlc: clock.tick(now).expect("tick"),
+    };
+    let op = add_task(
+        write.view(),
+        AddTask {
+            project: ProjectId::from_bytes(project),
+            task: TaskId::from_bytes(random_id()),
+            title: title.to_owned(),
+            notes: None,
+            due: None,
+            priority: None,
+            labels: Default::default(),
+            assignee: None,
+            created: now,
+            recurrence: None,
+        },
+        meta,
+    )
+    .expect("task");
+    write.append(&op, now).expect("append");
+    write.commit().expect("commit");
+}
+
+fn store_identity(
+    write: &tracker_store::WriteTransaction<'_>,
+) -> (tracker_core::AccountId, tracker_core::DeviceId) {
+    write
+        .ensure_identity(
+            tracker_core::AccountId::from_bytes([0; 16]),
+            tracker_core::DeviceId::from_bytes([0; 16]),
+        )
+        .expect("the store has an identity")
+}

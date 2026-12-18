@@ -41,6 +41,10 @@ pub enum SyncError {
     /// encrypt under the wrong key.
     #[error("the keyring is inconsistent: {0}")]
     Keyring(String),
+    /// An authentic record that this device cannot apply, such as one that
+    /// does not decrypt under its epoch's key or claims another project.
+    #[error("a record cannot be applied: {0}")]
+    Unapplicable(String),
     #[error("another sync is running for this store")]
     Busy,
     #[error(transparent)]

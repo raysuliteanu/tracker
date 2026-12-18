@@ -53,6 +53,8 @@ pub enum Error {
     CborDecode(#[from] ciborium::de::Error<std::io::Error>),
     #[error("failed to encode operation CBOR: {0}")]
     CborEncode(#[from] ciborium::ser::Error<std::io::Error>),
+    #[error("received op is invalid: {0}")]
+    InvalidReceivedOp(&'static str),
     #[error("logical clock counter overflow")]
     ClockOverflow,
     #[error("cannot change task status from {current} to {target}")]

@@ -41,6 +41,8 @@ pub enum Error {
     InvalidViewValue(&'static str),
     #[error("this store is already enrolled in a different sync account")]
     EnrollmentConflict,
+    #[error("op {0} is already in the log with other contents")]
+    OpConflict(tracker_core::OpId),
     #[error("this store is not enrolled in sync")]
     NotEnrolled,
     #[error("unsupported schema version {found}; latest supported version is {supported}")]

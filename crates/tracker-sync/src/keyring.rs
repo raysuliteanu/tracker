@@ -130,6 +130,11 @@ impl KeyringState {
         Some((known.stream, epoch, key))
     }
 
+    /// Every project the keyring maps.
+    pub fn projects(&self) -> impl Iterator<Item = &[u8; 16]> {
+        self.projects.keys()
+    }
+
     /// The key for one epoch, to open historical records.
     pub fn key(&self, project: &[u8; 16], epoch: KeyEpoch) -> Option<&ProjectKey> {
         self.projects

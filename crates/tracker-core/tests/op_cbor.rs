@@ -67,3 +67,24 @@ fn unknown_kind_and_version_decode_and_reencode_losslessly() {
         encoded
     );
 }
+
+#[test]
+fn a_received_op_decodes_only_without_trailing_bytes() {
+    let op = sample_op(OpKind::TaskSet);
+    let mut encoded = op.to_cbor().expect("operation should encode");
+    assert_eq!(Op::from_received_cbor(&encoded).expect("exact"), op);
+
+    encoded.push(0);
+    assert!(Op::from_received_cbor(&encoded).is_err());
+    assert!(Op::from_received_cbor(&[]).is_err());
+}
+
+#[test]
+fn a_received_op_must_be_from_the_device_in_its_clock() {
+    let mut op = sample_op(OpKind::TaskSet);
+    op.device = tracker_core::DeviceId::from_bytes([0xee; 16]);
+    let encoded = op.to_cbor().expect("operation should encode");
+
+    assert!(Op::from_cbor(&encoded).is_ok(), "the log accepts it");
+    assert!(Op::from_received_cbor(&encoded).is_err());
+}

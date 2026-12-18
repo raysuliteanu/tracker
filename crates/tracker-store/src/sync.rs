@@ -285,6 +285,47 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Appends ops pulled from a stream, updates the view, and moves the
+    /// stream's cursor, all in one transaction. An op already in the log is
+    /// skipped if it is identical; a different op with its ID stores nothing
+    /// and is reported. Returns how many ops were new.
+    pub fn apply_pulled(
+        &mut self,
+        ops: &[tracker_core::Op],
+        received_at: u64,
+        cursor: &StreamCursor,
+    ) -> Result<usize, Error> {
+        let transaction = self
+            .connection_mut()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut changed = std::collections::BTreeSet::new();
+        let mut appended = 0;
+        {
+            let mut existing = transaction.prepare(
+                "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body,
+                        received_at, origin
+                 FROM ops WHERE id = ?1",
+            )?;
+            for op in ops {
+                let stored = crate::log::read_ops(&mut existing, [op.id.to_string()])?;
+                match stored.first() {
+                    Some(stored) if stored.op == *op => continue,
+                    Some(_) => return Err(Error::OpConflict(op.id)),
+                    None => {}
+                }
+                crate::log::append_op_to(&transaction, op, crate::Origin::Remote, received_at)?;
+                changed.extend(tracker_core::affected_entities(op));
+                appended += 1;
+            }
+        }
+        crate::view::refold_affected(&transaction, changed)?;
+        set_stream_cursor_to(&transaction, cursor)?;
+        transaction.commit()?;
+        Ok(appended)
+    }
+}
+
 pub(crate) fn set_stream_cursor_to(
     connection: &Connection,
     cursor: &StreamCursor,

@@ -127,4 +127,21 @@ impl Op {
     pub fn from_cbor(encoded: &[u8]) -> Result<Self, Error> {
         Ok(ciborium::de::from_reader(encoded)?)
     }
+
+    /// Decodes an op from another device: exactly one CBOR value, signed by the
+    /// device in its clock. Every device must refuse the same records, so this
+    /// is stricter than reading the local log.
+    pub fn from_received_cbor(encoded: &[u8]) -> Result<Self, Error> {
+        let mut rest = encoded;
+        let op: Self = ciborium::de::from_reader(&mut rest)?;
+        if !rest.is_empty() {
+            return Err(Error::InvalidReceivedOp("trailing bytes after the op"));
+        }
+        if op.device != op.hlc.device() {
+            return Err(Error::InvalidReceivedOp(
+                "the op's device differs from its clock's",
+            ));
+        }
+        Ok(op)
+    }
 }
