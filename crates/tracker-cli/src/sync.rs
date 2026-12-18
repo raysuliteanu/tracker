@@ -110,6 +110,58 @@ pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn now(json: bool) -> anyhow::Result<()> {
+    let paths = StorePaths::discover().context("discover Tracker paths")?;
+    let mut context = Context::open()?;
+    let enrollment = context
+        .store
+        .enrollment()?
+        .filter(|enrollment| enrollment.state == tracker_store::EnrollmentState::Enrolled)
+        .ok_or_else(|| AppError::usage("sync is not enabled; run tracker sync enable"))?;
+    let origin: Origin = enrollment
+        .relay
+        .parse()
+        .context("the recorded relay origin is invalid")?;
+    let backend: SecretBackend = enrollment
+        .secret_backend
+        .parse()
+        .context("the recorded secret store is unknown")?;
+    let secrets = secret_store(&paths, backend);
+    let transport = transport(&origin)?;
+    let outcome = sync_once(
+        &mut context.store,
+        &transport,
+        secrets.as_ref(),
+        &mut OsRandom,
+        now_ms()?,
+    )
+    .map_err(|error| AppError::Sync(format!("sync failed: {error}")))?;
+    if let Some((stream, error)) = outcome.pull.faults.first() {
+        return Err(AppError::Sync(format!("sync failed for stream {stream}: {error}")).into());
+    }
+    let (pushed, pulled) = (
+        outcome.push.pushed,
+        outcome.pull.applied + outcome.pull.released,
+    );
+    let (quarantined, rejected) = (outcome.pull.quarantined, outcome.pull.rejected);
+    if json {
+        return print_json(ResultData::Synced {
+            pushed,
+            pulled,
+            quarantined,
+            rejected,
+        });
+    }
+    println!("synced: pushed {pushed}, pulled {pulled}");
+    if quarantined > 0 {
+        println!("held {quarantined} changes from a device whose clock is more than a day ahead");
+    }
+    if rejected > 0 {
+        println!("kept {rejected} records that cannot be applied");
+    }
+    Ok(())
+}
+
 /// The phrase from one line of standard input, or a hidden prompt.
 fn read_phrase(from_stdin: bool) -> anyhow::Result<RecoveryPhrase> {
     let text = if from_stdin {

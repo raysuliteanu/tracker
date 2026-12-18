@@ -1,4 +1,4 @@
-//! `tracker sync enable` against a relay on a loopback socket (M2-F.1).
+//! `tracker sync` commands against a relay on a loopback socket (M2-F).
 
 #![allow(clippy::expect_used)]
 
@@ -214,4 +214,52 @@ fn a_wrong_phrase_does_not_enroll_or_create_an_inbox() {
     );
     let list = tracker(home.path(), &url, &["project", "list"], None);
     assert!(!String::from_utf8_lossy(&list.stdout).contains("Inbox"));
+}
+
+#[test]
+fn sync_now_pushes_and_pulls_and_reports_failure_and_disabled_states() {
+    let (_runtime, url) = relay();
+    let first = tempfile::tempdir().expect("home");
+    let phrase = new_account(first.path(), &url);
+    let second = tempfile::tempdir().expect("home");
+    let join = [&ENABLE[..], &["--join", "--phrase-stdin"]].concat();
+    success(second.path(), &url, &join, Some(&format!("{phrase}\n")));
+
+    success(first.path(), &url, &["add", "synced now"], None);
+    let pushed: serde_json::Value = serde_json::from_str(&success(
+        first.path(),
+        &url,
+        &["--json", "sync", "now"],
+        None,
+    ))
+    .expect("JSON");
+    assert_eq!(pushed["result"]["kind"], "synced");
+    assert_eq!(pushed["result"]["data"]["pushed"], 1);
+    let pulled = success(second.path(), &url, &["sync", "now"], None);
+    assert!(pulled.contains("pulled 1"), "{pulled}");
+    assert!(success(second.path(), &url, &["list"], None).contains("synced now"));
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("address")
+        .port();
+    let offline = tracker(
+        first.path(),
+        &format!("http://127.0.0.1:{port}"),
+        &["sync", "now"],
+        None,
+    );
+    assert_eq!(
+        offline.status.code(),
+        Some(5),
+        "{}",
+        String::from_utf8_lossy(&offline.stderr)
+    );
+    assert!(String::from_utf8_lossy(&offline.stderr).contains("cannot be reached"));
+
+    let never = tempfile::tempdir().expect("home");
+    let disabled = tracker(never.path(), &url, &["sync", "now"], None);
+    assert_eq!(disabled.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&disabled.stderr).contains("tracker sync enable"));
 }

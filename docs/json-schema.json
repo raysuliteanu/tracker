@@ -662,6 +662,52 @@
             "data": {
               "type": "object",
               "properties": {
+                "pulled": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0
+                },
+                "pushed": {
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0
+                },
+                "quarantined": {
+                  "description": "Ops held because their device's clock is more than a day ahead.",
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0
+                },
+                "rejected": {
+                  "description": "Records kept but not applied.",
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "pushed",
+                "pulled",
+                "quarantined",
+                "rejected"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "synced"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
                 "joined": {
                   "type": "boolean"
                 },

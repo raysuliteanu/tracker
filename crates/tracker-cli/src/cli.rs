@@ -243,6 +243,8 @@ pub enum AdminCommand {
 pub enum SyncCommand {
     /// Create a sync account, or join one with its recovery phrase.
     Enable(SyncEnableArgs),
+    /// Sync now, and exit with code 5 if it fails.
+    Now,
 }
 
 #[derive(Debug, Args)]

@@ -8,6 +8,8 @@ pub enum AppError {
     NotFound(String),
     #[error("{0}")]
     Conflict(String),
+    #[error("{0}")]
+    Sync(String),
 }
 
 impl AppError {
@@ -28,6 +30,7 @@ impl AppError {
             Some(Self::Usage(_)) => 2,
             Some(Self::NotFound(_)) => 3,
             Some(Self::Conflict(_)) => 4,
+            Some(Self::Sync(_)) => 5,
             None => match error.downcast_ref::<tracker_core::Error>() {
                 Some(
                     tracker_core::Error::ProjectNotFound(_) | tracker_core::Error::TaskNotFound(_),

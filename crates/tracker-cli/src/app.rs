@@ -61,6 +61,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Sync(crate::cli::SyncCommand::Enable(args))) => {
             crate::sync::enable(args, json)
         }
+        Some(Command::Sync(crate::cli::SyncCommand::Now)) => crate::sync::now(json),
         Some(Command::Version) => {
             let version = env!("CARGO_PKG_VERSION");
             let sha = env!("GIT_SHA");

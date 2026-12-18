@@ -44,6 +44,14 @@ pub enum ResultData {
         task: String,
         dependencies: Vec<DependencyJson>,
     },
+    Synced {
+        pushed: usize,
+        pulled: usize,
+        /// Ops held because their device's clock is more than a day ahead.
+        quarantined: usize,
+        /// Records kept but not applied.
+        rejected: usize,
+    },
     SyncEnabled {
         relay: String,
         joined: bool,

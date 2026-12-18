@@ -11,7 +11,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 - Projects: `project add <name> [--key <key>]`, `project key <project> <key>`, `project rename`, `project archive`, `project ranking`.
 - Data: `export --format state|log`, `import <path>`, `admin rebuild`.
 - Configuration: `config show`, `config get`, `config set`, `config edit`, `config path`.
-- Sync: `sync enable --relay <https-origin> [--join [--phrase-stdin]] [--invite <code>] [--secret-store os|file]`. See [Sync](#sync).
+- Sync: `sync enable --relay <https-origin> [--join [--phrase-stdin]] [--invite <code>] [--secret-store os|file]`, `sync now`. See [Sync](#sync).
 - Version: `version`.
 
 Set `default_project` with `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands there without `--project`. The human-readable project name is stored in `config.toml`; UUID values are accepted and normalized to names. The fallback is Inbox.
@@ -58,6 +58,8 @@ State exports include active and dropped dependencies and recurrence links. Log 
 
 On another device, `tracker sync enable --relay https://relay.example --join` asks for the phrase with a hidden prompt, or reads one line from standard input with `--phrase-stdin` when there is no terminal. The device adopts the account's Inbox. If its own Inbox held tasks, it becomes an ordinary project named `Inbox (xxxx)`, and the command shows the `tracker move --all-from` command that empties it; an unused Inbox is archived. Once enrolled, the Inbox is found by its ID, and it cannot be archived.
 
+`tracker sync now` syncs at once and reports how many changes it pushed and pulled, and any it held or could not apply. It exits with code 5 if the relay cannot be reached or the sync fails, and with code 2 if sync is not enabled.
+
 `--secret-store` chooses where this device's keys are kept: `os` (the Keychain or the Secret Service) or `file` (an owner-only file in the Tracker home). The default is `file` on macOS, where the Keychain prompts after every upgrade ([ADR 0008](adr/0008-macos-secret-file-default.md)), and `os` elsewhere. `TRACKER_RELAY_URL` connects through another address than the origin, such as `http://127.0.0.1:8080` for a relay on the same machine; plain HTTP is accepted only to a loopback address.
 
 ## Output and exit codes
@@ -71,7 +73,7 @@ Data is written to stdout. Warnings are written to stderr. `import` and `admin r
 | 2 | Usage or invalid input |
 | 3 | Task or project not found |
 | 4 | Conflict, including an invalid status transition or ambiguous ID |
-| 5 | Reserved for sync failure in M2 |
+| 5 | Sync failed, including an unreachable relay |
 
 ID prefixes are shortest unique hexadecimal prefixes of at least four characters. JSON always contains full UUIDs, and the task's `name`.
 

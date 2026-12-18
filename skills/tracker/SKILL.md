@@ -55,6 +55,7 @@ tracker import <path>
 tracker config show|get|set|edit|path
 tracker sync enable --relay <https-origin> [--invite <code>] [--secret-store os|file]
 tracker sync enable --relay <https-origin> --join [--phrase-stdin]
+tracker sync now
 tracker completions bash|zsh|fish
 ```
 
@@ -96,6 +97,7 @@ The generated command schema is `/Users/raysuliteanu/src/tracker/docs/json-schem
 - `2`: usage or invalid input.
 - `3`: task or project not found.
 - `4`: conflict, including invalid transitions, ambiguous names or ID prefixes, a project key that is already used, and moving a task that is closed or was already moved. Nothing was changed. If another process may have completed the task first, check it with `tracker view`.
+- `5`: sync failed, including an unreachable relay (`tracker sync now`).
 
 ## Data path
 
