@@ -8,6 +8,7 @@ members = [
     "crates/tracker-store",
     "crates/tracker-sync",
 ]
+exclude = ["fuzz"]
 resolver = "3"
 
 [workspace.package]

@@ -73,3 +73,16 @@ jobs:
           tool: cargo-llvm-cov@0.9.4
       - run: sudo apt-get update && sudo apt-get install -y zsh fish
       - run: cargo llvm-cov --locked --fail-under-lines 90
+
+  fuzz:
+    name: Fuzz
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-11-15
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.59.0,cargo-fuzz@0.13.2
+      - run: just fuzz 30

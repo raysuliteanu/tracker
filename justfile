@@ -35,6 +35,16 @@ test-postgres:
     TRACKER_TEST_POSTGRES_URL="host=127.0.0.1 port=$port user=postgres password=postgres dbname=postgres" \
         cargo nextest run -p tracker-server --no-tests=pass
 
+# Fuzz each target for SECONDS (requires mise's cargo-fuzz and the pinned nightly).
+fuzz seconds="30":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd fuzz
+    for target in envelope keyring_record phrase; do
+        mkdir -p "corpus/$target"
+        cargo +nightly-2026-11-15 fuzz run "$target" "corpus/$target" "seeds/$target" -- -max_total_time={{seconds}}
+    done
+
 # Back up the log, then start dogfood with an empty Inbox and texeron project.
 dogfood-reset:
     #!/usr/bin/env bash

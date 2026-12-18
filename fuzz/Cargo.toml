@@ -1,0 +1,38 @@
+[package]
+name = "tracker-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Not a workspace member: libfuzzer-sys builds only on nightly, and it carries
+# the NCSA licence, so it stays out of the shipped dependency graph.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+tracker-crypto = { path = "../crates/tracker-crypto" }
+tracker-proto = { path = "../crates/tracker-proto" }
+
+[[bin]]
+name = "envelope"
+path = "fuzz_targets/envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "keyring_record"
+path = "fuzz_targets/keyring_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "phrase"
+path = "fuzz_targets/phrase.rs"
+test = false
+doc = false
+bench = false

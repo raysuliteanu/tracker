@@ -2484,6 +2484,7 @@ dependencies = [
  "proptest",
  "sha2",
  "thiserror",
+ "tracker-proto",
  "zeroize",
 ]
 

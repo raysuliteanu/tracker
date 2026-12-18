@@ -1,0 +1,14 @@
+//! Keyring plaintext after decryption. A record that decodes must encode back
+//! to the same bytes, or a device could change a record by re-uploading it.
+
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+use tracker_crypto::{KeyringKey, KeyringRecord};
+
+fuzz_target!(|data: &[u8]| {
+    if let Ok(record) = KeyringRecord::decode(data) {
+        assert_eq!(record.encode().as_slice(), data);
+    }
+    let _ = KeyringRecord::open(&KeyringKey::from_bytes([3; 32]), b"aad", data);
+});
