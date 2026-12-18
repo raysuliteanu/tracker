@@ -715,4 +715,16 @@ fn daemon_install_writes_a_user_service_that_runs_the_daemon() {
         "keeps TRACKER_HOME: {service}"
     );
     assert!(stdout.contains(loader), "shows how to load it: {stdout}");
+    if cfg!(target_os = "macos") {
+        let lint = Command::new("plutil")
+            .arg("-lint")
+            .arg(&path)
+            .output()
+            .expect("plutil");
+        assert!(
+            lint.status.success(),
+            "{}",
+            String::from_utf8_lossy(&lint.stdout)
+        );
+    }
 }
