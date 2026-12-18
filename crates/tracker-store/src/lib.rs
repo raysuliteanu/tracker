@@ -7,6 +7,7 @@ mod path;
 mod query;
 mod search;
 mod store;
+mod sync;
 mod view;
 mod write;
 
@@ -15,6 +16,7 @@ pub use log::{Origin, StoredOp};
 pub use path::StorePaths;
 pub use query::ListFilter;
 pub use store::Store;
+pub use sync::{Enrollment, EnrollmentState, StreamCursor, StreamKind};
 pub use write::WriteTransaction;
 
 use thiserror::Error;
@@ -37,6 +39,10 @@ pub enum Error {
     ValueOutOfRange(&'static str),
     #[error("invalid stored view value for {0}")]
     InvalidViewValue(&'static str),
+    #[error("this store is already enrolled in a different sync account")]
+    EnrollmentConflict,
+    #[error("this store is not enrolled in sync")]
+    NotEnrolled,
     #[error("unsupported schema version {found}; latest supported version is {supported}")]
     UnsupportedSchemaVersion { found: u32, supported: u32 },
 }

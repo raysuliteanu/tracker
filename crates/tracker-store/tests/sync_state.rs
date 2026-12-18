@@ -1,0 +1,91 @@
+//! What the store keeps for sync: the enrollment and each stream's cursor.
+
+#![allow(clippy::expect_used)]
+
+use std::os::unix::fs::PermissionsExt;
+
+use tracker_store::{Enrollment, EnrollmentState, Error, Store, StreamCursor, StreamKind};
+
+fn enrollment(account: u8) -> Enrollment {
+    Enrollment {
+        relay: "https://relay.example".to_owned(),
+        account_id: [account; 32],
+        account_key: [2; 32],
+        keyring_stream: [3; 32],
+        device_key: [4; 32],
+        certificate: [5; 64],
+        secret_backend: "file".to_owned(),
+        state: EnrollmentState::Registering,
+    }
+}
+
+fn store() -> (tempfile::TempDir, Store) {
+    let home = tempfile::tempdir().expect("temp directory");
+    let store = Store::open(home.path().join("tracker.sqlite3")).expect("store");
+    (home, store)
+}
+
+#[test]
+fn the_database_is_readable_only_by_its_owner() {
+    let (home, _store) = store();
+
+    let mode = std::fs::metadata(home.path().join("tracker.sqlite3"))
+        .expect("database")
+        .permissions()
+        .mode();
+
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn an_enrollment_is_recorded_before_registration_and_then_confirmed() {
+    let (_home, store) = store();
+    assert_eq!(store.enrollment().expect("read"), None);
+
+    store.begin_enrollment(&enrollment(1)).expect("intent");
+    assert_eq!(store.enrollment().expect("read"), Some(enrollment(1)));
+    store
+        .set_enrollment_state(EnrollmentState::Enrolled)
+        .expect("confirm");
+
+    let stored = store.enrollment().expect("read").expect("enrollment");
+    assert_eq!(stored.state, EnrollmentState::Enrolled);
+}
+
+#[test]
+fn an_interrupted_enrollment_resumes_but_another_is_refused() {
+    let (_home, store) = store();
+    store.begin_enrollment(&enrollment(1)).expect("intent");
+
+    store
+        .begin_enrollment(&enrollment(1))
+        .expect("the same intent resumes");
+    assert!(matches!(
+        store.begin_enrollment(&enrollment(9)),
+        Err(Error::EnrollmentConflict)
+    ));
+    assert_eq!(store.enrollment().expect("read"), Some(enrollment(1)));
+}
+
+#[test]
+fn stream_cursors_start_at_zero_and_persist() {
+    let (home, store) = store();
+    let stream = [7; 32];
+    assert_eq!(store.stream_cursor(&stream).expect("read"), None);
+
+    let cursor = StreamCursor {
+        stream,
+        kind: StreamKind::Project,
+        seq: 12,
+        op: Some([8; 32]),
+    };
+    store.set_stream_cursor(&cursor).expect("write");
+    drop(store);
+    let reopened = Store::open(home.path().join("tracker.sqlite3")).expect("reopen");
+
+    assert_eq!(
+        reopened.stream_cursor(&stream).expect("read"),
+        Some(cursor.clone())
+    );
+    assert_eq!(reopened.stream_cursors().expect("read"), vec![cursor]);
+}

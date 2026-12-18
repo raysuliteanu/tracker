@@ -1,0 +1,42 @@
+use thiserror::Error;
+use tracker_proto::SessionToken;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+/// One protocol request. `path` includes the query; the transport adds the
+/// relay's origin.
+#[derive(Debug)]
+pub struct Request<'a> {
+    pub method: Method,
+    pub path: String,
+    pub body: Option<Vec<u8>>,
+    pub token: Option<&'a SessionToken>,
+}
+
+#[derive(Debug)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+    /// Seconds, from `Retry-After`.
+    pub retry_after: Option<u64>,
+}
+
+/// Failures before a response arrives. DNS failures, refused connections and
+/// timeouts mean the device is offline, which is not a sync failure.
+#[derive(Debug, Error)]
+pub enum TransportError {
+    #[error("the relay cannot be reached: {0}")]
+    Offline(String),
+    /// TLS or certificate failures, which are failures and not offline.
+    #[error("the connection to the relay failed: {0}")]
+    Connection(String),
+}
+
+/// How requests reach the relay. Tests use the relay in process.
+pub trait Transport {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError>;
+}

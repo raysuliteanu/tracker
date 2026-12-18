@@ -307,7 +307,13 @@ fn a_store_from_before_the_entity_index_is_indexed_when_it_opens() {
     }
     store
         .connection()
-        .execute_batch("DROP TABLE op_entities; PRAGMA user_version = 11;")
+        .execute_batch(
+            "DROP TABLE op_entities;
+             DROP TABLE sync_enrollment;
+             DROP TABLE sync_streams;
+             CREATE TABLE sync_state (stream TEXT PRIMARY KEY);
+             PRAGMA user_version = 11;",
+        )
         .expect("store should look like version 11");
     drop(store);
 

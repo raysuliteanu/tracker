@@ -14,12 +14,13 @@ use crate::{
     },
 };
 
+// Version 13 adds the sync enrollment and stream cursors.
 // Version 12 adds the index of entities that each op affects.
 //
 // Opening an older store refolds its whole log. Nothing else does, so increase
 // this whenever the fold changes its result for ops that a store may already
 // hold, including when it starts to support a kind or version that it skipped.
-const SCHEMA_VERSION: u32 = 12;
+const SCHEMA_VERSION: u32 = 13;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -37,6 +38,7 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let mut connection = Connection::open(&path)?;
+        restrict_to_owner(&path)?;
         connection.busy_timeout(BUSY_TIMEOUT)?;
         enable_wal(&connection)?;
         migrate(&mut connection)?;
@@ -58,6 +60,17 @@ impl Store {
     pub fn connection_mut(&mut self) -> &mut Connection {
         &mut self.connection
     }
+}
+
+/// The store holds every task in plain text, and sync state, so only its
+/// owner may read it. SQLite gives its WAL files the same mode.
+fn restrict_to_owner(path: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let metadata = std::fs::metadata(path)?;
+    if metadata.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 /// SQLite does not wait for its busy timeout when several connections switch a
@@ -118,6 +131,9 @@ fn migrate(connection: &mut Connection) -> Result<(), Error> {
     if version < 12 {
         transaction.execute_batch(ENTITY_SCHEMA)?;
     }
+    if version < 13 {
+        transaction.execute_batch(crate::sync::SYNC_SCHEMA)?;
+    }
     if version < SCHEMA_VERSION {
         // The fold writes the current view layout, so all DDL must run first.
         if version >= 2 {
@@ -155,7 +171,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 12);
+        assert_eq!(version, 13);
     }
 
     #[test]

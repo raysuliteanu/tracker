@@ -1,0 +1,164 @@
+//! A relay running in process, reached through the `Transport` trait.
+
+#![allow(clippy::expect_used, dead_code)]
+
+use std::{
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{self, header},
+};
+use tower::ServiceExt as _;
+use tracker_crypto::RecoveryPhrase;
+use tracker_proto::Origin;
+use tracker_server::{Config, SqliteStorage, router};
+use tracker_store::Store;
+use tracker_sync::{
+    FileSecretStore, Method, OsRandom, Request, Response, SecretBackend, Transport, TransportError,
+};
+
+pub const ORIGIN: &str = "https://relay.example";
+
+pub fn origin() -> Origin {
+    ORIGIN.parse().expect("origin")
+}
+
+/// The relay's router behind a runtime of its own, so callers stay blocking.
+#[derive(Clone)]
+pub struct InProcess {
+    runtime: std::sync::Arc<tokio::runtime::Runtime>,
+    router: Router,
+}
+
+impl InProcess {
+    pub fn new() -> Self {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let router = runtime.block_on(async {
+            let storage = SqliteStorage::open(":memory:").await.expect("storage");
+            router(storage, Config::new(origin()))
+        });
+        Self {
+            runtime: std::sync::Arc::new(runtime),
+            router,
+        }
+    }
+}
+
+impl Transport for InProcess {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        let mut builder = http::Request::builder()
+            .method(match request.method {
+                Method::Get => "GET",
+                Method::Post => "POST",
+            })
+            .uri(&request.path);
+        if let Some(token) = request.token {
+            builder = builder.header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", token.to_base64url()),
+            );
+        }
+        let body = match request.body {
+            Some(body) => {
+                builder = builder.header(header::CONTENT_TYPE, "application/json");
+                Body::from(body)
+            }
+            None => Body::empty(),
+        };
+        let http_request = builder.body(body).expect("request");
+        let router = self.router.clone();
+        self.runtime.block_on(async move {
+            let response = router.oneshot(http_request).await.expect("router");
+            let status = response.status().as_u16();
+            let retry_after = response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()?.parse().ok());
+            let body = to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("body")
+                .to_vec();
+            Ok(Response {
+                status,
+                body,
+                retry_after,
+            })
+        })
+    }
+}
+
+/// Fails the first `failures` requests whose path starts with `path`, as if the
+/// connection dropped after the relay committed them, or before.
+pub struct Failing<T> {
+    pub inner: T,
+    pub path: &'static str,
+    pub after_sending: bool,
+    pub failures: AtomicUsize,
+}
+
+impl<T: Transport> Transport for Failing<T> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        let matches = request.path.starts_with(self.path);
+        if matches && self.failures.load(Ordering::SeqCst) > 0 {
+            self.failures.fetch_sub(1, Ordering::SeqCst);
+            if self.after_sending {
+                let _ = self.inner.send(request);
+            }
+            return Err(TransportError::Offline("connection dropped".to_owned()));
+        }
+        self.inner.send(request)
+    }
+}
+
+/// Answers the first authorized request with `invalid_token`, as the relay does
+/// once a session expires.
+pub struct ExpiresOnce<T> {
+    pub inner: T,
+    pub expired: std::sync::atomic::AtomicBool,
+}
+
+impl<T: Transport> Transport for ExpiresOnce<T> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        if request.token.is_some() && !self.expired.swap(true, Ordering::SeqCst) {
+            return Ok(Response {
+                status: 401,
+                body: br#"{"code":"invalid_token"}"#.to_vec(),
+                retry_after: None,
+            });
+        }
+        self.inner.send(request)
+    }
+}
+
+pub fn phrase(seed: u8) -> RecoveryPhrase {
+    struct Fixed(u8);
+    impl tracker_crypto::SecureRandom for Fixed {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), tracker_crypto::EntropyError> {
+            destination.fill(self.0);
+            Ok(())
+        }
+    }
+    RecoveryPhrase::generate(&mut Fixed(seed)).expect("phrase")
+}
+
+pub fn store(home: &Path) -> Store {
+    Store::open(home.join("tracker.sqlite3")).expect("store")
+}
+
+pub fn secrets(home: &Path) -> FileSecretStore {
+    FileSecretStore::new(home.join("secrets"), "device")
+}
+
+pub fn random() -> OsRandom {
+    OsRandom
+}
+
+pub const BACKEND: SecretBackend = SecretBackend::File;

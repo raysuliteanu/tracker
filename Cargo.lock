@@ -2539,12 +2539,23 @@ dependencies = [
 name = "tracker-sync"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "getrandom",
  "rustix",
  "secret-service",
  "security-framework",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tower",
+ "tracker-core",
  "tracker-crypto",
+ "tracker-proto",
+ "tracker-server",
+ "tracker-store",
+ "uuid",
  "zeroize",
 ]
 
