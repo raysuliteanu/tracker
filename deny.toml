@@ -7,7 +7,9 @@ wildcards = "warn"
 
 [licenses]
 version = 2
-allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "MPL-2.0"]
+# ISC is a short permissive licence like MIT. The sync transport needs it
+# for rustls's ring provider and webpki (approved 2026-12-18).
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "MPL-2.0", "ISC"]
 
 # CC0-1.0 grants no patent licence, so it is not allowed in general. The
 # encryption specification selects `bip39` for the recovery phrase, which uses it
@@ -23,6 +25,13 @@ allow = ["CC0-1.0"]
 [[licenses.exceptions]]
 crate = "hex-conservative"
 allow = ["CC0-1.0"]
+
+# Mozilla's root certificate list. rustls-platform-verifier uses it only on
+# wasm32, which tracker-sync is never built for; native builds use the
+# operating system's certificate authorities.
+[[licenses.exceptions]]
+crate = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
 
 [licenses.private]
 ignore = true

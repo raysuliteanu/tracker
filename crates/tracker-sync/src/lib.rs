@@ -4,6 +4,7 @@ mod daemon;
 mod engine;
 mod enroll;
 mod error;
+mod http;
 mod keyring;
 mod lock;
 mod random;
@@ -15,6 +16,7 @@ pub use daemon::{DaemonSettings, SyncOutcome, run_daemon, sync_once};
 pub use engine::{PullReport, PushReport, SyncEngine};
 pub use enroll::{Enroll, create_account, join_account};
 pub use error::SyncError;
+pub use http::HttpTransport;
 pub use keyring::KeyringConflict;
 pub use random::OsRandom;
 pub use secrets::{

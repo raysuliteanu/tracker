@@ -265,6 +265,7 @@ The owner decided these on 2026-12-15. The specifications and PRD include them.
 | M2-C.5, M2-F.8 | `GET /v1/devices` and `tracker sync devices` list enrolled devices |
 | M2-C.9 | Account deletion is required before the hosted service opens to others, and is not part of M2 |
 | M2-D.1 | Trust the operating system's certificate authorities |
+| M2-D.13 | ureq 3 with rustls on the ring provider, trusting the operating system's authorities through rustls-platform-verifier. The ISC licence is allowed for ring and webpki (owner, 2026-12-18). ring has no post-quantum key exchange; TLS carries only end-to-end-encrypted envelopes and session tokens |
 | M2-D.4 | Accepting a future op does not advance the local clock. A local change that could not win against it is refused |
 | M2-D.7 | Keychain or Secret Service by default, with a file as an explicit choice, behind an interface that allows more backends later. First test whether the Keychain prompts after a `cargo install` upgrade. If that blocks the daemon, ask the owner before changing the default. Tested 2026-12-17: a rebuilt binary gets a Keychain prompt before it can read an item that the previous build saved, so each `cargo install` upgrade blocks the daemon until someone answers it. The owner chose the file as the macOS default ([ADR 0008](adr/0008-macos-secret-file-default.md)) |
 | M2-E.1 | Poll every five minutes by default, set by `sync_poll_seconds` |
