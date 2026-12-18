@@ -44,12 +44,9 @@ pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
             .map_err(|_| AppError::usage("--secret-store must be os or file"))?,
         None => SecretBackend::platform_default(),
     };
-    // Read the phrase before touching the store or the network.
-    let joining_phrase = if args.join {
-        Some(read_phrase(args.phrase_stdin)?)
-    } else {
-        None
-    };
+    if args.phrase_stdin && !args.join && !args.resume {
+        return Err(AppError::usage("--phrase-stdin needs --join or --resume").into());
+    }
     let invite = args
         .invite
         .as_deref()
@@ -58,24 +55,39 @@ pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
         .map_err(|_| AppError::usage("--invite is not a valid invite code"))?;
     let paths = StorePaths::discover().context("discover Tracker paths")?;
     let mut context = Context::open()?;
-    if let Some(existing) = context.store.enrollment()?
-        && existing.state == EnrollmentState::Disabled
+    match context
+        .store
+        .enrollment()?
+        .map(|enrollment| enrollment.state)
     {
-        return re_enable(&paths, context, &origin, &args, json);
+        Some(EnrollmentState::Disabled) => return re_enable(&paths, context, &origin, &args, json),
+        Some(EnrollmentState::Enrolled) => {
+            return Err(AppError::conflict("this store is already enrolled in sync").into());
+        }
+        // Another new account would conflict with the unfinished one.
+        Some(EnrollmentState::Registering) if !args.join && !args.resume => {
+            return Err(AppError::conflict(format!(
+                "an earlier tracker sync enable did not finish; run tracker sync enable --relay {} --resume and enter the recovery phrase it showed",
+                origin.as_str()
+            ))
+            .into());
+        }
+        _ => {}
     }
     let secrets = secret_store(&paths, backend);
     let transport = transport(&origin)?;
     let mut random = OsRandom;
-
-    let (phrase, joined) = match joining_phrase {
-        Some(phrase) => (phrase, true),
-        None => {
-            // The first device's Inbox becomes the account's.
-            context.ensure_inbox()?;
-            let phrase =
-                RecoveryPhrase::generate(&mut random).context("generate a recovery phrase")?;
-            (phrase, false)
-        }
+    let new_account = !args.join && !args.resume;
+    let phrase = if new_account {
+        // The first device's Inbox becomes the account's.
+        context.ensure_inbox()?;
+        let phrase = RecoveryPhrase::generate(&mut random).context("generate a recovery phrase")?;
+        // Shown before the relay is contacted, so an account never exists
+        // whose phrase nobody saw.
+        show_new_phrase(&phrase, &origin, json)?;
+        phrase
+    } else {
+        read_phrase(args.phrase_stdin)?
     };
     let enroll = Enroll {
         relay: origin.clone(),
@@ -85,7 +97,7 @@ pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
         backend,
     };
     let store = &mut context.store;
-    let enrolled = if joined {
+    let enrolled = if args.join {
         join_account(store, &transport, &mut random, enroll)
     } else {
         create_account(store, &transport, &mut random, enroll)
@@ -98,25 +110,24 @@ pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
         .and_then(|adoption| adoption.renamed.into_iter().next())
         .map(|(_, name)| name);
 
-    let shown = (!joined).then(|| phrase.reveal());
     if json {
+        // A new account's document went out with its phrase already.
+        if new_account {
+            return Ok(());
+        }
         return print_json(ResultData::SyncEnabled {
             relay: origin.as_str().to_owned(),
-            joined,
-            phrase: shown.as_ref().map(|phrase| phrase.as_str().to_owned()),
+            joined: args.join,
+            phrase: None,
             renamed_inbox,
         });
     }
-    if let Some(phrase) = shown {
+    if new_account {
         println!("created a sync account at {}", origin.as_str());
-        println!();
-        println!("Recovery phrase:");
-        println!();
-        println!("  {}", phrase.as_str());
-        println!();
-        println!("{LOSS_WARNING}");
-    } else {
+    } else if args.join {
         println!("joined the sync account at {}", origin.as_str());
+    } else {
+        println!("finished enrolling with {}", origin.as_str());
     }
     if let Some(name) = renamed_inbox {
         println!();
@@ -127,6 +138,31 @@ pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
         println!("  tracker move --all-from '{name}' --project Inbox");
     }
     Ok(())
+}
+
+/// Shows a new account's phrase and the loss warning, and flushes it.
+fn show_new_phrase(phrase: &RecoveryPhrase, origin: &Origin, json: bool) -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    let shown = phrase.reveal();
+    if json {
+        print_json(ResultData::SyncEnabled {
+            relay: origin.as_str().to_owned(),
+            joined: false,
+            phrase: Some(shown.as_str().to_owned()),
+            renamed_inbox: None,
+        })?;
+    } else {
+        println!("Recovery phrase for your new sync account:");
+        println!();
+        println!("  {}", shown.as_str());
+        println!();
+        println!("{LOSS_WARNING}");
+        println!();
+    }
+    std::io::stdout()
+        .flush()
+        .context("show the recovery phrase")
 }
 
 /// Turns sync back on for the same relay and account, keeping keys, cursors

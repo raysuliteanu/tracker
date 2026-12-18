@@ -923,3 +923,76 @@ fn sync_repair_restores_a_relay_and_moves_to_another() {
         Some(2)
     );
 }
+
+#[test]
+fn a_new_phrase_is_shown_before_the_relay_is_contacted() {
+    let home = tempfile::tempdir().expect("home");
+    // Nothing listens here, so registration fails.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("address")
+        .port();
+    let unreachable = format!("http://127.0.0.1:{port}");
+
+    let output = tracker(home.path(), &unreachable, &ENABLE, None);
+
+    assert!(!output.status.success(), "registration failed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("cannot be recovered"),
+        "with the warning: {stdout}"
+    );
+    let phrase = stdout
+        .lines()
+        .find(|line| line.trim_start().starts_with("tracker-v1 "))
+        .expect("the phrase was shown before the relay was contacted")
+        .trim()
+        .to_owned();
+
+    // Running enable again would make another account; it points to --resume.
+    let again = tracker(home.path(), &unreachable, &ENABLE, None);
+    assert_eq!(again.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("--resume"));
+    assert!(
+        !String::from_utf8_lossy(&again.stdout).contains("tracker-v1"),
+        "no second phrase"
+    );
+
+    let (_runtime, url) = relay();
+    let resume = [&ENABLE[..], &["--resume", "--phrase-stdin"]].concat();
+    success(home.path(), &url, &resume, Some(&format!("{phrase}\n")));
+    let status: serde_json::Value = serde_json::from_str(&success(
+        home.path(),
+        &url,
+        &["--json", "sync", "status"],
+        None,
+    ))
+    .expect("JSON");
+    assert_eq!(status["result"]["data"]["state"], "enabled");
+}
+
+#[test]
+fn a_new_phrase_is_in_the_json_before_the_relay_is_contacted() {
+    let home = tempfile::tempdir().expect("home");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("address")
+        .port();
+    let output = tracker(
+        home.path(),
+        &format!("http://127.0.0.1:{port}"),
+        &[&["--json"][..], &ENABLE].concat(),
+        None,
+    );
+
+    assert!(!output.status.success());
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("one JSON document");
+    assert!(
+        json["result"]["data"]["phrase"]
+            .as_str()
+            .is_some_and(|phrase| phrase.starts_with("tracker-v1 "))
+    );
+}

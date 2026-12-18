@@ -55,6 +55,7 @@ tracker import <path>
 tracker config show|get|set|edit|path
 tracker sync enable --relay <https-origin> [--invite <code>] [--secret-store os|file]
 tracker sync enable --relay <https-origin> --join [--phrase-stdin]
+tracker sync enable --relay <https-origin> --resume [--phrase-stdin]
 tracker sync now
 tracker sync status
 tracker sync accept

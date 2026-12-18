@@ -11,7 +11,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 - Projects: `project add <name> [--key <key>]`, `project key <project> <key>`, `project rename`, `project archive`, `project ranking`.
 - Data: `export --format state|log`, `import <path>`, `admin rebuild`.
 - Configuration: `config show`, `config get`, `config set`, `config edit`, `config path`.
-- Sync: `sync enable --relay <https-origin> [--join [--phrase-stdin]] [--invite <code>] [--secret-store os|file]`, `sync now`, `sync status`, `sync accept`, `sync repair [--relay <https-origin>] [--invite <code>]`, `sync disable`, `sync devices`. See [Sync](#sync).
+- Sync: `sync enable --relay <https-origin> [--join | --resume] [--phrase-stdin] [--invite <code>] [--secret-store os|file]`, `sync now`, `sync status`, `sync accept`, `sync repair [--relay <https-origin>] [--invite <code>]`, `sync disable`, `sync devices`. See [Sync](#sync).
 - Daemon: `daemon start|stop|status|restart|install`. See [Sync](#sync).
 - Version: `version`.
 
@@ -57,7 +57,7 @@ State exports include active and dropped dependencies and recurrence links. Log 
 
 The `sync` and `daemon` commands come from the `sync` Cargo feature, which is on by default. A build with `--no-default-features` is local-only: it has neither the commands nor any network or encryption code.
 
-`tracker sync enable --relay https://relay.example` creates a sync account, enrolls this device, syncs once, and prints the account's recovery phrase. The phrase is shown only then and never stored: write it down, because losing it and every enrolled device means the synced data cannot be recovered. `--invite <code>` passes an invite code to a relay that requires one.
+`tracker sync enable --relay https://relay.example` creates a sync account: it prints the account's recovery phrase first, then enrolls this device and syncs once. The phrase is shown only then and never stored: write it down, because losing it and every enrolled device means the synced data cannot be recovered. `--invite <code>` passes an invite code to a relay that requires one. If enabling fails after the phrase was shown, for example because the relay cannot be reached, run `tracker sync enable --relay <origin> --resume` and enter that phrase; running it without `--resume` would make another account, so it is refused.
 
 On another device, `tracker sync enable --relay https://relay.example --join` asks for the phrase with a hidden prompt, or reads one line from standard input with `--phrase-stdin` when there is no terminal. The device adopts the account's Inbox. If its own Inbox held tasks, it becomes an ordinary project named `Inbox (xxxx)`, and the command shows the `tracker move --all-from` command that empties it; an unused Inbox is archived. Once enrolled, the Inbox is found by its ID, and it cannot be archived.
 

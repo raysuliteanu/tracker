@@ -304,8 +304,13 @@ pub struct SyncEnableArgs {
     /// Join an existing account instead of creating one.
     #[arg(long)]
     pub join: bool,
-    /// Read the recovery phrase from one line of standard input.
-    #[arg(long, requires = "join")]
+    /// Finish an earlier enable that did not complete, with the recovery
+    /// phrase it showed.
+    #[arg(long, conflicts_with = "join")]
+    pub resume: bool,
+    /// Read the recovery phrase from one line of standard input, with --join
+    /// or --resume.
+    #[arg(long)]
     pub phrase_stdin: bool,
     /// An invite code, if the relay requires one for new accounts.
     #[arg(long, conflicts_with = "join")]
