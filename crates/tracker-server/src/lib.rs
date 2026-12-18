@@ -4,6 +4,7 @@
 
 use axum::{
     Json, Router,
+    extract::DefaultBodyLimit,
     http::{HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
@@ -26,6 +27,8 @@ pub use storage::{
 
 /// The relay's routes, serving `storage` as `config` describes.
 pub fn router<S: Storage + Clone + 'static>(storage: S, config: Config) -> Router {
+    let body_limit =
+        usize::try_from(config.max_batch_bytes.saturating_mul(2)).unwrap_or(usize::MAX) + 64 * 1024;
     let state = api::AppState {
         storage,
         config: std::sync::Arc::new(config),
@@ -39,17 +42,31 @@ pub fn router<S: Storage + Clone + 'static>(storage: S, config: Config) -> Route
         )
         .route("/v1/devices/{device}", get(api::device::<S>))
         .route("/v1/sessions", post(api::create_session::<S>))
+        .route("/v1/info", get(api::info::<S>))
+        .route("/v1/streams", get(api::streams::<S>))
+        .route("/v1/streams/{stream}", get(api::pull::<S>))
+        .route("/v1/streams/{stream}/ops", post(api::push::<S>))
         .fallback(not_found)
+        // Room for a full batch as base64 JSON.
+        .layer(DefaultBodyLimit::max(body_limit))
         .with_state(state)
         .layer(middleware::map_response(no_store))
 }
 
 async fn not_found() -> Response {
-    error_response(StatusCode::NOT_FOUND, ErrorCode::NotFound)
+    error_response(StatusCode::NOT_FOUND, ErrorCode::NotFound, None)
 }
 
-pub(crate) fn error_response(status: StatusCode, code: ErrorCode) -> Response {
-    (status, Json(Error { code, index: None })).into_response()
+pub(crate) fn error_response(
+    status: StatusCode,
+    code: ErrorCode,
+    index: Option<usize>,
+) -> Response {
+    let error = Error {
+        code,
+        index: index.map(|index| index as u64),
+    };
+    (status, Json(error)).into_response()
 }
 
 /// Protocol responses carry credentials and private records.

@@ -8,13 +8,13 @@ use std::{
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
-    Entry, Envelope, EnvelopeSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
+    Entry, Envelope, EnvelopeSignature, Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
     ChallengeUse, IssuedChallenge, NewAccount, NewSession, Registered, Storage, StorageError,
     StoredAccount, StreamPage, action_from, action_name, backend, check_unique_op_ids, fixed,
-    from_db, plan_append, time_to_db, to_db,
+    from_db, kind_from, plan_append, time_to_db, to_db,
 };
 
 /// Applied in order, by `PRAGMA user_version`, and never edited once released.
@@ -562,6 +562,76 @@ impl Storage for SqliteStorage {
         .await
     }
 
+    async fn list_streams(
+        &self,
+        account: &SyncAccountId,
+        after: Option<&StreamId>,
+        limit: u32,
+    ) -> Result<Vec<tracker_proto::Stream>, StorageError> {
+        let (account, after) = (*account, after.copied());
+        self.run(move |connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT stream_id, head, head_op, kind FROM streams
+                     WHERE account_id = ?1 AND (?2 IS NULL OR stream_id > ?2)
+                     ORDER BY stream_id LIMIT ?3",
+                )
+                .map_err(backend)?;
+            statement
+                .query_map(
+                    params![
+                        account.as_bytes(),
+                        after.as_ref().map(|stream| stream.as_bytes().as_slice()),
+                        limit,
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, Vec<u8>>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, Option<Vec<u8>>>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    },
+                )
+                .map_err(backend)?
+                .map(|row| {
+                    let (id, head, head_op, kind) = row.map_err(backend)?;
+                    Ok(tracker_proto::Stream {
+                        id: StreamId::from_bytes(fixed(id)?),
+                        head: from_db(head)?,
+                        head_op: head_op
+                            .map(|bytes| fixed(bytes).map(WireOpId::from_bytes))
+                            .transpose()?,
+                        kind: kind_from(&kind)?,
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    async fn op_at(
+        &self,
+        account: &SyncAccountId,
+        stream: &StreamId,
+        seq: Sequence,
+    ) -> Result<Option<WireOpId>, StorageError> {
+        let (account, stream) = (*account, *stream);
+        self.run(move |connection| {
+            connection
+                .query_row(
+                    "SELECT op_id FROM entries WHERE account_id = ?1 AND stream_id = ?2 AND seq = ?3",
+                    params![account.as_bytes(), stream.as_bytes(), to_db(seq)],
+                    |row| row.get::<_, Vec<u8>>(0),
+                )
+                .optional()
+                .map_err(backend)?
+                .map(|bytes| fixed(bytes).map(WireOpId::from_bytes))
+                .transpose()
+        })
+        .await
+    }
+
     async fn read(
         &self,
         account: &SyncAccountId,
@@ -590,13 +660,7 @@ impl Storage for SqliteStorage {
             else {
                 return Ok(None);
             };
-            let kind = match kind.as_str() {
-                "keyring" => StreamKind::Keyring,
-                "project" => StreamKind::Project,
-                other => {
-                    return Err(StorageError::Backend(format!("unknown stream kind {other}")));
-                }
-            };
+            let kind = kind_from(&kind)?;
             let mut statement = transaction
                 .prepare(
                     "SELECT seq, op_id, v, key_epoch, device, ciphertext, sig FROM entries

@@ -13,8 +13,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|_| "set TRACKER_SERVER_ORIGIN to the relay's public HTTPS origin")?
         .parse()?;
     let config = Config {
-        origin,
         invite_required: std::env::var("TRACKER_SERVER_INVITE_REQUIRED").as_deref() == Ok("1"),
+        ..Config::new(origin)
     };
     let database = std::env::var("TRACKER_SERVER_SQLITE")
         .unwrap_or_else(|_| "tracker-server.sqlite3".to_owned());

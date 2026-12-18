@@ -179,6 +179,22 @@ pub trait Storage: Send + Sync {
         if_head: Option<Sequence>,
     ) -> impl Future<Output = Result<Vec<Entry>, StorageError>> + Send;
 
+    /// The account's streams in stream ID order, after `after`.
+    fn list_streams(
+        &self,
+        account: &SyncAccountId,
+        after: Option<&StreamId>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<tracker_proto::Stream>, StorageError>> + Send;
+
+    /// The op ID of the entry at `seq`, to check a client's cursor.
+    fn op_at(
+        &self,
+        account: &SyncAccountId,
+        stream: &StreamId,
+        seq: Sequence,
+    ) -> impl Future<Output = Result<Option<WireOpId>, StorageError>> + Send;
+
     /// Returns up to `limit` entries after `after`, or `None` for a missing
     /// stream.
     fn read(
@@ -292,4 +308,14 @@ pub(crate) fn action_from(name: &str) -> Result<tracker_proto::Action, StorageEr
 /// Unix seconds as stored; times after the year 2262 are clamped.
 pub(crate) fn time_to_db(seconds: u64) -> i64 {
     i64::try_from(seconds).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn kind_from(name: &str) -> Result<StreamKind, StorageError> {
+    match name {
+        "keyring" => Ok(StreamKind::Keyring),
+        "project" => Ok(StreamKind::Project),
+        other => Err(StorageError::Backend(format!(
+            "unknown stream kind {other}"
+        ))),
+    }
 }

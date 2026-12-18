@@ -16,8 +16,9 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use tracker_proto::{
     Account, Action, AuthProof, Challenge, ChallengeRequest, ChallengeResponse, CreateAccount,
-    Device, DeviceId, DeviceList, ErrorCode, JoinDevice, Origin, Session, SessionRequest,
-    SessionToken, StreamId, SyncAccountId, device_certificate_frame, from_json,
+    Device, DeviceId, DeviceList, ErrorCode, Info, JoinDevice, Origin, Pull, Push, PushResult,
+    Sequence, Session, SessionRequest, SessionToken, StreamId, StreamList, SyncAccountId, VERSION,
+    WireOpId, device_certificate_frame, from_json,
 };
 
 use crate::storage::{
@@ -38,6 +39,25 @@ pub struct Config {
     /// Hosted relays require an invite code to create an account; self-hosted
     /// ones usually do not.
     pub invite_required: bool,
+    /// The largest ciphertext the relay accepts. Raise it to admit large
+    /// historical ops; never lower it below what is stored.
+    pub max_ciphertext_bytes: u64,
+    pub max_batch_envelopes: u64,
+    /// The most ciphertext bytes in one push, and in one pull page.
+    pub max_batch_bytes: u64,
+}
+
+impl Config {
+    /// A self-hosting configuration with the default limits.
+    pub fn new(origin: Origin) -> Self {
+        Self {
+            origin,
+            invite_required: false,
+            max_ciphertext_bytes: 64 * 1024,
+            max_batch_envelopes: 256,
+            max_batch_bytes: 1024 * 1024,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -46,12 +66,19 @@ pub(crate) struct AppState<S> {
     pub config: std::sync::Arc<Config>,
 }
 
-/// A protocol error response. Its body names only the error code.
-pub(crate) struct ApiError(StatusCode, ErrorCode);
+/// A protocol error response. Its body names only the error code, and for a
+/// push, the position of the envelope at fault.
+pub(crate) struct ApiError(StatusCode, ErrorCode, Option<usize>);
+
+impl ApiError {
+    fn at(self, index: usize) -> Self {
+        Self(self.0, self.1, Some(index))
+    }
+}
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        crate::error_response(self.0, self.1)
+        crate::error_response(self.0, self.1, self.2)
     }
 }
 
@@ -59,16 +86,18 @@ impl From<StorageError> for ApiError {
     fn from(error: StorageError) -> Self {
         match error {
             StorageError::IdentityConflict => {
-                Self(StatusCode::CONFLICT, ErrorCode::IdentityConflict)
+                Self(StatusCode::CONFLICT, ErrorCode::IdentityConflict, None)
             }
             StorageError::NotFound => not_found(),
             StorageError::InvalidChallenge => invalid_proof(),
-            StorageError::InvalidInvite => Self(StatusCode::FORBIDDEN, ErrorCode::InvalidInvite),
-            StorageError::HeadChanged => Self(StatusCode::CONFLICT, ErrorCode::HeadChanged),
-            StorageError::SequenceExhausted => {
-                Self(StatusCode::CONFLICT, ErrorCode::SequenceExhausted)
+            StorageError::InvalidInvite => {
+                Self(StatusCode::FORBIDDEN, ErrorCode::InvalidInvite, None)
             }
-            StorageError::DuplicateOpId { .. } => invalid_request(),
+            StorageError::HeadChanged => Self(StatusCode::CONFLICT, ErrorCode::HeadChanged, None),
+            StorageError::SequenceExhausted => {
+                Self(StatusCode::CONFLICT, ErrorCode::SequenceExhausted, None)
+            }
+            StorageError::DuplicateOpId { index } => invalid_request().at(index),
             StorageError::Backend(message) => {
                 // The detail stays in the server's log, never in a response.
                 eprintln!("storage error: {message}");
@@ -79,23 +108,27 @@ impl From<StorageError> for ApiError {
 }
 
 fn invalid_request() -> ApiError {
-    ApiError(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest)
+    ApiError(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest, None)
 }
 
 fn invalid_proof() -> ApiError {
-    ApiError(StatusCode::UNAUTHORIZED, ErrorCode::InvalidProof)
+    ApiError(StatusCode::UNAUTHORIZED, ErrorCode::InvalidProof, None)
 }
 
 fn invalid_token() -> ApiError {
-    ApiError(StatusCode::UNAUTHORIZED, ErrorCode::InvalidToken)
+    ApiError(StatusCode::UNAUTHORIZED, ErrorCode::InvalidToken, None)
 }
 
 fn not_found() -> ApiError {
-    ApiError(StatusCode::NOT_FOUND, ErrorCode::NotFound)
+    ApiError(StatusCode::NOT_FOUND, ErrorCode::NotFound, None)
 }
 
 fn unavailable() -> ApiError {
-    ApiError(StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable)
+    ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::Unavailable,
+        None,
+    )
 }
 
 fn parse<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
@@ -214,9 +247,11 @@ pub(crate) async fn create_account<S: Storage>(
     }
     let first_device = certified_device(body.account_key.as_bytes(), &request, body.certificate)?;
     let invite: Option<[u8; 32]> = if state.config.invite_required {
-        let code = body
-            .invite_code
-            .ok_or(ApiError(StatusCode::FORBIDDEN, ErrorCode::InvalidInvite))?;
+        let code = body.invite_code.ok_or(ApiError(
+            StatusCode::FORBIDDEN,
+            ErrorCode::InvalidInvite,
+            None,
+        ))?;
         Some(Sha256::digest(code.as_bytes()).into())
     } else {
         None
@@ -311,11 +346,11 @@ pub(crate) async fn create_session<S: Storage>(
     }))
 }
 
-/// The account of the request's bearer token.
+/// The account and device of the request's bearer token.
 async fn authenticate<S: Storage>(
     state: &AppState<S>,
     headers: &HeaderMap,
-) -> Result<SyncAccountId, ApiError> {
+) -> Result<(SyncAccountId, DeviceId), ApiError> {
     let token: SessionToken = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -323,12 +358,11 @@ async fn authenticate<S: Storage>(
         .and_then(|token| token.parse().ok())
         .ok_or_else(invalid_token)?;
     let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-    let (account, _) = state
+    state
         .storage
         .session(&digest, now()?)
         .await?
-        .ok_or_else(invalid_token)?;
-    Ok(account)
+        .ok_or_else(invalid_token)
 }
 
 pub(crate) async fn device<S: Storage>(
@@ -336,7 +370,7 @@ pub(crate) async fn device<S: Storage>(
     headers: HeaderMap,
     Path(device): Path<String>,
 ) -> Result<Json<Device>, ApiError> {
-    let account = authenticate(&state, &headers).await?;
+    let (account, _) = authenticate(&state, &headers).await?;
     let device: DeviceId = device.parse().map_err(|_| invalid_request())?;
     state
         .storage
@@ -358,12 +392,9 @@ pub(crate) async fn devices<S: Storage>(
     headers: HeaderMap,
     query: Result<Query<Page>, QueryRejection>,
 ) -> Result<Json<DeviceList>, ApiError> {
-    let account = authenticate(&state, &headers).await?;
+    let (account, _) = authenticate(&state, &headers).await?;
     let Query(page) = query.map_err(|_| invalid_request())?;
-    let limit = page.limit.unwrap_or(DEFAULT_PAGE);
-    if !(1..=MAX_PAGE).contains(&limit) {
-        return Err(invalid_request());
-    }
+    let limit = page_limit(page.limit)?;
     let after: Option<DeviceId> = page
         .after
         .map(|after| after.parse())
@@ -384,4 +415,210 @@ pub(crate) async fn devices<S: Storage>(
         devices,
         next_after,
     }))
+}
+
+fn page_limit(limit: Option<u32>) -> Result<u32, ApiError> {
+    let limit = limit.unwrap_or(DEFAULT_PAGE);
+    if !(1..=MAX_PAGE).contains(&limit) {
+        return Err(invalid_request());
+    }
+    Ok(limit)
+}
+
+fn invalid_envelope() -> ApiError {
+    ApiError(StatusCode::FORBIDDEN, ErrorCode::InvalidEnvelope, None)
+}
+
+fn too_large() -> ApiError {
+    ApiError(StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::TooLarge, None)
+}
+
+fn invalid_cursor() -> ApiError {
+    ApiError(StatusCode::CONFLICT, ErrorCode::InvalidCursor, None)
+}
+
+pub(crate) async fn info<S: Storage>(State(state): State<AppState<S>>) -> Json<Info> {
+    let config = &state.config;
+    Json(Info {
+        versions: vec![VERSION],
+        invite_required: config.invite_required,
+        max_ciphertext_bytes: config.max_ciphertext_bytes,
+        max_batch_envelopes: config.max_batch_envelopes,
+        max_batch_bytes: config.max_batch_bytes,
+    })
+}
+
+pub(crate) async fn streams<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    query: Result<Query<Page>, QueryRejection>,
+) -> Result<Json<StreamList>, ApiError> {
+    let (account, _) = authenticate(&state, &headers).await?;
+    let Query(page) = query.map_err(|_| invalid_request())?;
+    let limit = page_limit(page.limit)?;
+    let after: Option<StreamId> = page
+        .after
+        .map(|after| after.parse())
+        .transpose()
+        .map_err(|_| invalid_request())?;
+    let mut streams = state
+        .storage
+        .list_streams(&account, after.as_ref(), limit + 1)
+        .await?;
+    let next_after = if streams.len() > limit as usize {
+        streams.truncate(limit as usize);
+        streams.last().map(|stream| stream.id)
+    } else {
+        None
+    };
+    Ok(Json(StreamList {
+        streams,
+        next_after,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PullQuery {
+    after: Option<String>,
+    after_op: Option<String>,
+    limit: Option<u32>,
+}
+
+pub(crate) async fn pull<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(stream): Path<String>,
+    query: Result<Query<PullQuery>, QueryRejection>,
+) -> Result<Json<Pull>, ApiError> {
+    let (account, _) = authenticate(&state, &headers).await?;
+    let stream: StreamId = stream.parse().map_err(|_| invalid_request())?;
+    let Query(query) = query.map_err(|_| invalid_request())?;
+    let after: Sequence = query
+        .after
+        .ok_or_else(invalid_request)?
+        .parse()
+        .map_err(|_| invalid_request())?;
+    // The op at the cursor is required past the start, so a relay restored
+    // from a backup cannot silently reuse the client's position.
+    let after_op: Option<WireOpId> = match (after == Sequence::ZERO, query.after_op) {
+        (true, None) => None,
+        (false, Some(op)) => Some(op.parse().map_err(|_| invalid_request())?),
+        _ => return Err(invalid_request()),
+    };
+    let limit = page_limit(query.limit)?;
+    let page = state
+        .storage
+        .read(&account, &stream, after, limit)
+        .await?
+        .ok_or_else(not_found)?;
+    if after > page.head {
+        return Err(invalid_cursor());
+    }
+    if let Some(after_op) = after_op
+        && state.storage.op_at(&account, &stream, after).await? != Some(after_op)
+    {
+        return Err(invalid_cursor());
+    }
+    // Stop at the byte limit, but always return one entry, even if the limit
+    // was lowered after it was stored.
+    let mut bytes = 0;
+    let entries = page
+        .entries
+        .into_iter()
+        .take_while(|entry| {
+            bytes += entry.envelope.ciphertext.as_bytes().len() as u64;
+            bytes <= state.config.max_batch_bytes
+        })
+        .collect::<Vec<_>>();
+    let entries = if entries.is_empty() {
+        state
+            .storage
+            .read(&account, &stream, after, 1)
+            .await?
+            .map(|page| page.entries)
+            .unwrap_or_default()
+    } else {
+        entries
+    };
+    Ok(Json(Pull {
+        head: page.head,
+        entries,
+    }))
+}
+
+pub(crate) async fn push<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(stream): Path<String>,
+    body: Bytes,
+) -> Result<Json<PushResult>, ApiError> {
+    let (account, device) = authenticate(&state, &headers).await?;
+    let stream: StreamId = stream.parse().map_err(|_| invalid_request())?;
+    let push: Push = parse(&body)?;
+    if let Some(index) = push
+        .envelopes
+        .iter()
+        .position(|envelope| envelope.v != VERSION)
+    {
+        return Err(
+            ApiError(StatusCode::BAD_REQUEST, ErrorCode::UnsupportedVersion, None).at(index),
+        );
+    }
+    let config = &state.config;
+    if push.envelopes.len() as u64 > config.max_batch_envelopes {
+        return Err(too_large());
+    }
+    let sizes = push
+        .envelopes
+        .iter()
+        .map(|envelope| envelope.ciphertext.as_bytes().len() as u64);
+    if let Some(index) = sizes
+        .clone()
+        .position(|size| size > config.max_ciphertext_bytes)
+    {
+        return Err(too_large().at(index));
+    }
+    if sizes.sum::<u64>() > config.max_batch_bytes {
+        return Err(too_large());
+    }
+    let stored = state
+        .storage
+        .account(&account)
+        .await?
+        .ok_or_else(invalid_token)?;
+    let keyring = stream == stored.keyring_stream;
+    let shape_is_valid = if keyring {
+        push.if_head.is_some() && push.envelopes.len() == 1
+    } else {
+        push.if_head.is_none()
+    };
+    if !shape_is_valid {
+        return Err(invalid_request());
+    }
+    let signer = state
+        .storage
+        .device(&account, &device)
+        .await?
+        .ok_or_else(invalid_token)?;
+    for (index, envelope) in push.envelopes.iter().enumerate() {
+        let epoch_is_valid = (envelope.key_epoch == 0) == keyring;
+        if envelope.stream != stream || envelope.device != device || !epoch_is_valid {
+            return Err(invalid_envelope().at(index));
+        }
+        let header = envelope
+            .header(account)
+            .map_err(|_| invalid_envelope().at(index))?;
+        verify(
+            signer.device_key.as_bytes(),
+            &header.signature_frame(&envelope.ciphertext),
+            envelope.sig.as_bytes(),
+        )
+        .map_err(|_| invalid_envelope().at(index))?;
+    }
+    let entries = state
+        .storage
+        .append(&account, &stream, &push.envelopes, push.if_head)
+        .await?;
+    Ok(Json(PushResult { entries }))
 }

@@ -4,13 +4,13 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use tokio_postgres::{NoTls, Row, error::SqlState};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
-    Entry, Envelope, EnvelopeSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
+    Entry, Envelope, EnvelopeSignature, Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
     ChallengeUse, IssuedChallenge, NewAccount, NewSession, Registered, Storage, StorageError,
     StoredAccount, StreamPage, action_from, action_name, backend, check_unique_op_ids, fixed,
-    from_db, plan_append, time_to_db, to_db,
+    from_db, kind_from, plan_append, time_to_db, to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
@@ -513,6 +513,60 @@ impl Storage for PostgresStorage {
         Ok(plan.entries)
     }
 
+    async fn list_streams(
+        &self,
+        account: &SyncAccountId,
+        after: Option<&StreamId>,
+        limit: u32,
+    ) -> Result<Vec<tracker_proto::Stream>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        let after: Option<&[u8]> = after.map(|stream| stream.as_bytes().as_slice());
+        client
+            .query(
+                "SELECT stream_id, head, head_op, kind FROM streams
+                 WHERE account_id = $1 AND ($2::BYTEA IS NULL OR stream_id > $2)
+                 ORDER BY stream_id LIMIT $3",
+                &[&account.as_bytes().as_slice(), &after, &i64::from(limit)],
+            )
+            .await
+            .map_err(backend)?
+            .iter()
+            .map(|row| {
+                Ok(tracker_proto::Stream {
+                    id: StreamId::from_bytes(fixed(row.get(0))?),
+                    head: from_db(row.get(1))?,
+                    head_op: row
+                        .get::<_, Option<Vec<u8>>>(2)
+                        .map(|bytes| fixed(bytes).map(WireOpId::from_bytes))
+                        .transpose()?,
+                    kind: kind_from(row.get(3))?,
+                })
+            })
+            .collect()
+    }
+
+    async fn op_at(
+        &self,
+        account: &SyncAccountId,
+        stream: &StreamId,
+        seq: Sequence,
+    ) -> Result<Option<WireOpId>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        client
+            .query_opt(
+                "SELECT op_id FROM entries WHERE account_id = $1 AND stream_id = $2 AND seq = $3",
+                &[
+                    &account.as_bytes().as_slice(),
+                    &stream.as_bytes().as_slice(),
+                    &to_db(seq),
+                ],
+            )
+            .await
+            .map_err(backend)?
+            .map(|row| fixed(row.get(0)).map(WireOpId::from_bytes))
+            .transpose()
+    }
+
     async fn read(
         &self,
         account: &SyncAccountId,
@@ -533,15 +587,7 @@ impl Storage for PostgresStorage {
         else {
             return Ok(None);
         };
-        let kind = match row.get::<_, &str>(0) {
-            "keyring" => StreamKind::Keyring,
-            "project" => StreamKind::Project,
-            other => {
-                return Err(StorageError::Backend(format!(
-                    "unknown stream kind {other}"
-                )));
-            }
-        };
+        let kind = kind_from(row.get(0))?;
         let head: i64 = row.get(1);
         let head_op = row
             .get::<_, Option<Vec<u8>>>(2)

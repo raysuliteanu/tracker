@@ -2,6 +2,8 @@
 
 #![allow(clippy::expect_used, dead_code)]
 
+pub mod client;
+
 use tracker_proto::{
     AccountKey, Action, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId,
     DeviceKey, Envelope, EnvelopeSignature, Sequence, StreamId, StreamKind, SyncAccountId,
@@ -554,6 +556,78 @@ pub async fn devices_are_listed_per_account_in_id_order(storage: &impl Storage) 
     assert_eq!(ids(other), [2]);
 }
 
+pub async fn streams_are_listed_per_account_in_id_order(storage: &impl Storage) {
+    create(storage, &new_account(1)).await.expect("create");
+    create(storage, &new_account(2)).await.expect("create");
+    let a = StreamId::from_bytes([1; 32]);
+    let z = StreamId::from_bytes([250; 32]);
+    for stream in [z, a] {
+        storage
+            .append(&account_id(1), &stream, &[envelope(stream, 1)], None)
+            .await
+            .expect("append");
+    }
+
+    let all = storage
+        .list_streams(&account_id(1), None, 10)
+        .await
+        .expect("list");
+    let ids: Vec<StreamId> = all.iter().map(|stream| stream.id).collect();
+    assert_eq!(ids, [a, keyring(1), z]);
+    assert_eq!(all[0].kind, StreamKind::Project);
+    assert_eq!(
+        (all[0].head, all[0].head_op),
+        (seq(1), Some(envelope(a, 1).op_id))
+    );
+    assert_eq!(
+        (all[1].kind, all[1].head, all[1].head_op),
+        (StreamKind::Keyring, Sequence::ZERO, None)
+    );
+    let rest = storage
+        .list_streams(&account_id(1), Some(&a), 1)
+        .await
+        .expect("list");
+    assert_eq!(
+        rest.iter().map(|stream| stream.id).collect::<Vec<_>>(),
+        [keyring(1)]
+    );
+    let other = storage
+        .list_streams(&account_id(2), None, 10)
+        .await
+        .expect("list");
+    assert_eq!(
+        other.iter().map(|stream| stream.id).collect::<Vec<_>>(),
+        [keyring(2)]
+    );
+}
+
+pub async fn the_op_at_a_sequence_can_be_checked(storage: &impl Storage) {
+    create(storage, &new_account(1)).await.expect("create");
+    let stream = project(1);
+    storage
+        .append(
+            &account_id(1),
+            &stream,
+            &[envelope(stream, 1), envelope(stream, 2)],
+            None,
+        )
+        .await
+        .expect("append");
+
+    assert_eq!(
+        storage.op_at(&account_id(1), &stream, seq(2)).await,
+        Ok(Some(envelope(stream, 2).op_id))
+    );
+    assert_eq!(
+        storage.op_at(&account_id(1), &stream, seq(3)).await,
+        Ok(None)
+    );
+    assert_eq!(
+        storage.op_at(&account_id(2), &stream, seq(1)).await,
+        Ok(None)
+    );
+}
+
 /// Runs every case, each against a fresh, empty store.
 #[macro_export]
 macro_rules! storage_suite {
@@ -572,6 +646,8 @@ macro_rules! storage_suite {
             an_invite_is_redeemed_once,
             a_session_lasts_until_it_expires,
             devices_are_listed_per_account_in_id_order,
+            streams_are_listed_per_account_in_id_order,
+            the_op_at_a_sequence_can_be_checked,
         );
     };
     ($fresh:expr; $($case:ident,)*) => {$(

@@ -1,0 +1,223 @@
+//! A test client with its own account and device keys, speaking HTTP to the
+//! router as a real client would.
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode, header},
+};
+use ed25519_dalek::{Signer, SigningKey};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tower::ServiceExt as _;
+use tracker_proto::{
+    Action, AuthProof, Challenge, Ciphertext, DeviceId, DeviceKey, Envelope, EnvelopeHeader,
+    EnvelopeSignature, Origin, StreamId, SyncAccountId, WireOpId, device_certificate_frame,
+};
+use tracker_server::{Config, SqliteStorage, router};
+
+pub const ORIGIN: &str = "https://relay.example";
+
+pub async fn app(invite_required: bool) -> (Router, SqliteStorage) {
+    app_with(Config {
+        invite_required,
+        ..Config::new(ORIGIN.parse().expect("origin"))
+    })
+    .await
+}
+
+pub async fn app_with(config: Config) -> (Router, SqliteStorage) {
+    let storage = SqliteStorage::open(":memory:").await.expect("storage");
+    (router(storage.clone(), config), storage)
+}
+
+pub async fn call(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let request = match body {
+        Some(body) => request
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string())),
+        None => request.body(Body::empty()),
+    }
+    .expect("request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("JSON body")
+    };
+    (status, value)
+}
+
+/// An account and one of its devices, with their own keys.
+pub struct Client {
+    pub account: SigningKey,
+    pub device: SigningKey,
+    pub device_id: [u8; 16],
+}
+
+impl Client {
+    pub fn new(account: u8, device: u8) -> Self {
+        Self {
+            account: SigningKey::from_bytes(&[account; 32]),
+            device: SigningKey::from_bytes(&[device; 32]),
+            device_id: [device; 16],
+        }
+    }
+
+    pub fn account_key(&self) -> [u8; 32] {
+        self.account.verifying_key().to_bytes()
+    }
+
+    pub fn account_id(&self) -> SyncAccountId {
+        SyncAccountId::from_bytes(Sha256::digest(self.account_key()).into())
+    }
+
+    pub fn device_key(&self) -> DeviceKey {
+        DeviceKey::from_bytes(self.device.verifying_key().to_bytes())
+    }
+
+    pub fn certificate(&self) -> String {
+        let frame = device_certificate_frame(
+            self.account_id(),
+            DeviceId::from_bytes(self.device_id),
+            self.device_key(),
+        );
+        b64(&self.account.sign(&frame).to_bytes())
+    }
+
+    pub fn request(&self, action: &str) -> Value {
+        json!({
+            "action": action,
+            "account_id": self.account_id().to_string(),
+            "device_id": DeviceId::from_bytes(self.device_id).to_string(),
+            "device_key": self.device_key().to_string(),
+        })
+    }
+
+    pub async fn challenge(&self, app: &Router, action: &str) -> Challenge {
+        let (status, body) = call(
+            app,
+            "POST",
+            "/v1/challenges",
+            Some(self.request(action)),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["expires_in"], 60);
+        body["challenge"]
+            .as_str()
+            .expect("challenge")
+            .parse()
+            .expect("challenge bytes")
+    }
+
+    pub fn proof(&self, action: Action, origin: &str, challenge: Challenge) -> String {
+        let origin: Origin = origin.parse().expect("origin");
+        let frame = AuthProof {
+            action,
+            origin: &origin,
+            account: self.account_id(),
+            device: DeviceId::from_bytes(self.device_id),
+            device_key: self.device_key(),
+            challenge,
+        }
+        .frame();
+        b64(&self.device.sign(&frame).to_bytes())
+    }
+
+    pub async fn create(&self, app: &Router, invite: Option<&str>) -> (StatusCode, Value) {
+        let challenge = self.challenge(app, "create").await;
+        let mut body = json!({
+            "challenge": challenge.to_string(),
+            "proof": self.proof(Action::Create, ORIGIN, challenge),
+            "account_key": b64(&self.account_key()),
+            "certificate": self.certificate(),
+        });
+        if let Some(invite) = invite {
+            body["invite_code"] = json!(invite);
+        }
+        call(app, "POST", "/v1/accounts", Some(body), None).await
+    }
+
+    pub async fn join(&self, app: &Router) -> (StatusCode, Value) {
+        let challenge = self.challenge(app, "join").await;
+        let body = json!({
+            "challenge": challenge.to_string(),
+            "proof": self.proof(Action::Join, ORIGIN, challenge),
+            "certificate": self.certificate(),
+        });
+        call(app, "POST", "/v1/devices", Some(body), None).await
+    }
+
+    /// An envelope for `stream`, signed by this device.
+    pub fn envelope(&self, stream: StreamId, op: u8, key_epoch: u32) -> Envelope {
+        let header = EnvelopeHeader {
+            account: self.account_id(),
+            stream,
+            op_id: WireOpId::from_bytes([op; 32]),
+            key_epoch,
+            device: DeviceId::from_bytes(self.device_id),
+        };
+        let ciphertext = Ciphertext::try_from(vec![op; 40]).expect("ciphertext");
+        let sig = self
+            .device
+            .sign(&header.signature_frame(&ciphertext))
+            .to_bytes();
+        Envelope {
+            v: 1,
+            stream,
+            op_id: header.op_id,
+            key_epoch,
+            device: header.device,
+            ciphertext,
+            sig: EnvelopeSignature::from_bytes(sig),
+        }
+    }
+
+    pub async fn session(&self, app: &Router) -> String {
+        let challenge = self.challenge(app, "session").await;
+        let body = json!({
+            "challenge": challenge.to_string(),
+            "proof": self.proof(Action::Session, ORIGIN, challenge),
+        });
+        let (status, body) = call(app, "POST", "/v1/sessions", Some(body), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["expires_in"], 900);
+        body["token"].as_str().expect("token").to_owned()
+    }
+}
+
+pub fn b64(bytes: &[u8]) -> String {
+    // The protocol's canonical base64url, through proto types of each length.
+    match bytes.len() {
+        32 => DeviceKey::from_bytes(bytes.try_into().expect("32")).to_string(),
+        64 => tracker_proto::Certificate::from_bytes(bytes.try_into().expect("64")).to_string(),
+        length => panic!("no test encoding for {length} bytes"),
+    }
+}
+
+pub fn keyring_stream(account: SyncAccountId) -> String {
+    let digest: [u8; 32] = Sha256::new()
+        .chain_update(b"tracker/v1/keyring-stream")
+        .chain_update(account.as_bytes())
+        .finalize()
+        .into();
+    tracker_proto::StreamId::from_bytes(digest).to_string()
+}
+
+pub fn code(body: &Value) -> &str {
+    body["code"].as_str().unwrap_or_default()
+}
