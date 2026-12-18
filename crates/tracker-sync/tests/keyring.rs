@@ -68,7 +68,7 @@ fn sync_keyring(
     relay: &impl Transport,
 ) -> Result<(), SyncError> {
     let mut engine = SyncEngine::open(store, relay, &secrets(home))?;
-    engine.sync_keyring(&mut random())
+    engine.sync_keyring(&mut random()).map(|_| ())
 }
 
 #[test]

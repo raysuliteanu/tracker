@@ -6,6 +6,7 @@ pub mod error;
 pub mod export;
 mod ids;
 pub mod output;
+mod sync;
 
 pub use app::run;
 pub use cli::Cli;

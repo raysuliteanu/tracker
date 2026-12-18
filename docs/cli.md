@@ -11,6 +11,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 - Projects: `project add <name> [--key <key>]`, `project key <project> <key>`, `project rename`, `project archive`, `project ranking`.
 - Data: `export --format state|log`, `import <path>`, `admin rebuild`.
 - Configuration: `config show`, `config get`, `config set`, `config edit`, `config path`.
+- Sync: `sync enable --relay <https-origin> [--join [--phrase-stdin]] [--invite <code>] [--secret-store os|file]`. See [Sync](#sync).
 - Version: `version`.
 
 Set `default_project` with `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands there without `--project`. The human-readable project name is stored in `config.toml`; UUID values are accepted and normalized to names. The fallback is Inbox.
@@ -50,6 +51,14 @@ Set recurrence on `add` or `edit` with `--recur <rule>`:
 Use `tracker edit <task> --clear-recur` to remove a rule. Completing a recurring task creates its next pending occurrence, due strictly after both the completion date and the task's own due date, and records the child ID in the parent's `occurrence_created` field.
 
 State exports include active and dropped dependencies and recurrence links. Log exports retain the original operations for both features.
+
+## Sync
+
+`tracker sync enable --relay https://relay.example` creates a sync account, enrolls this device, syncs once, and prints the account's recovery phrase. The phrase is shown only then and never stored: write it down, because losing it and every enrolled device means the synced data cannot be recovered. `--invite <code>` passes an invite code to a relay that requires one.
+
+On another device, `tracker sync enable --relay https://relay.example --join` asks for the phrase with a hidden prompt, or reads one line from standard input with `--phrase-stdin` when there is no terminal. The device adopts the account's Inbox. If its own Inbox held tasks, it becomes an ordinary project named `Inbox (xxxx)`, and the command shows the `tracker move --all-from` command that empties it; an unused Inbox is archived. Once enrolled, the Inbox is found by its ID, and it cannot be archived.
+
+`--secret-store` chooses where this device's keys are kept: `os` (the Keychain or the Secret Service) or `file` (an owner-only file in the Tracker home). The default is `file` on macOS, where the Keychain prompts after every upgrade ([ADR 0008](adr/0008-macos-secret-file-default.md)), and `os` elsewhere. `TRACKER_RELAY_URL` connects through another address than the origin, such as `http://127.0.0.1:8080` for a relay on the same machine; plain HTTP is accepted only to a loopback address.
 
 ## Output and exit codes
 

@@ -53,10 +53,12 @@ tracker admin rebuild
 tracker export [--format state|log]
 tracker import <path>
 tracker config show|get|set|edit|path
+tracker sync enable --relay <https-origin> [--invite <code>] [--secret-store os|file]
+tracker sync enable --relay <https-origin> --join [--phrase-stdin]
 tracker completions bash|zsh|fish
 ```
 
-The first command creates an Inbox project and uses it as the fallback default. Set `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands in another project without `--project`. `sync_poll_seconds` (15 to 86400, default 300) sets how often the sync daemon polls. Projects default to computed ranking. Archived projects are hidden from active views. Anywhere a project is expected, use its name, its key, or its full UUID. `project add` prints the key; `--json` also returns the UUID, which you need only if a name is ambiguous. Without `--key`, Tracker derives one from the name.
+The first command creates an Inbox project and uses it as the fallback default. Set `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands in another project without `--project`. `sync_poll_seconds` (15 to 86400, default 300) sets how often the sync daemon polls. `sync enable` prints a new account's recovery phrase once; never store or log it. To join without a terminal, pipe the phrase to `--phrase-stdin`. Projects default to computed ranking. Archived projects are hidden from active views. Anywhere a project is expected, use its name, its key, or its full UUID. `project add` prints the key; `--json` also returns the UUID, which you need only if a name is ambiguous. Without `--key`, Tracker derives one from the name.
 
 Completing a recurring task creates its next occurrence, due after both today and the task's own due date. Completing early therefore skips to the following date, and completing late does not create the missed ones. `tracker view` on the completed task shows the new one under "Occurrence created".
 

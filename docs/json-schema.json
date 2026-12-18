@@ -655,6 +655,48 @@
             "kind",
             "data"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "joined": {
+                  "type": "boolean"
+                },
+                "phrase": {
+                  "description": "The new account's recovery phrase, shown only once.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "relay": {
+                  "type": "string"
+                },
+                "renamed_inbox": {
+                  "description": "The new name of this device's own Inbox, if joining renamed it.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "relay",
+                "joined"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "sync_enabled"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
         }
       ]
     },

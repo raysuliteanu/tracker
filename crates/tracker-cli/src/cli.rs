@@ -54,6 +54,9 @@ pub enum Command {
     /// Inspect or change configuration.
     #[command(subcommand)]
     Config(ConfigCommand),
+    /// Sync this store with your other devices through a relay.
+    #[command(subcommand)]
+    Sync(SyncCommand),
     /// Print version and commit information.
     Version,
     /// Generate shell completions.
@@ -234,6 +237,32 @@ pub enum RankingModeArg {
 pub enum AdminCommand {
     /// Drop and replay all derived views.
     Rebuild,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SyncCommand {
+    /// Create a sync account, or join one with its recovery phrase.
+    Enable(SyncEnableArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SyncEnableArgs {
+    /// The relay's HTTPS origin, such as https://relay.example.
+    #[arg(long)]
+    pub relay: String,
+    /// Join an existing account instead of creating one.
+    #[arg(long)]
+    pub join: bool,
+    /// Read the recovery phrase from one line of standard input.
+    #[arg(long, requires = "join")]
+    pub phrase_stdin: bool,
+    /// An invite code, if the relay requires one for new accounts.
+    #[arg(long, conflicts_with = "join")]
+    pub invite: Option<String>,
+    /// Where to keep this device's keys: os (Keychain or Secret Service) or
+    /// file. The default is file on macOS and os elsewhere.
+    #[arg(long, value_name = "BACKEND")]
+    pub secret_store: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]

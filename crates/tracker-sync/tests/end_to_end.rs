@@ -95,7 +95,7 @@ impl Client {
             .expect("engine");
         let result = engine
             .sync_keyring(&mut random())
-            .and_then(|()| engine.push(&mut random()).map(|_| ()))
+            .and_then(|_| engine.push(&mut random()).map(|_| ()))
             .and_then(|()| {
                 engine.pull(now).map(|report| {
                     assert!(

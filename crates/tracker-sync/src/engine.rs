@@ -396,9 +396,13 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
 
     /// Pulls the keyring, then proposes the identity and project keys this
     /// store needs, until the relay has confirmed them all.
-    pub fn sync_keyring(&mut self, random: &mut impl SecureRandom) -> Result<(), SyncError> {
+    /// Returns what adoption changed, if this sync adopted the account.
+    pub fn sync_keyring(
+        &mut self,
+        random: &mut impl SecureRandom,
+    ) -> Result<Option<Adoption>, SyncError> {
         self.pull_keyring()?;
-        self.adopt_identity()?;
+        let adoption = self.adopt_identity()?;
         for _ in 0..KEYRING_ATTEMPTS {
             self.drop_settled_proposals()?;
             self.propose_missing(random)?;
@@ -409,7 +413,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 .filter(|entry| entry.seq.is_none())
                 .collect();
             if proposals.is_empty() {
-                return Ok(());
+                return Ok(adoption);
             }
             let mut head = self.cursor(&self.keyring_stream)?.seq;
             for proposal in &proposals {
@@ -450,7 +454,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         {
             return Err(SyncError::Busy);
         }
-        Ok(())
+        Ok(adoption)
     }
 
     /// Adopts the account's person ID and Inbox once the keyring confirms them,

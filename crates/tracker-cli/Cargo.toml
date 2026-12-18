@@ -17,6 +17,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 clap_complete = "4.6.12"
 jiff = "1.1.1"
+rpassword = "7.5.5"
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
@@ -27,13 +28,18 @@ tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 tracker-core = { version = "0.1.0", path = "../tracker-core" }
 tracker-store = { version = "0.1.0", path = "../tracker-store" }
+tracker-sync = { version = "0.1.0", path = "../tracker-sync" }
 uuid = { version = "1.29.3", features = ["v4", "v7"] }
+zeroize = "1"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
+axum = "0.8.9"
 insta = { version = "1.49.0", features = ["filters"] }
 jsonschema = { version = "0.66.0", default-features = false }
 tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "net"] }
+tracker-server = { path = "../tracker-server" }
 
 [build-dependencies]
 anyhow = "1.0.105"

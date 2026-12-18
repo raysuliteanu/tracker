@@ -44,6 +44,16 @@ pub enum ResultData {
         task: String,
         dependencies: Vec<DependencyJson>,
     },
+    SyncEnabled {
+        relay: String,
+        joined: bool,
+        /// The new account's recovery phrase, shown only once.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        phrase: Option<String>,
+        /// The new name of this device's own Inbox, if joining renamed it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        renamed_inbox: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

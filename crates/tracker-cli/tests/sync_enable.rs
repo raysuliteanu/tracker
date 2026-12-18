@@ -1,0 +1,217 @@
+//! `tracker sync enable` against a relay on a loopback socket (M2-F.1).
+
+#![allow(clippy::expect_used)]
+
+use std::{
+    io::Write as _,
+    net::SocketAddr,
+    process::{Command, Output, Stdio},
+};
+
+const ORIGIN: &str = "https://relay.test";
+
+/// Serves a relay whose origin is `ORIGIN` on 127.0.0.1 until the runtime drops.
+fn relay() -> (tokio::runtime::Runtime, String) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let address = runtime.block_on(async {
+        let storage = tracker_server::SqliteStorage::open(":memory:")
+            .await
+            .expect("storage");
+        let config = tracker_server::Config::new(ORIGIN.parse().expect("origin"));
+        let app = tracker_server::router(storage, config)
+            .into_make_service_with_connect_info::<SocketAddr>();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        address
+    });
+    (runtime, format!("http://{address}"))
+}
+
+fn tracker(home: &std::path::Path, url: &str, args: &[&str], stdin: Option<&str>) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tracker"))
+        .args(args)
+        .env("TRACKER_HOME", home)
+        .env("TRACKER_RELAY_URL", url)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("tracker should run");
+    let mut input = child.stdin.take().expect("stdin");
+    if let Some(text) = stdin {
+        input.write_all(text.as_bytes()).expect("write stdin");
+    }
+    drop(input);
+    child.wait_with_output().expect("tracker should finish")
+}
+
+fn success(home: &std::path::Path, url: &str, args: &[&str], stdin: Option<&str>) -> String {
+    let output = tracker(home, url, args, stdin);
+    assert!(
+        output.status.success(),
+        "{} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("UTF-8")
+}
+
+const ENABLE: [&str; 6] = [
+    "sync",
+    "enable",
+    "--relay",
+    ORIGIN,
+    "--secret-store",
+    "file",
+];
+
+fn new_account(home: &std::path::Path, url: &str) -> String {
+    let json: serde_json::Value = serde_json::from_str(&success(
+        home,
+        url,
+        &[&["--json"][..], &ENABLE].concat(),
+        None,
+    ))
+    .expect("JSON");
+    json["result"]["data"]["phrase"]
+        .as_str()
+        .expect("phrase")
+        .to_owned()
+}
+
+/// Every file under `home`, as bytes.
+fn files(home: &std::path::Path) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut pending = vec![home.to_owned()];
+    while let Some(path) = pending.pop() {
+        if path.is_dir() {
+            pending.extend(
+                std::fs::read_dir(&path)
+                    .expect("dir")
+                    .map(|entry| entry.expect("entry").path()),
+            );
+        } else {
+            bytes.extend(std::fs::read(&path).expect("file"));
+        }
+    }
+    bytes
+}
+
+#[test]
+fn a_new_account_shows_the_phrase_once_with_the_loss_warning() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    success(home.path(), &url, &["add", "before sync"], None);
+
+    let text = success(home.path(), &url, &ENABLE, None);
+
+    assert!(text.contains("tracker-v1 "), "{text}");
+    assert!(
+        text.contains("cannot be recovered"),
+        "the loss warning: {text}"
+    );
+    let phrase = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("tracker-v1 "))
+        .expect("phrase line")
+        .trim();
+    assert_eq!(phrase.split_whitespace().count(), 25);
+    let stored = files(home.path());
+    assert!(
+        !stored
+            .windows(phrase.len())
+            .any(|window| window == phrase.as_bytes()),
+        "the phrase is not on disk"
+    );
+    let again = tracker(home.path(), &url, &ENABLE, None);
+    assert!(!again.status.success(), "a second enable is refused");
+}
+
+#[test]
+fn a_device_joins_with_the_phrase_on_stdin_and_gets_the_history() {
+    let (_runtime, url) = relay();
+    let first = tempfile::tempdir().expect("home");
+    success(first.path(), &url, &["add", "from the first device"], None);
+    let phrase = new_account(first.path(), &url);
+
+    let second = tempfile::tempdir().expect("home");
+    success(
+        second.path(),
+        &url,
+        &["add", "kept on the second device"],
+        None,
+    );
+    let join = [&ENABLE[..], &["--join", "--phrase-stdin"]].concat();
+    let text = success(second.path(), &url, &join, Some(&format!("{phrase}\n")));
+
+    assert!(text.contains("Inbox ("), "names the renamed Inbox: {text}");
+    assert!(
+        text.contains("tracker move --all-from"),
+        "shows how to empty it: {text}"
+    );
+    let list = success(second.path(), &url, &["list"], None);
+    assert!(list.contains("from the first device"), "{list}");
+    assert!(list.contains("kept on the second device"), "{list}");
+    let stored = files(second.path());
+    assert!(
+        !stored
+            .windows(phrase.len())
+            .any(|window| window == phrase.as_bytes())
+    );
+}
+
+#[test]
+fn joining_without_a_terminal_needs_phrase_stdin() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+
+    let output = tracker(
+        home.path(),
+        &url,
+        &[&ENABLE[..], &["--join"]].concat(),
+        None,
+    );
+
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--phrase-stdin"));
+}
+
+#[test]
+fn a_wrong_phrase_does_not_enroll_or_create_an_inbox() {
+    let (_runtime, url) = relay();
+    let first = tempfile::tempdir().expect("home");
+    new_account(first.path(), &url);
+    let other = tempfile::tempdir().expect("home");
+    let unrelated = new_account(other.path(), &url);
+    let _ = unrelated;
+
+    let home = tempfile::tempdir().expect("home");
+    let join = [&ENABLE[..], &["--join", "--phrase-stdin"]].concat();
+    let output = tracker(
+        home.path(),
+        &url,
+        &join,
+        Some("tracker-v1 not a real phrase\n"),
+    );
+
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let list = tracker(home.path(), &url, &["project", "list"], None);
+    assert!(!String::from_utf8_lossy(&list.stdout).contains("Inbox"));
+}

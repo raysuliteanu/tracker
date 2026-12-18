@@ -1,0 +1,160 @@
+//! `tracker sync`: enrolling this store with a relay.
+
+use std::io::{BufRead as _, IsTerminal as _};
+
+use anyhow::Context as _;
+use tracker_store::StorePaths;
+use tracker_sync::{
+    Enroll, FileSecretStore, HttpTransport, InviteCode, Origin, OsRandom, OsSecretStore,
+    RecoveryPhrase, SecretBackend, SecretStore, SyncError, create_account, join_account, sync_once,
+};
+
+use crate::{
+    app::print_json,
+    cli::SyncEnableArgs,
+    context::{Context, now_ms},
+    error::AppError,
+    output::ResultData,
+};
+
+const LOSS_WARNING: &str = "Write this phrase down and keep it safe. It is shown only now. \
+If you lose it and every enrolled device, your synced data cannot be recovered.";
+
+pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
+    let origin: Origin = args.relay.parse().map_err(|_| {
+        AppError::usage("--relay must be an HTTPS origin such as https://relay.example")
+    })?;
+    let backend = match &args.secret_store {
+        Some(name) => name
+            .parse()
+            .map_err(|_| AppError::usage("--secret-store must be os or file"))?,
+        None => SecretBackend::platform_default(),
+    };
+    // Read the phrase before touching the store or the network.
+    let joining_phrase = if args.join {
+        Some(read_phrase(args.phrase_stdin)?)
+    } else {
+        None
+    };
+    let invite = args
+        .invite
+        .as_deref()
+        .map(str::parse::<InviteCode>)
+        .transpose()
+        .map_err(|_| AppError::usage("--invite is not a valid invite code"))?;
+    let paths = StorePaths::discover().context("discover Tracker paths")?;
+    let secrets = secret_store(&paths, backend);
+    let transport = transport(&origin)?;
+    let mut context = Context::open()?;
+    let mut random = OsRandom;
+
+    let (phrase, joined) = match joining_phrase {
+        Some(phrase) => (phrase, true),
+        None => {
+            // The first device's Inbox becomes the account's.
+            context.ensure_inbox()?;
+            let phrase =
+                RecoveryPhrase::generate(&mut random).context("generate a recovery phrase")?;
+            (phrase, false)
+        }
+    };
+    let enroll = Enroll {
+        relay: origin.clone(),
+        phrase: &phrase,
+        invite_code: invite,
+        secrets: secrets.as_ref(),
+        backend,
+    };
+    let store = &mut context.store;
+    let enrolled = if joined {
+        join_account(store, &transport, &mut random, enroll)
+    } else {
+        create_account(store, &transport, &mut random, enroll)
+    };
+    enrolled.map_err(enroll_error)?;
+    let outcome = sync_once(store, &transport, secrets.as_ref(), &mut random, now_ms()?)
+        .context("enrolled, but the first sync failed; it will be retried")?;
+    let renamed_inbox = outcome
+        .adoption
+        .and_then(|adoption| adoption.renamed.into_iter().next())
+        .map(|(_, name)| name);
+
+    let shown = (!joined).then(|| phrase.reveal());
+    if json {
+        return print_json(ResultData::SyncEnabled {
+            relay: origin.as_str().to_owned(),
+            joined,
+            phrase: shown.as_ref().map(|phrase| phrase.as_str().to_owned()),
+            renamed_inbox,
+        });
+    }
+    if let Some(phrase) = shown {
+        println!("created a sync account at {}", origin.as_str());
+        println!();
+        println!("Recovery phrase:");
+        println!();
+        println!("  {}", phrase.as_str());
+        println!();
+        println!("{LOSS_WARNING}");
+    } else {
+        println!("joined the sync account at {}", origin.as_str());
+    }
+    if let Some(name) = renamed_inbox {
+        println!();
+        println!(
+            "This device's own Inbox is now the project \"{name}\". To move its open tasks into the account's Inbox:"
+        );
+        println!();
+        println!("  tracker move --all-from '{name}' --project Inbox");
+    }
+    Ok(())
+}
+
+/// The phrase from one line of standard input, or a hidden prompt.
+fn read_phrase(from_stdin: bool) -> anyhow::Result<RecoveryPhrase> {
+    let text = if from_stdin {
+        let mut line = zeroize::Zeroizing::new(String::new());
+        std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .context("read the recovery phrase")?;
+        line
+    } else if std::io::stdin().is_terminal() {
+        zeroize::Zeroizing::new(
+            rpassword::prompt_password("Recovery phrase: ").context("read the recovery phrase")?,
+        )
+    } else {
+        return Err(AppError::usage(
+            "no terminal to ask for the recovery phrase; pass it on standard input with --phrase-stdin",
+        )
+        .into());
+    };
+    RecoveryPhrase::parse(text.trim()).map_err(|error| AppError::usage(error.to_string()).into())
+}
+
+/// Device keys for this store: a file next to the database, or an entry
+/// named after the database in the operating system's credential store.
+pub(crate) fn secret_store(paths: &StorePaths, backend: SecretBackend) -> Box<dyn SecretStore> {
+    match backend {
+        SecretBackend::File => {
+            Box::new(FileSecretStore::new(paths.home().join("secrets"), "device"))
+        }
+        SecretBackend::Os => Box::new(OsSecretStore::new(&paths.database().display().to_string())),
+    }
+}
+
+/// The relay connection. TRACKER_RELAY_URL connects through another address,
+/// such as http:// to a relay on this machine; proofs still name the origin.
+pub(crate) fn transport(origin: &Origin) -> anyhow::Result<HttpTransport> {
+    let url = std::env::var("TRACKER_RELAY_URL").unwrap_or_else(|_| origin.as_str().to_owned());
+    HttpTransport::new(&url).map_err(|error| AppError::usage(error.to_string()).into())
+}
+
+fn enroll_error(error: SyncError) -> anyhow::Error {
+    match error {
+        SyncError::AlreadyEnrolled => {
+            AppError::conflict("this store is already enrolled in sync").into()
+        }
+        other => anyhow::Error::new(other).context("enroll this device"),
+    }
+}

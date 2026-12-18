@@ -58,6 +58,9 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Some(Command::Config(command)) => config(command, json),
+        Some(Command::Sync(crate::cli::SyncCommand::Enable(args))) => {
+            crate::sync::enable(args, json)
+        }
         Some(Command::Version) => {
             let version = env!("CARGO_PKG_VERSION");
             let sha = env!("GIT_SHA");
@@ -1252,7 +1255,7 @@ fn print_project(context: &Context, project: ProjectId) -> anyhow::Result<()> {
     print_json(ResultData::Project(ProjectJson::from(project)))
 }
 
-fn print_json(data: ResultData) -> anyhow::Result<()> {
+pub(crate) fn print_json(data: ResultData) -> anyhow::Result<()> {
     let stdout = std::io::stdout();
     let mut writer = stdout.lock();
     serde_json::to_writer_pretty(&mut writer, &JsonResult::new(data))?;

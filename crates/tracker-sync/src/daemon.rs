@@ -16,6 +16,8 @@ use crate::{OsRandom, PullReport, PushReport, SecretStore, SyncEngine, SyncError
 /// The result of one sync: keyring, then push, then pull.
 #[derive(Debug, Default)]
 pub struct SyncOutcome {
+    /// What adopting the account changed, on the sync that adopted it.
+    pub adoption: Option<tracker_core::Adoption>,
     pub push: PushReport,
     pub pull: PullReport,
 }
@@ -29,10 +31,14 @@ pub fn sync_once<T: Transport + ?Sized>(
     now: u64,
 ) -> Result<SyncOutcome, SyncError> {
     let mut engine = SyncEngine::open(store, transport, secrets)?;
-    engine.sync_keyring(random)?;
+    let adoption = engine.sync_keyring(random)?;
     let push = engine.push(random)?;
     let pull = engine.pull(now)?;
-    Ok(SyncOutcome { push, pull })
+    Ok(SyncOutcome {
+        adoption,
+        push,
+        pull,
+    })
 }
 
 #[derive(Debug, Clone)]

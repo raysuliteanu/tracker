@@ -17,10 +17,13 @@ pub use engine::{PullReport, PushReport, SyncEngine};
 pub use enroll::{Enroll, create_account, join_account};
 pub use error::SyncError;
 pub use http::HttpTransport;
+// Types the CLI needs, which may depend only on core, store and sync.
 pub use keyring::KeyringConflict;
 pub use random::OsRandom;
 pub use secrets::{
     DeviceSecrets, FileSecretStore, OsSecretStore, SecretBackend, SecretStore, SecretStoreError,
     UnknownBackend,
 };
+pub use tracker_crypto::RecoveryPhrase;
+pub use tracker_proto::{InviteCode, Origin};
 pub use transport::{Method, Request, Response, Transport, TransportError};
