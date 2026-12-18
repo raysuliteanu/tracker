@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use tracker_store::StorePaths;
 
 const SCHEMA_VERSION: u32 = 1;
+/// How often the daemon syncs when nothing wakes it, in seconds.
+const DEFAULT_SYNC_POLL_SECONDS: u32 = 300;
+const SYNC_POLL_SECONDS: std::ops::RangeInclusive<u32> = 15..=86_400;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,6 +15,8 @@ pub struct Config {
     pub schema_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_poll_seconds: Option<u32>,
 }
 
 impl Default for Config {
@@ -19,6 +24,7 @@ impl Default for Config {
         Self {
             schema_version: SCHEMA_VERSION,
             default_project: None,
+            sync_poll_seconds: None,
         }
     }
 }
@@ -54,7 +60,23 @@ impl Config {
         if let Some(project) = &self.default_project {
             values.insert("default_project".to_owned(), project.clone());
         }
+        values.insert(
+            "sync_poll_seconds".to_owned(),
+            self.sync_poll_seconds().to_string(),
+        );
         values
+    }
+
+    pub fn sync_poll_seconds(&self) -> u32 {
+        self.sync_poll_seconds.unwrap_or(DEFAULT_SYNC_POLL_SECONDS)
+    }
+
+    /// Parses and checks a `sync_poll_seconds` value.
+    pub fn parse_sync_poll_seconds(value: &str) -> Option<u32> {
+        value
+            .parse()
+            .ok()
+            .filter(|seconds| SYNC_POLL_SECONDS.contains(seconds))
     }
 
     fn validate(&self) -> anyhow::Result<()> {
@@ -63,6 +85,11 @@ impl Config {
                 "unsupported config schema version {}; expected 1",
                 self.schema_version
             );
+        }
+        if let Some(seconds) = self.sync_poll_seconds
+            && !SYNC_POLL_SECONDS.contains(&seconds)
+        {
+            anyhow::bail!("sync_poll_seconds must be from 15 to 86400, not {seconds}");
         }
         Ok(())
     }

@@ -54,6 +54,14 @@ impl Store {
         Self::open(StorePaths::discover()?.database())
     }
 
+    /// Changes when another connection commits to the store; this
+    /// connection's own commits leave it alone.
+    pub fn data_version(&self) -> Result<i64, Error> {
+        Ok(self
+            .connection()
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

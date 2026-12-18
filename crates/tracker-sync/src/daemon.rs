@@ -1,0 +1,95 @@
+//! The daemon's main loop (architecture §8.5). IPC wake-ups and lifecycle
+//! commands are separate (M2-E.2, M2-E.3); this loop already notices local
+//! changes through the store's `data_version`, so a missed wake-up only
+//! delays a sync until the next check.
+
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use tracker_crypto::SecureRandom;
+use tracker_store::Store;
+
+use crate::{OsRandom, PullReport, PushReport, SecretStore, SyncEngine, SyncError, Transport};
+
+/// The result of one sync: keyring, then push, then pull.
+#[derive(Debug, Default)]
+pub struct SyncOutcome {
+    pub push: PushReport,
+    pub pull: PullReport,
+}
+
+/// Syncs a store once. `now` is local time in Unix milliseconds.
+pub fn sync_once<T: Transport + ?Sized>(
+    store: &mut Store,
+    transport: &T,
+    secrets: &dyn SecretStore,
+    random: &mut impl SecureRandom,
+    now: u64,
+) -> Result<SyncOutcome, SyncError> {
+    let mut engine = SyncEngine::open(store, transport, secrets)?;
+    engine.sync_keyring(random)?;
+    let push = engine.push(random)?;
+    let pull = engine.pull(now)?;
+    Ok(SyncOutcome { push, pull })
+}
+
+#[derive(Debug, Clone)]
+pub struct DaemonSettings {
+    /// How often to sync when nothing else wakes the daemon; the config key
+    /// `sync_poll_seconds`.
+    pub poll: Duration,
+    /// How often to look for changes made by other processes.
+    pub check: Duration,
+}
+
+impl DaemonSettings {
+    pub fn new(poll: Duration) -> Self {
+        Self {
+            poll,
+            check: Duration::from_secs(1),
+        }
+    }
+}
+
+/// Syncs at start, after another process changes the store, and every poll
+/// interval, until `stop` is set. Every sync's result goes to `report`; being
+/// offline or failing does not stop the loop. It ends without error if the
+/// store is no longer enrolled.
+pub fn run_daemon<T: Transport + ?Sized>(
+    store: &mut Store,
+    transport: &T,
+    secrets: &dyn SecretStore,
+    settings: &DaemonSettings,
+    stop: &AtomicBool,
+    mut report: impl FnMut(&Result<SyncOutcome, SyncError>),
+) -> Result<(), SyncError> {
+    let mut seen = None;
+    let mut next_poll = Instant::now();
+    while !stop.load(Ordering::SeqCst) {
+        // Only other connections change data_version, so the daemon's own
+        // pulls do not wake it.
+        let version = store.data_version()?;
+        if seen != Some(version) || Instant::now() >= next_poll {
+            seen = Some(version);
+            let result = sync_once(store, transport, secrets, &mut OsRandom, now_ms());
+            match &result {
+                Err(SyncError::NotEnrolled) => return Ok(()),
+                Err(SyncError::SecretsMissing) => return result.map(|_| ()),
+                _ => report(&result),
+            }
+            next_poll = Instant::now() + settings.poll;
+        }
+        std::thread::sleep(settings.check);
+    }
+    Ok(())
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}

@@ -1095,6 +1095,15 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                         .context("default project should exist")?;
                     config.default_project = Some(name);
                 }
+                "sync_poll_seconds" => {
+                    let seconds = crate::config::Config::parse_sync_poll_seconds(&value)
+                        .ok_or_else(|| {
+                            crate::error::AppError::usage(
+                                "sync_poll_seconds must be a whole number from 15 to 86400",
+                            )
+                        })?;
+                    config.sync_poll_seconds = Some(seconds);
+                }
                 _ => {
                     return Err(crate::error::AppError::usage(format!(
                         "unknown config key {key:?}"

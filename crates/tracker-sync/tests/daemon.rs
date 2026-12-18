@@ -1,0 +1,206 @@
+//! The daemon loop syncs with no command from the user (AC-28): at start,
+//! when another process changes the store, and on its poll interval.
+
+#![allow(clippy::expect_used)]
+
+mod support;
+
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
+
+use support::{BACKEND, InProcess, add_project, add_task, origin, phrase, random, secrets, store};
+use tracker_crypto::RecoveryPhrase;
+use tracker_store::Store;
+use tracker_sync::{
+    DaemonSettings, Enroll, Transport, create_account, join_account, run_daemon, sync_once,
+};
+
+const INBOX: [u8; 16] = [1; 16];
+
+fn enroll<'a>(phrase: &'a RecoveryPhrase, file: &'a tracker_sync::FileSecretStore) -> Enroll<'a> {
+    Enroll {
+        relay: origin(),
+        phrase,
+        invite_code: None,
+        secrets: file,
+        backend: BACKEND,
+    }
+}
+
+fn now() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_millis(),
+    )
+    .expect("ms")
+}
+
+fn first(relay: &impl Transport, phrase: &RecoveryPhrase) -> (tempfile::TempDir, Store) {
+    let home = tempfile::tempdir().expect("home");
+    let mut store = store(home.path());
+    add_project(&mut store, INBOX, "Inbox");
+    add_task(&mut store, INBOX, "first");
+    let file = secrets(home.path());
+    create_account(&mut store, relay, &mut random(), enroll(phrase, &file)).expect("create");
+    sync_once(&mut store, relay, &file, &mut random(), now()).expect("sync");
+    (home, store)
+}
+
+fn joined(relay: &impl Transport, phrase: &RecoveryPhrase) -> tempfile::TempDir {
+    let home = tempfile::tempdir().expect("home");
+    let mut store = store(home.path());
+    let file = secrets(home.path());
+    join_account(&mut store, relay, &mut random(), enroll(phrase, &file)).expect("join");
+    home
+}
+
+/// Runs a daemon for the store in `home` until the returned flag is set.
+fn start(
+    relay: &InProcess,
+    home: &std::path::Path,
+    poll: Duration,
+) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let handle = std::thread::spawn({
+        let (relay, home, stop) = (relay.clone(), home.to_owned(), Arc::clone(&stop));
+        move || {
+            let mut store = store(&home);
+            let settings = DaemonSettings {
+                poll,
+                check: Duration::from_millis(20),
+            };
+            run_daemon(
+                &mut store,
+                &relay,
+                &secrets(&home),
+                &settings,
+                &stop,
+                |_| {},
+            )
+            .expect("daemon");
+        }
+    });
+    (stop, handle)
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn titles(store: &Store) -> Vec<String> {
+    store
+        .load_summary()
+        .expect("view")
+        .tasks
+        .into_values()
+        .map(|task| task.title)
+        .collect()
+}
+
+#[test]
+fn the_daemon_syncs_at_start_and_on_its_poll_interval() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let (first_home, mut first) = first(&relay, &phrase);
+    let home = joined(&relay, &phrase);
+    let (stop, handle) = start(&relay, home.path(), Duration::from_millis(200));
+    let observer = store(home.path());
+
+    wait_for("the first pull", || {
+        titles(&observer).contains(&"first".to_owned())
+    });
+    add_task(&mut first, INBOX, "later");
+    sync_once(
+        &mut first,
+        &relay,
+        &secrets(first_home.path()),
+        &mut random(),
+        now(),
+    )
+    .expect("sync");
+    wait_for("a periodic pull", || {
+        titles(&observer).contains(&"later".to_owned())
+    });
+
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    handle.join().expect("daemon thread");
+}
+
+#[test]
+fn a_change_from_another_process_is_pushed_without_waiting_for_the_poll() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let (first_home, mut first) = first(&relay, &phrase);
+    let home = joined(&relay, &phrase);
+    let (stop, handle) = start(&relay, home.path(), Duration::from_secs(3600));
+    let mut cli = store(home.path());
+    wait_for("the first pull", || {
+        titles(&cli).contains(&"first".to_owned())
+    });
+
+    // Another connection, as the CLI would be, writes a task.
+    add_task(&mut cli, INBOX, "from the CLI");
+
+    wait_for("the push", || {
+        sync_once(
+            &mut first,
+            &relay,
+            &secrets(first_home.path()),
+            &mut random(),
+            now(),
+        )
+        .expect("sync");
+        titles(&first).contains(&"from the CLI".to_owned())
+    });
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    handle.join().expect("daemon thread");
+}
+
+#[test]
+fn the_daemon_keeps_running_while_offline() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let (_first_home, _first) = first(&relay, &phrase);
+    let home = joined(&relay, &phrase);
+    let stop = AtomicBool::new(false);
+    let mut store = store(home.path());
+    let offline = support::Failing {
+        inner: relay.clone(),
+        path: "/",
+        after_sending: false,
+        failures: std::sync::atomic::AtomicUsize::new(usize::MAX),
+    };
+    let mut cycles = 0;
+    let settings = DaemonSettings {
+        poll: Duration::from_millis(10),
+        check: Duration::from_millis(5),
+    };
+
+    run_daemon(
+        &mut store,
+        &offline,
+        &secrets(home.path()),
+        &settings,
+        &stop,
+        |result| {
+            assert!(
+                matches!(result, Err(tracker_sync::SyncError::Offline(_))),
+                "{result:?}"
+            );
+            cycles += 1;
+            if cycles == 3 {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        },
+    )
+    .expect("offline is not fatal");
+    assert_eq!(cycles, 3);
+}

@@ -14,6 +14,8 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 - Version: `version`.
 
 Set `default_project` with `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands there without `--project`. The human-readable project name is stored in `config.toml`; UUID values are accepted and normalized to names. The fallback is Inbox.
+
+`sync_poll_seconds` sets how often the sync daemon syncs when nothing else wakes it: a whole number of seconds from 15 to 86400, default 300. `config get` and `config show` report the effective value.
 - Shells: `completions bash|zsh|fish`.
 
 Commands do not prompt. Notes and configuration open `$EDITOR` only when explicitly requested with `--edit-notes` or `config edit`. `add` and `edit` accept `--notes` values that start with a hyphen, such as `--notes "- first item"`.

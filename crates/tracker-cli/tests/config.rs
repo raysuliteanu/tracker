@@ -140,3 +140,41 @@ fn invalid_editor_changes_are_rejected_and_rolled_back() {
     assert!(show.status.success());
     assert!(String::from_utf8_lossy(&show.stdout).contains("schema_version = 1"));
 }
+
+#[test]
+fn sync_poll_seconds_defaults_to_300_and_is_bounded() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let get = |home: &std::path::Path| {
+        String::from_utf8(run(home, &["config", "get", "sync_poll_seconds"]).stdout).expect("UTF-8")
+    };
+    assert_eq!(get(temp.path()).trim(), "300");
+
+    assert!(
+        run(temp.path(), &["config", "set", "sync_poll_seconds", "15"])
+            .status
+            .success()
+    );
+    assert_eq!(get(temp.path()).trim(), "15");
+    for bad in ["14", "86401", "soon"] {
+        let set = run(temp.path(), &["config", "set", "sync_poll_seconds", bad]);
+        assert_eq!(set.status.code(), Some(2), "{bad}");
+    }
+    assert!(
+        run(
+            temp.path(),
+            &["config", "set", "sync_poll_seconds", "86400"]
+        )
+        .status
+        .success()
+    );
+
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "schema_version = 1\nsync_poll_seconds = 5\n",
+    )
+    .expect("write config");
+    assert!(
+        !run(temp.path(), &["config", "show"]).status.success(),
+        "a bad file is refused"
+    );
+}
