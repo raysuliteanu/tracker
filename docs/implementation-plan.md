@@ -255,6 +255,7 @@ Phases group related work, and are not strictly sequential. These dependencies a
 | M2-G.3 | M2-F.7 |
 | M2-G.4 | M2-E.5, M2-F.5 |
 | M2-G.5 | M2-F.7, M2-C.9 |
+| M2-G.6 | — |
 
 ### Details settled after the review
 
@@ -393,6 +394,7 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 | M2-G.3 | Recovery test: a device is wiped and re-enrolled from the phrase. A lost phrase with no device is confirmed unrecoverable (S-7). Also restore a relay from an old backup and repair it (AC-36). | Documented results. **Results 2026-12-18**, automated in `crates/tracker-sync/tests/recovery.rs` and `repair.rs`: a wiped device re-enrolled from the phrase gets every task and the same person ID; another phrase names an account that does not exist, so without the phrase and every device nothing is recoverable; after a relay is restored from an older SQLite backup, sync reports the loss, and repair on the devices returns every op, so a newly joined device has all of them. |
 | M2-G.4 | Dogfood with sync on two or more devices in parallel with later development, including long offline periods. | Ongoing validation, not a fixed-duration or release gate. No convergence failure and no silent data loss. |
 | M2-G.5 | Documentation: sync setup, self-hosting, recovery, and what the server can and cannot see. Include how to start over after a leaked phrase or stolen device, and how to pipe the phrase from a password manager. | A second person could follow the self-hosting guide (tested once). |
+| M2-G.6 | Independent security review of the encryption and wire specifications and their implementation: the release gate for M2 (PRD S-8, §14.1). Who reviews, the scope and the passing criteria are open ([OPEN-16](architecture.md)) and deferred by the owner until there is traction. A separate AI model alone is not sufficient (PRD §14.1). | The review is complete, its findings are fixed or accepted by the owner, and the M2 release gate below is checked. |
 
 ### M2 exit criteria
 
@@ -404,7 +406,7 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 - [ ] Local commands never wait on the network (timing test), with and without the daemon.
 - [ ] `tracker-crypto` and `tracker-core` compile for `wasm32-unknown-unknown`.
 - [ ] A build without the `sync` feature omits `sync`/`daemon` commands and sync/network/crypto crates, and passes local tests.
-- [ ] **Release gate (open):** independent security review, deferred by the owner. v1 is **not released** to other users until this is resolved.
+- [ ] **Release gate (open):** independent security review (M2-G.6), deferred by the owner. v1 is **not released** to other users until this is resolved.
 
 ## 6. After v1
 
