@@ -388,3 +388,18 @@ pub fn patch_task(store: &mut Store, now: u64, patch: tracker_core::TaskPatch) {
     write.append(&op, now).expect("append");
     write.commit().expect("commit");
 }
+
+/// A relay that answers every request with 503 unavailable.
+pub struct Rejecting<T> {
+    pub inner: T,
+}
+
+impl<T: Transport> Transport for Rejecting<T> {
+    fn send(&self, _request: Request<'_>) -> Result<Response, TransportError> {
+        Ok(Response {
+            status: 503,
+            body: br#"{"code":"unavailable"}"#.to_vec(),
+            retry_after: None,
+        })
+    }
+}

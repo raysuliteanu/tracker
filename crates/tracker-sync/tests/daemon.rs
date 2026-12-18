@@ -204,3 +204,51 @@ fn the_daemon_keeps_running_while_offline() {
     .expect("offline is not fatal");
     assert_eq!(cycles, 3);
 }
+
+#[test]
+fn each_sync_records_success_and_failure_but_offline_is_not_an_error() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let (home, mut store) = first(&relay, &phrase);
+    let file = secrets(home.path());
+    let status = store.sync_status().expect("status");
+    assert!(status.last_success.is_some(), "the first sync succeeded");
+    assert_eq!(status.last_error, None);
+
+    let offline = support::Failing {
+        inner: relay.clone(),
+        path: "/",
+        after_sending: false,
+        failures: std::sync::atomic::AtomicUsize::new(usize::MAX),
+    };
+    assert!(sync_once(&mut store, &offline, &file, &mut random(), now()).is_err());
+    assert_eq!(
+        store.sync_status().expect("status").last_error,
+        None,
+        "offline is normal"
+    );
+
+    let broken = support::Rejecting {
+        inner: relay.clone(),
+    };
+    assert!(sync_once(&mut store, &broken, &file, &mut random(), now()).is_err());
+    let failed = store.sync_status().expect("status");
+    assert!(
+        failed
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("503")),
+        "{failed:?}"
+    );
+    assert_eq!(
+        failed.last_success, status.last_success,
+        "the last success is kept"
+    );
+
+    sync_once(&mut store, &relay, &file, &mut random(), now()).expect("sync");
+    assert_eq!(
+        store.sync_status().expect("status").last_error,
+        None,
+        "a success clears it"
+    );
+}

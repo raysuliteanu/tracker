@@ -206,6 +206,72 @@ pub fn devices(json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn status(json: bool) -> anyhow::Result<()> {
+    let context = Context::open()?;
+    let enrollment = context.store.enrollment()?;
+    let state = match enrollment.as_ref().map(|enrollment| enrollment.state) {
+        None => "never_enabled",
+        Some(EnrollmentState::Registering) => "enrolling",
+        Some(EnrollmentState::Enrolled) => "enabled",
+        Some(EnrollmentState::Disabled) => "disabled",
+    };
+    let recorded = context.store.sync_status()?;
+    let (pending, quarantined, rejected) = context.store.sync_counts()?;
+    let last_success = recorded
+        .last_success
+        .map(|ms| {
+            jiff::Timestamp::from_millisecond(i64::try_from(ms).unwrap_or(i64::MAX))
+                .map(|time| time.to_string())
+        })
+        .transpose()
+        .context("the recorded sync time is out of range")?;
+    let relay = enrollment.map(|enrollment| enrollment.relay);
+    if json {
+        return print_json(ResultData::SyncStatus {
+            state: state.to_owned(),
+            relay,
+            last_success,
+            last_error: recorded.last_error,
+            pending,
+            quarantined,
+            rejected,
+        });
+    }
+    println!("sync: {}", state.replace('_', " "));
+    if let Some(relay) = relay {
+        println!("relay: {relay}");
+    }
+    println!(
+        "last success: {}",
+        last_success.as_deref().unwrap_or("never")
+    );
+    println!("pending: {pending}");
+    if quarantined > 0 {
+        println!("quarantined: {quarantined} (from a device whose clock is more than a day ahead)");
+    }
+    if rejected > 0 {
+        println!("rejected: {rejected} (kept, but cannot be applied)");
+    }
+    if let Some(error) = recorded.last_error {
+        println!("last error: {error}");
+    }
+    Ok(())
+}
+
+pub fn accept(json: bool) -> anyhow::Result<()> {
+    let mut context = Context::open()?;
+    let applied = context.store.accept_quarantined()?;
+    let message = format!(
+        "applied {applied} held changes on this device; until their time comes, \
+         a local edit that they would override is refused"
+    );
+    if json {
+        return print_json(ResultData::Message { message });
+    }
+    println!("{message}");
+    Ok(())
+}
+
 /// The enrollment, if sync is enabled.
 fn enrolled(context: &Context) -> anyhow::Result<tracker_store::Enrollment> {
     Ok(context

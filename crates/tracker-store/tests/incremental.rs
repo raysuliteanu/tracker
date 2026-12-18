@@ -315,6 +315,7 @@ fn a_store_from_before_the_entity_index_is_indexed_when_it_opens() {
              DROP TABLE sync_rejected;
              DROP TABLE sync_quarantine;
              DROP TABLE accepted_future;
+             DROP TABLE sync_status;
              CREATE TABLE sync_state (stream TEXT PRIMARY KEY);
              CREATE TABLE outbox_old AS SELECT op_id, created_at FROM outbox;
              DROP TABLE outbox;

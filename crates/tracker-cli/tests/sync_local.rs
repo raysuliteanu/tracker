@@ -157,3 +157,53 @@ fn a_local_edit_that_would_lose_to_an_accepted_future_op_is_refused() {
         &["edit", &task, "--notes", "another field is fine"],
     );
 }
+
+#[test]
+fn sync_accept_applies_held_ops_on_this_device() {
+    use tracker_core::{ActorId, DeviceId, Hlc, Op, OpId, OpKind, TaskSet, encode_body};
+    use tracker_store::{Pulled, PulledRecord, StreamCursor, StreamKind};
+
+    let home = tempfile::tempdir().expect("home");
+    success(home.path(), &["add", "task"]);
+    let mut store = Store::open(home.path().join("tracker.sqlite3")).expect("store");
+    let task = store
+        .load_summary()
+        .expect("view")
+        .tasks
+        .into_values()
+        .next()
+        .expect("task");
+    let device = DeviceId::from_bytes([0xdd; 16]);
+    let mut body = TaskSet::new(task.id);
+    body.title = Some("held".to_owned());
+    let op = Op {
+        id: OpId::from_bytes([0xef; 16]),
+        device,
+        actor: ActorId::from_bytes([1; 16]),
+        hlc: Hlc::new(4_102_444_800_000, 0, device),
+        project: task.project,
+        kind: OpKind::TaskSet,
+        kind_ver: 1,
+        body: encode_body(&body).expect("body"),
+    };
+    let record = PulledRecord {
+        seq: 1,
+        envelope: "{}".to_owned(),
+        content: Pulled::Future(op),
+    };
+    let cursor = StreamCursor {
+        stream: [7; 32],
+        kind: StreamKind::Project,
+        seq: 1,
+        op: Some([8; 32]),
+    };
+    store
+        .apply_pulled(&[record], 1, &cursor)
+        .expect("quarantine");
+
+    let accepted = success(home.path(), &["sync", "accept"]);
+
+    assert!(accepted.contains("applied 1"), "{accepted}");
+    assert!(success(home.path(), &["list"]).contains("held"));
+    assert!(success(home.path(), &["sync", "accept"]).contains("applied 0"));
+}

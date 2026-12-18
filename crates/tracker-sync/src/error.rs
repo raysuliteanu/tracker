@@ -11,7 +11,7 @@ pub enum SyncError {
     #[error("the connection to the relay failed: {0}")]
     Connection(String),
     /// The relay answered with a protocol error.
-    #[error("the relay refused the request: {code:?}")]
+    #[error("the relay refused the request with status {status}: {code:?}")]
     Rejected {
         status: u16,
         code: ErrorCode,

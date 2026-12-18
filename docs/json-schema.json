@@ -707,6 +707,69 @@
             "data": {
               "type": "object",
               "properties": {
+                "last_error": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "last_success": {
+                  "description": "RFC 3339.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "pending": {
+                  "description": "Local changes waiting to upload.",
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "quarantined": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "rejected": {
+                  "type": "integer",
+                  "format": "uint64",
+                  "minimum": 0
+                },
+                "relay": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "state": {
+                  "description": "`never_enabled`, `enrolling`, `enabled` or `disabled`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "state",
+                "pending",
+                "quarantined",
+                "rejected"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "sync_status"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
                 "pulled": {
                   "type": "integer",
                   "format": "uint",

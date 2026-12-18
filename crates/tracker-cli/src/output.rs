@@ -56,6 +56,18 @@ pub enum ResultData {
     Devices {
         devices: Vec<DeviceJson>,
     },
+    SyncStatus {
+        /// `never_enabled`, `enrolling`, `enabled` or `disabled`.
+        state: String,
+        relay: Option<String>,
+        /// RFC 3339.
+        last_success: Option<String>,
+        last_error: Option<String>,
+        /// Local changes waiting to upload.
+        pending: u64,
+        quarantined: u64,
+        rejected: u64,
+    },
     Synced {
         pushed: usize,
         pulled: usize,

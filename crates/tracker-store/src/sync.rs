@@ -347,6 +347,15 @@ pub struct PulledPage {
     pub conflicts: Vec<tracker_core::OpId>,
 }
 
+/// The outcome of recent syncs, for `tracker sync status` and the warning
+/// that commands print while sync fails.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncStatus {
+    /// Unix milliseconds.
+    pub last_success: Option<u64>,
+    pub last_error: Option<String>,
+}
+
 /// A record the store kept but did not apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RejectedRecord {
@@ -488,6 +497,57 @@ impl Store {
         crate::view::refold_affected(&transaction, changed)?;
         transaction.commit()?;
         Ok(ops.len())
+    }
+
+    pub fn sync_status(&self) -> Result<SyncStatus, Error> {
+        let row: Option<(Option<i64>, Option<String>)> = self
+            .connection()
+            .query_row(
+                "SELECT last_success, last_error FROM sync_status",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (success, last_error) = row.unwrap_or_default();
+        Ok(SyncStatus {
+            last_success: success
+                .map(|ms| u64::try_from(ms).map_err(|_| Error::ValueOutOfRange("last_success")))
+                .transpose()?,
+            last_error,
+        })
+    }
+
+    /// Records a successful sync at `now`, clearing the last error.
+    pub fn record_sync_success(&self, now: u64) -> Result<(), Error> {
+        self.connection().execute(
+            "INSERT INTO sync_status (singleton, last_success, last_error) VALUES (1, ?1, NULL)
+             ON CONFLICT (singleton) DO UPDATE SET last_success = ?1, last_error = NULL",
+            [crate::log::to_i64(now, "last_success")?],
+        )?;
+        Ok(())
+    }
+
+    /// Records why a sync failed, keeping the last success.
+    pub fn record_sync_failure(&self, error: &str) -> Result<(), Error> {
+        self.connection().execute(
+            "INSERT INTO sync_status (singleton, last_error) VALUES (1, ?1)
+             ON CONFLICT (singleton) DO UPDATE SET last_error = ?1",
+            [error],
+        )?;
+        Ok(())
+    }
+
+    /// Counts of local ops waiting to upload, held ops and rejected records.
+    pub fn sync_counts(&self) -> Result<(u64, u64, u64), Error> {
+        let count = |sql: &str| -> Result<u64, Error> {
+            let n: i64 = self.connection().query_row(sql, [], |row| row.get(0))?;
+            u64::try_from(n).map_err(|_| Error::ValueOutOfRange("count"))
+        };
+        Ok((
+            count("SELECT COUNT(*) FROM outbox WHERE conflict = 0")?,
+            count("SELECT COUNT(*) FROM sync_quarantine")?,
+            count("SELECT COUNT(*) FROM sync_rejected")?,
+        ))
     }
 
     pub fn rejected_records(&self) -> Result<Vec<RejectedRecord>, Error> {
@@ -697,5 +757,13 @@ CREATE TABLE sync_quarantine (
 );
 CREATE TABLE accepted_future (
     op_id TEXT PRIMARY KEY
+);
+"#;
+
+pub(super) const STATUS_SCHEMA: &str = r#"
+CREATE TABLE sync_status (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    last_success INTEGER,
+    last_error TEXT
 );
 "#;

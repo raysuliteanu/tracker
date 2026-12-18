@@ -30,15 +30,29 @@ pub fn sync_once<T: Transport + ?Sized>(
     random: &mut impl SecureRandom,
     now: u64,
 ) -> Result<SyncOutcome, SyncError> {
-    let mut engine = SyncEngine::open(store, transport, secrets)?;
-    let adoption = engine.sync_keyring(random)?;
-    let push = engine.push(random)?;
-    let pull = engine.pull(now)?;
-    Ok(SyncOutcome {
-        adoption,
-        push,
-        pull,
-    })
+    let result = (|| {
+        let mut engine = SyncEngine::open(store, transport, secrets)?;
+        let adoption = engine.sync_keyring(random)?;
+        let push = engine.push(random)?;
+        let pull = engine.pull(now)?;
+        Ok(SyncOutcome {
+            adoption,
+            push,
+            pull,
+        })
+    })();
+    // Being offline, or another sync running, is normal and not a failure.
+    match &result {
+        Ok(outcome) => match outcome.pull.faults.first() {
+            None => store.record_sync_success(now)?,
+            Some((stream, error)) => {
+                store.record_sync_failure(&format!("stream {stream}: {error}"))?;
+            }
+        },
+        Err(SyncError::Offline(_) | SyncError::Busy | SyncError::NotEnrolled) => {}
+        Err(error) => store.record_sync_failure(&error.to_string())?,
+    }
+    result
 }
 
 #[derive(Debug, Clone)]

@@ -14,6 +14,7 @@ use crate::{
     },
 };
 
+// Version 19 records sync results.
 // Version 18 adds quarantined and accepted future ops.
 // Version 17 records the account's Inbox.
 // Version 16 adds rejected sync records.
@@ -25,7 +26,7 @@ use crate::{
 // Opening an older store refolds its whole log. Nothing else does, so increase
 // this whenever the fold changes its result for ops that a store may already
 // hold, including when it starts to support a kind or version that it skipped.
-const SCHEMA_VERSION: u32 = 18;
+const SCHEMA_VERSION: u32 = 19;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -162,6 +163,9 @@ fn migrate(connection: &mut Connection) -> Result<(), Error> {
     if version < 18 {
         transaction.execute_batch(crate::sync::QUARANTINE_SCHEMA)?;
     }
+    if version < 19 {
+        transaction.execute_batch(crate::sync::STATUS_SCHEMA)?;
+    }
     if version < SCHEMA_VERSION {
         // The fold writes the current view layout, so all DDL must run first.
         if version >= 2 {
@@ -199,7 +203,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 18);
+        assert_eq!(version, 19);
     }
 
     #[test]

@@ -18,7 +18,7 @@ pub use query::ListFilter;
 pub use store::Store;
 pub use sync::{
     Enrollment, EnrollmentState, KeyringEntry, OutboxEntry, Pulled, PulledPage, PulledRecord,
-    RejectedRecord, StreamCursor, StreamKind,
+    RejectedRecord, StreamCursor, StreamKind, SyncStatus,
 };
 pub use write::WriteTransaction;
 

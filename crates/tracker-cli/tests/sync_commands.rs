@@ -348,3 +348,74 @@ fn sync_devices_lists_every_device_and_marks_this_one() {
     assert_eq!(text.lines().count(), 2, "{text}");
     assert_eq!(text.matches("(this device)").count(), 1, "{text}");
 }
+
+#[test]
+fn sync_status_reports_state_last_success_pending_and_errors() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    let status = |url: &str| -> serde_json::Value {
+        let json: serde_json::Value = serde_json::from_str(&success(
+            home.path(),
+            url,
+            &["--json", "sync", "status"],
+            None,
+        ))
+        .expect("JSON");
+        assert_eq!(json["result"]["kind"], "sync_status");
+        json["result"]["data"].clone()
+    };
+    assert_eq!(status(&url)["state"], "never_enabled");
+
+    new_account(home.path(), &url);
+    let enabled = status(&url);
+    assert_eq!(enabled["state"], "enabled");
+    assert_eq!(enabled["relay"], ORIGIN);
+    assert!(enabled["last_success"].is_string(), "{enabled}");
+    assert_eq!(
+        (
+            enabled["pending"].as_u64(),
+            enabled["quarantined"].as_u64(),
+            enabled["rejected"].as_u64()
+        ),
+        (Some(0), Some(0), Some(0))
+    );
+    assert!(enabled["last_error"].is_null());
+
+    success(home.path(), &url, &["add", "waiting"], None);
+    assert_eq!(status(&url)["pending"], 1);
+    // A relay that is up but refuses everything is a failure, and is shown.
+    let refusing = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let refusing_url = format!("http://{}", refusing.local_addr().expect("address"));
+    let server = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let (mut socket, _) = refusing.accept().expect("accept");
+        let mut buffer = [0; 4096];
+        let _ = socket.read(&mut buffer);
+        let body = r#"{"code":"unavailable"}"#;
+        let _ = write!(
+            socket,
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    });
+    assert_eq!(
+        tracker(home.path(), &refusing_url, &["sync", "now"], None)
+            .status
+            .code(),
+        Some(5)
+    );
+    server.join().expect("server");
+    let failing = status(&url);
+    assert!(
+        failing["last_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("503")),
+        "{failing}"
+    );
+    let text = success(home.path(), &url, &["sync", "status"], None);
+    assert!(text.contains("pending: 1"), "{text}");
+    assert!(text.contains("last error:"), "{text}");
+
+    success(home.path(), &url, &["sync", "disable"], None);
+    assert_eq!(status(&url)["state"], "disabled");
+}

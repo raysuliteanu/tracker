@@ -11,7 +11,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 - Projects: `project add <name> [--key <key>]`, `project key <project> <key>`, `project rename`, `project archive`, `project ranking`.
 - Data: `export --format state|log`, `import <path>`, `admin rebuild`.
 - Configuration: `config show`, `config get`, `config set`, `config edit`, `config path`.
-- Sync: `sync enable --relay <https-origin> [--join [--phrase-stdin]] [--invite <code>] [--secret-store os|file]`, `sync now`, `sync disable`, `sync devices`. See [Sync](#sync).
+- Sync: `sync enable --relay <https-origin> [--join [--phrase-stdin]] [--invite <code>] [--secret-store os|file]`, `sync now`, `sync status`, `sync accept`, `sync disable`, `sync devices`. See [Sync](#sync).
 - Version: `version`.
 
 Set `default_project` with `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands there without `--project`. The human-readable project name is stored in `config.toml`; UUID values are accepted and normalized to names. The fallback is Inbox.
@@ -63,6 +63,10 @@ On another device, `tracker sync enable --relay https://relay.example --join` as
 `tracker sync disable` stops all network activity: no command or daemon contacts the relay while it is off. Local data, keys and pending changes are kept. Running `tracker sync enable --relay` with the same relay turns sync back on, without a phrase, and pushes what changed meanwhile; another relay is refused, since moving relays is `tracker sync repair`.
 
 `tracker sync devices` lists the account's enrolled devices and marks this one. Each device's certificate is checked against the account key; an invalid one fails the command with code 5, since the relay is then not trustworthy.
+
+`tracker sync status` shows whether sync is never enabled, enrolling, enabled or disabled, the relay, the last successful sync, the last error, and how many local changes are pending. It also counts quarantined changes (held because their device's clock is more than a day ahead) and rejected records (kept, but not applied). Being offline is not an error.
+
+`tracker sync accept` applies quarantined changes on this device only. Until their time comes, a local edit that one of them would override is refused with code 4, and the device's clock does not move ahead with them.
 
 `--secret-store` chooses where this device's keys are kept: `os` (the Keychain or the Secret Service) or `file` (an owner-only file in the Tracker home). The default is `file` on macOS, where the Keychain prompts after every upgrade ([ADR 0008](adr/0008-macos-secret-file-default.md)), and `os` elsewhere. `TRACKER_RELAY_URL` connects through another address than the origin, such as `http://127.0.0.1:8080` for a relay on the same machine; plain HTTP is accepted only to a loopback address.
 

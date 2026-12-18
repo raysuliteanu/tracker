@@ -56,6 +56,8 @@ tracker config show|get|set|edit|path
 tracker sync enable --relay <https-origin> [--invite <code>] [--secret-store os|file]
 tracker sync enable --relay <https-origin> --join [--phrase-stdin]
 tracker sync now
+tracker sync status
+tracker sync accept
 tracker sync disable
 tracker sync devices
 tracker completions bash|zsh|fish

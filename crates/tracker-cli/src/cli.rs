@@ -249,6 +249,11 @@ pub enum SyncCommand {
     Disable,
     /// List the account's enrolled devices.
     Devices,
+    /// Show whether sync is on, when it last succeeded, and what waits.
+    Status,
+    /// Apply changes held because their device's clock is more than a day
+    /// ahead, on this device only.
+    Accept,
 }
 
 #[derive(Debug, Args)]
