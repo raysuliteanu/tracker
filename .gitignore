@@ -5,3 +5,5 @@
 /fuzz/corpus
 /fuzz/artifacts
 /fuzz/coverage
+# Local settings for docker compose.
+/.env

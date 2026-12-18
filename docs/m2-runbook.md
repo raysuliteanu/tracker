@@ -31,15 +31,21 @@ section with the name `relay.internal`, and require invites. On the relay host:
 
 ```sh
 git clone <tracker repository> && cd tracker
-TRACKER_DOMAIN=relay.internal TRACKER_CADDY_ARGS=--internal-certs \
-  TRACKER_SERVER_INVITE_REQUIRED=1 docker compose up -d
+cat > .env <<'EOF'
+TRACKER_DOMAIN=relay.internal
+TRACKER_CADDY_ARGS=--internal-certs
+TRACKER_SERVER_INVITE_REQUIRED=1
+EOF
+docker compose up -d
 docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt relay-root.crt
 docker compose exec relay tracker-server add-invite   # prints a code once; keep it
 ```
 
 Copy `relay-root.crt` to both machines. On each, add `relay.internal` to
-`/etc/hosts` with the relay host's address and trust the certificate, as the
-guide shows. Then, on each:
+`/etc/hosts` and trust the certificate, as the guide shows. The address is the
+relay host's, not a container's: `127.0.0.1` on the relay host itself, and its
+network address (`ipconfig getifaddr en0` on macOS, `hostname -I` on Linux) on
+the other machine. Then, on each:
 
 ```sh
 curl https://relay.internal/v1/info    # JSON with the relay's limits

@@ -12,8 +12,13 @@ gets a certificate for your domain. Point the domain's DNS at the host, open
 ports 80 and 443, and run:
 
 ```sh
-TRACKER_DOMAIN=relay.example.org docker compose up -d
+echo TRACKER_DOMAIN=relay.example.org > .env
+docker compose up -d
 ```
+
+Every `docker compose` command reads the whole file, so every one needs
+`TRACKER_DOMAIN`; keeping it and the other settings below in `.env`, next to
+`compose.yaml`, means you set them once. Git ignores that file.
 
 Data is in the `relay-data` volume, in SQLite. Back it up while the relay is
 stopped, or with `sqlite3 relay.sqlite3 ".backup copy.sqlite3"`. A relay
@@ -36,22 +41,28 @@ certificate authority instead, which each device then trusts once. Use a name
 under `.internal`, which is reserved for private networks:
 
 ```sh
-TRACKER_DOMAIN=relay.internal TRACKER_CADDY_ARGS=--internal-certs docker compose up -d
+printf 'TRACKER_DOMAIN=relay.internal\nTRACKER_CADDY_ARGS=--internal-certs\n' > .env
+docker compose up -d
 docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt relay-root.crt
 ```
 
 Then, on every device that syncs, including the relay host if it is one:
 
-1. Map the name to the relay host in `/etc/hosts`, for example
-   `192.168.1.20 relay.internal` (or `127.0.0.1 relay.internal` on the relay
-   host itself).
+1. Map the name to the relay host in `/etc/hosts`. Use the address of the
+   machine Docker runs on, not a container's: Caddy publishes ports 80 and 443
+   there, and with Docker Desktop the containers' addresses are not reachable
+   from the host at all. On the relay host itself, add `127.0.0.1 relay.internal`.
+   On other devices, use the relay host's network address, for example
+   `192.168.1.20 relay.internal`; find it on the relay host with
+   `ipconfig getifaddr en0` on macOS (`en1` on some Macs) or
+   `hostname -I` on Linux.
 2. Trust Caddy's root certificate:
    - macOS: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain relay-root.crt`
    - Debian or Ubuntu: `sudo cp relay-root.crt /usr/local/share/ca-certificates/tracker-relay.crt && sudo update-ca-certificates`
    - Fedora: `sudo cp relay-root.crt /etc/pki/ca-trust/source/anchors/tracker-relay.crt && sudo update-ca-trust`
 3. Check: `curl https://relay.internal/v1/info` prints the relay's limits.
 
-Devices need to reach port 443 on the relay host. The certificate authority's
+Devices need to reach port 443 on the relay host; on a Mac, allow incoming connections for Docker if the macOS firewall asks. The certificate authority's
 key lives in the `caddy-data` volume: keep it, because a new one has to be
 trusted again everywhere, and protect the host, because whoever has that key
 can impersonate any site to the devices that trust it. To stop trusting it,
