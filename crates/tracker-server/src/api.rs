@@ -52,7 +52,7 @@ pub struct Config {
     pub rate_limits: RateLimits,
     /// Proxies whose `X-Forwarded-For` header names the client. Trust no
     /// other source of client addresses.
-    pub trusted_proxies: Vec<std::net::IpAddr>,
+    pub trusted_proxies: Vec<crate::ProxyNetwork>,
 }
 
 impl Config {

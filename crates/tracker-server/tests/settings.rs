@@ -1,0 +1,109 @@
+//! Server settings from environment variables.
+
+#![allow(clippy::expect_used)]
+
+use std::collections::HashMap;
+
+use tracker_server::{Command, Database, ProxyNetwork, Settings};
+
+fn parse(vars: &[(&str, &str)], args: &[&str]) -> Result<Settings, String> {
+    let vars: HashMap<String, String> = vars
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    Settings::from_env(
+        |name| vars.get(name).cloned(),
+        args.iter().map(|arg| (*arg).to_owned()),
+    )
+}
+
+const ORIGIN: (&str, &str) = ("TRACKER_SERVER_ORIGIN", "https://relay.example");
+
+#[test]
+fn defaults_serve_sqlite_on_localhost() {
+    let settings = parse(&[ORIGIN], &[]).expect("settings");
+
+    assert_eq!(settings.command, Command::Serve);
+    assert_eq!(settings.address, "127.0.0.1:8080");
+    assert_eq!(
+        settings.database,
+        Database::Sqlite("tracker-server.sqlite3".into())
+    );
+    assert!(!settings.config.invite_required);
+    assert!(settings.config.trusted_proxies.is_empty());
+}
+
+#[test]
+fn every_setting_can_be_given() {
+    let settings = parse(
+        &[
+            ORIGIN,
+            ("TRACKER_SERVER_ADDRESS", "0.0.0.0:9000"),
+            (
+                "TRACKER_SERVER_DATABASE",
+                "postgresql://relay:secret@db:5432/relay",
+            ),
+            ("TRACKER_SERVER_INVITE_REQUIRED", "1"),
+            ("TRACKER_SERVER_TRUSTED_PROXIES", "10.0.0.0/8, fd00::1"),
+        ],
+        &["serve"],
+    )
+    .expect("settings");
+
+    assert_eq!(settings.address, "0.0.0.0:9000");
+    assert!(matches!(settings.database, Database::Postgres(_)));
+    assert!(settings.config.invite_required);
+    assert_eq!(settings.config.trusted_proxies.len(), 2);
+}
+
+#[test]
+fn the_command_adds_an_invite() {
+    let settings = parse(&[ORIGIN], &["add-invite"]).expect("settings");
+
+    assert_eq!(settings.command, Command::AddInvite);
+}
+
+#[test]
+fn bad_settings_are_named() {
+    for (vars, args, named) in [
+        (vec![], vec![], "TRACKER_SERVER_ORIGIN"),
+        (
+            vec![("TRACKER_SERVER_ORIGIN", "http://relay.example")],
+            vec![],
+            "TRACKER_SERVER_ORIGIN",
+        ),
+        (
+            vec![ORIGIN, ("TRACKER_SERVER_INVITE_REQUIRED", "yes")],
+            vec![],
+            "TRACKER_SERVER_INVITE_REQUIRED",
+        ),
+        (
+            vec![ORIGIN, ("TRACKER_SERVER_TRUSTED_PROXIES", "10.0.0.0/33")],
+            vec![],
+            "TRACKER_SERVER_TRUSTED_PROXIES",
+        ),
+        (
+            vec![ORIGIN, ("TRACKER_SERVER_DATABASE", "postgresql://[bad")],
+            vec![],
+            "TRACKER_SERVER_DATABASE",
+        ),
+        (vec![ORIGIN], vec!["frobnicate"], "frobnicate"),
+    ] {
+        let error = parse(&vars, &args).expect_err("bad settings");
+        assert!(error.contains(named), "{error}");
+    }
+}
+
+#[test]
+fn a_proxy_network_matches_its_addresses() {
+    let network: ProxyNetwork = "10.1.0.0/16".parse().expect("network");
+    assert!(network.contains("10.1.200.3".parse().expect("address")));
+    assert!(!network.contains("10.2.0.1".parse().expect("address")));
+    assert!(!network.contains("::ffff:10.1.0.1".parse().expect("address")));
+
+    let single: ProxyNetwork = "fd00::1".parse().expect("address");
+    assert!(single.contains("fd00::1".parse().expect("address")));
+    assert!(!single.contains("fd00::2".parse().expect("address")));
+    let everything: ProxyNetwork = "::/0".parse().expect("network");
+    assert!(everything.contains("2001:db8::1".parse().expect("address")));
+}

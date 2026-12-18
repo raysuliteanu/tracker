@@ -17,6 +17,8 @@ use axum::{
 };
 use tracker_proto::ErrorCode;
 
+use crate::ProxyNetwork;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimits {
     /// Requests of any kind from one address.
@@ -77,8 +79,8 @@ impl Limiter {
 
 /// The client's address: the peer, unless the peer is a trusted proxy, in which
 /// case the last address it added to `X-Forwarded-For`.
-fn client_address(peer: IpAddr, headers: &HeaderMap, trusted_proxies: &[IpAddr]) -> IpAddr {
-    if !trusted_proxies.contains(&peer) {
+fn client_address(peer: IpAddr, headers: &HeaderMap, trusted_proxies: &[ProxyNetwork]) -> IpAddr {
+    if !trusted_proxies.iter().any(|network| network.contains(peer)) {
         return peer;
     }
     headers

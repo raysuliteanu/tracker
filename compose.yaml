@@ -1,0 +1,61 @@
+# Self-host a relay. Caddy terminates HTTPS with a certificate for
+# TRACKER_DOMAIN and passes requests to the relay, which trusts only Caddy's
+# address for client IPs. SQLite is the default; for Postgres, run with
+# `--profile postgres` and set TRACKER_SERVER_DATABASE as shown in
+# docs/self-hosting.md.
+name: tracker-relay
+
+services:
+  relay:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    environment:
+      TRACKER_SERVER_ORIGIN: https://${TRACKER_DOMAIN:?set TRACKER_DOMAIN to the relay's domain}
+      TRACKER_SERVER_DATABASE: ${TRACKER_SERVER_DATABASE:-/data/relay.sqlite3}
+      TRACKER_SERVER_INVITE_REQUIRED: ${TRACKER_SERVER_INVITE_REQUIRED:-0}
+      TRACKER_SERVER_TRUSTED_PROXIES: 172.30.0.2
+    volumes:
+      - relay-data:/data
+    networks:
+      relay:
+        ipv4_address: 172.30.0.3
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    command: caddy reverse-proxy --from ${TRACKER_DOMAIN} --to relay:8080
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+    networks:
+      relay:
+        ipv4_address: 172.30.0.2
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:18
+    profiles: [postgres]
+    environment:
+      POSTGRES_USER: relay
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: relay
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    networks:
+      relay:
+        ipv4_address: 172.30.0.4
+    restart: unless-stopped
+
+networks:
+  relay:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  relay-data:
+  caddy-data:
+  postgres-data:

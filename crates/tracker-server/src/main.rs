@@ -1,30 +1,41 @@
-//! `tracker-server [ADDRESS]` serves the relay on ADDRESS, by default
-//! 127.0.0.1:8080. Until deployment configuration (M2-C.9), it reads:
-//!
-//! - `TRACKER_SERVER_ORIGIN`: the public HTTPS origin, which proofs are bound to.
-//! - `TRACKER_SERVER_SQLITE`: the database path, by default `tracker-server.sqlite3`.
-//! - `TRACKER_SERVER_INVITE_REQUIRED=1`: require an invite code to create an account.
+//! The relay server. `tracker-server` serves; `tracker-server add-invite`
+//! prints a new invite code. Settings come from environment variables; see
+//! `docs/self-hosting.md`.
 
-use tracker_server::{Config, SqliteStorage, router};
+use sha2::{Digest, Sha256};
+use tracker_proto::InviteCode;
+use tracker_server::{
+    Command, Database, PostgresStorage, Settings, SqliteStorage, Storage, router,
+};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let origin = std::env::var("TRACKER_SERVER_ORIGIN")
-        .map_err(|_| "set TRACKER_SERVER_ORIGIN to the relay's public HTTPS origin")?
-        .parse()?;
-    let config = Config {
-        invite_required: std::env::var("TRACKER_SERVER_INVITE_REQUIRED").as_deref() == Ok("1"),
-        ..Config::new(origin)
-    };
-    let database = std::env::var("TRACKER_SERVER_SQLITE")
-        .unwrap_or_else(|_| "tracker-server.sqlite3".to_owned());
-    let storage = SqliteStorage::open(&database).await?;
-    let address = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "127.0.0.1:8080".to_owned());
-    let listener = tokio::net::TcpListener::bind(&address).await?;
-    eprintln!("tracker-server listening on {}", listener.local_addr()?);
-    let app = router(storage, config).into_make_service_with_connect_info::<std::net::SocketAddr>();
-    axum::serve(listener, app).await?;
+    let settings = Settings::from_env(|name| std::env::var(name).ok(), std::env::args().skip(1))?;
+    match settings.database.clone() {
+        Database::Sqlite(path) => run(SqliteStorage::open(path).await?, settings).await,
+        Database::Postgres(config) => run(PostgresStorage::connect(*config).await?, settings).await,
+    }
+}
+
+async fn run<S: Storage + Clone + 'static>(
+    storage: S,
+    settings: Settings,
+) -> Result<(), Box<dyn std::error::Error>> {
+    match settings.command {
+        Command::AddInvite => {
+            let mut code = [0; 32];
+            getrandom::fill(&mut code).map_err(|error| error.to_string())?;
+            storage.add_invite(&Sha256::digest(code).into()).await?;
+            // Only the digest is stored, so this is the only time it is shown.
+            println!("{}", InviteCode::from_bytes(code).to_base64url());
+        }
+        Command::Serve => {
+            let listener = tokio::net::TcpListener::bind(&settings.address).await?;
+            eprintln!("tracker-server listening on {}", listener.local_addr()?);
+            let app = router(storage, settings.config)
+                .into_make_service_with_connect_info::<std::net::SocketAddr>();
+            axum::serve(listener, app).await?;
+        }
+    }
     Ok(())
 }

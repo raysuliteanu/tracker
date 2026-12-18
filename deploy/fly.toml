@@ -1,0 +1,35 @@
+# Hosted relay on Fly.io: stateless app servers with a managed Postgres.
+# Not yet deployed. Before launch, check against Fly's documentation:
+#  - the address range Fly's proxy connects from, for
+#    TRACKER_SERVER_TRUSTED_PROXIES; without it every client shares one rate
+#    limit bucket;
+#  - account deletion, which must exist before the service opens to others
+#    (plan task M2-C.9).
+#
+# fly launch --no-deploy --copy-config --config deploy/fly.toml
+# fly secrets set TRACKER_SERVER_DATABASE=postgresql://...
+# fly deploy --config deploy/fly.toml
+
+app = "tracker-relay"
+primary_region = "iad"
+
+[build]
+  dockerfile = "../Dockerfile.server"
+
+[env]
+  TRACKER_SERVER_ORIGIN = "https://tracker-relay.fly.dev"
+  TRACKER_SERVER_ADDRESS = "0.0.0.0:8080"
+  TRACKER_SERVER_INVITE_REQUIRED = "1"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/v1/info"
+    interval = "30s"
+    timeout = "5s"

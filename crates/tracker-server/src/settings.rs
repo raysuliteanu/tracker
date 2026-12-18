@@ -1,0 +1,144 @@
+//! Server settings, from environment variables so they suit containers and
+//! hosting platforms. See `docs/self-hosting.md`.
+
+use std::{net::IpAddr, path::PathBuf, str::FromStr};
+
+use crate::Config;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// Serve the relay.
+    Serve,
+    /// Create an invite code, store its digest, and print it once.
+    AddInvite,
+}
+
+#[derive(Debug, Clone)]
+pub enum Database {
+    Sqlite(PathBuf),
+    Postgres(Box<tokio_postgres::Config>),
+}
+
+impl PartialEq for Database {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Sqlite(left), Self::Sqlite(right)) => left == right,
+            (Self::Postgres(left), Self::Postgres(right)) => {
+                format!("{left:?}") == format!("{right:?}")
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub command: Command,
+    pub address: String,
+    pub database: Database,
+    pub config: Config,
+}
+
+impl Settings {
+    /// Reads settings with `var`, such as `std::env::var(name).ok()`, and the
+    /// command-line arguments after the program name.
+    pub fn from_env(
+        var: impl Fn(&str) -> Option<String>,
+        mut args: impl Iterator<Item = String>,
+    ) -> Result<Self, String> {
+        let command = match args.next().as_deref() {
+            None | Some("serve") => Command::Serve,
+            Some("add-invite") => Command::AddInvite,
+            Some(other) => {
+                return Err(format!(
+                    "unknown command {other:?}; use serve or add-invite"
+                ));
+            }
+        };
+        let origin = var("TRACKER_SERVER_ORIGIN")
+            .ok_or("set TRACKER_SERVER_ORIGIN to the relay's public HTTPS origin")?
+            .parse()
+            .map_err(|error| format!("TRACKER_SERVER_ORIGIN: {error}"))?;
+        let mut config = Config::new(origin);
+        config.invite_required = match var("TRACKER_SERVER_INVITE_REQUIRED").as_deref() {
+            None | Some("0") => false,
+            Some("1") => true,
+            Some(_) => return Err("TRACKER_SERVER_INVITE_REQUIRED must be 0 or 1".to_owned()),
+        };
+        if let Some(proxies) = var("TRACKER_SERVER_TRUSTED_PROXIES") {
+            config.trusted_proxies = proxies
+                .split(',')
+                .map(str::trim)
+                .filter(|proxy| !proxy.is_empty())
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .map_err(|error| format!("TRACKER_SERVER_TRUSTED_PROXIES: {error}"))?;
+        }
+        let database = match var("TRACKER_SERVER_DATABASE") {
+            Some(url) if url.starts_with("postgres://") || url.starts_with("postgresql://") => {
+                Database::Postgres(Box::new(url.parse().map_err(|_| {
+                    "TRACKER_SERVER_DATABASE is not a valid Postgres URL".to_owned()
+                })?))
+            }
+            Some(path) => Database::Sqlite(path.into()),
+            None => Database::Sqlite("tracker-server.sqlite3".into()),
+        };
+        Ok(Self {
+            command,
+            address: var("TRACKER_SERVER_ADDRESS").unwrap_or_else(|| "127.0.0.1:8080".to_owned()),
+            database,
+            config,
+        })
+    }
+}
+
+/// An address or a network, such as `10.0.0.0/8`, of trusted proxies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProxyNetwork {
+    network: IpAddr,
+    prefix: u8,
+}
+
+impl ProxyNetwork {
+    pub fn contains(&self, address: IpAddr) -> bool {
+        match (self.network, address) {
+            (IpAddr::V4(network), IpAddr::V4(address)) => same_prefix(
+                network.to_bits().into(),
+                address.to_bits().into(),
+                self.prefix,
+                32,
+            ),
+            (IpAddr::V6(network), IpAddr::V6(address)) => {
+                same_prefix(network.to_bits(), address.to_bits(), self.prefix, 128)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn same_prefix(network: u128, address: u128, prefix: u8, width: u8) -> bool {
+    let ignored = u32::from(width - prefix);
+    network.checked_shr(ignored).unwrap_or(0) == address.checked_shr(ignored).unwrap_or(0)
+}
+
+impl FromStr for ProxyNetwork {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = || format!("{text:?} is not an address or network");
+        let (address, prefix) = match text.split_once('/') {
+            Some((address, prefix)) => (address, Some(prefix)),
+            None => (text, None),
+        };
+        let network: IpAddr = address.parse().map_err(|_| invalid())?;
+        let width = if network.is_ipv4() { 32 } else { 128 };
+        let prefix = match prefix {
+            Some(prefix) => prefix.parse().map_err(|_| invalid())?,
+            None => width,
+        };
+        if prefix > width {
+            return Err(invalid());
+        }
+        Ok(Self { network, prefix })
+    }
+}

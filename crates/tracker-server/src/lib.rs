@@ -15,12 +15,14 @@ use tracker_proto::{Error, ErrorCode};
 mod api;
 mod limits;
 mod postgres;
+mod settings;
 mod sqlite;
 mod storage;
 
 pub use api::Config;
 pub use limits::RateLimits;
 pub use postgres::PostgresStorage;
+pub use settings::{Command, Database, ProxyNetwork, Settings};
 pub use sqlite::SqliteStorage;
 pub use storage::{
     ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage,
