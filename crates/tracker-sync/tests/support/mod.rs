@@ -41,13 +41,21 @@ impl InProcess {
     }
 
     pub fn with_config(config: Config) -> Self {
+        Self::open(config, Path::new(":memory:"))
+    }
+
+    /// A relay whose database is the SQLite file at `path`.
+    pub fn at(path: &Path) -> Self {
+        Self::open(Config::new(origin()), path)
+    }
+
+    fn open(config: Config, path: &Path) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .expect("runtime");
-        let storage =
-            runtime.block_on(async { SqliteStorage::open(":memory:").await.expect("storage") });
+        let storage = runtime.block_on(async { SqliteStorage::open(path).await.expect("storage") });
         Self {
             runtime: std::sync::Arc::new(runtime),
             router: router(storage.clone(), config),
@@ -321,4 +329,44 @@ fn store_identity(
             tracker_core::DeviceId::from_bytes([0; 16]),
         )
         .expect("the store has an identity")
+}
+
+/// Sets notes and adds a label on the store's only task.
+pub fn edit_task(store: &mut Store, notes: &str, label: &str) {
+    use tracker_core::{
+        ActorId, HlcClock, LabelChange, OpId, OpMeta, TaskPatch, set_label, set_task_fields,
+    };
+    let now = 1_700_000_000_000;
+    let mut write = store.begin_write().expect("write");
+    let (account, device) = store_identity(&write);
+    let task = *write.view().tasks.keys().next().expect("a task");
+    let mut clock = HlcClock::resume(device, write.last_hlc().expect("clock").expect("ops"));
+    let mut meta = || OpMeta {
+        id: OpId::from_bytes(*uuid_bytes()),
+        device,
+        actor: ActorId::from_bytes(*account.as_bytes()),
+        hlc: clock.tick(now).expect("tick"),
+    };
+    let patch = TaskPatch {
+        notes: Some(Some(notes.to_owned())),
+        ..TaskPatch::default()
+    };
+    let op = set_task_fields(write.view(), task, patch, meta()).expect("notes");
+    write.append(&op, now).expect("append");
+    let op = set_label(
+        write.view(),
+        task,
+        label.to_owned(),
+        LabelChange::Add,
+        meta(),
+    )
+    .expect("label");
+    write.append(&op, now).expect("append");
+    write.commit().expect("commit");
+}
+
+fn uuid_bytes() -> Box<[u8; 16]> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).expect("random");
+    Box::new(bytes)
 }
