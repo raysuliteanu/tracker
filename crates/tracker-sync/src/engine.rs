@@ -40,10 +40,17 @@ pub struct PushReport {
 #[derive(Debug, Default)]
 pub struct PullReport {
     pub applied: usize,
+    /// Ops held because their clock is more than a day ahead.
+    pub quarantined: usize,
+    /// Held ops applied now that local time has caught up.
+    pub released: usize,
     pub rejected: usize,
     pub conflicts: Vec<OpId>,
     pub faults: Vec<(StreamId, SyncError)>,
 }
+
+/// How far ahead of local time a remote op may be before it is held (§6.1).
+pub const SKEW_LIMIT_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// How many times one sync proposes keyring records after losing a race.
 const KEYRING_ATTEMPTS: usize = 8;
@@ -206,7 +213,10 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
     /// records are not authentic, or whose key is missing, stops and is
     /// reported; the others go on. `now` is the receive time in Unix ms.
     pub fn pull(&mut self, now: u64) -> Result<PullReport, SyncError> {
-        let mut report = PullReport::default();
+        let mut report = PullReport {
+            released: self.store.release_quarantine(now, SKEW_LIMIT_MS)?,
+            ..PullReport::default()
+        };
         let projects: Vec<[u8; 16]> = self.keyring.projects().copied().collect();
         for project in projects {
             match self.pull_project(project, now, &mut report) {
@@ -245,6 +255,9 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             let mut records = Vec::with_capacity(pull.entries.len());
             for entry in &pull.entries {
                 let content = match self.decode_entry(project, stream, &entry.envelope)? {
+                    Ok(op) if op.hlc.wall_ms() > now.saturating_add(SKEW_LIMIT_MS) => {
+                        Pulled::Future(op)
+                    }
                     Ok(op) => Pulled::Op(op),
                     Err(reason) => Pulled::Rejected(reason),
                 };
@@ -267,6 +280,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             let page = self.store.apply_pulled(&records, now, &next)?;
             report.applied += page.appended;
             report.rejected += page.rejected;
+            report.quarantined += page.quarantined;
             report.conflicts.extend(page.conflicts);
             if last.seq == pull.head {
                 return Ok(());

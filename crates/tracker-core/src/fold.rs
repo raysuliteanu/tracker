@@ -106,6 +106,18 @@ pub enum Entity {
 /// Entities that share an op are linked. Folding all the ops of a linked group
 /// gives those entities the same state as folding the whole log, so a new rule
 /// that makes one entity depend on another must also link them here.
+/// Whether the fold would discard any field value `op` writes, because the
+/// field already holds a newer one. Local ops normally never lose; one can
+/// only after this device accepted an op from a clock that is ahead.
+pub fn would_lose(view: &View, op: &Op) -> Result<bool, Error> {
+    let mut after = view.clone();
+    apply(&mut after, op)?;
+    let lost = |meta: &crate::FieldMeta| {
+        meta.winner.stamp.op != op.id && meta.superseded.iter().any(|value| value.stamp.op == op.id)
+    };
+    Ok(after.task_meta.values().any(lost) || after.project_meta.values().any(lost))
+}
+
 pub fn affected_entities(op: &Op) -> BTreeSet<Entity> {
     if !op.is_supported() {
         return BTreeSet::new();

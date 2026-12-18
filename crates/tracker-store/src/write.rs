@@ -59,6 +59,15 @@ impl WriteTransaction<'_> {
         local_identity_from(&self.transaction)
     }
 
+    /// The view with field metadata, which `view` leaves out.
+    pub fn view_with_meta(&self) -> Result<View, Error> {
+        load_view(&self.transaction, true)
+    }
+
+    pub fn has_accepted_future(&self) -> Result<bool, Error> {
+        crate::identity::has_accepted_future_from(&self.transaction)
+    }
+
     pub fn account_inbox(&self) -> Result<Option<tracker_core::ProjectId>, Error> {
         crate::sync::account_inbox_from(&self.transaction)
     }

@@ -1,5 +1,6 @@
-//! Once enrolled, the CLI finds the Inbox by the account's ID, never by name,
-//! and keeps it unarchived (ADR 0005).
+//! Local commands that follow sync rules: once enrolled, the Inbox is found by
+//! the account's ID and kept unarchived (ADR 0005), and an edit that would lose
+//! to an accepted future op is refused (§6.1).
 
 #![allow(clippy::expect_used)]
 
@@ -87,4 +88,72 @@ fn the_inbox_is_found_by_id_and_cannot_be_archived() {
     let output = run(home.path(), &["project", "archive", &id]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("while sync is enabled"));
+}
+
+/// An op from a clock far ahead, accepted on this device, retitles the task.
+fn accept_future_title(home: &std::path::Path) -> String {
+    use tracker_core::{ActorId, DeviceId, Hlc, Op, OpId, OpKind, TaskSet, encode_body};
+    use tracker_store::{Pulled, PulledRecord, StreamCursor, StreamKind};
+
+    let mut store = Store::open(home.join("tracker.sqlite3")).expect("store");
+    let view = store.load_summary().expect("view");
+    let task = view.tasks.values().next().expect("task");
+    let device = DeviceId::from_bytes([0xdd; 16]);
+    let mut body = TaskSet::new(task.id);
+    body.title = Some("from the future".to_owned());
+    let op = Op {
+        id: OpId::from_bytes([0xee; 16]),
+        device,
+        actor: ActorId::from_bytes([1; 16]),
+        // 2100-01-01: far ahead of any test run.
+        hlc: Hlc::new(4_102_444_800_000, 0, device),
+        project: task.project,
+        kind: OpKind::TaskSet,
+        kind_ver: 1,
+        body: encode_body(&body).expect("body"),
+    };
+    let record = PulledRecord {
+        seq: 1,
+        envelope: "{}".to_owned(),
+        content: Pulled::Future(op),
+    };
+    let cursor = StreamCursor {
+        stream: [7; 32],
+        kind: StreamKind::Project,
+        seq: 1,
+        op: Some([8; 32]),
+    };
+    store
+        .apply_pulled(&[record], 1, &cursor)
+        .expect("quarantine");
+    assert_eq!(store.accept_quarantined().expect("accept"), 1);
+    task.id.to_string()
+}
+
+#[test]
+fn a_local_edit_that_would_lose_to_an_accepted_future_op_is_refused() {
+    let home = tempfile::tempdir().expect("home");
+    success(home.path(), &["add", "task"]);
+    let task = accept_future_title(home.path());
+    let store = Store::open(home.path().join("tracker.sqlite3")).expect("store");
+    let ops = store.all_ops().expect("ops").len();
+
+    let output = run(home.path(), &["edit", &task, "--title", "mine"]);
+
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ahead"));
+    assert_eq!(
+        store.all_ops().expect("ops").len(),
+        ops,
+        "nothing is stored"
+    );
+    success(
+        home.path(),
+        &["edit", &task, "--notes", "another field is fine"],
+    );
 }

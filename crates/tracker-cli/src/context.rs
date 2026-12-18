@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Context as _;
 use tracker_core::{
     AccountId, ActorId, DeviceId, HlcClock, Op, OpMeta, ProjectId, TaskId, View,
-    assign_missing_names, default_project, ensure_inbox,
+    assign_missing_names, default_project, ensure_inbox, would_lose,
 };
 use tracker_store::{Store, WriteTransaction};
 use uuid::Uuid;
@@ -120,6 +120,15 @@ impl Writer<'_> {
     }
 
     pub fn append(&mut self, op: &Op) -> anyhow::Result<()> {
+        // Never store a change that the fold would discard (§6.1).
+        if self.transaction.has_accepted_future()?
+            && would_lose(&self.transaction.view_with_meta()?, op)?
+        {
+            return Err(crate::error::AppError::conflict(
+                "a change accepted from a device whose clock is ahead holds a newer value for this field; it cannot be changed until that time",
+            )
+            .into());
+        }
         self.transaction
             .append(op, now_ms()?)
             .context("append Tracker operation")

@@ -323,6 +323,8 @@ impl Store {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pulled {
     Op(tracker_core::Op),
+    /// An authentic op too far ahead of local time, held until released.
+    Future(tracker_core::Op),
     Rejected(String),
 }
 
@@ -339,6 +341,7 @@ pub struct PulledRecord {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PulledPage {
     pub appended: usize,
+    pub quarantined: usize,
     pub rejected: usize,
     /// Received ops that differ from a local op with the same ID.
     pub conflicts: Vec<tracker_core::OpId>,
@@ -382,6 +385,20 @@ impl Store {
             for record in records {
                 let reason = match &record.content {
                     Pulled::Rejected(reason) => reason.clone(),
+                    Pulled::Future(op) => {
+                        page.quarantined += transaction.execute(
+                            "INSERT OR IGNORE INTO sync_quarantine (stream, seq, op_id, wall_ms, op)
+                             VALUES (?1, ?2, ?3, ?4, ?5)",
+                            params![
+                                cursor.stream,
+                                crate::log::to_i64(record.seq, "seq")?,
+                                op.id.to_string(),
+                                crate::log::to_i64(op.hlc.wall_ms(), "wall_ms")?,
+                                op.to_cbor()?,
+                            ],
+                        )?;
+                        continue;
+                    }
                     Pulled::Op(op) => {
                         match crate::log::read_ops(&mut existing, [op.id.to_string()])?.first() {
                             Some(stored) if stored.op == *op => continue,
@@ -421,6 +438,56 @@ impl Store {
         set_stream_cursor_to(&transaction, cursor)?;
         transaction.commit()?;
         Ok(page)
+    }
+
+    /// Ops held because their clock was too far ahead, oldest first.
+    pub fn quarantined(&self) -> Result<Vec<tracker_core::Op>, Error> {
+        quarantined_from(self.connection(), None)
+    }
+
+    /// Applies held ops that are no longer more than `limit` ms ahead of
+    /// `now`, as for any pulled op. Returns how many were released.
+    pub fn release_quarantine(&mut self, now: u64, limit: u64) -> Result<usize, Error> {
+        self.apply_quarantined(Some(now.saturating_add(limit)), false)
+    }
+
+    /// Applies every held op on this device only. The clock ignores accepted
+    /// ops while they are still in the future, so one bad clock cannot spread.
+    pub fn accept_quarantined(&mut self) -> Result<usize, Error> {
+        self.apply_quarantined(None, true)
+    }
+
+    fn apply_quarantined(&mut self, until: Option<u64>, accepted: bool) -> Result<usize, Error> {
+        let received_at = crate::identity::now_ms();
+        let transaction = self
+            .connection_mut()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let ops = quarantined_from(&transaction, until)?;
+        let mut changed = std::collections::BTreeSet::new();
+        for op in &ops {
+            let known: bool = transaction.query_row(
+                "SELECT EXISTS (SELECT 1 FROM ops WHERE id = ?1)",
+                [op.id.to_string()],
+                |row| row.get(0),
+            )?;
+            if !known {
+                crate::log::append_op_to(&transaction, op, crate::Origin::Remote, received_at)?;
+                changed.extend(tracker_core::affected_entities(op));
+                if accepted {
+                    transaction.execute(
+                        "INSERT OR IGNORE INTO accepted_future (op_id) VALUES (?1)",
+                        [op.id.to_string()],
+                    )?;
+                }
+            }
+            transaction.execute(
+                "DELETE FROM sync_quarantine WHERE op_id = ?1",
+                [op.id.to_string()],
+            )?;
+        }
+        crate::view::refold_affected(&transaction, changed)?;
+        transaction.commit()?;
+        Ok(ops.len())
     }
 
     pub fn rejected_records(&self) -> Result<Vec<RejectedRecord>, Error> {
@@ -605,3 +672,30 @@ pub(crate) fn account_inbox_from(
 }
 
 pub(super) const INBOX_SCHEMA: &str = "ALTER TABLE sync_enrollment ADD COLUMN inbox TEXT;";
+
+fn quarantined_from(
+    connection: &Connection,
+    until: Option<u64>,
+) -> Result<Vec<tracker_core::Op>, Error> {
+    let until = crate::log::to_i64(until.unwrap_or(i64::MAX as u64), "wall_ms")?;
+    let mut statement = connection.prepare(
+        "SELECT op FROM sync_quarantine WHERE wall_ms <= ?1 ORDER BY wall_ms, stream, seq",
+    )?;
+    let rows = statement.query_map([until], |row| row.get::<_, Vec<u8>>(0))?;
+    rows.map(|row| Ok(tracker_core::Op::from_cbor(&row?)?))
+        .collect()
+}
+
+pub(super) const QUARANTINE_SCHEMA: &str = r#"
+CREATE TABLE sync_quarantine (
+    stream BLOB NOT NULL,
+    seq INTEGER NOT NULL,
+    op_id TEXT NOT NULL,
+    wall_ms INTEGER NOT NULL,
+    op BLOB NOT NULL,
+    PRIMARY KEY (stream, seq)
+);
+CREATE TABLE accepted_future (
+    op_id TEXT PRIMARY KEY
+);
+"#;
