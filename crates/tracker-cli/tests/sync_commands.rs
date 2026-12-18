@@ -841,3 +841,84 @@ fn sync_now_waits_for_a_running_daemon_instead_of_failing() {
         success(home.path(), &url, &["sync", "now"], None);
     }
 }
+
+/// A relay for another origin, on another loopback port.
+fn other_relay(origin: &str) -> (tokio::runtime::Runtime, String) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let address = runtime.block_on(async {
+        let storage = tracker_server::SqliteStorage::open(":memory:")
+            .await
+            .expect("storage");
+        let config = tracker_server::Config::new(origin.parse().expect("origin"));
+        let app = tracker_server::router(storage, config)
+            .into_make_service_with_connect_info::<SocketAddr>();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        address
+    });
+    (runtime, format!("http://{address}"))
+}
+
+#[test]
+fn sync_repair_restores_a_relay_and_moves_to_another() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    let phrase = new_account(home.path(), &url);
+    success(home.path(), &url, &["add", "kept by this device"], None);
+    success(home.path(), &url, &["sync", "now"], None);
+
+    let repaired = success(home.path(), &url, &["sync", "repair"], None);
+    assert!(repaired.contains("repaired"), "{repaired}");
+
+    const OTHER: &str = "https://other.test";
+    let (_other_runtime, other_url) = other_relay(OTHER);
+    let moved = success(
+        home.path(),
+        &other_url,
+        &["sync", "repair", "--relay", OTHER],
+        None,
+    );
+    assert!(moved.contains("moved"), "{moved}");
+    let status: serde_json::Value = serde_json::from_str(&success(
+        home.path(),
+        &other_url,
+        &["--json", "sync", "status"],
+        None,
+    ))
+    .expect("JSON");
+    assert_eq!(status["result"]["data"]["relay"], OTHER);
+
+    let fresh = tempfile::tempdir().expect("home");
+    let join = [
+        "sync",
+        "enable",
+        "--relay",
+        OTHER,
+        "--secret-store",
+        "file",
+        "--join",
+        "--phrase-stdin",
+    ];
+    success(
+        fresh.path(),
+        &other_url,
+        &join,
+        Some(&format!("{phrase}\n")),
+    );
+    assert!(success(fresh.path(), &other_url, &["list"], None).contains("kept by this device"));
+
+    let never = tempfile::tempdir().expect("home");
+    assert_eq!(
+        tracker(never.path(), &url, &["sync", "repair"], None)
+            .status
+            .code(),
+        Some(2)
+    );
+}

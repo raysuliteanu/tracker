@@ -62,6 +62,9 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             crate::sync::enable(args, json)
         }
         Some(Command::Sync(crate::cli::SyncCommand::Now)) => crate::sync::now(json),
+        Some(Command::Sync(crate::cli::SyncCommand::Repair(args))) => {
+            crate::sync::repair(args, json)
+        }
         Some(Command::Daemon(command)) => crate::daemon::command(command, json),
         Some(Command::Sync(crate::cli::SyncCommand::Disable)) => crate::sync::disable(json),
         Some(Command::Sync(crate::cli::SyncCommand::Devices)) => crate::sync::devices(json),

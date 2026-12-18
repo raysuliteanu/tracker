@@ -360,6 +360,63 @@ fn sync_recorded(
     }
 }
 
+pub fn repair(args: crate::cli::SyncRepairArgs, json: bool) -> anyhow::Result<()> {
+    let paths = StorePaths::discover().context("discover Tracker paths")?;
+    let mut context = Context::open()?;
+    let enrollment = enrolled(&context)?;
+    let (recorded_origin, secrets) = recorded(&paths, &enrollment)?;
+    let origin: Origin = match &args.relay {
+        Some(relay) => relay.parse().map_err(|_| {
+            AppError::usage("--relay must be an HTTPS origin such as https://relay.example")
+        })?,
+        None => recorded_origin.clone(),
+    };
+    let invite = args
+        .invite
+        .as_deref()
+        .map(str::parse::<InviteCode>)
+        .transpose()
+        .map_err(|_| AppError::usage("--invite is not a valid invite code"))?;
+    let moving = origin != recorded_origin;
+    let transport = transport(&origin)?;
+    // The daemon may be syncing; wait for it rather than fail.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let result = SyncEngine::open_at(
+            &mut context.store,
+            &transport,
+            secrets.as_ref(),
+            origin.clone(),
+        )
+        .and_then(|mut engine| engine.repair(invite, &mut OsRandom, now_ms().unwrap_or(0)));
+        match result {
+            Err(SyncError::Busy) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => {
+                result.map_err(|error| {
+                    AppError::Sync(format!("repair failed: {error}; it is safe to run again"))
+                })?;
+                break;
+            }
+        }
+    }
+    if moving {
+        // A running daemon still talks to the old relay.
+        crate::daemon::restart_if_running(&paths)?;
+    }
+    let message = if moving {
+        format!("moved sync to {}", origin.as_str())
+    } else {
+        format!("repaired sync with {}", origin.as_str())
+    };
+    if json {
+        return print_json(ResultData::Message { message });
+    }
+    println!("{message}");
+    Ok(())
+}
+
 pub fn now(json: bool) -> anyhow::Result<()> {
     let paths = StorePaths::discover().context("discover Tracker paths")?;
     let mut context = Context::open()?;

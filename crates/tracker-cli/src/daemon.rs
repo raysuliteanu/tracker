@@ -68,6 +68,14 @@ pub fn command(command: DaemonCommand, json: bool) -> anyhow::Result<()> {
     }
 }
 
+/// Restarts the daemon if it is running, as after moving to another relay.
+pub(crate) fn restart_if_running(paths: &StorePaths) -> anyhow::Result<()> {
+    if stop(paths)?.is_some() {
+        start(paths)?;
+    }
+    Ok(())
+}
+
 fn report(json: bool, message: String) -> anyhow::Result<()> {
     if json {
         return print_json(ResultData::Message { message });

@@ -58,6 +58,7 @@ tracker sync enable --relay <https-origin> --join [--phrase-stdin]
 tracker sync now
 tracker sync status
 tracker sync accept
+tracker sync repair [--relay <https-origin>] [--invite <code>]
 tracker sync disable
 tracker sync devices
 tracker daemon start|stop|status|restart|install

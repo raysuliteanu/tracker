@@ -124,6 +124,286 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         })
     }
 
+    /// Opens the engine against a relay at another origin, for
+    /// `tracker sync repair --relay`. The store switches to it only after a
+    /// repair there succeeds.
+    pub fn open_at(
+        store: &'a mut Store,
+        transport: &'a T,
+        secrets: &dyn SecretStore,
+        origin: Origin,
+    ) -> Result<Self, SyncError> {
+        let mut engine = Self::open(store, transport, secrets)?;
+        engine.origin = origin;
+        Ok(engine)
+    }
+
+    /// Restores what the relay lost, as after a restore from an older backup
+    /// (docs/sync-wire-protocol.md, "Relay restore and repair"): registers
+    /// this device or account again if needed, re-appends keyring records the
+    /// relay lost, pulls every project stream from the start, and pushes every
+    /// op in the local log. Each step is idempotent, so an interrupted repair
+    /// can run again. Local history is never deleted. On success, a store
+    /// opened with `open_at` switches to the new relay.
+    pub fn repair(
+        &mut self,
+        invite: Option<tracker_proto::InviteCode>,
+        random: &mut impl SecureRandom,
+        now: u64,
+    ) -> Result<(), SyncError> {
+        self.ensure_registered(invite)?;
+        self.repair_keyring(random)?;
+        let streams: Vec<[u8; 32]> = self
+            .keyring
+            .projects()
+            .filter_map(|project| self.keyring.latest(project).map(|(stream, _, _)| stream))
+            .collect();
+        for stream in &streams {
+            self.store.reset_stream_cursor(stream)?;
+        }
+        let pulled = self.pull(now)?;
+        if let Some((_, error)) = pulled.faults.into_iter().next() {
+            return Err(error);
+        }
+        self.store.requeue_log()?;
+        self.push(random)?;
+        if self.origin.as_str() != self.enrollment.relay {
+            self.store.set_enrollment_relay(self.origin.as_str())?;
+        }
+        self.store.record_sync_success(now)?;
+        Ok(())
+    }
+
+    /// Signs in, registering this device again, or the whole account, if the
+    /// relay no longer knows it. Both use only stored keys, not the phrase.
+    fn ensure_registered(
+        &self,
+        invite: Option<tracker_proto::InviteCode>,
+    ) -> Result<(), SyncError> {
+        let unknown = |error: &SyncError| {
+            matches!(
+                error,
+                SyncError::Rejected {
+                    code: ErrorCode::NotFound | ErrorCode::InvalidProof | ErrorCode::InvalidToken,
+                    ..
+                }
+            )
+        };
+        match self.sign_in() {
+            Ok(_) => return Ok(()),
+            Err(error) if unknown(&error) => {}
+            Err(error) => return Err(error),
+        }
+        match self.register(Action::Join, None) {
+            Ok(()) => Ok(()),
+            Err(error) if unknown(&error) => self.register(Action::Create, invite),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn register(
+        &self,
+        action: Action,
+        invite: Option<tracker_proto::InviteCode>,
+    ) -> Result<(), SyncError> {
+        let device_key = DeviceKey::from_bytes(self.enrollment.device_key);
+        let certificate = tracker_proto::Certificate::from_bytes(self.enrollment.certificate);
+        let challenge: ChallengeResponse = self.relay.post(
+            "/v1/challenges",
+            &ChallengeRequest {
+                action,
+                account_id: self.account_id,
+                device_id: self.device_id,
+                device_key,
+            },
+            None,
+        )?;
+        let proof = Proof::from_bytes(
+            self.secrets.device.sign(
+                &AuthProof {
+                    action,
+                    origin: &self.origin,
+                    account: self.account_id,
+                    device: self.device_id,
+                    device_key,
+                    challenge: challenge.challenge,
+                }
+                .frame(),
+            ),
+        );
+        let registered: tracker_proto::Account = if action == Action::Create {
+            self.relay.post(
+                "/v1/accounts",
+                &tracker_proto::CreateAccount {
+                    challenge: challenge.challenge,
+                    proof,
+                    account_key: tracker_proto::AccountKey::from_bytes(self.enrollment.account_key),
+                    certificate,
+                    invite_code: invite,
+                },
+                None,
+            )?
+        } else {
+            self.relay.post(
+                "/v1/devices",
+                &tracker_proto::JoinDevice {
+                    challenge: challenge.challenge,
+                    proof,
+                    certificate,
+                },
+                None,
+            )?
+        };
+        if registered.account_id != self.account_id
+            || registered.keyring_stream != self.keyring_stream
+        {
+            return Err(SyncError::IdentityMismatch);
+        }
+        Ok(())
+    }
+
+    /// Makes the relay's keyring hold every record this store has confirmed,
+    /// re-appending lost ones in their original order, then takes the
+    /// relay's keyring as the local copy.
+    fn repair_keyring(&mut self, random: &mut impl SecureRandom) -> Result<(), SyncError> {
+        let local: Vec<(KeyringEntry, KeyringRecord)> = {
+            let mut entries: Vec<KeyringEntry> = self
+                .store
+                .keyring_entries()?
+                .into_iter()
+                .filter(|entry| entry.seq.is_some())
+                .collect();
+            entries.sort_by_key(|entry| entry.seq);
+            entries
+                .into_iter()
+                .map(|entry| {
+                    let record = open_keyring_entry(&self.secrets, self.account_id, &entry)?;
+                    Ok((entry, record))
+                })
+                .collect::<Result<_, SyncError>>()?
+        };
+        for _ in 0..KEYRING_ATTEMPTS {
+            let (relayed, state, head) = self.read_whole_keyring()?;
+            let mut state = state;
+            let mut missing = Vec::new();
+            for (entry, record) in &local {
+                match relayed
+                    .iter()
+                    .find(|(stored, _)| stored.record_id == entry.record_id)
+                {
+                    Some((_, theirs)) if theirs.encode() == record.encode() => {}
+                    Some(_) => {
+                        return Err(SyncError::Keyring(
+                            "the relay holds another record with a local record's ID".to_owned(),
+                        ));
+                    }
+                    None => {
+                        state.apply(copy_record(record)?).map_err(|conflict| {
+                            SyncError::Keyring(format!("cannot repair the keyring: {conflict}"))
+                        })?;
+                        missing.push((entry.record_id, copy_record(record)?));
+                    }
+                }
+            }
+            if missing.is_empty() {
+                let last = relayed
+                    .last()
+                    .map(|(entry, _)| (entry.seq.unwrap_or(0), entry.record_id));
+                let cursor = StreamCursor {
+                    stream: *self.keyring_stream.as_bytes(),
+                    kind: StreamKind::Keyring,
+                    seq: last.map_or(0, |(seq, _)| seq),
+                    op: last.map(|(_, id)| id),
+                };
+                let entries: Vec<KeyringEntry> =
+                    relayed.into_iter().map(|(entry, _)| entry).collect();
+                self.store.replace_keyring(&entries, &cursor)?;
+                self.keyring = state;
+                return Ok(());
+            }
+            let mut head = head;
+            for (record_id, record) in missing {
+                let envelope =
+                    self.seal_keyring_record(&record, WireOpId::from_bytes(record_id), random)?;
+                let push = Push {
+                    envelopes: vec![envelope],
+                    if_head: Some(
+                        Sequence::new(head)
+                            .ok_or(SyncError::Keyring("head out of range".to_owned()))?,
+                    ),
+                };
+                let path = format!("/v1/streams/{}/ops", self.keyring_stream);
+                match self
+                    .authorized(|token| self.relay.post::<_, PushResult>(&path, &push, Some(token)))
+                {
+                    Ok(result) => {
+                        if let Some(entry) = result.entries.first() {
+                            head = entry.seq.get();
+                        }
+                    }
+                    // Another device appended; read the keyring again.
+                    Err(SyncError::Rejected {
+                        code: ErrorCode::HeadChanged,
+                        ..
+                    }) => break,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Err(SyncError::Busy)
+    }
+
+    /// The relay's whole keyring, verified and opened, with the rules applied
+    /// in order, and its head.
+    #[expect(clippy::type_complexity, reason = "a private helper's tuple")]
+    fn read_whole_keyring(
+        &self,
+    ) -> Result<(Vec<(KeyringEntry, KeyringRecord)>, KeyringState, u64), SyncError> {
+        let stream = self.keyring_stream;
+        let mut state = KeyringState::new(*stream.as_bytes());
+        let mut entries = Vec::new();
+        let mut cursor = StreamCursor {
+            stream: *stream.as_bytes(),
+            kind: StreamKind::Keyring,
+            seq: 0,
+            op: None,
+        };
+        loop {
+            let Some(pull) = self.fetch_page(&stream, &cursor)? else {
+                return Ok((entries, state, 0));
+            };
+            for entry in &pull.entries {
+                let header = self.verify_envelope(&entry.envelope, stream, true)?;
+                let record = KeyringRecord::open(
+                    &self.secrets.keyring_key,
+                    &header.aad(),
+                    entry.envelope.ciphertext.as_bytes(),
+                )
+                .map_err(|error| SyncError::Keyring(error.to_string()))?;
+                state
+                    .apply(copy_record(&record)?)
+                    .map_err(|conflict| SyncError::Keyring(conflict.to_string()))?;
+                let json = serde_json::to_string(&entry.envelope)
+                    .map_err(|error| SyncError::Keyring(error.to_string()))?;
+                entries.push((
+                    KeyringEntry {
+                        record_id: *entry.envelope.op_id.as_bytes(),
+                        seq: Some(entry.seq.get()),
+                        envelope: json,
+                    },
+                    record,
+                ));
+            }
+            match pull.entries.last() {
+                Some(last) if last.seq != pull.head => {
+                    cursor.seq = last.seq.get();
+                    cursor.op = Some(*last.envelope.op_id.as_bytes());
+                }
+                _ => return Ok((entries, state, pull.head.get())),
+            }
+        }
+    }
+
     /// The account's person ID and Inbox, once the keyring confirms them.
     pub fn keyring_identity(&self) -> Option<([u8; 16], [u8; 16])> {
         self.keyring.identity()
@@ -931,4 +1211,10 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+/// A second copy of a record. Records are not `Clone`, since they can hold
+/// keys; this goes through their wiped encoding.
+fn copy_record(record: &KeyringRecord) -> Result<KeyringRecord, SyncError> {
+    KeyringRecord::decode(&record.encode()).map_err(|error| SyncError::Keyring(error.to_string()))
 }

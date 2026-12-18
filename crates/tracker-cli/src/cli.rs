@@ -272,9 +272,22 @@ pub enum SyncCommand {
     Devices,
     /// Show whether sync is on, when it last succeeded, and what waits.
     Status,
+    /// Restore what the relay lost, or move to another relay with --relay.
+    Repair(SyncRepairArgs),
     /// Apply changes held because their device's clock is more than a day
     /// ahead, on this device only.
     Accept,
+}
+
+#[derive(Debug, Args)]
+pub struct SyncRepairArgs {
+    /// Move to the relay at this HTTPS origin; the store switches to it only
+    /// after the repair there succeeds.
+    #[arg(long)]
+    pub relay: Option<String>,
+    /// An invite code, if the relay requires one to create the account again.
+    #[arg(long)]
+    pub invite: Option<String>,
 }
 
 #[derive(Debug, Args)]

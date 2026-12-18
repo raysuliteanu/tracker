@@ -252,6 +252,61 @@ impl Store {
         transaction.commit()?;
         Ok(())
     }
+
+    /// Replaces the confirmed keyring with the relay's whole keyring, as after
+    /// a repair, in one transaction. Pending proposals are kept.
+    pub fn replace_keyring(
+        &self,
+        entries: &[KeyringEntry],
+        cursor: &StreamCursor,
+    ) -> Result<(), Error> {
+        let transaction = self.connection().unchecked_transaction()?;
+        transaction.execute("DELETE FROM sync_keyring WHERE seq IS NOT NULL", [])?;
+        for entry in entries {
+            let seq = entry
+                .seq
+                .map(|seq| crate::log::to_i64(seq, "seq"))
+                .transpose()?;
+            transaction.execute(
+                "INSERT INTO sync_keyring (record_id, seq, envelope) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (record_id) DO UPDATE SET seq = excluded.seq, envelope = excluded.envelope",
+                params![entry.record_id, seq, entry.envelope],
+            )?;
+        }
+        set_stream_cursor_to(&transaction, cursor)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Forgets a stream's cursor, so the next pull starts from the beginning.
+    pub fn reset_stream_cursor(&self, stream: &[u8; 32]) -> Result<(), Error> {
+        self.connection().execute(
+            "DELETE FROM sync_streams WHERE stream = ?1",
+            [stream.as_slice()],
+        )?;
+        Ok(())
+    }
+
+    /// Queues every op in the log for upload again, as a repair does. The
+    /// relay answers ops it already holds with the stored entry.
+    pub fn requeue_log(&self) -> Result<(), Error> {
+        self.connection().execute(
+            "INSERT OR IGNORE INTO outbox (op_id, created_at) SELECT id, received_at FROM ops",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Points the enrollment at another relay, once a repair there succeeded.
+    pub fn set_enrollment_relay(&self, relay: &str) -> Result<(), Error> {
+        let changed = self
+            .connection()
+            .execute("UPDATE sync_enrollment SET relay = ?1", [relay])?;
+        if changed == 0 {
+            return Err(Error::NotEnrolled);
+        }
+        Ok(())
+    }
 }
 
 /// A local op waiting to be uploaded, with the envelope it was sealed in once
