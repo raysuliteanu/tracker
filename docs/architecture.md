@@ -379,7 +379,7 @@ Rules: no custom constructions; versioned key and envelope formats; constant-tim
 
 ### 9.4 Local key storage
 
-Key storage sits behind a small interface, so other secret managers can be added later. The device's signing seed and derived sync keys (never the account seed or phrase) live in the OS credential store where available (macOS Keychain, Secret Service on Linux) with a restricted-permission file fallback for headless hosts. The local store is a SQLite file, not encrypted at rest in v1.
+Key storage sits behind a small interface, so other secret managers can be added later. The device's signing seed and derived sync keys (never the account seed or phrase) live in the Secret Service on Linux, with a restricted-permission file for headless hosts. On macOS the file is the default and the Keychain a choice, because the Keychain prompts each rebuilt binary ([ADR 0008](adr/0008-macos-secret-file-default.md)). The local store is a SQLite file, not encrypted at rest in v1.
 
 SQLite itself has no built-in encryption (the official encryption extension is a paid product). The usual open-source route is SQLCipher (AES-256, page level), which `rusqlite` supports through the `bundled-sqlcipher` feature. Trade-offs that lead to deferring it:
 

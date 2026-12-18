@@ -69,6 +69,17 @@ pub enum SecretBackend {
 pub struct UnknownBackend;
 
 impl SecretBackend {
+    /// The backend a new enrollment uses unless the user chooses one. On macOS
+    /// the Keychain prompts after every rebuild of the binary, which blocks the
+    /// unattended daemon, so the file is the default there (ADR 0008).
+    pub const fn platform_default() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::File
+        } else {
+            Self::Os
+        }
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Os => "os",

@@ -293,8 +293,10 @@ password manager suits the recovery phrase better than device keys. V1 has the
 operating system's store and the file below. Record the backend at enrollment and
 keep using it; let the user choose the file explicitly.
 
-Use macOS Keychain or Linux Secret Service by default. On headless systems without the
-credential service, use a secret file in an owner-only directory (`0700`),
+Use Linux Secret Service by default. On macOS the default is the secret file, because the
+Keychain prompts each rebuilt binary before it can read an item that an earlier build saved
+([ADR 0008](adr/0008-macos-secret-file-default.md)); the Keychain remains a choice there. On
+headless systems without the credential service, use a secret file in an owner-only directory (`0700`),
 owner-only regular files (`0600`), atomic writes, and checks against symlinks or
 wrong ownership. Concurrent enrollment attempts for the same store must not
 clobber credentials or diverge on enrollment intent. Serialize initialization

@@ -252,3 +252,15 @@ fn the_os_store_saves_loads_and_deletes() {
     assert!(matches!(refused, Err(SecretStoreError::AlreadyExists)));
     assert!(store.load().expect("load").is_none());
 }
+
+/// ADR 0008: the Keychain prompts a rebuilt binary, so macOS uses the file.
+#[test]
+fn the_default_backend_works_unattended_after_an_upgrade() {
+    let expected = if cfg!(target_os = "macos") {
+        SecretBackend::File
+    } else {
+        SecretBackend::Os
+    };
+
+    assert_eq!(SecretBackend::platform_default(), expected);
+}
