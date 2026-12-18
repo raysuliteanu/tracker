@@ -314,3 +314,37 @@ fn a_disabled_store_contacts_nothing_and_re_enabling_syncs_pending_changes() {
     success(second.path(), &url, &["sync", "now"], None);
     assert!(success(second.path(), &url, &["list"], None).contains("made while disabled"));
 }
+
+#[test]
+fn sync_devices_lists_every_device_and_marks_this_one() {
+    let (_runtime, url) = relay();
+    let first = tempfile::tempdir().expect("home");
+    let phrase = new_account(first.path(), &url);
+    let second = tempfile::tempdir().expect("home");
+    let join = [&ENABLE[..], &["--join", "--phrase-stdin"]].concat();
+    success(second.path(), &url, &join, Some(&format!("{phrase}\n")));
+
+    let json: serde_json::Value = serde_json::from_str(&success(
+        first.path(),
+        &url,
+        &["--json", "sync", "devices"],
+        None,
+    ))
+    .expect("JSON");
+    let devices = json["result"]["data"]["devices"]
+        .as_array()
+        .expect("devices");
+    assert_eq!(json["result"]["kind"], "devices");
+    assert_eq!(devices.len(), 2);
+    assert_eq!(
+        devices
+            .iter()
+            .filter(|device| device["current"] == true)
+            .count(),
+        1
+    );
+
+    let text = success(second.path(), &url, &["sync", "devices"], None);
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert_eq!(text.matches("(this device)").count(), 1, "{text}");
+}

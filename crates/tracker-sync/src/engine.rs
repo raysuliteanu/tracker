@@ -783,7 +783,13 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         Ok(listed.device_key)
     }
 
-    /// The account's enrolled devices, as the relay lists them.
+    /// This device's ID in the account.
+    pub fn device_id(&self) -> DeviceId {
+        self.device_id
+    }
+
+    /// The account's enrolled devices. Each certificate is checked against the
+    /// pinned account key; an invalid one is a relay fault.
     pub fn devices(&self) -> Result<Vec<Device>, SyncError> {
         let mut devices = Vec::new();
         let mut after: Option<DeviceId> = None;
@@ -793,6 +799,21 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 None => "/v1/devices".to_owned(),
             };
             let page: DeviceList = self.authorized(|token| self.relay.get(&path, Some(token)))?;
+            for device in &page.devices {
+                let frame =
+                    device_certificate_frame(self.account_id, device.device_id, device.device_key);
+                verify_signature(
+                    &self.enrollment.account_key,
+                    &frame,
+                    device.certificate.as_bytes(),
+                )
+                .map_err(|_| {
+                    SyncError::RelayFault(format!(
+                        "device {} has an invalid certificate",
+                        device.device_id
+                    ))
+                })?;
+            }
             devices.extend(page.devices);
             match page.next_after {
                 Some(next) => after = Some(next),

@@ -247,6 +247,8 @@ pub enum SyncCommand {
     Now,
     /// Stop syncing. Local data, keys and pending changes are kept.
     Disable,
+    /// List the account's enrolled devices.
+    Devices,
 }
 
 #[derive(Debug, Args)]

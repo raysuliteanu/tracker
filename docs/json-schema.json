@@ -67,6 +67,24 @@
         "state"
       ]
     },
+    "DeviceJson": {
+      "description": "One enrolled device, as `sync devices` lists it.",
+      "type": "object",
+      "properties": {
+        "current": {
+          "description": "Whether this is the device running the command.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The device's ID in the sync account.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "current"
+      ]
+    },
     "FactorJson": {
       "type": "object",
       "properties": {
@@ -649,6 +667,33 @@
             "kind": {
               "type": "string",
               "const": "dependencies"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "devices": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/DeviceJson"
+                  }
+                }
+              },
+              "required": [
+                "devices"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "devices"
             }
           },
           "required": [

@@ -207,3 +207,70 @@ fn an_expired_session_is_renewed_once() {
 
     assert_eq!(engine.devices().expect("devices after renewal").len(), 1);
 }
+
+/// Changes one byte of each listed device's certificate.
+struct ForgedCertificates<T>(T);
+
+impl<T: tracker_sync::Transport> tracker_sync::Transport for ForgedCertificates<T> {
+    fn send(
+        &self,
+        request: tracker_sync::Request<'_>,
+    ) -> Result<tracker_sync::Response, tracker_sync::TransportError> {
+        let listing = request.path.starts_with("/v1/devices");
+        let mut response = self.0.send(request)?;
+        if listing && response.status == 200 {
+            let mut body: serde_json::Value = serde_json::from_slice(&response.body).expect("JSON");
+            for device in body["devices"].as_array_mut().expect("devices") {
+                let certificate = device["certificate"].as_str().expect("certificate");
+                let first = if certificate.starts_with('A') {
+                    'B'
+                } else {
+                    'A'
+                };
+                device["certificate"] =
+                    serde_json::Value::String(format!("{first}{}", &certificate[1..]));
+            }
+            response.body = serde_json::to_vec(&body).expect("JSON");
+        }
+        Ok(response)
+    }
+}
+
+#[test]
+fn a_listed_device_with_an_invalid_certificate_is_a_relay_fault() {
+    let relay = InProcess::new();
+    let home = tempfile::tempdir().expect("home");
+    let mut store = store(home.path());
+    let file = secrets(home.path());
+    create_account(
+        &mut store,
+        &relay,
+        &mut random(),
+        Enroll {
+            relay: origin(),
+            phrase: &phrase(1),
+            invite_code: None,
+            secrets: &file,
+            backend: BACKEND,
+        },
+    )
+    .expect("enroll");
+    {
+        let engine = SyncEngine::open(&mut store, &relay, &file).expect("engine");
+        let devices = engine.devices().expect("devices");
+        assert_eq!(
+            devices[0].device_id,
+            engine.device_id(),
+            "the current device is known"
+        );
+    }
+
+    let forged = ForgedCertificates(relay.clone());
+    let engine = SyncEngine::open(&mut store, &forged, &file).expect("engine");
+    let result = engine.devices();
+
+    assert!(
+        matches!(result, Err(tracker_sync::SyncError::RelayFault(_))),
+        "{result:?}"
+    );
+}

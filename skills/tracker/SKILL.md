@@ -57,6 +57,7 @@ tracker sync enable --relay <https-origin> [--invite <code>] [--secret-store os|
 tracker sync enable --relay <https-origin> --join [--phrase-stdin]
 tracker sync now
 tracker sync disable
+tracker sync devices
 tracker completions bash|zsh|fish
 ```
 

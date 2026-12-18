@@ -6,7 +6,8 @@ use anyhow::Context as _;
 use tracker_store::{EnrollmentState, StorePaths};
 use tracker_sync::{
     Enroll, FileSecretStore, HttpTransport, InviteCode, Origin, OsRandom, OsSecretStore,
-    RecoveryPhrase, SecretBackend, SecretStore, SyncError, create_account, join_account, sync_once,
+    RecoveryPhrase, SecretBackend, SecretStore, SyncEngine, SyncError, create_account,
+    join_account, sync_once,
 };
 
 use crate::{
@@ -14,7 +15,7 @@ use crate::{
     cli::SyncEnableArgs,
     context::{Context, now_ms},
     error::AppError,
-    output::ResultData,
+    output::{DeviceJson, ResultData},
 };
 
 const LOSS_WARNING: &str = "Write this phrase down and keep it safe. It is shown only now. \
@@ -174,12 +175,51 @@ pub fn disable(json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Syncs an enrolled store once with its recorded relay and secret store.
-fn sync_recorded(
+pub fn devices(json: bool) -> anyhow::Result<()> {
+    let paths = StorePaths::discover().context("discover Tracker paths")?;
+    let mut context = Context::open()?;
+    let enrollment = enrolled(&context)?;
+    let (origin, secrets) = recorded(&paths, &enrollment)?;
+    let transport = transport(&origin)?;
+    let engine = SyncEngine::open(&mut context.store, &transport, secrets.as_ref())
+        .map_err(|error| AppError::Sync(format!("cannot list devices: {error}")))?;
+    let current = engine.device_id();
+    let devices: Vec<DeviceJson> = engine
+        .devices()
+        .map_err(|error| AppError::Sync(format!("cannot list devices: {error}")))?
+        .into_iter()
+        .map(|device| DeviceJson {
+            id: device.device_id.to_string(),
+            current: device.device_id == current,
+        })
+        .collect();
+    if json {
+        return print_json(ResultData::Devices { devices });
+    }
+    for device in devices {
+        if device.current {
+            println!("{}  (this device)", device.id);
+        } else {
+            println!("{}", device.id);
+        }
+    }
+    Ok(())
+}
+
+/// The enrollment, if sync is enabled.
+fn enrolled(context: &Context) -> anyhow::Result<tracker_store::Enrollment> {
+    Ok(context
+        .store
+        .enrollment()?
+        .filter(|enrollment| enrollment.state == EnrollmentState::Enrolled)
+        .ok_or_else(|| AppError::usage("sync is not enabled; run tracker sync enable"))?)
+}
+
+/// The relay and secret store recorded at enrollment.
+fn recorded(
     paths: &StorePaths,
-    context: &mut Context,
     enrollment: &tracker_store::Enrollment,
-) -> anyhow::Result<(usize, tracker_sync::SyncOutcome)> {
+) -> anyhow::Result<(Origin, Box<dyn SecretStore>)> {
     let origin: Origin = enrollment
         .relay
         .parse()
@@ -188,7 +228,16 @@ fn sync_recorded(
         .secret_backend
         .parse()
         .context("the recorded secret store is unknown")?;
-    let secrets = secret_store(paths, backend);
+    Ok((origin, secret_store(paths, backend)))
+}
+
+/// Syncs an enrolled store once with its recorded relay and secret store.
+fn sync_recorded(
+    paths: &StorePaths,
+    context: &mut Context,
+    enrollment: &tracker_store::Enrollment,
+) -> anyhow::Result<(usize, tracker_sync::SyncOutcome)> {
+    let (origin, secrets) = recorded(paths, enrollment)?;
     let transport = transport(&origin)?;
     let outcome = sync_once(
         &mut context.store,
@@ -204,11 +253,7 @@ fn sync_recorded(
 pub fn now(json: bool) -> anyhow::Result<()> {
     let paths = StorePaths::discover().context("discover Tracker paths")?;
     let mut context = Context::open()?;
-    let enrollment = context
-        .store
-        .enrollment()?
-        .filter(|enrollment| enrollment.state == EnrollmentState::Enrolled)
-        .ok_or_else(|| AppError::usage("sync is not enabled; run tracker sync enable"))?;
+    let enrollment = enrolled(&context)?;
     let (_, outcome) = sync_recorded(&paths, &mut context, &enrollment)?;
     if let Some((stream, error)) = outcome.pull.faults.first() {
         return Err(AppError::Sync(format!("sync failed for stream {stream}: {error}")).into());

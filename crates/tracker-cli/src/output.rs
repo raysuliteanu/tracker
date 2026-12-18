@@ -21,6 +21,15 @@ impl JsonResult {
     }
 }
 
+/// One enrolled device, as `sync devices` lists it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeviceJson {
+    /// The device's ID in the sync account.
+    pub id: String,
+    /// Whether this is the device running the command.
+    pub current: bool,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum ResultData {
@@ -43,6 +52,9 @@ pub enum ResultData {
     Dependencies {
         task: String,
         dependencies: Vec<DependencyJson>,
+    },
+    Devices {
+        devices: Vec<DeviceJson>,
     },
     Synced {
         pushed: usize,
