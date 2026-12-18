@@ -44,8 +44,8 @@ docker compose exec relay tracker-server add-invite   # prints a code once; keep
 Copy `relay-root.crt` to both machines. On each, add `relay.internal` to
 `/etc/hosts` and trust the certificate, as the guide shows. The address is the
 relay host's, not a container's: `127.0.0.1` on the relay host itself, and its
-network address (`ipconfig getifaddr en0` on macOS, `hostname -I` on Linux) on
-the other machine. Then, on each:
+network address (`ipconfig getifaddr en0` on macOS,
+`ip -4 -brief addr show scope global` on Linux) on the other machine. Then, on each:
 
 ```sh
 curl https://relay.internal/v1/info    # JSON with the relay's limits

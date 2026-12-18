@@ -55,11 +55,13 @@ Then, on every device that syncs, including the relay host if it is one:
    On other devices, use the relay host's network address, for example
    `192.168.1.20 relay.internal`; find it on the relay host with
    `ipconfig getifaddr en0` on macOS (`en1` on some Macs) or
-   `hostname -I` on Linux.
+   `ip -4 -brief addr show scope global` on Linux, which lists each interface
+   with its address; use the part before the `/`.
 2. Trust Caddy's root certificate:
    - macOS: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain relay-root.crt`
    - Debian or Ubuntu: `sudo cp relay-root.crt /usr/local/share/ca-certificates/tracker-relay.crt && sudo update-ca-certificates`
    - Fedora: `sudo cp relay-root.crt /etc/pki/ca-trust/source/anchors/tracker-relay.crt && sudo update-ca-trust`
+   - Arch: `sudo trust anchor --store relay-root.crt`
 3. Check: `curl https://relay.internal/v1/info` prints the relay's limits.
 
 Devices need to reach port 443 on the relay host; on a Mac, allow incoming connections for Docker if the macOS firewall asks. The certificate authority's
@@ -68,7 +70,7 @@ trusted again everywhere, and protect the host, because whoever has that key
 can impersonate any site to the devices that trust it. To stop trusting it,
 on macOS run `sudo security delete-certificate -c "Caddy Local Authority" /Library/Keychains/System.keychain`;
 on Linux, delete the copied file and run `sudo update-ca-certificates --fresh`
-or `sudo update-ca-trust`.
+or `sudo update-ca-trust`, or on Arch run `sudo trust anchor --remove relay-root.crt`.
 
 ## Invite codes
 
