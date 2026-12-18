@@ -320,7 +320,7 @@ pub fn add_task(store: &mut Store, project: [u8; 16], title: &str) {
     write.commit().expect("commit");
 }
 
-fn store_identity(
+pub fn store_identity(
     write: &tracker_store::WriteTransaction<'_>,
 ) -> (tracker_core::AccountId, tracker_core::DeviceId) {
     write
@@ -369,4 +369,22 @@ fn uuid_bytes() -> Box<[u8; 16]> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).expect("random");
     Box::new(bytes)
+}
+
+/// Applies `patch` to the store's only task, with the clock at `now` ms.
+pub fn patch_task(store: &mut Store, now: u64, patch: tracker_core::TaskPatch) {
+    use tracker_core::{ActorId, HlcClock, OpId, OpMeta, set_task_fields};
+    let mut write = store.begin_write().expect("write");
+    let (account, device) = store_identity(&write);
+    let task = *write.view().tasks.keys().next().expect("a task");
+    let mut clock = HlcClock::resume(device, write.last_hlc().expect("clock").expect("ops"));
+    let meta = OpMeta {
+        id: OpId::from_bytes(*uuid_bytes()),
+        device,
+        actor: ActorId::from_bytes(*account.as_bytes()),
+        hlc: clock.tick(now).expect("tick"),
+    };
+    let op = set_task_fields(write.view(), task, patch, meta).expect("patch");
+    write.append(&op, now).expect("append");
+    write.commit().expect("commit");
 }
