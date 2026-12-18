@@ -21,6 +21,19 @@ use crate::{
 const LOSS_WARNING: &str = "Write this phrase down and keep it safe. It is shown only now. \
 If you lose it and every enrolled device, your synced data cannot be recovered.";
 
+pub fn command(command: crate::cli::SyncCommand, json: bool) -> anyhow::Result<()> {
+    use crate::cli::SyncCommand;
+    match command {
+        SyncCommand::Enable(args) => enable(args, json),
+        SyncCommand::Now => now(json),
+        SyncCommand::Status => status(json),
+        SyncCommand::Repair(args) => repair(args, json),
+        SyncCommand::Accept => accept(json),
+        SyncCommand::Disable => disable(json),
+        SyncCommand::Devices => devices(json),
+    }
+}
+
 pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
     let origin: Origin = args.relay.parse().map_err(|_| {
         AppError::usage("--relay must be an HTTPS origin such as https://relay.example")

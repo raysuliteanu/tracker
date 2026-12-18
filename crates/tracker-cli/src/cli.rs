@@ -55,9 +55,11 @@ pub enum Command {
     #[command(subcommand)]
     Config(ConfigCommand),
     /// Sync this store with your other devices through a relay.
+    #[cfg(feature = "sync")]
     #[command(subcommand)]
     Sync(SyncCommand),
     /// Run sync in the background.
+    #[cfg(feature = "sync")]
     #[command(subcommand)]
     Daemon(DaemonCommand),
     /// Print version and commit information.
@@ -242,6 +244,7 @@ pub enum AdminCommand {
     Rebuild,
 }
 
+#[cfg(feature = "sync")]
 #[derive(Debug, Subcommand)]
 pub enum DaemonCommand {
     /// Start the daemon in the background.
@@ -260,6 +263,7 @@ pub enum DaemonCommand {
     Run,
 }
 
+#[cfg(feature = "sync")]
 #[derive(Debug, Subcommand)]
 pub enum SyncCommand {
     /// Create a sync account, or join one with its recovery phrase.
@@ -279,6 +283,7 @@ pub enum SyncCommand {
     Accept,
 }
 
+#[cfg(feature = "sync")]
 #[derive(Debug, Args)]
 pub struct SyncRepairArgs {
     /// Move to the relay at this HTTPS origin; the store switches to it only
@@ -290,6 +295,7 @@ pub struct SyncRepairArgs {
     pub invite: Option<String>,
 }
 
+#[cfg(feature = "sync")]
 #[derive(Debug, Args)]
 pub struct SyncEnableArgs {
     /// The relay's HTTPS origin, such as https://relay.example.

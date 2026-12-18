@@ -58,18 +58,10 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Some(Command::Config(command)) => config(command, json),
-        Some(Command::Sync(crate::cli::SyncCommand::Enable(args))) => {
-            crate::sync::enable(args, json)
-        }
-        Some(Command::Sync(crate::cli::SyncCommand::Now)) => crate::sync::now(json),
-        Some(Command::Sync(crate::cli::SyncCommand::Repair(args))) => {
-            crate::sync::repair(args, json)
-        }
+        #[cfg(feature = "sync")]
+        Some(Command::Sync(command)) => crate::sync::command(command, json),
+        #[cfg(feature = "sync")]
         Some(Command::Daemon(command)) => crate::daemon::command(command, json),
-        Some(Command::Sync(crate::cli::SyncCommand::Disable)) => crate::sync::disable(json),
-        Some(Command::Sync(crate::cli::SyncCommand::Devices)) => crate::sync::devices(json),
-        Some(Command::Sync(crate::cli::SyncCommand::Status)) => crate::sync::status(json),
-        Some(Command::Sync(crate::cli::SyncCommand::Accept)) => crate::sync::accept(json),
         Some(Command::Version) => {
             let version = env!("CARGO_PKG_VERSION");
             let sha = env!("GIT_SHA");

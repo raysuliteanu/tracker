@@ -158,6 +158,7 @@ fn a_local_edit_that_would_lose_to_an_accepted_future_op_is_refused() {
     );
 }
 
+#[cfg(feature = "sync")]
 #[test]
 fn sync_accept_applies_held_ops_on_this_device() {
     use tracker_core::{ActorId, DeviceId, Hlc, Op, OpId, OpKind, TaskSet, encode_body};

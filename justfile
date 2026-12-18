@@ -17,6 +17,19 @@ deny:
 audit:
     cargo audit
 
+# The CLI without the `sync` feature: lints, tests, leaves the generated JSON
+# schema unchanged, and has no sync, crypto or network crates.
+without-sync:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo clippy -p tracker-cli --all-targets --no-default-features -- -D warnings
+    cargo nextest run -p tracker-cli --no-default-features --no-tests=pass
+    git diff --quiet -- docs/json-schema.json docs/export-schema.json
+    if cargo tree -p tracker-cli --no-default-features -e normal | grep -E "tracker-(sync|crypto|proto)|ureq|rustls|ring "; then
+        echo "the CLI without sync depends on the crates above" >&2
+        exit 1
+    fi
+
 wasm-check:
     cargo check --target wasm32-unknown-unknown -p tracker-core -p tracker-crypto
 
@@ -84,4 +97,4 @@ docker-test:
 coverage:
     cargo llvm-cov --locked --fail-under-lines 90
 
-ci: fmt-check lint test deny audit crate-deps wasm-check
+ci: fmt-check lint test deny audit crate-deps wasm-check without-sync

@@ -1,5 +1,6 @@
 //! `tracker sync` commands against a relay on a loopback socket (M2-F).
 
+#![cfg(feature = "sync")]
 #![allow(clippy::expect_used)]
 
 use std::{

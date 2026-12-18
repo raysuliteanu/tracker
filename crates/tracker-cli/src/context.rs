@@ -38,8 +38,10 @@ impl Context {
         &mut self,
         change: impl FnOnce(&mut Writer<'_>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
+        #[cfg(feature = "sync")]
         let database = self.store.path().to_owned();
         // Read before the write locks the store; only the daemon needs it.
+        #[cfg(feature = "sync")]
         let enabled = self
             .store
             .enrollment()
@@ -68,6 +70,7 @@ impl Context {
             .transaction
             .commit()
             .context("commit Tracker operations")?;
+        #[cfg(feature = "sync")]
         crate::daemon::nudge(&database, enabled);
         Ok(result)
     }

@@ -55,6 +55,8 @@ State exports include active and dropped dependencies and recurrence links. Log 
 
 ## Sync
 
+The `sync` and `daemon` commands come from the `sync` Cargo feature, which is on by default. A build with `--no-default-features` is local-only: it has neither the commands nor any network or encryption code.
+
 `tracker sync enable --relay https://relay.example` creates a sync account, enrolls this device, syncs once, and prints the account's recovery phrase. The phrase is shown only then and never stored: write it down, because losing it and every enrolled device means the synced data cannot be recovered. `--invite <code>` passes an invite code to a relay that requires one.
 
 On another device, `tracker sync enable --relay https://relay.example --join` asks for the phrase with a hidden prompt, or reads one line from standard input with `--phrase-stdin` when there is no terminal. The device adopts the account's Inbox. If its own Inbox held tasks, it becomes an ordinary project named `Inbox (xxxx)`, and the command shows the `tracker move --all-from` command that empties it; an unused Inbox is archived. Once enrolled, the Inbox is found by its ID, and it cannot be archived.

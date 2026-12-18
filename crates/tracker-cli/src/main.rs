@@ -7,6 +7,7 @@ fn main() {
     init_tracing();
     tracing::debug!("tracker logging initialized");
     let result = tracker_cli::run(Cli::parse()).context("run tracker command");
+    #[cfg(feature = "sync")]
     if let Some(warning) = tracker_cli::sync_warning() {
         eprintln!("{warning}");
     }
