@@ -5,6 +5,7 @@ mod engine;
 mod enroll;
 mod error;
 mod http;
+mod ipc;
 mod keyring;
 mod lock;
 mod random;
@@ -12,11 +13,12 @@ mod relay;
 mod secrets;
 mod transport;
 
-pub use daemon::{DaemonSettings, SyncOutcome, run_daemon, sync_once};
+pub use daemon::{DaemonSettings, SyncOutcome, run_daemon, run_daemon_with_wake, sync_once};
 pub use engine::{PullReport, PushReport, SyncEngine};
 pub use enroll::{Enroll, create_account, join_account};
 pub use error::SyncError;
 pub use http::HttpTransport;
+pub use ipc::{IpcServer, Wake, ask_daemon_to_stop, wake_daemon};
 pub use lock::{DaemonLock, daemon_pid, signal_daemon_stop};
 // Types the CLI needs, which may depend only on core, store and sync.
 pub use keyring::KeyringConflict;

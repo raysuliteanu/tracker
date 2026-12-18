@@ -642,8 +642,11 @@ fn the_daemon_starts_once_stops_and_restarts() {
     assert_eq!(restarted["running"], true);
     assert_ne!(restarted["pid"].as_u64(), Some(pid), "a new process");
 
+    let socket = home.path().join("tracker.sqlite3.daemon.sock");
+    assert!(socket.exists(), "the daemon listens for wake-ups");
     success(home.path(), &url, &["daemon", "stop"], None);
     assert_eq!(daemon_status(home.path(), &url)["running"], false);
+    assert!(!socket.exists(), "and removes its socket when it stops");
     assert!(success(home.path(), &url, &["daemon", "stop"], None).contains("not running"));
 }
 

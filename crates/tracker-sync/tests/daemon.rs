@@ -310,3 +310,54 @@ fn nothing_uses_the_network_unless_sync_is_enabled() {
     .expect("daemon");
     assert!(sync_once(&mut enrolled, &Forbidden, &file, &mut random(), now()).is_err());
 }
+
+#[test]
+fn a_wake_starts_a_sync_without_waiting_for_the_next_check() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let (_first_home, _first) = first(&relay, &phrase);
+    let home = joined(&relay, &phrase);
+    let (wake, woken) = std::sync::mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let syncs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let handle = std::thread::spawn({
+        let (relay, home, stop, syncs) = (
+            relay.clone(),
+            home.path().to_owned(),
+            Arc::clone(&stop),
+            Arc::clone(&syncs),
+        );
+        move || {
+            let mut store = store(&home);
+            // Neither the poll nor the change check would run again for an hour.
+            let settings = DaemonSettings {
+                poll: Duration::from_secs(3600),
+                check: Duration::from_secs(3600),
+            };
+            tracker_sync::run_daemon_with_wake(
+                &mut store,
+                &relay,
+                &secrets(&home),
+                &settings,
+                &stop,
+                &woken,
+                |_| {
+                    syncs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                },
+            )
+            .expect("daemon");
+        }
+    });
+    wait_for("the first sync", || {
+        syncs.load(std::sync::atomic::Ordering::SeqCst) == 1
+    });
+
+    wake.send(()).expect("wake");
+
+    wait_for("a woken sync", || {
+        syncs.load(std::sync::atomic::Ordering::SeqCst) == 2
+    });
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    wake.send(()).expect("wake to stop");
+    handle.join().expect("daemon thread");
+}

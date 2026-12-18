@@ -38,6 +38,7 @@ impl Context {
         &mut self,
         change: impl FnOnce(&mut Writer<'_>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
+        let database = self.store.path().to_owned();
         let transaction = self.store.begin_write().context("lock Tracker store")?;
         let (account, device) = transaction
             .ensure_identity(
@@ -60,6 +61,7 @@ impl Context {
             .transaction
             .commit()
             .context("commit Tracker operations")?;
+        crate::daemon::nudge(&database);
         Ok(result)
     }
 

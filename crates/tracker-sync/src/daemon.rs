@@ -4,7 +4,10 @@
 //! delays a sync until the next check.
 
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -83,15 +86,32 @@ pub fn run_daemon<T: Transport + ?Sized>(
     secrets: &dyn SecretStore,
     settings: &DaemonSettings,
     stop: &AtomicBool,
+    report: impl FnMut(&Result<SyncOutcome, SyncError>),
+) -> Result<(), SyncError> {
+    let (_never, wake) = std::sync::mpsc::channel();
+    run_daemon_with_wake(store, transport, secrets, settings, stop, &wake, report)
+}
+
+/// As `run_daemon`, and also syncs at once when `wake` receives, as the
+/// local socket does after a write. A wake also lets `stop` take effect.
+pub fn run_daemon_with_wake<T: Transport + ?Sized>(
+    store: &mut Store,
+    transport: &T,
+    secrets: &dyn SecretStore,
+    settings: &DaemonSettings,
+    stop: &AtomicBool,
+    wake: &Receiver<()>,
     mut report: impl FnMut(&Result<SyncOutcome, SyncError>),
 ) -> Result<(), SyncError> {
     let mut seen = None;
     let mut next_poll = Instant::now();
+    let mut woken = false;
     while !stop.load(Ordering::SeqCst) {
         // Only other connections change data_version, so the daemon's own
         // pulls do not wake it.
         let version = store.data_version()?;
-        if seen != Some(version) || Instant::now() >= next_poll {
+        if woken || seen != Some(version) || Instant::now() >= next_poll {
+            woken = false;
             seen = Some(version);
             let result = sync_once(store, transport, secrets, &mut OsRandom, now_ms());
             match &result {
@@ -101,7 +121,12 @@ pub fn run_daemon<T: Transport + ?Sized>(
             }
             next_poll = Instant::now() + settings.poll;
         }
-        std::thread::sleep(settings.check);
+        match wake.recv_timeout(settings.check) {
+            Ok(()) => woken = true,
+            Err(RecvTimeoutError::Timeout) => {}
+            // Nothing can wake it; just wait for the next check.
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(settings.check),
+        }
     }
     Ok(())
 }

@@ -5,13 +5,16 @@ use std::{
     os::unix::{fs::OpenOptionsExt as _, process::CommandExt as _},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool, mpsc},
     time::{Duration, Instant},
 };
 
 use anyhow::Context as _;
 use tracker_store::StorePaths;
-use tracker_sync::{DaemonLock, DaemonSettings, daemon_pid, run_daemon, signal_daemon_stop};
+use tracker_sync::{
+    DaemonLock, DaemonSettings, IpcServer, Wake, ask_daemon_to_stop, daemon_pid,
+    run_daemon_with_wake, signal_daemon_stop, wake_daemon,
+};
 
 use crate::{
     app::print_json,
@@ -73,12 +76,61 @@ fn report(json: bool, message: String) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Runs the sync loop until stopped. It ends by itself if sync is disabled.
+/// The version a daemon and CLI compare, including the commit, so a rebuilt
+/// binary replaces a running daemon.
+fn version() -> String {
+    format!("{}+{}", env!("CARGO_PKG_VERSION"), env!("GIT_SHA"))
+}
+
+fn socket(database: &Path) -> PathBuf {
+    let mut path = database.as_os_str().to_owned();
+    path.push(".daemon.sock");
+    PathBuf::from(path)
+}
+
+/// Wakes the daemon after a write, so the change syncs at once. A daemon of
+/// another version stops, and a new one is started without waiting for it.
+/// Nothing here can fail the command or hold it up for long (S-12).
+pub(crate) fn nudge(database: &Path) {
+    if wake_daemon(&socket(database), &version()) == Wake::Replace {
+        let _ = spawn_run(database.parent().unwrap_or(Path::new(".")));
+    }
+}
+
+/// Starts `tracker daemon run` detached, logging to `daemon.log` in `home`.
+fn spawn_run(home: &Path) -> anyhow::Result<std::process::Child> {
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(home.join("daemon.log"))
+        .context("open the daemon log")?;
+    Command::new(std::env::current_exe().context("find the tracker binary")?)
+        .args(["daemon", "run"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log)
+        // Its own process group, so the terminal's signals do not reach it.
+        .process_group(0)
+        .spawn()
+        .context("start the daemon")
+}
+
+/// Runs the sync loop until stopped. It ends by itself if sync is disabled,
+/// or when a CLI of another version asks to replace it.
 fn run(paths: &StorePaths) -> anyhow::Result<()> {
-    let Some(_lock) = DaemonLock::acquire(&paths.database())? else {
-        // Not an error, so a service manager does not keep restarting it.
-        eprintln!("the daemon is already running");
-        return Ok(());
+    // A daemon being replaced may still be exiting, so wait a moment for it.
+    let deadline = Instant::now() + WAIT;
+    let _lock = loop {
+        if let Some(lock) = DaemonLock::acquire(&paths.database())? {
+            break lock;
+        }
+        if Instant::now() > deadline {
+            // Not an error, so a service manager does not keep restarting it.
+            eprintln!("the daemon is already running");
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
     };
     let mut context = Context::open()?;
     let enrollment = enrolled(&context)?;
@@ -86,12 +138,22 @@ fn run(paths: &StorePaths) -> anyhow::Result<()> {
     let transport = transport(&origin)?;
     let poll = crate::config::Config::load(paths)?.sync_poll_seconds();
     let settings = DaemonSettings::new(Duration::from_secs(u64::from(poll)));
-    run_daemon(
+    let stop = Arc::new(AtomicBool::new(false));
+    let (wake, woken) = mpsc::channel();
+    let _socket = IpcServer::listen(
+        &socket(&paths.database()),
+        &version(),
+        wake,
+        Arc::clone(&stop),
+    )
+    .context("listen for wake-ups")?;
+    run_daemon_with_wake(
         &mut context.store,
         &transport,
         secrets.as_ref(),
         &settings,
-        &AtomicBool::new(false),
+        &stop,
+        &woken,
         |result| {
             if let Err(error) = result {
                 eprintln!("sync failed: {error}");
@@ -112,21 +174,7 @@ fn start(paths: &StorePaths) -> anyhow::Result<u32> {
             AppError::conflict(format!("the daemon is already running (pid {pid})")).into(),
         );
     }
-    let log = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(paths.home().join("daemon.log"))
-        .context("open the daemon log")?;
-    let mut child = Command::new(std::env::current_exe().context("find the tracker binary")?)
-        .args(["daemon", "run"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(log)
-        // Its own process group, so the terminal's signals do not reach it.
-        .process_group(0)
-        .spawn()
-        .context("start the daemon")?;
+    let mut child = spawn_run(paths.home())?;
     let deadline = Instant::now() + WAIT;
     loop {
         if let Some(pid) = daemon_pid(&paths.database())? {
@@ -150,7 +198,11 @@ fn stop(paths: &StorePaths) -> anyhow::Result<Option<u32>> {
     let Some(pid) = daemon_pid(&paths.database())? else {
         return Ok(None);
     };
-    signal_daemon_stop(pid)?;
+    // Ask first, so the daemon finishes its sync and removes its socket; a
+    // daemon that does not answer is sent SIGTERM, which is also safe.
+    if !ask_daemon_to_stop(&socket(&paths.database())) {
+        signal_daemon_stop(pid)?;
+    }
     let deadline = Instant::now() + WAIT;
     while daemon_pid(&paths.database())?.is_some() {
         if Instant::now() > deadline {
