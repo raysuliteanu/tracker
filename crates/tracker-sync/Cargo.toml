@@ -18,7 +18,7 @@ tracker-core = { version = "0.1.0", path = "../tracker-core" }
 tracker-crypto = { version = "0.1.0", path = "../tracker-crypto" }
 tracker-proto = { version = "0.1.0", path = "../tracker-proto" }
 tracker-store = { version = "0.1.0", path = "../tracker-store" }
-uuid = { version = "1.29.3", default-features = false }
+uuid = { version = "1.29.3", default-features = false, features = ["std", "v7"] }
 zeroize = "1.9.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]

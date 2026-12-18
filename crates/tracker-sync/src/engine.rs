@@ -3,7 +3,10 @@ use std::{
     collections::{BTreeMap, HashMap},
 };
 
-use tracker_core::{Op, OpId, default_project};
+use tracker_core::{
+    AccountId, ActorId, Adoption, HlcClock, Op, OpId, OpMeta, ProjectId, adopt_account,
+    default_project,
+};
 use tracker_crypto::{
     KeyEpoch, KeyringRecord, ProjectKey, SecureRandom, random_bytes, verify_signature,
 };
@@ -381,6 +384,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
     /// store needs, until the relay has confirmed them all.
     pub fn sync_keyring(&mut self, random: &mut impl SecureRandom) -> Result<(), SyncError> {
         self.pull_keyring()?;
+        self.adopt_identity()?;
         for _ in 0..KEYRING_ATTEMPTS {
             self.drop_settled_proposals()?;
             self.propose_missing(random)?;
@@ -433,6 +437,48 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             return Err(SyncError::Busy);
         }
         Ok(())
+    }
+
+    /// Adopts the account's person ID and Inbox once the keyring confirms them,
+    /// if this device still uses its own (ADR 0005). Returns what changed.
+    pub fn adopt_identity(&mut self) -> Result<Option<Adoption>, SyncError> {
+        let Some((person, inbox)) = self.keyring.identity() else {
+            return Ok(None);
+        };
+        let person = AccountId::from_bytes(person);
+        let mut write = self.store.begin_write()?;
+        let Some((account, device)) = write.local_identity()? else {
+            return Ok(None);
+        };
+        if account == person {
+            return Ok(None);
+        }
+        write.adopt_account(person)?;
+        let now = now_ms();
+        let mut clock = match write.last_hlc()? {
+            Some(last) => HlcClock::resume(device, last),
+            None => HlcClock::new(device),
+        };
+        let next_meta = || -> Result<OpMeta, tracker_core::Error> {
+            Ok(OpMeta {
+                id: OpId::from(uuid::Uuid::now_v7()),
+                device,
+                actor: ActorId::from_bytes(*person.as_bytes()),
+                hlc: clock.tick(now)?,
+            })
+        };
+        let (ops, adoption) = adopt_account(
+            write.view(),
+            person,
+            ProjectId::from_bytes(inbox),
+            next_meta,
+        )
+        .map_err(|error| SyncError::Keyring(format!("adoption failed: {error}")))?;
+        for op in &ops {
+            write.append(op, now)?;
+        }
+        write.commit()?;
+        Ok(Some(adoption))
     }
 
     /// Proposes the identity record and a key for each local project the
@@ -837,4 +883,12 @@ fn batches<'b>(items: &'b [(Op, Envelope)], info: &Info) -> Vec<&'b [(Op, Envelo
         batches.push(&items[start..]);
     }
     batches
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
 }

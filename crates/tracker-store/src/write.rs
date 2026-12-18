@@ -55,6 +55,22 @@ impl WriteTransaction<'_> {
         Ok((account, device))
     }
 
+    pub fn local_identity(&self) -> Result<Option<(AccountId, DeviceId)>, Error> {
+        local_identity_from(&self.transaction)
+    }
+
+    /// Replaces the local account ID with a sync account's person ID, so that
+    /// new ops and projects use it. Existing ops keep their actor.
+    pub fn adopt_account(&self, person: AccountId) -> Result<(), Error> {
+        self.transaction.execute(
+            "INSERT OR IGNORE INTO account (id) VALUES (?1)",
+            [person.to_string()],
+        )?;
+        self.transaction
+            .execute("UPDATE device SET account = ?1", [person.to_string()])?;
+        Ok(())
+    }
+
     /// Appends a local op, which must be newer than every op in the log.
     pub fn append(&mut self, op: &Op, received_at: u64) -> Result<(), Error> {
         append_op_to(&self.transaction, op, Origin::Local, received_at)?;

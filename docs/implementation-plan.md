@@ -232,6 +232,7 @@ Phases group related work, and are not strictly sequential. These dependencies a
 | M2-D.8 | M2-D.2, M2-D.3 |
 | M2-D.9 | M2-D.5 |
 | M2-D.10 | M2-D.3 |
+| M2-D.11 | M2-D.9 |
 | M2-D.12 | — |
 | M2-E.1 | M2-D.2, M2-D.3, M2-D.12 |
 | M2-E.2 | M2-E.1 |
@@ -239,7 +240,7 @@ Phases group related work, and are not strictly sequential. These dependencies a
 | M2-E.4 | M2-E.3 |
 | M2-E.5 | M2-E.2, M2-E.3 |
 | M2-E.6 | M2-E.1 |
-| M2-F.1 | M2-D.6, M2-D.7, M2-D.9 |
+| M2-F.1 | M2-D.6, M2-D.7, M2-D.9, M2-D.11 |
 | M2-F.2 | M2-F.1 |
 | M2-F.3 | M2-F.1 |
 | M2-F.4 | M2-F.1, M2-D.4, M2-D.10 |
@@ -348,6 +349,7 @@ scope of each source.
 | M2-D.8 | Merge acceptance: two simulated clients edit different fields of one task offline, then sync (AC-25). The losing value of a same-field edit appears in the activity log (S-5). | AC-25 passes. |
 | M2-D.9 | Account identity and Inbox on join ([ADR 0005](adr/0005-account-identity-and-inbox.md)). | AC-35 passes. |
 | M2-D.10 | Store and report records that cannot be applied. | One bad record does not stop a stream or a fresh recovery. |
+| M2-D.11 | Once enrolled, the CLI finds the Inbox by the ID in the account identity record, not by name, and does not create a new one while it waits for the account's Inbox to arrive. The Inbox cannot be archived while sync is enabled ([ADR 0005](adr/0005-account-identity-and-inbox.md)). | A joined device has one Inbox before and after its first pull; archiving it is refused. |
 | M2-D.11 | **Done 2026-12-15.** Fix the merge defects C1 to C5 in the [architecture review](m2-architecture-review.md#51-fix-before-a-second-device-syncs). | Tracker tasks `d656`, `d422`, `5259`, `409a` and `dc41` are done, with regression tests. |
 | M2-D.12 | **Done 2026-12-17.** Update view tables incrementally. Every commit used to refold the whole log under the write lock: `add` took about 75 ms at 2,000 tasks, and it grew with the log. A commit now folds only the ops of the tasks it affects ([architecture §5.3](architecture.md#53-local-store-sqlite)), in any arrival order. | The view equals a rebuild for random ops in random arrival order. `add` stays under 100 ms at 20,000 tasks (`TRACKER_SCALE_TASKS=20000 just test-scale`). |
 

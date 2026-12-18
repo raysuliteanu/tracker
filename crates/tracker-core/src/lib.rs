@@ -1,5 +1,6 @@
 //! Pure domain types and rules for Tracker.
 
+mod adoption;
 mod clock;
 mod commands;
 mod dependency;
@@ -17,6 +18,7 @@ mod transition;
 mod validation;
 mod view;
 
+pub use adoption::{Adoption, adopt_account};
 pub use clock::{Hlc, HlcClock};
 pub use commands::{
     AddTask, OpMeta, TaskPatch, add_project, add_project_with_key, add_task, archive_project,

@@ -101,6 +101,25 @@ pub fn rename_project(
     )
 }
 
+/// Gives a project to another person ID, as when a device adopts an account.
+pub(crate) fn set_project_owner(
+    view: &View,
+    project: ProjectId,
+    owner: AccountId,
+    meta: OpMeta,
+) -> Result<Op, Error> {
+    get_project(view, project)?;
+    operation(
+        meta,
+        project,
+        OpKind::ProjectSet,
+        &ProjectSet {
+            owner: Some(owner),
+            ..ProjectSet::default()
+        },
+    )
+}
+
 pub fn archive_project(view: &View, project: ProjectId, meta: OpMeta) -> Result<Op, Error> {
     get_project(view, project)?;
     operation(
