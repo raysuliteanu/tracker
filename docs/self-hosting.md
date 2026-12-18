@@ -51,3 +51,9 @@ The command prints the code once; the relay stores only its digest.
 
 The relay limits each client address to 600 requests and 20 challenges a
 minute, and each account to 1 GiB of ciphertext and 100,000 new ops an hour.
+
+## Connect your devices
+
+Once the relay is reachable at your domain, enable sync on each device with
+`tracker sync enable --relay https://<your domain>`; see the
+[sync guide](sync.md).

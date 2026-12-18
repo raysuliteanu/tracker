@@ -55,6 +55,8 @@ State exports include active and dropped dependencies and recurrence links. Log 
 
 ## Sync
 
+The [sync guide](sync.md) explains setup, recovery and what the relay can see; this section is the command reference.
+
 The `sync` and `daemon` commands come from the `sync` Cargo feature, which is on by default. A build with `--no-default-features` is local-only: it has neither the commands nor any network or encryption code.
 
 `tracker sync enable --relay https://relay.example` creates a sync account: it prints the account's recovery phrase first, then enrolls this device and syncs once. The phrase is shown only then and never stored: write it down, because losing it and every enrolled device means the synced data cannot be recovered. `--invite <code>` passes an invite code to a relay that requires one. If enabling fails after the phrase was shown, for example because the relay cannot be reached, run `tracker sync enable --relay <origin> --resume` and enter that phrase; running it without `--resume` would make another account, so it is refused.
