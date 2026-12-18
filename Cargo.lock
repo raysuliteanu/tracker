@@ -2840,6 +2840,7 @@ dependencies = [
  "jiff",
  "jsonschema",
  "rpassword",
+ "rusqlite",
  "schemars",
  "serde",
  "serde_json",

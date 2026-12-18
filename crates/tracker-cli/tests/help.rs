@@ -74,3 +74,47 @@ fn top_level_and_per_command_help_work() {
         assert!(stdout.contains("Usage:"), "{} lacked usage", args.join(" "));
     }
 }
+
+#[test]
+fn a_command_that_does_not_use_the_store_leaves_an_older_one_unchanged() {
+    let home = tempfile::tempdir().expect("home");
+    let database = home.path().join("tracker.sqlite3");
+    // A store that an older release can open, made the way the store's own
+    // migration test makes one, so a migration would succeed if attempted.
+    let store = tracker_store::Store::open(&database).expect("store");
+    store
+        .connection()
+        .execute_batch(
+            "DROP TABLE op_entities;
+             DROP TABLE sync_enrollment;
+             DROP TABLE sync_streams;
+             DROP TABLE sync_keyring;
+             DROP TABLE sync_rejected;
+             DROP TABLE sync_quarantine;
+             DROP TABLE accepted_future;
+             DROP TABLE sync_status;
+             CREATE TABLE sync_state (stream TEXT PRIMARY KEY);
+             CREATE TABLE outbox_old AS SELECT op_id, created_at FROM outbox;
+             DROP TABLE outbox;
+             ALTER TABLE outbox_old RENAME TO outbox;
+             PRAGMA user_version = 11;",
+        )
+        .expect("store should look like version 11");
+    drop(store);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_tracker"))
+        .arg("version")
+        .env("TRACKER_HOME", home.path())
+        .output()
+        .expect("tracker should run");
+
+    assert!(output.status.success());
+    let connection = rusqlite::Connection::open(&database).expect("open");
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("version");
+    assert_eq!(
+        version, 11,
+        "a command that does not use the store must not migrate it"
+    );
+}

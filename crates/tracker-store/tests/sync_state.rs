@@ -175,3 +175,29 @@ fn the_outbox_keeps_sealed_envelopes_until_acknowledged() {
         (ops[0].id, Some("sealed"))
     );
 }
+
+#[test]
+fn peeking_at_sync_status_never_migrates_or_creates_a_store() {
+    let home = tempfile::tempdir().expect("home");
+    let missing = home.path().join("missing.sqlite3");
+    assert!(Store::peek(&missing).expect("peek").is_none());
+    assert!(!missing.exists(), "nothing is created");
+
+    // A store from an older version keeps its schema.
+    let old = home.path().join("old.sqlite3");
+    let connection = rusqlite::Connection::open(&old).expect("open");
+    connection
+        .pragma_update(None, "user_version", 12)
+        .expect("version");
+    drop(connection);
+    assert!(Store::peek(&old).expect("peek").is_none());
+    let connection = rusqlite::Connection::open(&old).expect("open");
+    let version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("version");
+    assert_eq!(version, 12, "peeking did not migrate");
+
+    // A current store can be read.
+    let (_home, store) = store();
+    assert!(Store::peek(store.path()).expect("peek").is_some());
+}

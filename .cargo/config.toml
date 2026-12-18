@@ -1,0 +1,5 @@
+# Processes that cargo runs (tests, cargo run) use a scratch Tracker home
+# unless TRACKER_HOME is set, so a development build can never open, and
+# migrate, the real store that the installed release uses.
+[env]
+TRACKER_HOME = { value = "target/tracker-home", relative = true }

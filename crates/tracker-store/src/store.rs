@@ -51,6 +51,26 @@ impl Store {
         Ok(Self { connection, path })
     }
 
+    /// Opens an existing store read-only, without migrating or creating it.
+    /// `None` if there is no store, or its schema is not this version's, as
+    /// with a store that an installed release of another version uses.
+    pub fn peek(path: impl AsRef<Path>) -> Result<Option<Self>, Error> {
+        let path = path.as_ref().to_path_buf();
+        if !path.exists() {
+            return Ok(None);
+        }
+        let connection = Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Ok(None);
+        }
+        Ok(Some(Self { connection, path }))
+    }
+
     pub fn open_default() -> Result<Self, Error> {
         Self::open(StorePaths::discover()?.database())
     }

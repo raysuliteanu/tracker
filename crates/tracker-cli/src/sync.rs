@@ -280,10 +280,9 @@ const OFFLINE_LIMIT_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// only the local store, so it never slows a command down (S-12).
 pub fn warning() -> Option<String> {
     let paths = StorePaths::discover().ok()?;
-    if !paths.database().exists() {
-        return None;
-    }
-    let store = tracker_store::Store::open(paths.database()).ok()?;
+    // Read-only and never migrating: this runs after every command, including
+    // ones such as help that do not otherwise touch the store.
+    let store = tracker_store::Store::peek(paths.database()).ok()??;
     let enrolled = store.enrollment().ok()??.state == EnrollmentState::Enrolled;
     if !enrolled {
         return None;
