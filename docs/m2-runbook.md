@@ -12,9 +12,9 @@ a person:
 | TRK-113 M2-G.6 Independent security review | Not covered: it needs a reviewer |
 
 You need a macOS machine (your usual one, with your real store), a Linux
-machine, and a host for the relay with Docker, a domain whose DNS points at it,
-and ports 80 and 443 open to the internet so Caddy can get a certificate. The
-relay host can be the Linux machine. Allow about an hour, plus a night for the
+machine, and a host for the relay with Docker. The relay host can be the Linux
+machine. A public domain is not needed: Part 1 uses a private name and Caddy's
+own certificate authority, which the guide also describes. Allow about an hour, plus a night for the
 reboot check if you prefer.
 
 Write down anything confusing, slow or wrong as you go; Part 7 turns it into
@@ -26,21 +26,29 @@ If someone else is available, let them do this part from
 [`self-hosting.md`](self-hosting.md) alone, without this runbook. That is the
 TRK-57 check. Note where they get stuck.
 
-On the relay host:
+Follow the guide's [Without a public domain](self-hosting.md#without-a-public-domain)
+section with the name `relay.internal`, and require invites. On the relay host:
 
 ```sh
 git clone <tracker repository> && cd tracker
-TRACKER_DOMAIN=relay.example.org TRACKER_SERVER_INVITE_REQUIRED=1 docker compose up -d
+TRACKER_DOMAIN=relay.internal TRACKER_CADDY_ARGS=--internal-certs \
+  TRACKER_SERVER_INVITE_REQUIRED=1 docker compose up -d
+docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt relay-root.crt
 docker compose exec relay tracker-server add-invite   # prints a code once; keep it
-curl https://relay.example.org/v1/info                 # JSON with the relay's limits
 ```
 
-Replace `relay.example.org` with your domain everywhere below.
+Copy `relay-root.crt` to both machines. On each, add `relay.internal` to
+`/etc/hosts` with the relay host's address and trust the certificate, as the
+guide shows. Then, on each:
 
-No public domain? `tailscale serve` can give a relay on your tailnet a trusted
-HTTPS address: run the relay with `TRACKER_SERVER_ORIGIN=https://<host>.<tailnet>.ts.net`
-on `127.0.0.1:8080`, then `tailscale serve --https=443 http://127.0.0.1:8080`.
-That skips the self-hosting guide, so it does not count for TRK-57.
+```sh
+curl https://relay.internal/v1/info    # JSON with the relay's limits
+```
+
+With a public domain instead, leave out `TRACKER_CADDY_ARGS` and the `/etc/hosts`
+and certificate steps, and use your domain wherever this runbook says
+`relay.internal`. The daemon in Part 5 reaches the relay by this name after a
+reboot, so the name and the trusted certificate must still be in place then.
 
 ## Part 2: Install the same build on both machines
 
@@ -69,7 +77,7 @@ tracker list | wc -l       # note the number of open tasks
 Then:
 
 ```sh
-tracker sync enable --relay https://relay.example.org --invite <code from Part 1>
+tracker sync enable --relay https://relay.internal --invite <code from Part 1>
 ```
 
 Store the printed recovery phrase in your password manager now. Then:
@@ -87,7 +95,7 @@ phrase rather than typing it; for example, with the 1Password CLI:
 
 ```sh
 op read "op://Private/Tracker/recovery phrase" \
-  | tracker sync enable --relay https://relay.example.org --join --phrase-stdin --secret-store file
+  | tracker sync enable --relay https://relay.internal --join --phrase-stdin --secret-store file
 tracker sync devices       # two devices, this one marked
 ```
 
@@ -194,7 +202,7 @@ Keep TRK-56 open: dogfooding is ongoing.
 
 | Symptom | Look at |
 | --- | --- |
-| `sync enable` fails | Its message; `curl https://relay.example.org/v1/info`; `docker compose logs relay` |
+| `sync enable` fails | Its message; `curl https://relay.internal/v1/info`; `docker compose logs relay`; the `/etc/hosts` entry and the trusted certificate |
 | `sync enable` failed after showing the phrase | Run it again with `--resume` and the phrase it showed |
 | A change does not arrive | `tracker sync status` on both; `tracker sync now` on both |
 | The daemon is not running | `daemon.log` in the Tracker home (`tracker config path` shows the directory); `launchctl print gui/$(id -u)/dev.tracker.daemon` or `systemctl --user status tracker-daemon` |

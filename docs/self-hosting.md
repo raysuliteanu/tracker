@@ -28,6 +28,37 @@ TRACKER_SERVER_DATABASE=postgresql://relay:...@172.30.0.4:5432/relay \
 TRACKER_DOMAIN=relay.example.org docker compose --profile postgres up -d
 ```
 
+## Without a public domain
+
+Caddy cannot get a public certificate for a name that only your own machines
+can resolve, such as one in `/etc/hosts`. It can issue one from its own local
+certificate authority instead, which each device then trusts once. Use a name
+under `.internal`, which is reserved for private networks:
+
+```sh
+TRACKER_DOMAIN=relay.internal TRACKER_CADDY_ARGS=--internal-certs docker compose up -d
+docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt relay-root.crt
+```
+
+Then, on every device that syncs, including the relay host if it is one:
+
+1. Map the name to the relay host in `/etc/hosts`, for example
+   `192.168.1.20 relay.internal` (or `127.0.0.1 relay.internal` on the relay
+   host itself).
+2. Trust Caddy's root certificate:
+   - macOS: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain relay-root.crt`
+   - Debian or Ubuntu: `sudo cp relay-root.crt /usr/local/share/ca-certificates/tracker-relay.crt && sudo update-ca-certificates`
+   - Fedora: `sudo cp relay-root.crt /etc/pki/ca-trust/source/anchors/tracker-relay.crt && sudo update-ca-trust`
+3. Check: `curl https://relay.internal/v1/info` prints the relay's limits.
+
+Devices need to reach port 443 on the relay host. The certificate authority's
+key lives in the `caddy-data` volume: keep it, because a new one has to be
+trusted again everywhere, and protect the host, because whoever has that key
+can impersonate any site to the devices that trust it. To stop trusting it,
+on macOS run `sudo security delete-certificate -c "Caddy Local Authority" /Library/Keychains/System.keychain`;
+on Linux, delete the copied file and run `sudo update-ca-certificates --fresh`
+or `sudo update-ca-trust`.
+
 ## Invite codes
 
 A relay open to the internet should require invite codes. Set
