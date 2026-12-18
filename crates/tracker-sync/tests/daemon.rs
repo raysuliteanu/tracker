@@ -252,3 +252,61 @@ fn each_sync_records_success_and_failure_but_offline_is_not_an_error() {
         "a success clears it"
     );
 }
+
+/// A transport that fails the test if anything uses it.
+struct Forbidden;
+
+impl Transport for Forbidden {
+    fn send(
+        &self,
+        request: tracker_sync::Request<'_>,
+    ) -> Result<tracker_sync::Response, tracker_sync::TransportError> {
+        panic!(
+            "the network was used: {:?} {}",
+            request.method, request.path
+        );
+    }
+}
+
+#[test]
+fn nothing_uses_the_network_unless_sync_is_enabled() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    // Never enabled.
+    let never = tempfile::tempdir().expect("home");
+    let mut store = store(never.path());
+    add_project(&mut store, INBOX, "Inbox");
+    let file = secrets(never.path());
+    let settings = DaemonSettings {
+        poll: Duration::from_millis(1),
+        check: Duration::from_millis(1),
+    };
+    run_daemon(
+        &mut store,
+        &Forbidden,
+        &file,
+        &settings,
+        &AtomicBool::new(false),
+        |_| panic!("no sync runs"),
+    )
+    .expect("daemon");
+    assert!(sync_once(&mut store, &Forbidden, &file, &mut random(), now()).is_err());
+
+    // Disabled after enrolling.
+    let (home, mut enrolled) = first(&relay, &phrase);
+    enrolled
+        .set_enrollment_state(tracker_store::EnrollmentState::Disabled)
+        .expect("disable");
+    add_task(&mut enrolled, INBOX, "made while disabled");
+    let file = secrets(home.path());
+    run_daemon(
+        &mut enrolled,
+        &Forbidden,
+        &file,
+        &settings,
+        &AtomicBool::new(false),
+        |_| panic!("no sync runs"),
+    )
+    .expect("daemon");
+    assert!(sync_once(&mut enrolled, &Forbidden, &file, &mut random(), now()).is_err());
+}

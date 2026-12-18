@@ -533,3 +533,64 @@ fn a_command_never_waits_on_the_network() {
     );
     assert!(silent.accept().is_err(), "no command connected");
 }
+
+/// AC-24: with sync never enabled, or disabled, no command contacts the
+/// network.
+#[test]
+fn no_command_contacts_the_network_unless_sync_is_enabled() {
+    let (_runtime, url) = relay();
+    let watcher = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    watcher.set_nonblocking(true).expect("nonblocking");
+    let watched = format!("http://{}", watcher.local_addr().expect("address"));
+    let commands: [&[&str]; 9] = [
+        &["add", "task", "--label", "x"],
+        &["list"],
+        &["next"],
+        &["find", "task"],
+        &["project", "add", "Work"],
+        &["export"],
+        &["sync", "status"],
+        &["sync", "accept"],
+        &["config", "show"],
+    ];
+
+    let never = tempfile::tempdir().expect("home");
+    for args in commands {
+        assert!(
+            tracker(never.path(), &watched, args, None).status.success(),
+            "{args:?}"
+        );
+    }
+    for args in [
+        &["sync", "now"][..],
+        &["sync", "devices"][..],
+        &["sync", "disable"][..],
+    ] {
+        assert_eq!(
+            tracker(never.path(), &watched, args, None).status.code(),
+            Some(2),
+            "{args:?}"
+        );
+    }
+
+    let disabled = tempfile::tempdir().expect("home");
+    new_account(disabled.path(), &url);
+    success(disabled.path(), &url, &["sync", "disable"], None);
+    for args in commands {
+        assert!(
+            tracker(disabled.path(), &watched, args, None)
+                .status
+                .success(),
+            "{args:?}"
+        );
+    }
+    for args in [&["sync", "now"][..], &["sync", "devices"][..]] {
+        assert_eq!(
+            tracker(disabled.path(), &watched, args, None).status.code(),
+            Some(2),
+            "{args:?}"
+        );
+    }
+
+    assert!(watcher.accept().is_err(), "no command connected");
+}
