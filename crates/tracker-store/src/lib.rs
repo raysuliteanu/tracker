@@ -16,7 +16,10 @@ pub use log::{Origin, StoredOp};
 pub use path::StorePaths;
 pub use query::ListFilter;
 pub use store::Store;
-pub use sync::{Enrollment, EnrollmentState, KeyringEntry, OutboxEntry, StreamCursor, StreamKind};
+pub use sync::{
+    Enrollment, EnrollmentState, KeyringEntry, OutboxEntry, Pulled, PulledPage, PulledRecord,
+    RejectedRecord, StreamCursor, StreamKind,
+};
 pub use write::WriteTransaction;
 
 use thiserror::Error;

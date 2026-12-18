@@ -10,7 +10,7 @@ mod relay;
 mod secrets;
 mod transport;
 
-pub use engine::{PushReport, SyncEngine};
+pub use engine::{PullReport, PushReport, SyncEngine};
 pub use enroll::{Enroll, create_account, join_account};
 pub use error::SyncError;
 pub use keyring::KeyringConflict;

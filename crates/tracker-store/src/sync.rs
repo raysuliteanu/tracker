@@ -302,44 +302,130 @@ impl Store {
     }
 }
 
+/// One pulled entry: an op to apply, or the reason it cannot be applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pulled {
+    Op(tracker_core::Op),
+    Rejected(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PulledRecord {
+    pub seq: u64,
+    /// The envelope's JSON, kept for a rejected record so that a later
+    /// version can evaluate it again.
+    pub envelope: String,
+    pub content: Pulled,
+}
+
+/// What one pulled page did to the store.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PulledPage {
+    pub appended: usize,
+    pub rejected: usize,
+    /// Received ops that differ from a local op with the same ID.
+    pub conflicts: Vec<tracker_core::OpId>,
+}
+
+/// A record the store kept but did not apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RejectedRecord {
+    pub stream: [u8; 32],
+    pub seq: u64,
+    pub reason: String,
+}
+
 impl Store {
-    /// Appends ops pulled from a stream, updates the view, and moves the
-    /// stream's cursor, all in one transaction. An op already in the log is
-    /// skipped if it is identical; a different op with its ID stores nothing
-    /// and is reported. Returns how many ops were new.
+    /// Applies one pulled page and moves the stream's cursor, in one
+    /// transaction. New ops are appended and folded into the view. An op
+    /// already in the log is skipped if it is identical; a different one is
+    /// kept as rejected, and the local op is no longer uploaded. Rejected
+    /// records are kept with their reason.
     pub fn apply_pulled(
         &mut self,
-        ops: &[tracker_core::Op],
+        records: &[PulledRecord],
         received_at: u64,
         cursor: &StreamCursor,
-    ) -> Result<usize, Error> {
+    ) -> Result<PulledPage, Error> {
         let transaction = self
             .connection_mut()
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut changed = std::collections::BTreeSet::new();
-        let mut appended = 0;
+        let mut page = PulledPage::default();
         {
             let mut existing = transaction.prepare(
                 "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body,
                         received_at, origin
                  FROM ops WHERE id = ?1",
             )?;
-            for op in ops {
-                let stored = crate::log::read_ops(&mut existing, [op.id.to_string()])?;
-                match stored.first() {
-                    Some(stored) if stored.op == *op => continue,
-                    Some(_) => return Err(Error::OpConflict(op.id)),
-                    None => {}
-                }
-                crate::log::append_op_to(&transaction, op, crate::Origin::Remote, received_at)?;
-                changed.extend(tracker_core::affected_entities(op));
-                appended += 1;
+            let mut reject = transaction.prepare(
+                "INSERT OR IGNORE INTO sync_rejected (stream, seq, envelope, reason, received_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for record in records {
+                let reason = match &record.content {
+                    Pulled::Rejected(reason) => reason.clone(),
+                    Pulled::Op(op) => {
+                        match crate::log::read_ops(&mut existing, [op.id.to_string()])?.first() {
+                            Some(stored) if stored.op == *op => continue,
+                            Some(_) => {
+                                transaction.execute(
+                                    "UPDATE outbox SET conflict = 1 WHERE op_id = ?1",
+                                    [op.id.to_string()],
+                                )?;
+                                page.conflicts.push(op.id);
+                                "it differs from the local op with its ID".to_owned()
+                            }
+                            None => {
+                                crate::log::append_op_to(
+                                    &transaction,
+                                    op,
+                                    crate::Origin::Remote,
+                                    received_at,
+                                )?;
+                                changed.extend(tracker_core::affected_entities(op));
+                                page.appended += 1;
+                                continue;
+                            }
+                        }
+                    }
+                };
+                reject.execute(params![
+                    cursor.stream,
+                    crate::log::to_i64(record.seq, "seq")?,
+                    record.envelope,
+                    reason,
+                    crate::log::to_i64(received_at, "received_at")?,
+                ])?;
+                page.rejected += 1;
             }
         }
         crate::view::refold_affected(&transaction, changed)?;
         set_stream_cursor_to(&transaction, cursor)?;
         transaction.commit()?;
-        Ok(appended)
+        Ok(page)
+    }
+
+    pub fn rejected_records(&self) -> Result<Vec<RejectedRecord>, Error> {
+        let mut statement = self
+            .connection()
+            .prepare("SELECT stream, seq, reason FROM sync_rejected ORDER BY stream, seq")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (stream, seq, reason) = row?;
+            Ok(RejectedRecord {
+                stream: fixed(stream)?,
+                seq: u64::try_from(seq).map_err(|_| Error::ValueOutOfRange("seq"))?,
+                reason,
+            })
+        })
+        .collect()
     }
 }
 
@@ -472,4 +558,15 @@ CREATE TABLE sync_keyring (
 pub(super) const OUTBOX_SCHEMA: &str = r#"
 ALTER TABLE outbox ADD COLUMN envelope TEXT;
 ALTER TABLE outbox ADD COLUMN conflict INTEGER NOT NULL DEFAULT 0;
+"#;
+
+pub(super) const REJECTED_SCHEMA: &str = r#"
+CREATE TABLE sync_rejected (
+    stream BLOB NOT NULL,
+    seq INTEGER NOT NULL,
+    envelope TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    PRIMARY KEY (stream, seq)
+);
 "#;

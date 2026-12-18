@@ -13,7 +13,10 @@ use tracker_proto::{
     Proof, Pull, Push, PushResult, Sequence, Session, SessionRequest, SessionToken, StreamId,
     SyncAccountId, WireOpId, device_certificate_frame, from_json,
 };
-use tracker_store::{Enrollment, EnrollmentState, KeyringEntry, Store, StreamCursor, StreamKind};
+use tracker_store::{
+    Enrollment, EnrollmentState, KeyringEntry, Pulled, PulledRecord, Store, StreamCursor,
+    StreamKind,
+};
 
 use crate::{
     DeviceSecrets, SecretStore, SyncError, Transport, keyring::KeyringState, lock::SyncLock,
@@ -27,6 +30,16 @@ pub struct PushReport {
     pub pushed: usize,
     pub too_large: Vec<OpId>,
     pub conflicts: Vec<OpId>,
+}
+
+/// What a pull did. Faults name streams that stopped; rejected records and
+/// conflicts were kept and their streams went on.
+#[derive(Debug, Default)]
+pub struct PullReport {
+    pub applied: usize,
+    pub rejected: usize,
+    pub conflicts: Vec<OpId>,
+    pub faults: Vec<(StreamId, SyncError)>,
 }
 
 /// How many times one sync proposes keyring records after losing a race.
@@ -185,66 +198,62 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         Ok(report)
     }
 
-    /// Pulls every project stream the keyring maps, and applies new ops
-    /// through the fold. Each page is committed with its cursor, so a crash
-    /// loses nothing and the page is pulled again. Returns how many ops were
-    /// new. `now` is the receive time, in Unix milliseconds.
-    pub fn pull(&mut self, now: u64) -> Result<usize, SyncError> {
-        let mut applied = 0;
+    /// Pulls every project stream the keyring maps and applies new ops
+    /// through the fold, committing each page with its cursor. A stream whose
+    /// records are not authentic, or whose key is missing, stops and is
+    /// reported; the others go on. `now` is the receive time in Unix ms.
+    pub fn pull(&mut self, now: u64) -> Result<PullReport, SyncError> {
+        let mut report = PullReport::default();
         let projects: Vec<[u8; 16]> = self.keyring.projects().copied().collect();
         for project in projects {
-            applied += self.pull_project(project, now)?;
+            match self.pull_project(project, now, &mut report) {
+                Ok(()) => {}
+                Err(
+                    error @ (SyncError::RelayFault(_)
+                    | SyncError::RelayBehind
+                    | SyncError::Keyring(_)),
+                ) => {
+                    let stream = self.keyring.latest(&project).map(|(stream, _, _)| stream);
+                    report
+                        .faults
+                        .push((StreamId::from_bytes(stream.unwrap_or_default()), error));
+                }
+                Err(error) => return Err(error),
+            }
         }
-        Ok(applied)
+        Ok(report)
     }
 
-    fn pull_project(&mut self, project: [u8; 16], now: u64) -> Result<usize, SyncError> {
+    fn pull_project(
+        &mut self,
+        project: [u8; 16],
+        now: u64,
+        report: &mut PullReport,
+    ) -> Result<(), SyncError> {
         let Some((stream, _, _)) = self.keyring.latest(&project) else {
-            return Ok(0);
+            return Ok(());
         };
         let stream = StreamId::from_bytes(stream);
-        let op_id_key = self.secrets.op_id_key.for_stream(stream.as_bytes());
-        let mut applied = 0;
         loop {
             let cursor = self.cursor(&stream)?;
             let Some(pull) = self.fetch_page(&stream, &cursor)? else {
-                return Ok(applied);
+                return Ok(());
             };
-            let mut ops = Vec::with_capacity(pull.entries.len());
+            let mut records = Vec::with_capacity(pull.entries.len());
             for entry in &pull.entries {
-                let envelope = &entry.envelope;
-                let header = self.verify_envelope(envelope, stream, false)?;
-                let epoch = KeyEpoch::new(envelope.key_epoch).ok_or_else(|| {
-                    SyncError::RelayFault("a project envelope has epoch 0".to_owned())
-                })?;
-                if self.keyring.key(&project, epoch).is_none() {
-                    // The key may be newer than this device's keyring.
-                    self.pull_keyring()?;
-                }
-                let Some(key) = self.keyring.key(&project, epoch) else {
-                    return Err(SyncError::Keyring(
-                        "a project's key for an epoch is missing; the stream waits".to_owned(),
-                    ));
+                let content = match self.decode_entry(project, stream, &entry.envelope)? {
+                    Ok(op) => Pulled::Op(op),
+                    Err(reason) => Pulled::Rejected(reason),
                 };
-                let plaintext = key
-                    .open(&header.aad(), envelope.ciphertext.as_bytes())
-                    .map_err(|_| SyncError::Unapplicable("it does not decrypt".to_owned()))?;
-                let op = Op::from_received_cbor(&plaintext)
-                    .map_err(|error| SyncError::Unapplicable(error.to_string()))?;
-                if *op.project.as_bytes() != project {
-                    return Err(SyncError::Unapplicable(
-                        "it belongs to another project".to_owned(),
-                    ));
-                }
-                if op_id_key.wire_op_id(op.id.as_bytes()) != *envelope.op_id.as_bytes() {
-                    return Err(SyncError::Unapplicable(
-                        "its op ID does not match".to_owned(),
-                    ));
-                }
-                ops.push(op);
+                records.push(PulledRecord {
+                    seq: entry.seq.get(),
+                    envelope: serde_json::to_string(&entry.envelope)
+                        .map_err(|error| SyncError::InvalidResponse(error.to_string()))?,
+                    content,
+                });
             }
             let Some(last) = pull.entries.last() else {
-                return Ok(applied);
+                return Ok(());
             };
             let next = StreamCursor {
                 stream: *stream.as_bytes(),
@@ -252,19 +261,56 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 seq: last.seq.get(),
                 op: Some(*last.envelope.op_id.as_bytes()),
             };
-            applied += self
-                .store
-                .apply_pulled(&ops, now, &next)
-                .map_err(|error| match error {
-                    tracker_store::Error::OpConflict(op) => SyncError::Unapplicable(format!(
-                        "op {op} differs from the local op with its ID"
-                    )),
-                    other => SyncError::Store(other),
-                })?;
+            let page = self.store.apply_pulled(&records, now, &next)?;
+            report.applied += page.appended;
+            report.rejected += page.rejected;
+            report.conflicts.extend(page.conflicts);
             if last.seq == pull.head {
-                return Ok(applied);
+                return Ok(());
             }
         }
+    }
+
+    /// Opens an entry. An error stops the stream: the record is not authentic,
+    /// or its key is missing. `Ok(Err(reason))` is an authentic record that
+    /// cannot be applied, which every device rejects alike.
+    fn decode_entry(
+        &mut self,
+        project: [u8; 16],
+        stream: StreamId,
+        envelope: &Envelope,
+    ) -> Result<Result<Op, String>, SyncError> {
+        let header = self.verify_envelope(envelope, stream, false)?;
+        let epoch = KeyEpoch::new(envelope.key_epoch)
+            .ok_or_else(|| SyncError::RelayFault("a project envelope has epoch 0".to_owned()))?;
+        if self.keyring.key(&project, epoch).is_none() {
+            self.pull_keyring()?;
+        }
+        let Some(key) = self.keyring.key(&project, epoch) else {
+            return Err(SyncError::Keyring(
+                "a project's key for an epoch is missing; its stream waits".to_owned(),
+            ));
+        };
+        let Ok(plaintext) = key.open(&header.aad(), envelope.ciphertext.as_bytes()) else {
+            return Ok(Err("it does not decrypt under its epoch's key".to_owned()));
+        };
+        let op = match Op::from_received_cbor(&plaintext) {
+            Ok(op) => op,
+            Err(error) => return Ok(Err(format!("it is not a valid op: {error}"))),
+        };
+        if op.is_supported() && !op.has_valid_body() {
+            return Ok(Err(
+                "its body is invalid for its kind and version".to_owned()
+            ));
+        }
+        if *op.project.as_bytes() != project {
+            return Ok(Err("it belongs to another project".to_owned()));
+        }
+        let op_id_key = self.secrets.op_id_key.for_stream(stream.as_bytes());
+        if op_id_key.wire_op_id(op.id.as_bytes()) != *envelope.op_id.as_bytes() {
+            return Ok(Err("its op ID does not match the op".to_owned()));
+        }
+        Ok(Ok(op))
     }
 
     /// Whether another device's envelope for an op's ID holds the same op, as

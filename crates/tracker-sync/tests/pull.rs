@@ -67,7 +67,9 @@ fn sync(
     let mut engine = SyncEngine::open(store, relay, &secrets(home))?;
     engine.sync_keyring(&mut random())?;
     engine.push(&mut random())?;
-    engine.pull(NOW)
+    let report = engine.pull(NOW)?;
+    assert!(report.faults.is_empty(), "{:?}", report.faults);
+    Ok(report.applied)
 }
 
 #[test]
@@ -197,9 +199,13 @@ fn a_record_changed_in_transit_stops_its_stream() {
         engine.pull(NOW)
     };
 
+    let report = result.expect("a fault stops only its stream");
+    assert_eq!(report.faults.len(), 2, "both project streams stop");
     assert!(
-        matches!(result, Err(SyncError::RelayFault(_))),
-        "{result:?}"
+        report
+            .faults
+            .iter()
+            .all(|(_, error)| matches!(error, SyncError::RelayFault(_)))
     );
     assert_eq!(second.all_ops().expect("ops").len(), 0);
 }
