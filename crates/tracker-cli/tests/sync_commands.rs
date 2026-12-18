@@ -387,20 +387,7 @@ fn sync_status_reports_state_last_success_pending_and_errors() {
     success(home.path(), &url, &["add", "waiting"], None);
     assert_eq!(status(&url)["pending"], 1);
     // A relay that is up but refuses everything is a failure, and is shown.
-    let refusing = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let refusing_url = format!("http://{}", refusing.local_addr().expect("address"));
-    let server = std::thread::spawn(move || {
-        use std::io::{Read as _, Write as _};
-        let (mut socket, _) = refusing.accept().expect("accept");
-        let mut buffer = [0; 4096];
-        let _ = socket.read(&mut buffer);
-        let body = r#"{"code":"unavailable"}"#;
-        let _ = write!(
-            socket,
-            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-    });
+    let (refusing_url, server) = refuse_once();
     assert_eq!(
         tracker(home.path(), &refusing_url, &["sync", "now"], None)
             .status
@@ -430,8 +417,27 @@ fn refuse_once() -> (String, std::thread::JoinHandle<()>) {
     let server = std::thread::spawn(move || {
         use std::io::{Read as _, Write as _};
         let (mut socket, _) = refusing.accept().expect("accept");
+        // Read the whole request first: closing with unread bytes resets the
+        // connection, which the client rightly takes for being offline.
+        let mut request = Vec::new();
         let mut buffer = [0; 4096];
-        let _ = socket.read(&mut buffer);
+        while let Ok(read @ 1..) = socket.read(&mut buffer) {
+            request.extend_from_slice(&buffer[..read]);
+            let text = String::from_utf8_lossy(&request);
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length = head
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|value| value.trim().parse::<usize>().unwrap_or(0))
+                    })
+                    .unwrap_or(0);
+                if body.len() >= length {
+                    break;
+                }
+            }
+        }
         let body = r#"{"code":"unavailable"}"#;
         let _ = write!(
             socket,
