@@ -124,11 +124,14 @@ fn numbers_taken_on_two_devices_stay_distinct_and_refuse_the_plain_name() {
         Store::open(source.path().join("tracker.sqlite3")).expect("source store should open");
     let base = store.load_view().expect("base view");
     let project = *base.projects.keys().next().expect("Inbox");
+    // Later than every op and every creation time: the CLI reads the clock
+    // separately for a task's creation time and its op, so either can be later.
     let newest = store
         .all_ops()
         .expect("ops")
         .iter()
         .map(|op| op.hlc.wall_ms())
+        .chain(base.tasks.values().map(|task| task.created))
         .max()
         .expect("ops exist");
     let mut ops: Vec<StoredOp> = store.all_stored_ops().expect("stored ops");
