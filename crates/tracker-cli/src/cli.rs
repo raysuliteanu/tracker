@@ -57,6 +57,9 @@ pub enum Command {
     /// Sync this store with your other devices through a relay.
     #[command(subcommand)]
     Sync(SyncCommand),
+    /// Run sync in the background.
+    #[command(subcommand)]
+    Daemon(DaemonCommand),
     /// Print version and commit information.
     Version,
     /// Generate shell completions.
@@ -237,6 +240,24 @@ pub enum RankingModeArg {
 pub enum AdminCommand {
     /// Drop and replay all derived views.
     Rebuild,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DaemonCommand {
+    /// Start the daemon in the background.
+    Start,
+    /// Stop the daemon.
+    Stop,
+    /// Show whether the daemon is running.
+    Status,
+    /// Stop the daemon, then start it again.
+    Restart,
+    /// Write a launchd agent (macOS) or systemd user unit that starts the
+    /// daemon at login.
+    Install,
+    /// Run the daemon in the foreground, as start and the service do.
+    #[command(hide = true)]
+    Run,
 }
 
 #[derive(Debug, Subcommand)]

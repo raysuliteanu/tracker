@@ -12,6 +12,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 - Data: `export --format state|log`, `import <path>`, `admin rebuild`.
 - Configuration: `config show`, `config get`, `config set`, `config edit`, `config path`.
 - Sync: `sync enable --relay <https-origin> [--join [--phrase-stdin]] [--invite <code>] [--secret-store os|file]`, `sync now`, `sync status`, `sync accept`, `sync disable`, `sync devices`. See [Sync](#sync).
+- Daemon: `daemon start|stop|status|restart|install`. See [Sync](#sync).
 - Version: `version`.
 
 Set `default_project` with `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands there without `--project`. The human-readable project name is stored in `config.toml`; UUID values are accepted and normalized to names. The fallback is Inbox.
@@ -69,6 +70,8 @@ On another device, `tracker sync enable --relay https://relay.example --join` as
 While sync is failing, every command prints one warning line to stderr naming the problem, until a sync succeeds; `--json` output on stdout is unaffected, and the command itself still runs. Being offline is not a failure until seven days have passed without a successful sync while changes are waiting. No command other than `sync enable`, `sync now` and `sync devices` contacts the network, so a slow or unreachable relay never slows a command down.
 
 `tracker sync accept` applies quarantined changes on this device only. Until their time comes, a local edit that one of them would override is refused with code 4, and the device's clock does not move ahead with them.
+
+`tracker daemon start` runs sync in the background: at start, soon after any change to the store, and every `sync_poll_seconds`. It writes to `daemon.log` in the Tracker home. One daemon runs per store, so a second `start` exits with code 4; it exits with code 2 if sync is not enabled, and the daemon stops by itself when sync is disabled. `daemon stop` and `daemon restart` stop it safely at any point, and `daemon status` shows whether it runs. `daemon install` writes a launchd agent (macOS) or systemd user unit (Linux) that starts the daemon at login, and prints the command that loads it.
 
 `--secret-store` chooses where this device's keys are kept: `os` (the Keychain or the Secret Service) or `file` (an owner-only file in the Tracker home). The default is `file` on macOS, where the Keychain prompts after every upgrade ([ADR 0008](adr/0008-macos-secret-file-default.md)), and `os` elsewhere. `TRACKER_RELAY_URL` connects through another address than the origin, such as `http://127.0.0.1:8080` for a relay on the same machine; plain HTTP is accepted only to a loopback address.
 

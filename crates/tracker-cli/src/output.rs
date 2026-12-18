@@ -56,6 +56,10 @@ pub enum ResultData {
     Devices {
         devices: Vec<DeviceJson>,
     },
+    DaemonStatus {
+        running: bool,
+        pid: Option<u32>,
+    },
     SyncStatus {
         /// `never_enabled`, `enrolling`, `enabled` or `disabled`.
         state: String,

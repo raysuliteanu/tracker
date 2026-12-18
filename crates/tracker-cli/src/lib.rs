@@ -2,6 +2,7 @@ pub mod app;
 pub mod cli;
 mod config;
 mod context;
+mod daemon;
 pub mod error;
 pub mod export;
 mod ids;

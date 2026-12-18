@@ -594,3 +594,125 @@ fn no_command_contacts_the_network_unless_sync_is_enabled() {
 
     assert!(watcher.accept().is_err(), "no command connected");
 }
+
+/// Stops the test's daemon even if the test fails.
+struct StopDaemon<'a>(&'a std::path::Path, String);
+
+impl Drop for StopDaemon<'_> {
+    fn drop(&mut self) {
+        let _ = tracker(self.0, &self.1, &["daemon", "stop"], None);
+    }
+}
+
+fn daemon_status(home: &std::path::Path, url: &str) -> serde_json::Value {
+    let json: serde_json::Value =
+        serde_json::from_str(&success(home, url, &["--json", "daemon", "status"], None))
+            .expect("JSON");
+    assert_eq!(json["result"]["kind"], "daemon_status");
+    json["result"]["data"].clone()
+}
+
+#[test]
+fn the_daemon_starts_once_stops_and_restarts() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    let refused = tracker(home.path(), &url, &["daemon", "start"], None);
+    assert_eq!(refused.status.code(), Some(2), "sync is not enabled");
+    assert_eq!(daemon_status(home.path(), &url)["running"], false);
+
+    new_account(home.path(), &url);
+    let _guard = StopDaemon(home.path(), url.clone());
+    let started = success(home.path(), &url, &["daemon", "start"], None);
+    assert!(started.contains("started"), "{started}");
+    let running = daemon_status(home.path(), &url);
+    assert_eq!(running["running"], true);
+    let pid = running["pid"].as_u64().expect("pid");
+
+    let second = tracker(home.path(), &url, &["daemon", "start"], None);
+    assert_eq!(
+        second.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    assert!(String::from_utf8_lossy(&second.stderr).contains("already running"));
+
+    success(home.path(), &url, &["daemon", "restart"], None);
+    let restarted = daemon_status(home.path(), &url);
+    assert_eq!(restarted["running"], true);
+    assert_ne!(restarted["pid"].as_u64(), Some(pid), "a new process");
+
+    success(home.path(), &url, &["daemon", "stop"], None);
+    assert_eq!(daemon_status(home.path(), &url)["running"], false);
+    assert!(success(home.path(), &url, &["daemon", "stop"], None).contains("not running"));
+}
+
+#[test]
+fn the_daemon_syncs_a_change_without_a_command() {
+    let (_runtime, url) = relay();
+    let first = tempfile::tempdir().expect("home");
+    let phrase = new_account(first.path(), &url);
+    let second = tempfile::tempdir().expect("home");
+    let join = [&ENABLE[..], &["--join", "--phrase-stdin"]].concat();
+    success(second.path(), &url, &join, Some(&format!("{phrase}\n")));
+    let _guard = StopDaemon(second.path(), url.clone());
+    success(second.path(), &url, &["daemon", "start"], None);
+
+    success(first.path(), &url, &["add", "arrives by itself"], None);
+    success(first.path(), &url, &["sync", "now"], None);
+    // A local change wakes the daemon, which pulls as part of the sync.
+    success(second.path(), &url, &["add", "nudge"], None);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !success(second.path(), &url, &["list"], None).contains("arrives by itself") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the daemon did not sync"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn daemon_install_writes_a_user_service_that_runs_the_daemon() {
+    let home = tempfile::tempdir().expect("home");
+    let user = tempfile::tempdir().expect("user home");
+    let output = Command::new(env!("CARGO_BIN_EXE_tracker"))
+        .args(["daemon", "install"])
+        .env("TRACKER_HOME", home.path())
+        .env("HOME", user.path())
+        .env("XDG_CONFIG_HOME", user.path().join(".config"))
+        .output()
+        .expect("tracker should run");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    let (path, loader) = if cfg!(target_os = "macos") {
+        (
+            user.path()
+                .join("Library/LaunchAgents/dev.tracker.daemon.plist"),
+            "launchctl bootstrap",
+        )
+    } else {
+        (
+            user.path()
+                .join(".config/systemd/user/tracker-daemon.service"),
+            "systemctl --user enable --now",
+        )
+    };
+    let service = std::fs::read_to_string(&path).expect("service file");
+    assert!(service.contains(env!("CARGO_BIN_EXE_tracker")), "{service}");
+    assert!(
+        service.contains("daemon") && service.contains("run"),
+        "{service}"
+    );
+    assert!(
+        service.contains(&home.path().display().to_string()),
+        "keeps TRACKER_HOME: {service}"
+    );
+    assert!(stdout.contains(loader), "shows how to load it: {stdout}");
+}

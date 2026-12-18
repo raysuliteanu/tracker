@@ -60,6 +60,7 @@ tracker sync status
 tracker sync accept
 tracker sync disable
 tracker sync devices
+tracker daemon start|stop|status|restart|install
 tracker completions bash|zsh|fish
 ```
 

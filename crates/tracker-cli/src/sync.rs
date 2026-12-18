@@ -305,7 +305,7 @@ pub fn warning() -> Option<String> {
 }
 
 /// The enrollment, if sync is enabled.
-fn enrolled(context: &Context) -> anyhow::Result<tracker_store::Enrollment> {
+pub(crate) fn enrolled(context: &Context) -> anyhow::Result<tracker_store::Enrollment> {
     Ok(context
         .store
         .enrollment()?
@@ -314,7 +314,7 @@ fn enrolled(context: &Context) -> anyhow::Result<tracker_store::Enrollment> {
 }
 
 /// The relay and secret store recorded at enrollment.
-fn recorded(
+pub(crate) fn recorded(
     paths: &StorePaths,
     enrollment: &tracker_store::Enrollment,
 ) -> anyhow::Result<(Origin, Box<dyn SecretStore>)> {

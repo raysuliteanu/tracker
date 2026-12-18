@@ -707,6 +707,38 @@
             "data": {
               "type": "object",
               "properties": {
+                "pid": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "running": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "running"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "daemon_status"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
                 "last_error": {
                   "type": [
                     "string",
