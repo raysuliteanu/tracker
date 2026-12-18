@@ -29,6 +29,18 @@ pub enum SyncError {
     NotEnrolled,
     #[error("the device keys for this store are missing or belong to another account")]
     SecretsMissing,
+    /// A record that is not authentic: bad signature or certificate, wrong
+    /// stream, or a sequence gap. The stream stops and keeps its cursor.
+    #[error("the relay returned a record that is not authentic: {0}")]
+    RelayFault(String),
+    /// The relay holds less than this store already pulled, as after a
+    /// restore from a backup. `tracker sync repair` fixes it.
+    #[error("the relay has lost records that this device already has; run tracker sync repair")]
+    RelayBehind,
+    /// The keyring breaks its rules. Sync stops, because continuing could
+    /// encrypt under the wrong key.
+    #[error("the keyring is inconsistent: {0}")]
+    Keyring(String),
     #[error("another sync is running for this store")]
     Busy,
     #[error(transparent)]

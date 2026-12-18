@@ -3,6 +3,7 @@
 mod engine;
 mod enroll;
 mod error;
+mod keyring;
 mod lock;
 mod random;
 mod relay;
@@ -12,6 +13,7 @@ mod transport;
 pub use engine::SyncEngine;
 pub use enroll::{Enroll, create_account, join_account};
 pub use error::SyncError;
+pub use keyring::KeyringConflict;
 pub use random::OsRandom;
 pub use secrets::{
     DeviceSecrets, FileSecretStore, OsSecretStore, SecretBackend, SecretStore, SecretStoreError,

@@ -4,7 +4,9 @@
 
 use std::os::unix::fs::PermissionsExt;
 
-use tracker_store::{Enrollment, EnrollmentState, Error, Store, StreamCursor, StreamKind};
+use tracker_store::{
+    Enrollment, EnrollmentState, Error, KeyringEntry, Store, StreamCursor, StreamKind,
+};
 
 fn enrollment(account: u8) -> Enrollment {
     Enrollment {
@@ -88,4 +90,45 @@ fn stream_cursors_start_at_zero_and_persist() {
         Some(cursor.clone())
     );
     assert_eq!(reopened.stream_cursors().expect("read"), vec![cursor]);
+}
+
+#[test]
+fn a_keyring_proposal_is_kept_until_a_pull_confirms_it() {
+    let (_home, store) = store();
+    store
+        .propose_keyring_entry(&[1; 32], "proposal")
+        .expect("propose");
+    store
+        .propose_keyring_entry(&[2; 32], "dropped")
+        .expect("propose");
+    store.drop_keyring_proposal(&[2; 32]).expect("drop");
+
+    let cursor = StreamCursor {
+        stream: [3; 32],
+        kind: StreamKind::Keyring,
+        seq: 2,
+        op: Some([1; 32]),
+    };
+    let confirmed = [
+        KeyringEntry {
+            record_id: [9; 32],
+            seq: Some(1),
+            envelope: "other device".to_owned(),
+        },
+        KeyringEntry {
+            record_id: [1; 32],
+            seq: Some(2),
+            envelope: "as relayed".to_owned(),
+        },
+    ];
+    store
+        .commit_keyring_page(&confirmed, &cursor)
+        .expect("commit");
+
+    assert_eq!(store.keyring_entries().expect("read"), confirmed.to_vec());
+    assert_eq!(store.stream_cursor(&[3; 32]).expect("read"), Some(cursor));
+    store
+        .drop_keyring_proposal(&[1; 32])
+        .expect("drop is only for proposals");
+    assert_eq!(store.keyring_entries().expect("read").len(), 2);
 }

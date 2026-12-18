@@ -14,13 +14,14 @@ use crate::{
     },
 };
 
+// Version 14 adds the keyring records.
 // Version 13 adds the sync enrollment and stream cursors.
 // Version 12 adds the index of entities that each op affects.
 //
 // Opening an older store refolds its whole log. Nothing else does, so increase
 // this whenever the fold changes its result for ops that a store may already
 // hold, including when it starts to support a kind or version that it skipped.
-const SCHEMA_VERSION: u32 = 13;
+const SCHEMA_VERSION: u32 = 14;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -134,6 +135,9 @@ fn migrate(connection: &mut Connection) -> Result<(), Error> {
     if version < 13 {
         transaction.execute_batch(crate::sync::SYNC_SCHEMA)?;
     }
+    if version < 14 {
+        transaction.execute_batch(crate::sync::KEYRING_SCHEMA)?;
+    }
     if version < SCHEMA_VERSION {
         // The fold writes the current view layout, so all DDL must run first.
         if version >= 2 {
@@ -171,7 +175,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
     }
 
     #[test]

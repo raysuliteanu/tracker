@@ -139,6 +139,87 @@ impl Store {
     }
 }
 
+/// A keyring record as the relay holds it: the exact sealed envelope, which
+/// keeps its content key wrapped. A proposal has no sequence until a pull
+/// confirms it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyringEntry {
+    pub record_id: [u8; 32],
+    pub seq: Option<u64>,
+    /// The envelope's JSON.
+    pub envelope: String,
+}
+
+impl Store {
+    /// Confirmed records in sequence order, then proposals.
+    pub fn keyring_entries(&self) -> Result<Vec<KeyringEntry>, Error> {
+        let mut statement = self.connection().prepare(
+            "SELECT record_id, seq, envelope FROM sync_keyring
+             ORDER BY seq IS NULL, seq, record_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (record_id, seq, envelope) = row?;
+            Ok(KeyringEntry {
+                record_id: fixed(record_id)?,
+                seq: seq
+                    .map(|seq| u64::try_from(seq).map_err(|_| Error::ValueOutOfRange("seq")))
+                    .transpose()?,
+                envelope,
+            })
+        })
+        .collect()
+    }
+
+    /// Saves a record before it is sent, so a retry sends the same bytes.
+    pub fn propose_keyring_entry(&self, record_id: &[u8; 32], envelope: &str) -> Result<(), Error> {
+        self.connection().execute(
+            "INSERT INTO sync_keyring (record_id, seq, envelope) VALUES (?1, NULL, ?2)",
+            params![record_id, envelope],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets a proposal that another device's record made unnecessary.
+    pub fn drop_keyring_proposal(&self, record_id: &[u8; 32]) -> Result<(), Error> {
+        self.connection().execute(
+            "DELETE FROM sync_keyring WHERE record_id = ?1 AND seq IS NULL",
+            [record_id],
+        )?;
+        Ok(())
+    }
+
+    /// Stores verified records and the keyring cursor in one transaction. A
+    /// record that confirms a proposal replaces it.
+    pub fn commit_keyring_page(
+        &self,
+        entries: &[KeyringEntry],
+        cursor: &StreamCursor,
+    ) -> Result<(), Error> {
+        let transaction = self.connection().unchecked_transaction()?;
+        for entry in entries {
+            let seq = entry
+                .seq
+                .map(|seq| crate::log::to_i64(seq, "seq"))
+                .transpose()?;
+            transaction.execute(
+                "INSERT INTO sync_keyring (record_id, seq, envelope) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (record_id) DO UPDATE SET seq = excluded.seq, envelope = excluded.envelope",
+                params![entry.record_id, seq, entry.envelope],
+            )?;
+        }
+        set_stream_cursor_to(&transaction, cursor)?;
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
 pub(crate) fn set_stream_cursor_to(
     connection: &Connection,
     cursor: &StreamCursor,
@@ -254,5 +335,13 @@ CREATE TABLE sync_streams (
     cursor INTEGER NOT NULL CHECK (cursor >= 0),
     cursor_op BLOB,
     CHECK ((cursor = 0) = (cursor_op IS NULL))
+);
+"#;
+
+pub(super) const KEYRING_SCHEMA: &str = r#"
+CREATE TABLE sync_keyring (
+    record_id BLOB PRIMARY KEY,
+    seq INTEGER UNIQUE,
+    envelope TEXT NOT NULL
 );
 "#;

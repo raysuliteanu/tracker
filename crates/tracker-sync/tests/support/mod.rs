@@ -162,3 +162,91 @@ pub fn random() -> OsRandom {
 }
 
 pub const BACKEND: SecretBackend = SecretBackend::File;
+
+/// Adds a project with a fixed ID, as the CLI would, creating the store's
+/// identity if needed.
+pub fn add_project(store: &mut Store, project: [u8; 16], name: &str) {
+    use tracker_core::{
+        AccountId, ActorId, DeviceId, HlcClock, OpId, OpMeta, ProjectId, add_project,
+    };
+    fn random_id() -> [u8; 16] {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).expect("random");
+        bytes
+    }
+    let now = 1_700_000_000_000;
+    let mut write = store.begin_write().expect("write");
+    let (account, device) = write
+        .ensure_identity(
+            AccountId::from_bytes(random_id()),
+            DeviceId::from_bytes(random_id()),
+        )
+        .expect("identity");
+    let mut clock = match write.last_hlc().expect("clock") {
+        Some(last) => HlcClock::resume(device, last),
+        None => HlcClock::new(device),
+    };
+    let meta = OpMeta {
+        id: OpId::from_bytes(random_id()),
+        device,
+        actor: ActorId::from_bytes(*account.as_bytes()),
+        hlc: clock.tick(now).expect("tick"),
+    };
+    let op = add_project(
+        write.view(),
+        ProjectId::from_bytes(project),
+        name.to_owned(),
+        account,
+        meta,
+    )
+    .expect("project");
+    write.append(&op, now).expect("append");
+    write.commit().expect("commit");
+}
+
+/// Runs `hook` once, just before the first keyring push is sent.
+pub struct BeforeFirstPush<T> {
+    pub inner: T,
+    pub hook: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl<T: Transport> Transport for BeforeFirstPush<std::sync::Arc<T>> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        if request.method == Method::Post && request.path.ends_with("/ops") {
+            let hook = self.hook.lock().expect("hook").take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        self.inner.as_ref().send(request)
+    }
+}
+
+/// Changes one character of each pulled envelope's ciphertext.
+pub struct Tampering<T> {
+    pub inner: T,
+}
+
+impl<T: Transport> Transport for Tampering<T> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        let pull = request.method == Method::Get && request.path.contains("?after=");
+        let mut response = self.inner.send(request)?;
+        if pull && response.status == 200 {
+            let mut body: serde_json::Value = serde_json::from_slice(&response.body).expect("JSON");
+            for entry in body["entries"].as_array_mut().expect("entries") {
+                let ciphertext = entry["envelope"]["ciphertext"]
+                    .as_str()
+                    .expect("ciphertext");
+                let first = if ciphertext.starts_with('A') {
+                    'B'
+                } else {
+                    'A'
+                };
+                let changed = format!("{first}{}", &ciphertext[1..]);
+                entry["envelope"]["ciphertext"] = serde_json::Value::String(changed);
+            }
+            response.body = serde_json::to_vec(&body).expect("JSON");
+        }
+        Ok(response)
+    }
+}
