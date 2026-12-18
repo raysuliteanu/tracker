@@ -1,0 +1,202 @@
+# M2 manual validation runbook
+
+One pass through this runbook covers the M2 checks that need real machines and
+a person:
+
+| Task | Covered by |
+| --- | --- |
+| TRK-54 M2-G.2 Real-device test (AC-25, AC-26) | Parts 1 to 4 |
+| TRK-44 M2-E.4 `daemon install` survives a reboot | Part 5 |
+| TRK-56 M2-G.4 Dogfood sync across devices | Part 6, then ongoing |
+| TRK-57 M2-G.5 A second person follows the self-hosting guide | Part 1, if that person does it |
+| TRK-113 M2-G.6 Independent security review | Not covered: it needs a reviewer |
+
+You need a macOS machine (your usual one, with your real store), a Linux
+machine, and a host for the relay with Docker, a domain whose DNS points at it,
+and ports 80 and 443 open to the internet so Caddy can get a certificate. The
+relay host can be the Linux machine. Allow about an hour, plus a night for the
+reboot check if you prefer.
+
+Write down anything confusing, slow or wrong as you go; Part 7 turns it into
+tasks.
+
+## Part 1: Run the relay
+
+If someone else is available, let them do this part from
+[`self-hosting.md`](self-hosting.md) alone, without this runbook. That is the
+TRK-57 check. Note where they get stuck.
+
+On the relay host:
+
+```sh
+git clone <tracker repository> && cd tracker
+TRACKER_DOMAIN=relay.example.org TRACKER_SERVER_INVITE_REQUIRED=1 docker compose up -d
+docker compose exec relay tracker-server add-invite   # prints a code once; keep it
+curl https://relay.example.org/v1/info                 # JSON with the relay's limits
+```
+
+Replace `relay.example.org` with your domain everywhere below.
+
+No public domain? `tailscale serve` can give a relay on your tailnet a trusted
+HTTPS address: run the relay with `TRACKER_SERVER_ORIGIN=https://<host>.<tailnet>.ts.net`
+on `127.0.0.1:8080`, then `tailscale serve --https=443 http://127.0.0.1:8080`.
+That skips the self-hosting guide, so it does not count for TRK-57.
+
+## Part 2: Install the same build on both machines
+
+On each machine, from a checkout of the same commit:
+
+```sh
+cargo install --path crates/tracker-cli --locked
+tracker version            # the same commit on both
+```
+
+The Linux machine needs Rust from [rustup](https://rustup.rs); the repository's
+`rust-toolchain.toml` picks the version.
+
+## Part 3: Enable sync
+
+### macOS, the first device, with your real store
+
+Back up first. Nothing should go wrong, but this store holds your real tasks:
+
+```sh
+tracker export --format log > ~/tracker-before-sync.json
+cp "$HOME/Library/Application Support/tracker/tracker.sqlite3" ~/tracker-before-sync.sqlite3
+tracker list | wc -l       # note the number of open tasks
+```
+
+Then:
+
+```sh
+tracker sync enable --relay https://relay.example.org --invite <code from Part 1>
+```
+
+Store the printed recovery phrase in your password manager now. Then:
+
+```sh
+tracker sync status        # sync: enabled, a last success, pending: 0
+tracker sync devices       # one device, marked (this device)
+```
+
+### Linux, joining with the phrase from the password manager
+
+Use the file secret store, so the daemon can read its keys after a reboot
+before anyone logs in (the Secret Service stays locked until then). Pipe the
+phrase rather than typing it; for example, with the 1Password CLI:
+
+```sh
+op read "op://Private/Tracker/recovery phrase" \
+  | tracker sync enable --relay https://relay.example.org --join --phrase-stdin --secret-store file
+tracker sync devices       # two devices, this one marked
+```
+
+## Part 4: Check AC-26 and AC-25
+
+**AC-26, history from before sync.** On Linux:
+
+```sh
+tracker list | wc -l       # the same count as on the Mac before sync
+tracker list --status done | head
+```
+
+The Mac's tasks, including done ones, are on Linux.
+
+**AC-25, offline edits to different fields merge.** Make a throwaway task on the
+Mac and get it to Linux:
+
+```sh
+tracker add "runbook merge check"      # Mac; note its name, such as INBOX-42
+tracker sync now                       # Mac
+tracker sync now                       # Linux
+```
+
+Take the relay away, on the relay host:
+
+```sh
+docker compose stop caddy
+```
+
+Edit different fields of the task on each machine while the relay is gone:
+
+```sh
+tracker edit INBOX-42 --title "runbook merge check, renamed on the Mac"   # Mac
+tracker edit INBOX-42 --priority high --notes "edited on Linux"           # Linux
+```
+
+Each command still succeeds; `tracker sync status` shows `pending: 1`. Bring
+the relay back and sync both, twice, so each sees the other's change:
+
+```sh
+docker compose start caddy             # relay host
+tracker sync now                       # Mac, then Linux, then Mac again
+tracker view INBOX-42                  # on both
+```
+
+Both show the new title, priority high and the notes. Then
+`tracker done INBOX-42`.
+
+With Caddy stopped, connections are refused, which Tracker treats as being
+offline: commands print no warning and `tracker sync now` exits with code 5.
+If a `warning: sync ...` line does appear, note what it said.
+
+## Part 5: The daemon after a reboot (TRK-44)
+
+On each machine:
+
+```sh
+tracker daemon install     # prints the command that loads it; run that command
+```
+
+On macOS that is `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.tracker.daemon.plist`;
+on Linux, `systemctl --user enable --now tracker-daemon.service`. On Linux, also
+run `loginctl enable-linger "$USER"` if it should run before you log in.
+
+Reboot both machines. Then, without running any other tracker command first:
+
+```sh
+tracker daemon status      # running, on both
+```
+
+Check that it syncs on its own: add a task on the Mac, wait a few seconds, and
+run `tracker list` on Linux. If it is not there, see Troubleshooting.
+
+## Part 6: Keep using it (TRK-56)
+
+From now on, use Tracker on both machines as usual, including stretches with
+one of them offline for a day or more. Things to watch for:
+
+- a task, edit or completion that never shows up on the other machine;
+- the two machines showing different values after both have synced;
+- `warning: sync` lines that do not go away after `tracker sync now`;
+- anything slow, especially a command that waits on the network.
+
+## Part 7: Record the results
+
+For each problem, add a task (`--label bug`, plus `m2` if it blocks M2):
+
+```sh
+tracker add "Bug: <what happened>" --project tracker --label bug \
+  --notes $'Steps to reproduce:\n1. ...\n\nExpected:\n...\n\nActual:\n...'
+```
+
+Then mark what passed:
+
+```sh
+tracker done TRK-54        # Parts 1 to 4 passed
+tracker done TRK-44        # Part 5 passed on both machines
+tracker done TRK-57        # a second person got the relay running from the guide
+```
+
+Keep TRK-56 open: dogfooding is ongoing.
+
+## Troubleshooting
+
+| Symptom | Look at |
+| --- | --- |
+| `sync enable` fails | Its message; `curl https://relay.example.org/v1/info`; `docker compose logs relay` |
+| `sync enable` failed after showing the phrase | Run it again with `--resume` and the phrase it showed |
+| A change does not arrive | `tracker sync status` on both; `tracker sync now` on both |
+| The daemon is not running | `daemon.log` in the Tracker home (`tracker config path` shows the directory); `launchctl print gui/$(id -u)/dev.tracker.daemon` or `systemctl --user status tracker-daemon` |
+| A `warning: sync` line names a lost relay | `tracker sync repair` on each machine |
+| You want to undo everything on the Mac | `tracker sync disable`; your tasks stay. The backups from Part 3 are there too. |
