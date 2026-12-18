@@ -32,23 +32,42 @@ pub fn origin() -> Origin {
 pub struct InProcess {
     runtime: std::sync::Arc<tokio::runtime::Runtime>,
     router: Router,
+    storage: SqliteStorage,
 }
 
 impl InProcess {
     pub fn new() -> Self {
+        Self::with_config(Config::new(origin()))
+    }
+
+    pub fn with_config(config: Config) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .expect("runtime");
-        let router = runtime.block_on(async {
-            let storage = SqliteStorage::open(":memory:").await.expect("storage");
-            router(storage, Config::new(origin()))
-        });
+        let storage =
+            runtime.block_on(async { SqliteStorage::open(":memory:").await.expect("storage") });
         Self {
             runtime: std::sync::Arc::new(runtime),
-            router,
+            router: router(storage.clone(), config),
+            storage,
         }
+    }
+
+    /// What the relay stores for a stream, read directly.
+    pub fn entries(&self, account: [u8; 32], stream: [u8; 32]) -> Vec<tracker_proto::Entry> {
+        use tracker_server::Storage as _;
+        self.runtime
+            .block_on(self.storage.read(
+                &tracker_proto::SyncAccountId::from_bytes(account),
+                &tracker_proto::StreamId::from_bytes(stream),
+                tracker_proto::Sequence::ZERO,
+                10_000,
+            ))
+            .expect("read")
+            .map(|page| page.entries)
+            .unwrap_or_default()
     }
 }
 

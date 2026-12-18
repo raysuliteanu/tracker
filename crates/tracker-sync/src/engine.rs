@@ -1,13 +1,16 @@
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+};
 
-use tracker_core::default_project;
+use tracker_core::{Op, OpId, default_project};
 use tracker_crypto::{
     KeyEpoch, KeyringRecord, ProjectKey, SecureRandom, random_bytes, verify_signature,
 };
 use tracker_proto::{
     Action, AuthProof, ChallengeRequest, ChallengeResponse, Ciphertext, Device, DeviceId,
-    DeviceKey, DeviceList, Envelope, EnvelopeHeader, EnvelopeSignature, ErrorCode, Origin, Proof,
-    Pull, Push, PushResult, Sequence, Session, SessionRequest, SessionToken, StreamId,
+    DeviceKey, DeviceList, Envelope, EnvelopeHeader, EnvelopeSignature, ErrorCode, Info, Origin,
+    Proof, Pull, Push, PushResult, Sequence, Session, SessionRequest, SessionToken, StreamId,
     SyncAccountId, WireOpId, device_certificate_frame, from_json,
 };
 use tracker_store::{Enrollment, EnrollmentState, KeyringEntry, Store, StreamCursor, StreamKind};
@@ -16,6 +19,15 @@ use crate::{
     DeviceSecrets, SecretStore, SyncError, Transport, keyring::KeyringState, lock::SyncLock,
     relay::Relay,
 };
+
+/// What a push did. Ops over the relay's size limit stay in the outbox, and
+/// ops in conflict are no longer retried.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PushReport {
+    pub pushed: usize,
+    pub too_large: Vec<OpId>,
+    pub conflicts: Vec<OpId>,
+}
 
 /// How many times one sync proposes keyring records after losing a race.
 const KEYRING_ATTEMPTS: usize = 8;
@@ -106,6 +118,135 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
 
     pub fn latest_epoch(&self, project: &[u8; 16]) -> Option<KeyEpoch> {
         self.keyring.latest(project).map(|(_, epoch, _)| epoch)
+    }
+
+    /// Uploads the outbox. Ops wait until the keyring confirms the account
+    /// identity and their project's key. Each op is sealed once and its
+    /// envelope kept, so a retry after a lost response sends the same bytes.
+    pub fn push(&mut self, random: &mut impl SecureRandom) -> Result<PushReport, SyncError> {
+        let mut report = PushReport::default();
+        if self.keyring.identity().is_none() {
+            return Ok(report);
+        }
+        let info: Info = self.relay.get("/v1/info", None)?;
+        let mut streams: BTreeMap<StreamId, Vec<(Op, Envelope)>> = BTreeMap::new();
+        for entry in self.store.outbox()? {
+            let Some((stream, epoch, key)) = self.keyring.latest(entry.op.project.as_bytes())
+            else {
+                continue;
+            };
+            let stream = StreamId::from_bytes(stream);
+            let envelope = match entry.envelope {
+                Some(json) => parse_envelope(&json)?,
+                None => {
+                    let envelope = self.seal_op(&entry.op, stream, epoch, key, random)?;
+                    let json = serde_json::to_string(&envelope)
+                        .map_err(|error| SyncError::Keyring(error.to_string()))?;
+                    self.store.set_outbox_envelope(entry.op.id, &json)?;
+                    envelope
+                }
+            };
+            if envelope.ciphertext.as_bytes().len() as u64 > info.max_ciphertext_bytes {
+                report.too_large.push(entry.op.id);
+                continue;
+            }
+            streams
+                .entry(stream)
+                .or_default()
+                .push((entry.op, envelope));
+        }
+        for (stream, items) in streams {
+            for batch in batches(&items, &info) {
+                let push = Push {
+                    envelopes: batch.iter().map(|(_, envelope)| envelope.clone()).collect(),
+                    if_head: None,
+                };
+                let path = format!("/v1/streams/{stream}/ops");
+                let result: PushResult =
+                    self.authorized(|token| self.relay.post(&path, &push, Some(token)))?;
+                if result.entries.len() != batch.len() {
+                    return Err(SyncError::InvalidResponse(
+                        "the push result has the wrong number of entries".to_owned(),
+                    ));
+                }
+                let mut acknowledged = Vec::new();
+                for ((op, sent), entry) in batch.iter().zip(&result.entries) {
+                    if entry.envelope == *sent || self.holds_same_op(stream, op, &entry.envelope)? {
+                        acknowledged.push(op.id);
+                    } else {
+                        self.store.mark_outbox_conflict(op.id)?;
+                        report.conflicts.push(op.id);
+                    }
+                }
+                report.pushed += acknowledged.len();
+                self.store.acknowledge(&acknowledged)?;
+            }
+        }
+        Ok(report)
+    }
+
+    /// Whether another device's envelope for an op's ID holds the same op, as
+    /// when two devices upload one imported history.
+    fn holds_same_op(
+        &self,
+        stream: StreamId,
+        op: &Op,
+        envelope: &Envelope,
+    ) -> Result<bool, SyncError> {
+        let header = self.verify_envelope(envelope, stream, false)?;
+        let epoch = KeyEpoch::new(envelope.key_epoch)
+            .ok_or_else(|| SyncError::RelayFault("a project envelope has epoch 0".to_owned()))?;
+        let Some(key) = self.keyring.key(op.project.as_bytes(), epoch) else {
+            return Ok(false);
+        };
+        let Ok(plaintext) = key.open(&header.aad(), envelope.ciphertext.as_bytes()) else {
+            return Ok(false);
+        };
+        Ok(Op::from_cbor(&plaintext).is_ok_and(|relayed| relayed == *op))
+    }
+
+    /// Seals an op for its project stream. The wire op ID hides the op's
+    /// UUIDv7 time and is the same on every device and at every epoch.
+    fn seal_op(
+        &self,
+        op: &Op,
+        stream: StreamId,
+        epoch: KeyEpoch,
+        key: &ProjectKey,
+        random: &mut impl SecureRandom,
+    ) -> Result<Envelope, SyncError> {
+        let op_id = WireOpId::from_bytes(
+            self.secrets
+                .op_id_key
+                .for_stream(stream.as_bytes())
+                .wire_op_id(op.id.as_bytes()),
+        );
+        let header = EnvelopeHeader {
+            account: self.account_id,
+            stream,
+            op_id,
+            key_epoch: epoch.get(),
+            device: self.device_id,
+        };
+        let plaintext = op
+            .to_cbor()
+            .map_err(|error| SyncError::Keyring(format!("an op cannot be encoded: {error}")))?;
+        let ciphertext = Ciphertext::try_from(key.seal(&header.aad(), &plaintext, random)?)
+            .map_err(|_| SyncError::Keyring("a sealed op is too short".to_owned()))?;
+        let sig = EnvelopeSignature::from_bytes(
+            self.secrets
+                .device
+                .sign(&header.signature_frame(&ciphertext)),
+        );
+        Ok(Envelope {
+            v: tracker_proto::VERSION,
+            stream,
+            op_id,
+            key_epoch: epoch.get(),
+            device: self.device_id,
+            ciphertext,
+            sig,
+        })
     }
 
     /// Pulls the keyring, then proposes the identity and project keys this
@@ -546,4 +687,26 @@ fn open_keyring_entry(
         envelope.ciphertext.as_bytes(),
     )
     .map_err(|error| SyncError::Keyring(error.to_string()))
+}
+
+/// Splits a stream's envelopes into pushes within the relay's limits.
+fn batches<'b>(items: &'b [(Op, Envelope)], info: &Info) -> Vec<&'b [(Op, Envelope)]> {
+    let mut batches = Vec::new();
+    let mut start = 0;
+    let mut bytes = 0;
+    for (index, (_, envelope)) in items.iter().enumerate() {
+        let size = envelope.ciphertext.as_bytes().len() as u64;
+        let full = (index - start) as u64 >= info.max_batch_envelopes.max(1)
+            || bytes + size > info.max_batch_bytes;
+        if full && index > start {
+            batches.push(&items[start..index]);
+            start = index;
+            bytes = 0;
+        }
+        bytes += size;
+    }
+    if start < items.len() {
+        batches.push(&items[start..]);
+    }
+    batches
 }

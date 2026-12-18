@@ -132,3 +132,46 @@ fn a_keyring_proposal_is_kept_until_a_pull_confirms_it() {
         .expect("drop is only for proposals");
     assert_eq!(store.keyring_entries().expect("read").len(), 2);
 }
+
+#[test]
+fn the_outbox_keeps_sealed_envelopes_until_acknowledged() {
+    use tracker_core::{
+        AccountId, ActorId, DeviceId, Hlc, OpId, OpMeta, ProjectId, View, add_project,
+    };
+
+    let (_home, mut store) = store();
+    let device = DeviceId::from_bytes([1; 16]);
+    let ops: Vec<_> = (1..=3u8)
+        .map(|n| {
+            add_project(
+                &View::default(),
+                ProjectId::from_bytes([n; 16]),
+                format!("p{n}"),
+                AccountId::from_bytes([2; 16]),
+                OpMeta {
+                    id: OpId::from_bytes([n; 16]),
+                    device,
+                    actor: ActorId::from_bytes([2; 16]),
+                    hlc: Hlc::new(u64::from(n), 0, device),
+                },
+            )
+            .expect("op")
+        })
+        .collect();
+    for op in &ops {
+        store.commit_local(op, 1).expect("commit");
+    }
+
+    store
+        .set_outbox_envelope(ops[0].id, "sealed")
+        .expect("seal");
+    store.acknowledge(&[ops[1].id]).expect("ack");
+    store.mark_outbox_conflict(ops[2].id).expect("conflict");
+
+    let outbox = store.outbox().expect("outbox");
+    assert_eq!(outbox.len(), 1);
+    assert_eq!(
+        (outbox[0].op.id, outbox[0].envelope.as_deref()),
+        (ops[0].id, Some("sealed"))
+    );
+}

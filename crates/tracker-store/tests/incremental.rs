@@ -313,6 +313,9 @@ fn a_store_from_before_the_entity_index_is_indexed_when_it_opens() {
              DROP TABLE sync_streams;
              DROP TABLE sync_keyring;
              CREATE TABLE sync_state (stream TEXT PRIMARY KEY);
+             CREATE TABLE outbox_old AS SELECT op_id, created_at FROM outbox;
+             DROP TABLE outbox;
+             ALTER TABLE outbox_old RENAME TO outbox;
              PRAGMA user_version = 11;",
         )
         .expect("store should look like version 11");

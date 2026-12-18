@@ -220,6 +220,71 @@ impl Store {
     }
 }
 
+/// A local op waiting to be uploaded, with the envelope it was sealed in once
+/// it has been, so a retry sends exactly the same bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxEntry {
+    pub op: tracker_core::Op,
+    pub envelope: Option<String>,
+}
+
+impl Store {
+    /// Ops still to upload, in log order. Ops in conflict are left out.
+    pub fn outbox(&self) -> Result<Vec<OutboxEntry>, Error> {
+        let mut envelopes = self
+            .connection()
+            .prepare("SELECT op_id, envelope FROM outbox WHERE conflict = 0")?;
+        let envelopes: std::collections::HashMap<String, Option<String>> = envelopes
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut ops = self.connection().prepare(
+            "SELECT ops.id, ops.device, ops.actor, ops.wall_ms, ops.counter, ops.project, ops.kind,
+                    ops.kind_ver, ops.body, ops.received_at, ops.origin
+             FROM outbox JOIN ops ON ops.id = outbox.op_id
+             WHERE outbox.conflict = 0
+             ORDER BY ops.wall_ms, ops.counter, ops.device, ops.id",
+        )?;
+        crate::log::read_ops(&mut ops, [])?
+            .into_iter()
+            .map(|stored| {
+                let envelope = envelopes.get(&stored.op.id.to_string()).cloned().flatten();
+                Ok(OutboxEntry {
+                    op: stored.op,
+                    envelope,
+                })
+            })
+            .collect()
+    }
+
+    /// Records the envelope an op was sealed in, before it is sent.
+    pub fn set_outbox_envelope(&self, op: tracker_core::OpId, envelope: &str) -> Result<(), Error> {
+        self.connection().execute(
+            "UPDATE outbox SET envelope = ?2 WHERE op_id = ?1",
+            params![op.to_string(), envelope],
+        )?;
+        Ok(())
+    }
+
+    /// Removes ops that the relay has stored.
+    pub fn acknowledge(&self, ops: &[tracker_core::OpId]) -> Result<(), Error> {
+        let transaction = self.connection().unchecked_transaction()?;
+        for op in ops {
+            transaction.execute("DELETE FROM outbox WHERE op_id = ?1", [op.to_string()])?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Stops retrying an op whose ID the relay holds with other contents.
+    pub fn mark_outbox_conflict(&self, op: tracker_core::OpId) -> Result<(), Error> {
+        self.connection().execute(
+            "UPDATE outbox SET conflict = 1 WHERE op_id = ?1",
+            [op.to_string()],
+        )?;
+        Ok(())
+    }
+}
+
 pub(crate) fn set_stream_cursor_to(
     connection: &Connection,
     cursor: &StreamCursor,
@@ -344,4 +409,9 @@ CREATE TABLE sync_keyring (
     seq INTEGER UNIQUE,
     envelope TEXT NOT NULL
 );
+"#;
+
+pub(super) const OUTBOX_SCHEMA: &str = r#"
+ALTER TABLE outbox ADD COLUMN envelope TEXT;
+ALTER TABLE outbox ADD COLUMN conflict INTEGER NOT NULL DEFAULT 0;
 "#;
