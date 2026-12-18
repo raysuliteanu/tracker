@@ -2,11 +2,13 @@
 //! on no other workspace crate; see `docs/sync-encryption.md`.
 
 mod aead;
+mod keyring;
 mod keys;
 mod phrase;
 mod random;
 
 pub use aead::OpenError;
+pub use keyring::{KeyringError, KeyringRecord};
 pub use keys::{
     AccountSecrets, DeviceSigningKey, EpochOverflow, InvalidSignature, KeyEpoch, KeyringKey,
     OpIdKey, ProjectKey, ProjectOpIdKey, StoredKeys, keyring_stream, sync_account_id,
