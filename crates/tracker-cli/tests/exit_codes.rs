@@ -71,3 +71,53 @@ fn json_stdout_stays_valid_when_a_warning_is_written() {
         serde_json::from_slice(&output.stdout).expect("stdout should remain JSON");
     assert_eq!(value["schema_version"], 1);
 }
+
+#[test]
+fn invalid_input_prints_the_error_and_the_commands_usage_like_clap() {
+    let temp = tempfile::tempdir().expect("temp directory");
+
+    let output = run(temp.path(), &["view", "bogus"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "error: expected a task name such as TRK-12 or a hexadecimal ID prefix\n\n\
+         Usage: tracker view [OPTIONS] <ID>\n\n\
+         For more information, try '--help'.\n"
+    );
+}
+
+#[test]
+fn a_nested_commands_usage_is_its_own() {
+    let temp = tempfile::tempdir().expect("temp directory");
+
+    let output = run(temp.path(), &["dep", "add", "bogus", "other"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("error: expected a task name"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("\n\nUsage: tracker dep add [OPTIONS] <TASK> <BLOCKER>\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn errors_that_are_not_about_usage_print_only_the_message() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    run(temp.path(), &["add", "something"]);
+
+    let output = run(temp.path(), &["view", "abcdef"]);
+
+    assert_eq!(output.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("error: "), "{stderr}");
+    assert!(
+        !stderr.contains("run tracker command") && !stderr.contains("Usage:"),
+        "{stderr}"
+    );
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+}

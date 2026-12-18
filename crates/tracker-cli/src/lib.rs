@@ -15,3 +15,28 @@ pub use app::run;
 pub use cli::Cli;
 #[cfg(feature = "sync")]
 pub use sync::warning as sync_warning;
+
+/// `message` as clap reports invalid input for the subcommand this process
+/// was invoked with: the error, the usage, and where to find help.
+pub fn usage_error(message: &str) -> Option<String> {
+    use clap::CommandFactory as _;
+
+    let mut command = Cli::command();
+    command.build();
+    let matches = command
+        .clone()
+        .try_get_matches_from(std::env::args_os())
+        .ok()?;
+    let mut invoked = &mut command;
+    let mut current = &matches;
+    while let Some((name, next)) = current.subcommand() {
+        invoked = invoked.find_subcommand_mut(name)?;
+        current = next;
+    }
+    Some(
+        invoked
+            .error(clap::error::ErrorKind::InvalidValue, message)
+            .render()
+            .to_string(),
+    )
+}
