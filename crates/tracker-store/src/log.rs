@@ -47,8 +47,23 @@ impl Store {
         let transaction = self
             .connection_mut()
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // An enrolled store uploads what it imports; log import adds no other
+        // outbox rows.
+        let enrolled: bool =
+            transaction.query_row("SELECT EXISTS (SELECT 1 FROM sync_enrollment)", [], |row| {
+                row.get(0)
+            })?;
         for stored in ops {
             append_op_to(&transaction, &stored.op, stored.origin, stored.received_at)?;
+            if enrolled {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO outbox (op_id, created_at) VALUES (?1, ?2)",
+                    rusqlite::params![
+                        stored.op.id.to_string(),
+                        to_i64(stored.received_at, "received_at")?
+                    ],
+                )?;
+            }
         }
         // An import is usually most of the log, so one fold of everything is cheaper.
         crate::view::refold_all(&transaction)?;

@@ -153,7 +153,7 @@ fn enroll(
     if registered.account_id != account_id || registered.keyring_stream != keyring_stream {
         return Err(SyncError::IdentityMismatch);
     }
-    store.set_enrollment_state(EnrollmentState::Enrolled)?;
+    store.complete_enrollment()?;
     Ok(())
 }
 

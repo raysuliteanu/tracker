@@ -203,3 +203,45 @@ fn a_record_changed_in_transit_stops_its_stream() {
     );
     assert_eq!(second.all_ops().expect("ops").len(), 0);
 }
+
+/// AC-26: history from before sync, including an imported log, reaches a
+/// second device.
+#[test]
+fn history_from_before_sync_reaches_a_second_device() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    // A store with M0 data that came from a log import, so it has no outbox rows.
+    let source_home = tempfile::tempdir().expect("home");
+    let mut source = store(source_home.path());
+    add_project(&mut source, INBOX, "Inbox");
+    add_task(&mut source, INBOX, "from before sync");
+    let home = tempfile::tempdir().expect("home");
+    let mut first = store(home.path());
+    first
+        .import_log(&source.all_stored_ops().expect("ops"))
+        .expect("import");
+    assert!(first.outbox().expect("outbox").is_empty());
+    let file = secrets(home.path());
+    create_account(&mut first, &relay, &mut random(), enroll(&phrase, &file)).expect("create");
+    sync(home.path(), &mut first, &relay).expect("first sync");
+
+    // An import after enrolling is uploaded too.
+    add_task(&mut source, INBOX, "imported later");
+    let known = first.all_ops().expect("ops");
+    let new: Vec<_> = source
+        .all_stored_ops()
+        .expect("ops")
+        .into_iter()
+        .filter(|stored| !known.contains(&stored.op))
+        .collect();
+    first.import_log(&new).expect("import again");
+    sync(home.path(), &mut first, &relay).expect("sync the import");
+
+    let (second_home, mut second) = joined_device(&relay, &phrase);
+    sync(second_home.path(), &mut second, &relay).expect("pull");
+    assert_eq!(
+        second.load_summary().expect("view").tasks,
+        first.load_summary().expect("view").tasks
+    );
+    assert_eq!(second.load_summary().expect("view").tasks.len(), 2);
+}

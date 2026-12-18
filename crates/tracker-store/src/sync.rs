@@ -104,6 +104,23 @@ impl Store {
         Ok(())
     }
 
+    /// Marks the enrollment complete and queues every op in the log for
+    /// upload, in one transaction, so no history is left behind. Ops the
+    /// relay already holds are acknowledged without a copy.
+    pub fn complete_enrollment(&self) -> Result<(), Error> {
+        let transaction = self.connection().unchecked_transaction()?;
+        let changed = transaction.execute("UPDATE sync_enrollment SET state = 'enrolled'", [])?;
+        if changed == 0 {
+            return Err(Error::NotEnrolled);
+        }
+        transaction.execute(
+            "INSERT OR IGNORE INTO outbox (op_id, created_at) SELECT id, received_at FROM ops",
+            [],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn set_enrollment_state(&self, state: EnrollmentState) -> Result<(), Error> {
         let changed = self
             .connection()
