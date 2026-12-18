@@ -22,7 +22,9 @@ async fn two_instances_share_one_sequence() {
     let path = directory.path().join("relay.sqlite3");
     let first = SqliteStorage::open(&path).await.expect("first instance");
     let second = SqliteStorage::open(&path).await.expect("second instance");
-    first.create_account(&new_account(1)).await.expect("create");
+    support::create(&first, &new_account(1))
+        .await
+        .expect("create");
     let stream = project(1);
 
     let append = |storage: SqliteStorage, start: u8| async move {
@@ -59,8 +61,7 @@ async fn an_exhausted_stream_stores_nothing() {
     let directory = tempfile::tempdir().expect("temp directory");
     let path = directory.path().join("relay.sqlite3");
     let storage = SqliteStorage::open(&path).await.expect("open");
-    storage
-        .create_account(&new_account(1))
+    support::create(&storage, &new_account(1))
         .await
         .expect("create");
     let stream = project(1);
@@ -99,12 +100,11 @@ async fn an_exhausted_stream_stores_nothing() {
 async fn reopening_keeps_the_data() {
     let directory = tempfile::tempdir().expect("temp directory");
     let path = directory.path().join("relay.sqlite3");
-    SqliteStorage::open(&path)
-        .await
-        .expect("open")
-        .create_account(&new_account(1))
+    let storage = SqliteStorage::open(&path).await.expect("open");
+    support::create(&storage, &new_account(1))
         .await
         .expect("create");
+    drop(storage);
 
     let reopened = SqliteStorage::open(&path).await.expect("reopen");
 

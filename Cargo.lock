@@ -2503,7 +2503,12 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "deadpool-postgres",
+ "ed25519-dalek",
+ "getrandom",
  "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",

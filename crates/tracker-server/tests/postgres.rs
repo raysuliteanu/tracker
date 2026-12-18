@@ -79,7 +79,9 @@ async fn two_instances_share_one_sequence() {
         first.expect("first instance"),
         second.expect("second instance"),
     );
-    first.create_account(&new_account(1)).await.expect("create");
+    support::create(&first, &new_account(1))
+        .await
+        .expect("create");
     let stream = project(1);
 
     let append = |storage: PostgresStorage, start: u8| async move {
@@ -127,8 +129,7 @@ async fn an_exhausted_stream_stores_nothing() {
     let storage = PostgresStorage::connect(config.clone())
         .await
         .expect("connect");
-    storage
-        .create_account(&new_account(1))
+    support::create(&storage, &new_account(1))
         .await
         .expect("create");
     let stream = project(1);

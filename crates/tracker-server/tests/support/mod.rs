@@ -3,10 +3,13 @@
 #![allow(clippy::expect_used, dead_code)]
 
 use tracker_proto::{
-    AccountKey, Certificate, Ciphertext, Device, DeviceId, DeviceKey, Envelope, EnvelopeSignature,
-    Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
+    AccountKey, Action, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId,
+    DeviceKey, Envelope, EnvelopeSignature, Sequence, StreamId, StreamKind, SyncAccountId,
+    WireOpId,
 };
-use tracker_server::{NewAccount, Registered, Storage, StorageError};
+use tracker_server::{
+    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Registered, Storage, StorageError,
+};
 
 pub fn account_id(n: u8) -> SyncAccountId {
     SyncAccountId::from_bytes([n; 32])
@@ -49,6 +52,57 @@ pub fn envelope(stream: StreamId, op: u8) -> Envelope {
     }
 }
 
+pub const NOW: u64 = 1_000_000;
+
+static NEXT_CHALLENGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Issues a fresh challenge for `account` and returns its use at `NOW`.
+pub async fn challenge_for(storage: &impl Storage, action: Action, account: u8) -> ChallengeUse {
+    let challenge = Challenge::from_bytes(
+        [NEXT_CHALLENGE.fetch_add(1, std::sync::atomic::Ordering::Relaxed); 32],
+    );
+    storage
+        .put_challenge(
+            &IssuedChallenge {
+                challenge,
+                request: ChallengeRequest {
+                    action,
+                    account_id: account_id(account),
+                    device_id: DeviceId::from_bytes([account; 16]),
+                    device_key: DeviceKey::from_bytes([account; 32]),
+                },
+                expires_at: NOW + 60,
+            },
+            NOW,
+        )
+        .await
+        .expect("challenge should be stored");
+    ChallengeUse {
+        challenge,
+        now: NOW,
+    }
+}
+
+pub async fn create(
+    storage: &impl Storage,
+    account: &NewAccount,
+) -> Result<Registered, StorageError> {
+    let n = account.account_id.as_bytes()[0];
+    let authorization = challenge_for(storage, Action::Create, n).await;
+    storage.create_account(account, None, &authorization).await
+}
+
+pub async fn register(
+    storage: &impl Storage,
+    account: u8,
+    device: &Device,
+) -> Result<Registered, StorageError> {
+    let authorization = challenge_for(storage, Action::Join, account).await;
+    storage
+        .register_device(&account_id(account), device, &authorization)
+        .await
+}
+
 pub fn seq(n: u64) -> Sequence {
     Sequence::new(n).expect("sequence")
 }
@@ -59,7 +113,7 @@ fn seqs(entries: &[tracker_proto::Entry]) -> Vec<u64> {
 
 pub async fn an_account_starts_with_an_empty_keyring(storage: &impl Storage) {
     assert_eq!(
-        storage.create_account(&new_account(1)).await,
+        create(storage, &new_account(1)).await,
         Ok(Registered::Created)
     );
 
@@ -90,25 +144,22 @@ pub async fn an_account_starts_with_an_empty_keyring(storage: &impl Storage) {
 }
 
 pub async fn creating_an_account_again_is_idempotent_but_never_overwrites(storage: &impl Storage) {
-    storage
-        .create_account(&new_account(1))
-        .await
-        .expect("create");
+    create(storage, &new_account(1)).await.expect("create");
 
     assert_eq!(
-        storage.create_account(&new_account(1)).await,
+        create(storage, &new_account(1)).await,
         Ok(Registered::Existing)
     );
     let mut other_key = new_account(1);
     other_key.account_key = AccountKey::from_bytes([9; 32]);
     assert_eq!(
-        storage.create_account(&other_key).await,
+        create(storage, &other_key).await,
         Err(StorageError::IdentityConflict)
     );
     let mut other_device = new_account(1);
     other_device.first_device = device(1, 9);
     assert_eq!(
-        storage.create_account(&other_device).await,
+        create(storage, &other_device).await,
         Err(StorageError::IdentityConflict)
     );
     assert_eq!(
@@ -123,28 +174,22 @@ pub async fn creating_an_account_again_is_idempotent_but_never_overwrites(storag
 
 pub async fn devices_register_once_per_account(storage: &impl Storage) {
     assert_eq!(
-        storage.register_device(&account_id(1), &device(2, 2)).await,
+        register(storage, 1, &device(2, 2)).await,
         Err(StorageError::NotFound)
     );
-    storage
-        .create_account(&new_account(1))
-        .await
-        .expect("create");
-    storage
-        .create_account(&new_account(3))
-        .await
-        .expect("create");
+    create(storage, &new_account(1)).await.expect("create");
+    create(storage, &new_account(3)).await.expect("create");
 
     assert_eq!(
-        storage.register_device(&account_id(1), &device(2, 2)).await,
+        register(storage, 1, &device(2, 2)).await,
         Ok(Registered::Created)
     );
     assert_eq!(
-        storage.register_device(&account_id(1), &device(2, 2)).await,
+        register(storage, 1, &device(2, 2)).await,
         Ok(Registered::Existing)
     );
     assert_eq!(
-        storage.register_device(&account_id(1), &device(2, 7)).await,
+        register(storage, 1, &device(2, 7)).await,
         Err(StorageError::IdentityConflict)
     );
     assert_eq!(
@@ -162,10 +207,7 @@ pub async fn devices_register_once_per_account(storage: &impl Storage) {
 }
 
 pub async fn appends_get_consecutive_sequences(storage: &impl Storage) {
-    storage
-        .create_account(&new_account(1))
-        .await
-        .expect("create");
+    create(storage, &new_account(1)).await.expect("create");
     let stream = project(1);
     assert_eq!(
         storage
@@ -209,10 +251,7 @@ pub async fn appends_get_consecutive_sequences(storage: &impl Storage) {
 }
 
 pub async fn a_known_op_id_returns_its_original_entry(storage: &impl Storage) {
-    storage
-        .create_account(&new_account(1))
-        .await
-        .expect("create");
+    create(storage, &new_account(1)).await.expect("create");
     let stream = project(1);
     let original = storage
         .append(
@@ -243,10 +282,7 @@ pub async fn a_known_op_id_returns_its_original_entry(storage: &impl Storage) {
 }
 
 pub async fn a_batch_with_a_repeated_op_id_stores_nothing(storage: &impl Storage) {
-    storage
-        .create_account(&new_account(1))
-        .await
-        .expect("create");
+    create(storage, &new_account(1)).await.expect("create");
     let stream = project(1);
 
     assert_eq!(
@@ -273,10 +309,7 @@ pub async fn a_batch_with_a_repeated_op_id_stores_nothing(storage: &impl Storage
 }
 
 pub async fn a_keyring_append_checks_the_head(storage: &impl Storage) {
-    storage
-        .create_account(&new_account(1))
-        .await
-        .expect("create");
+    create(storage, &new_account(1)).await.expect("create");
     let stream = keyring(1);
     let first = storage
         .append(
@@ -320,14 +353,8 @@ pub async fn a_keyring_append_checks_the_head(storage: &impl Storage) {
 }
 
 pub async fn streams_are_scoped_to_their_account(storage: &impl Storage) {
-    storage
-        .create_account(&new_account(1))
-        .await
-        .expect("create");
-    storage
-        .create_account(&new_account(2))
-        .await
-        .expect("create");
+    create(storage, &new_account(1)).await.expect("create");
+    create(storage, &new_account(2)).await.expect("create");
     let stream = project(1);
     storage
         .append(&account_id(1), &stream, &[envelope(stream, 1)], None)
@@ -360,6 +387,173 @@ pub async fn streams_are_scoped_to_their_account(storage: &impl Storage) {
     );
 }
 
+pub async fn a_challenge_authorizes_one_action_once(storage: &impl Storage) {
+    let authorization = challenge_for(storage, Action::Create, 1).await;
+    assert_eq!(
+        storage
+            .challenge(&authorization.challenge, NOW)
+            .await
+            .map(|request| request.map(|r| r.action)),
+        Ok(Some(Action::Create))
+    );
+    assert_eq!(
+        storage
+            .create_account(&new_account(1), None, &authorization)
+            .await,
+        Ok(Registered::Created)
+    );
+
+    assert_eq!(
+        storage.challenge(&authorization.challenge, NOW).await,
+        Ok(None)
+    );
+    assert_eq!(
+        storage
+            .register_device(&account_id(1), &device(2, 2), &authorization)
+            .await,
+        Err(StorageError::InvalidChallenge)
+    );
+    assert_eq!(
+        storage
+            .device(&account_id(1), &device(2, 2).device_id)
+            .await,
+        Ok(None)
+    );
+}
+
+pub async fn an_expired_challenge_is_refused(storage: &impl Storage) {
+    let mut authorization = challenge_for(storage, Action::Create, 1).await;
+    authorization.now = NOW + 60;
+
+    assert_eq!(
+        storage.challenge(&authorization.challenge, NOW + 60).await,
+        Ok(None)
+    );
+    assert_eq!(
+        storage
+            .create_account(&new_account(1), None, &authorization)
+            .await,
+        Err(StorageError::InvalidChallenge)
+    );
+    assert_eq!(storage.account(&account_id(1)).await, Ok(None));
+}
+
+pub async fn an_invite_is_redeemed_once(storage: &impl Storage) {
+    let invite = [42; 32];
+    storage.add_invite(&invite).await.expect("invite");
+
+    let unknown = challenge_for(storage, Action::Create, 1).await;
+    assert_eq!(
+        storage
+            .create_account(&new_account(1), Some(&[7; 32]), &unknown)
+            .await,
+        Err(StorageError::InvalidInvite)
+    );
+    let first = challenge_for(storage, Action::Create, 1).await;
+    assert_eq!(
+        storage
+            .create_account(&new_account(1), Some(&invite), &first)
+            .await,
+        Ok(Registered::Created)
+    );
+    // Repeating a creation does not need or spend an invite.
+    let again = challenge_for(storage, Action::Create, 1).await;
+    assert_eq!(
+        storage
+            .create_account(&new_account(1), Some(&[7; 32]), &again)
+            .await,
+        Ok(Registered::Existing)
+    );
+    let other = challenge_for(storage, Action::Create, 2).await;
+    assert_eq!(
+        storage
+            .create_account(&new_account(2), Some(&invite), &other)
+            .await,
+        Err(StorageError::InvalidInvite)
+    );
+    assert_eq!(storage.account(&account_id(2)).await, Ok(None));
+}
+
+pub async fn a_session_lasts_until_it_expires(storage: &impl Storage) {
+    create(storage, &new_account(1)).await.expect("create");
+    let session = NewSession {
+        token_digest: [9; 32],
+        account: account_id(1),
+        device: device(1, 1).device_id,
+        expires_at: NOW + 900,
+    };
+    let authorization = challenge_for(storage, Action::Session, 1).await;
+    storage
+        .create_session(&session, &authorization)
+        .await
+        .expect("session");
+
+    assert_eq!(
+        storage.session(&[9; 32], NOW + 899).await,
+        Ok(Some((account_id(1), device(1, 1).device_id)))
+    );
+    assert_eq!(storage.session(&[9; 32], NOW + 900).await, Ok(None));
+    assert_eq!(storage.session(&[8; 32], NOW).await, Ok(None));
+    assert_eq!(
+        storage
+            .create_session(
+                &NewSession {
+                    token_digest: [10; 32],
+                    ..session
+                },
+                &authorization
+            )
+            .await,
+        Err(StorageError::InvalidChallenge)
+    );
+    let unknown_device = challenge_for(storage, Action::Session, 1).await;
+    assert_eq!(
+        storage
+            .create_session(
+                &NewSession {
+                    token_digest: [11; 32],
+                    device: DeviceId::from_bytes([99; 16]),
+                    ..session
+                },
+                &unknown_device,
+            )
+            .await,
+        Err(StorageError::NotFound)
+    );
+}
+
+pub async fn devices_are_listed_per_account_in_id_order(storage: &impl Storage) {
+    create(storage, &new_account(1)).await.expect("create");
+    create(storage, &new_account(2)).await.expect("create");
+    for id in [5, 3, 4] {
+        register(storage, 1, &device(id, id))
+            .await
+            .expect("register");
+    }
+    let ids = |devices: Vec<Device>| -> Vec<u8> {
+        devices
+            .iter()
+            .map(|device| device.device_id.as_bytes()[0])
+            .collect()
+    };
+
+    let first = storage
+        .list_devices(&account_id(1), None, 2)
+        .await
+        .expect("list");
+    assert_eq!(ids(first), [1, 3]);
+    let rest = storage
+        .list_devices(&account_id(1), Some(&DeviceId::from_bytes([3; 16])), 10)
+        .await
+        .expect("list");
+    assert_eq!(ids(rest), [4, 5]);
+    let other = storage
+        .list_devices(&account_id(2), None, 10)
+        .await
+        .expect("list");
+    assert_eq!(ids(other), [2]);
+}
+
 /// Runs every case, each against a fresh, empty store.
 #[macro_export]
 macro_rules! storage_suite {
@@ -373,6 +567,11 @@ macro_rules! storage_suite {
             a_batch_with_a_repeated_op_id_stores_nothing,
             a_keyring_append_checks_the_head,
             streams_are_scoped_to_their_account,
+            a_challenge_authorizes_one_action_once,
+            an_expired_challenge_is_refused,
+            an_invite_is_redeemed_once,
+            a_session_lasts_until_it_expires,
+            devices_are_listed_per_account_in_id_order,
         );
     };
     ($fresh:expr; $($case:ident,)*) => {$(

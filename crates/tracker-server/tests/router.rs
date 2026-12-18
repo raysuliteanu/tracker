@@ -9,7 +9,14 @@ use tracker_proto::{Error, ErrorCode, from_json};
 
 #[tokio::test]
 async fn an_unknown_route_is_a_protocol_not_found_error() {
-    let response = tracker_server::router()
+    let storage = tracker_server::SqliteStorage::open(":memory:")
+        .await
+        .expect("storage");
+    let config = tracker_server::Config {
+        origin: "https://relay.example".parse().expect("origin"),
+        invite_required: false,
+    };
+    let response = tracker_server::router(storage, config)
         .oneshot(
             Request::get("/v1/nothing")
                 .body(Body::empty())

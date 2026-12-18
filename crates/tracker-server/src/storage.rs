@@ -2,8 +2,8 @@ use std::{collections::HashMap, future::Future};
 
 use thiserror::Error;
 use tracker_proto::{
-    AccountKey, Device, DeviceId, Entry, Envelope, Sequence, StreamId, StreamKind, SyncAccountId,
-    WireOpId,
+    AccountKey, Challenge, ChallengeRequest, Device, DeviceId, Entry, Envelope, Sequence, StreamId,
+    StreamKind, SyncAccountId, WireOpId,
 };
 
 /// An account with its first device and empty keyring, created together.
@@ -19,6 +19,32 @@ pub struct NewAccount {
 pub struct StoredAccount {
     pub account_key: AccountKey,
     pub keyring_stream: StreamId,
+}
+
+/// A challenge as issued: the original request, kept until it is used or
+/// expires. Times are Unix seconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssuedChallenge {
+    pub challenge: Challenge,
+    pub request: ChallengeRequest,
+    pub expires_at: u64,
+}
+
+/// The challenge that authorizes an action. Storage consumes it in the same
+/// transaction as the action, so a challenge authorizes at most one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChallengeUse {
+    pub challenge: Challenge,
+    pub now: u64,
+}
+
+/// A bearer session. Only the token's SHA-256 digest is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewSession {
+    pub token_digest: [u8; 32],
+    pub account: SyncAccountId,
+    pub device: DeviceId,
+    pub expires_at: u64,
 }
 
 /// Whether a registration created a record or found the same one.
@@ -49,6 +75,11 @@ pub enum StorageError {
     HeadChanged,
     #[error("the stream has used every sequence number")]
     SequenceExhausted,
+    /// Missing, expired or already used.
+    #[error("the challenge is not valid")]
+    InvalidChallenge,
+    #[error("the invite code is not valid")]
+    InvalidInvite,
     #[error("envelope {index} repeats an op ID from earlier in the batch")]
     DuplicateOpId { index: usize },
     /// Details for the server's log. They must not reach a client.
@@ -62,24 +93,72 @@ pub enum StorageError {
 /// Implementations assign sequence numbers in the database, so several server
 /// instances can share one.
 pub trait Storage: Send + Sync {
-    /// Creates the account, its first device and its empty keyring stream in
-    /// one transaction. Repeating it with the same values changes nothing.
+    /// Stores a challenge, and removes challenges that expired before `now`.
+    fn put_challenge(
+        &self,
+        challenge: &IssuedChallenge,
+        now: u64,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
+
+    /// The request of an unexpired, unused challenge.
+    fn challenge(
+        &self,
+        challenge: &Challenge,
+        now: u64,
+    ) -> impl Future<Output = Result<Option<ChallengeRequest>, StorageError>> + Send;
+
+    /// Creates the account, its first device and its empty keyring stream, and
+    /// redeems `invite` (an invite code's SHA-256 digest), in one transaction
+    /// that consumes the challenge. Repeating it with the same values changes
+    /// nothing else and spends no invite.
     fn create_account(
         &self,
         account: &NewAccount,
+        invite: Option<&[u8; 32]>,
+        authorization: &ChallengeUse,
     ) -> impl Future<Output = Result<Registered, StorageError>> + Send;
+
+    /// Adds an invite code by its SHA-256 digest.
+    fn add_invite(
+        &self,
+        digest: &[u8; 32],
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
 
     fn account(
         &self,
         account: &SyncAccountId,
     ) -> impl Future<Output = Result<Option<StoredAccount>, StorageError>> + Send;
 
-    /// A device ID is never rebound to a different key.
+    /// Adds a device, consuming the challenge. A device ID is never rebound to
+    /// a different key.
     fn register_device(
         &self,
         account: &SyncAccountId,
         device: &Device,
+        authorization: &ChallengeUse,
     ) -> impl Future<Output = Result<Registered, StorageError>> + Send;
+
+    /// The account's devices in device ID order, after `after`.
+    fn list_devices(
+        &self,
+        account: &SyncAccountId,
+        after: Option<&DeviceId>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<Device>, StorageError>> + Send;
+
+    /// Stores a session for an enrolled device, consuming the challenge.
+    fn create_session(
+        &self,
+        session: &NewSession,
+        authorization: &ChallengeUse,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
+
+    /// The account and device of an unexpired session.
+    fn session(
+        &self,
+        token_digest: &[u8; 32],
+        now: u64,
+    ) -> impl Future<Output = Result<Option<(SyncAccountId, DeviceId)>, StorageError>> + Send;
 
     fn device(
         &self,
@@ -189,4 +268,28 @@ pub(crate) fn fixed<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], StorageEr
 
 pub(crate) fn backend(error: impl std::fmt::Display) -> StorageError {
     StorageError::Backend(error.to_string())
+}
+
+pub(crate) fn action_name(action: tracker_proto::Action) -> &'static str {
+    match action {
+        tracker_proto::Action::Create => "create",
+        tracker_proto::Action::Join => "join",
+        tracker_proto::Action::Session => "session",
+    }
+}
+
+pub(crate) fn action_from(name: &str) -> Result<tracker_proto::Action, StorageError> {
+    match name {
+        "create" => Ok(tracker_proto::Action::Create),
+        "join" => Ok(tracker_proto::Action::Join),
+        "session" => Ok(tracker_proto::Action::Session),
+        other => Err(StorageError::Backend(format!(
+            "unknown challenge action {other}"
+        ))),
+    }
+}
+
+/// Unix seconds as stored; times after the year 2262 are clamped.
+pub(crate) fn time_to_db(seconds: u64) -> i64 {
+    i64::try_from(seconds).unwrap_or(i64::MAX)
 }

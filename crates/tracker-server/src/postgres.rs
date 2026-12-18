@@ -3,20 +3,22 @@ use std::collections::HashMap;
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use tokio_postgres::{NoTls, Row, error::SqlState};
 use tracker_proto::{
-    AccountKey, Certificate, Ciphertext, Device, DeviceId, DeviceKey, Entry, Envelope,
-    EnvelopeSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
+    AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
+    Entry, Envelope, EnvelopeSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
-    NewAccount, Registered, Storage, StorageError, StoredAccount, StreamPage, backend,
-    check_unique_op_ids, fixed, from_db, plan_append, to_db,
+    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Registered, Storage, StorageError,
+    StoredAccount, StreamPage, action_from, action_name, backend, check_unique_op_ids, fixed,
+    from_db, plan_append, time_to_db, to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
 const MIGRATION_LOCK: i64 = 0x7472_6163_6b65_7231;
 
 /// Applied in order and never edited once released.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE accounts (
     account_id BYTEA PRIMARY KEY,
     account_key BYTEA NOT NULL,
@@ -55,7 +57,30 @@ CREATE TABLE entries (
     UNIQUE (account_id, stream_id, op_id),
     FOREIGN KEY (account_id, stream_id) REFERENCES streams
 );
-"#];
+"#,
+    r#"
+CREATE TABLE challenges (
+    challenge BYTEA PRIMARY KEY,
+    action TEXT NOT NULL CHECK (action IN ('create', 'join', 'session')),
+    account_id BYTEA NOT NULL,
+    device_id BYTEA NOT NULL,
+    device_key BYTEA NOT NULL,
+    expires_at BIGINT NOT NULL
+);
+CREATE INDEX challenges_expiry ON challenges (expires_at);
+CREATE TABLE invites (
+    digest BYTEA PRIMARY KEY
+);
+CREATE TABLE sessions (
+    token_digest BYTEA PRIMARY KEY,
+    account_id BYTEA NOT NULL,
+    device_id BYTEA NOT NULL,
+    expires_at BIGINT NOT NULL,
+    FOREIGN KEY (account_id, device_id) REFERENCES devices
+);
+CREATE INDEX sessions_expiry ON sessions (expires_at);
+"#,
+];
 
 /// Postgres storage for the hosted service, or for self-hosting.
 #[derive(Clone)]
@@ -128,9 +153,85 @@ impl PostgresStorage {
 }
 
 impl Storage for PostgresStorage {
-    async fn create_account(&self, account: &NewAccount) -> Result<Registered, StorageError> {
+    async fn put_challenge(
+        &self,
+        challenge: &IssuedChallenge,
+        now: u64,
+    ) -> Result<(), StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        client
+            .execute(
+                "DELETE FROM challenges WHERE expires_at <= $1",
+                &[&time_to_db(now)],
+            )
+            .await
+            .map_err(backend)?;
+        let request = &challenge.request;
+        client
+            .execute(
+                "INSERT INTO challenges
+                    (challenge, action, account_id, device_id, device_key, expires_at)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+                &[
+                    &challenge.challenge.as_bytes().as_slice(),
+                    &action_name(request.action),
+                    &request.account_id.as_bytes().as_slice(),
+                    &request.device_id.as_bytes().as_slice(),
+                    &request.device_key.as_bytes().as_slice(),
+                    &time_to_db(challenge.expires_at),
+                ],
+            )
+            .await
+            .map_err(backend)?;
+        Ok(())
+    }
+
+    async fn challenge(
+        &self,
+        challenge: &Challenge,
+        now: u64,
+    ) -> Result<Option<ChallengeRequest>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        client
+            .query_opt(
+                "SELECT action, account_id, device_id, device_key FROM challenges
+                 WHERE challenge = $1 AND expires_at > $2",
+                &[&challenge.as_bytes().as_slice(), &time_to_db(now)],
+            )
+            .await
+            .map_err(backend)?
+            .map(|row| {
+                Ok(ChallengeRequest {
+                    action: action_from(row.get(0))?,
+                    account_id: SyncAccountId::from_bytes(fixed(row.get(1))?),
+                    device_id: DeviceId::from_bytes(fixed(row.get(2))?),
+                    device_key: DeviceKey::from_bytes(fixed(row.get(3))?),
+                })
+            })
+            .transpose()
+    }
+
+    async fn add_invite(&self, digest: &[u8; 32]) -> Result<(), StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        client
+            .execute(
+                "INSERT INTO invites (digest) VALUES ($1) ON CONFLICT DO NOTHING",
+                &[&digest.as_slice()],
+            )
+            .await
+            .map_err(backend)?;
+        Ok(())
+    }
+
+    async fn create_account(
+        &self,
+        account: &NewAccount,
+        invite: Option<&[u8; 32]>,
+        authorization: &ChallengeUse,
+    ) -> Result<Registered, StorageError> {
         let mut client = self.pool.get().await.map_err(backend)?;
         let transaction = client.transaction().await.map_err(backend)?;
+        consume(&transaction, authorization).await?;
         let created = transaction
             .execute(
                 "INSERT INTO accounts (account_id, account_key, keyring_stream)
@@ -157,11 +258,23 @@ impl Storage for PostgresStorage {
                     keyring_stream: account.keyring_stream,
                 })
                 && first_device.as_ref() == Some(&account.first_device);
-            return if same {
-                Ok(Registered::Existing)
-            } else {
-                Err(StorageError::IdentityConflict)
-            };
+            if !same {
+                return Err(StorageError::IdentityConflict);
+            }
+            transaction.commit().await.map_err(backend)?;
+            return Ok(Registered::Existing);
+        }
+        if let Some(invite) = invite {
+            let redeemed = transaction
+                .execute(
+                    "DELETE FROM invites WHERE digest = $1",
+                    &[&invite.as_slice()],
+                )
+                .await
+                .map_err(backend)?;
+            if redeemed == 0 {
+                return Err(StorageError::InvalidInvite);
+            }
         }
         insert_device(&transaction, &account.account_id, &account.first_device).await?;
         transaction
@@ -190,15 +303,109 @@ impl Storage for PostgresStorage {
         &self,
         account: &SyncAccountId,
         device: &Device,
+        authorization: &ChallengeUse,
     ) -> Result<Registered, StorageError> {
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        consume(&transaction, authorization).await?;
+        let registered = if insert_device(&transaction, account, device).await? {
+            Registered::Created
+        } else {
+            match device_from(&transaction, account, &device.device_id).await? {
+                Some(existing) if existing == *device => Registered::Existing,
+                _ => return Err(StorageError::IdentityConflict),
+            }
+        };
+        transaction.commit().await.map_err(backend)?;
+        Ok(registered)
+    }
+
+    async fn list_devices(
+        &self,
+        account: &SyncAccountId,
+        after: Option<&DeviceId>,
+        limit: u32,
+    ) -> Result<Vec<Device>, StorageError> {
         let client = self.pool.get().await.map_err(backend)?;
-        if insert_device(&client, account, device).await? {
-            return Ok(Registered::Created);
-        }
-        match device_from(&client, account, &device.device_id).await? {
-            Some(existing) if existing == *device => Ok(Registered::Existing),
-            _ => Err(StorageError::IdentityConflict),
-        }
+        let after: Option<&[u8]> = after.map(|device| device.as_bytes().as_slice());
+        client
+            .query(
+                "SELECT device_id, device_key, certificate FROM devices
+                 WHERE account_id = $1 AND ($2::BYTEA IS NULL OR device_id > $2)
+                 ORDER BY device_id LIMIT $3",
+                &[&account.as_bytes().as_slice(), &after, &i64::from(limit)],
+            )
+            .await
+            .map_err(backend)?
+            .iter()
+            .map(|row| {
+                Ok(Device {
+                    device_id: DeviceId::from_bytes(fixed(row.get(0))?),
+                    device_key: DeviceKey::from_bytes(fixed(row.get(1))?),
+                    certificate: Certificate::from_bytes(fixed(row.get(2))?),
+                })
+            })
+            .collect()
+    }
+
+    async fn create_session(
+        &self,
+        session: &NewSession,
+        authorization: &ChallengeUse,
+    ) -> Result<(), StorageError> {
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        consume(&transaction, authorization).await?;
+        transaction
+            .execute(
+                "DELETE FROM sessions WHERE expires_at <= $1",
+                &[&time_to_db(authorization.now)],
+            )
+            .await
+            .map_err(backend)?;
+        transaction
+            .execute(
+                "INSERT INTO sessions (token_digest, account_id, device_id, expires_at)
+                 VALUES ($1, $2, $3, $4)",
+                &[
+                    &session.token_digest.as_slice(),
+                    &session.account.as_bytes().as_slice(),
+                    &session.device.as_bytes().as_slice(),
+                    &time_to_db(session.expires_at),
+                ],
+            )
+            .await
+            .map_err(|error| {
+                if error.code() == Some(&SqlState::FOREIGN_KEY_VIOLATION) {
+                    StorageError::NotFound
+                } else {
+                    backend(error)
+                }
+            })?;
+        transaction.commit().await.map_err(backend)
+    }
+
+    async fn session(
+        &self,
+        token_digest: &[u8; 32],
+        now: u64,
+    ) -> Result<Option<(SyncAccountId, DeviceId)>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        client
+            .query_opt(
+                "SELECT account_id, device_id FROM sessions
+                 WHERE token_digest = $1 AND expires_at > $2",
+                &[&token_digest.as_slice(), &time_to_db(now)],
+            )
+            .await
+            .map_err(backend)?
+            .map(|row| {
+                Ok((
+                    SyncAccountId::from_bytes(fixed(row.get(0))?),
+                    DeviceId::from_bytes(fixed(row.get(1))?),
+                ))
+            })
+            .transpose()
     }
 
     async fn device(
@@ -367,6 +574,27 @@ impl Storage for PostgresStorage {
             entries,
         }))
     }
+}
+
+/// Uses up a challenge, so it authorizes this transaction and no other.
+async fn consume(
+    client: &impl deadpool_postgres::GenericClient,
+    authorization: &ChallengeUse,
+) -> Result<(), StorageError> {
+    let consumed = client
+        .execute(
+            "DELETE FROM challenges WHERE challenge = $1 AND expires_at > $2",
+            &[
+                &authorization.challenge.as_bytes().as_slice(),
+                &time_to_db(authorization.now),
+            ],
+        )
+        .await
+        .map_err(backend)?;
+    if consumed == 0 {
+        return Err(StorageError::InvalidChallenge);
+    }
+    Ok(())
 }
 
 async fn account_from(

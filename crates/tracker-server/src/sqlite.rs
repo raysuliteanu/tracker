@@ -7,17 +7,19 @@ use std::{
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use tracker_proto::{
-    AccountKey, Certificate, Ciphertext, Device, DeviceId, DeviceKey, Entry, Envelope,
-    EnvelopeSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
+    AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
+    Entry, Envelope, EnvelopeSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
-    NewAccount, Registered, Storage, StorageError, StoredAccount, StreamPage, backend,
-    check_unique_op_ids, fixed, from_db, plan_append, to_db,
+    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Registered, Storage, StorageError,
+    StoredAccount, StreamPage, action_from, action_name, backend, check_unique_op_ids, fixed,
+    from_db, plan_append, time_to_db, to_db,
 };
 
 /// Applied in order, by `PRAGMA user_version`, and never edited once released.
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE accounts (
     account_id BLOB PRIMARY KEY,
     account_key BLOB NOT NULL,
@@ -56,7 +58,30 @@ CREATE TABLE entries (
     UNIQUE (account_id, stream_id, op_id),
     FOREIGN KEY (account_id, stream_id) REFERENCES streams
 );
-"#];
+"#,
+    r#"
+CREATE TABLE challenges (
+    challenge BLOB PRIMARY KEY,
+    action TEXT NOT NULL CHECK (action IN ('create', 'join', 'session')),
+    account_id BLOB NOT NULL,
+    device_id BLOB NOT NULL,
+    device_key BLOB NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX challenges_expiry ON challenges (expires_at);
+CREATE TABLE invites (
+    digest BLOB PRIMARY KEY
+);
+CREATE TABLE sessions (
+    token_digest BLOB PRIMARY KEY,
+    account_id BLOB NOT NULL,
+    device_id BLOB NOT NULL,
+    expires_at INTEGER NOT NULL,
+    FOREIGN KEY (account_id, device_id) REFERENCES devices
+);
+CREATE INDEX sessions_expiry ON sessions (expires_at);
+"#,
+];
 
 /// SQLite storage for self-hosting with no database server. Several processes
 /// may share one file: appends take SQLite's write lock before reading the
@@ -134,12 +159,102 @@ fn migrate(connection: &mut Connection) -> Result<(), StorageError> {
 }
 
 impl Storage for SqliteStorage {
-    async fn create_account(&self, account: &NewAccount) -> Result<Registered, StorageError> {
-        let account = account.clone();
+    async fn put_challenge(
+        &self,
+        challenge: &IssuedChallenge,
+        now: u64,
+    ) -> Result<(), StorageError> {
+        let challenge = challenge.clone();
+        self.run(move |connection| {
+            connection
+                .execute(
+                    "DELETE FROM challenges WHERE expires_at <= ?1",
+                    [time_to_db(now)],
+                )
+                .map_err(backend)?;
+            let request = &challenge.request;
+            connection
+                .execute(
+                    "INSERT INTO challenges
+                        (challenge, action, account_id, device_id, device_key, expires_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        challenge.challenge.as_bytes(),
+                        action_name(request.action),
+                        request.account_id.as_bytes(),
+                        request.device_id.as_bytes(),
+                        request.device_key.as_bytes(),
+                        time_to_db(challenge.expires_at),
+                    ],
+                )
+                .map_err(backend)?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn challenge(
+        &self,
+        challenge: &Challenge,
+        now: u64,
+    ) -> Result<Option<ChallengeRequest>, StorageError> {
+        let challenge = *challenge;
+        self.run(move |connection| {
+            connection
+                .query_row(
+                    "SELECT action, account_id, device_id, device_key FROM challenges
+                     WHERE challenge = ?1 AND expires_at > ?2",
+                    params![challenge.as_bytes(), time_to_db(now)],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Vec<u8>>(1)?,
+                            row.get::<_, Vec<u8>>(2)?,
+                            row.get::<_, Vec<u8>>(3)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(backend)?
+                .map(|(action, account, device, key)| {
+                    Ok(ChallengeRequest {
+                        action: action_from(&action)?,
+                        account_id: SyncAccountId::from_bytes(fixed(account)?),
+                        device_id: DeviceId::from_bytes(fixed(device)?),
+                        device_key: DeviceKey::from_bytes(fixed(key)?),
+                    })
+                })
+                .transpose()
+        })
+        .await
+    }
+
+    async fn add_invite(&self, digest: &[u8; 32]) -> Result<(), StorageError> {
+        let digest = *digest;
+        self.run(move |connection| {
+            connection
+                .execute(
+                    "INSERT INTO invites (digest) VALUES (?1) ON CONFLICT DO NOTHING",
+                    [digest.as_slice()],
+                )
+                .map_err(backend)?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn create_account(
+        &self,
+        account: &NewAccount,
+        invite: Option<&[u8; 32]>,
+        authorization: &ChallengeUse,
+    ) -> Result<Registered, StorageError> {
+        let (account, invite, authorization) = (account.clone(), invite.copied(), *authorization);
         self.run(move |connection| {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(backend)?;
+            consume(&transaction, &authorization)?;
             let created = transaction
                 .execute(
                     "INSERT INTO accounts (account_id, account_key, keyring_stream)
@@ -164,11 +279,19 @@ impl Storage for SqliteStorage {
                     )?
                     .as_ref()
                         == Some(&account.first_device);
-                return if same {
-                    Ok(Registered::Existing)
-                } else {
-                    Err(StorageError::IdentityConflict)
-                };
+                if !same {
+                    return Err(StorageError::IdentityConflict);
+                }
+                transaction.commit().map_err(backend)?;
+                return Ok(Registered::Existing);
+            }
+            if let Some(invite) = invite {
+                let redeemed = transaction
+                    .execute("DELETE FROM invites WHERE digest = ?1", [invite.as_slice()])
+                    .map_err(backend)?;
+                if redeemed == 0 {
+                    return Err(StorageError::InvalidInvite);
+                }
             }
             insert_device(&transaction, &account.account_id, &account.first_device)?;
             transaction
@@ -199,16 +322,135 @@ impl Storage for SqliteStorage {
         &self,
         account: &SyncAccountId,
         device: &Device,
+        authorization: &ChallengeUse,
     ) -> Result<Registered, StorageError> {
-        let (account, device) = (*account, device.clone());
+        let (account, device, authorization) = (*account, device.clone(), *authorization);
         self.run(move |connection| {
-            if insert_device(connection, &account, &device)? {
-                return Ok(Registered::Created);
-            }
-            match device_from(connection, &account, &device.device_id)? {
-                Some(existing) if existing == device => Ok(Registered::Existing),
-                _ => Err(StorageError::IdentityConflict),
-            }
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            consume(&transaction, &authorization)?;
+            let registered = if insert_device(&transaction, &account, &device)? {
+                Registered::Created
+            } else {
+                match device_from(&transaction, &account, &device.device_id)? {
+                    Some(existing) if existing == device => Registered::Existing,
+                    _ => return Err(StorageError::IdentityConflict),
+                }
+            };
+            transaction.commit().map_err(backend)?;
+            Ok(registered)
+        })
+        .await
+    }
+
+    async fn list_devices(
+        &self,
+        account: &SyncAccountId,
+        after: Option<&DeviceId>,
+        limit: u32,
+    ) -> Result<Vec<Device>, StorageError> {
+        let (account, after) = (*account, after.copied());
+        self.run(move |connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT device_id, device_key, certificate FROM devices
+                     WHERE account_id = ?1 AND (?2 IS NULL OR device_id > ?2)
+                     ORDER BY device_id LIMIT ?3",
+                )
+                .map_err(backend)?;
+            statement
+                .query_map(
+                    params![
+                        account.as_bytes(),
+                        after.as_ref().map(|device| device.as_bytes().as_slice()),
+                        limit,
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, Vec<u8>>(0)?,
+                            row.get::<_, Vec<u8>>(1)?,
+                            row.get::<_, Vec<u8>>(2)?,
+                        ))
+                    },
+                )
+                .map_err(backend)?
+                .map(|row| {
+                    let (id, key, certificate) = row.map_err(backend)?;
+                    Ok(Device {
+                        device_id: DeviceId::from_bytes(fixed(id)?),
+                        device_key: DeviceKey::from_bytes(fixed(key)?),
+                        certificate: Certificate::from_bytes(fixed(certificate)?),
+                    })
+                })
+                .collect()
+        })
+        .await
+    }
+
+    async fn create_session(
+        &self,
+        session: &NewSession,
+        authorization: &ChallengeUse,
+    ) -> Result<(), StorageError> {
+        let (session, authorization) = (*session, *authorization);
+        self.run(move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            consume(&transaction, &authorization)?;
+            transaction
+                .execute(
+                    "DELETE FROM sessions WHERE expires_at <= ?1",
+                    [time_to_db(authorization.now)],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "INSERT INTO sessions (token_digest, account_id, device_id, expires_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        session.token_digest.as_slice(),
+                        session.account.as_bytes(),
+                        session.device.as_bytes(),
+                        time_to_db(session.expires_at),
+                    ],
+                )
+                .map_err(|error| {
+                    if is_constraint(&error, rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY) {
+                        StorageError::NotFound
+                    } else {
+                        backend(error)
+                    }
+                })?;
+            transaction.commit().map_err(backend)
+        })
+        .await
+    }
+
+    async fn session(
+        &self,
+        token_digest: &[u8; 32],
+        now: u64,
+    ) -> Result<Option<(SyncAccountId, DeviceId)>, StorageError> {
+        let token_digest = *token_digest;
+        self.run(move |connection| {
+            connection
+                .query_row(
+                    "SELECT account_id, device_id FROM sessions
+                     WHERE token_digest = ?1 AND expires_at > ?2",
+                    params![token_digest.as_slice(), time_to_db(now)],
+                    |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
+                )
+                .optional()
+                .map_err(backend)?
+                .map(|(account, device)| {
+                    Ok((
+                        SyncAccountId::from_bytes(fixed(account)?),
+                        DeviceId::from_bytes(fixed(device)?),
+                    ))
+                })
+                .transpose()
         })
         .await
     }
@@ -381,6 +623,23 @@ impl Storage for SqliteStorage {
         })
         .await
     }
+}
+
+/// Uses up a challenge, so it authorizes this transaction and no other.
+fn consume(connection: &Connection, authorization: &ChallengeUse) -> Result<(), StorageError> {
+    let consumed = connection
+        .execute(
+            "DELETE FROM challenges WHERE challenge = ?1 AND expires_at > ?2",
+            params![
+                authorization.challenge.as_bytes(),
+                time_to_db(authorization.now)
+            ],
+        )
+        .map_err(backend)?;
+    if consumed == 0 {
+        return Err(StorageError::InvalidChallenge);
+    }
+    Ok(())
 }
 
 fn account_from(
