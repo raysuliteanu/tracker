@@ -3,7 +3,7 @@
 use std::io::{BufRead as _, IsTerminal as _};
 
 use anyhow::Context as _;
-use tracker_store::StorePaths;
+use tracker_store::{EnrollmentState, StorePaths};
 use tracker_sync::{
     Enroll, FileSecretStore, HttpTransport, InviteCode, Origin, OsRandom, OsSecretStore,
     RecoveryPhrase, SecretBackend, SecretStore, SyncError, create_account, join_account, sync_once,
@@ -43,9 +43,14 @@ pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
         .transpose()
         .map_err(|_| AppError::usage("--invite is not a valid invite code"))?;
     let paths = StorePaths::discover().context("discover Tracker paths")?;
+    let mut context = Context::open()?;
+    if let Some(existing) = context.store.enrollment()?
+        && existing.state == EnrollmentState::Disabled
+    {
+        return re_enable(&paths, context, &origin, &args, json);
+    }
     let secrets = secret_store(&paths, backend);
     let transport = transport(&origin)?;
-    let mut context = Context::open()?;
     let mut random = OsRandom;
 
     let (phrase, joined) = match joining_phrase {
@@ -110,14 +115,71 @@ pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn now(json: bool) -> anyhow::Result<()> {
-    let paths = StorePaths::discover().context("discover Tracker paths")?;
-    let mut context = Context::open()?;
+/// Turns sync back on for the same relay and account, keeping keys, cursors
+/// and pending changes. Moving to another relay is `tracker sync repair`.
+fn re_enable(
+    paths: &StorePaths,
+    mut context: Context,
+    origin: &Origin,
+    args: &SyncEnableArgs,
+    json: bool,
+) -> anyhow::Result<()> {
     let enrollment = context
         .store
         .enrollment()?
-        .filter(|enrollment| enrollment.state == tracker_store::EnrollmentState::Enrolled)
-        .ok_or_else(|| AppError::usage("sync is not enabled; run tracker sync enable"))?;
+        .context("the enrollment was just read")?;
+    if enrollment.relay != origin.as_str() || args.join {
+        return Err(AppError::conflict(format!(
+            "this store was enrolled with {}; re-enable sync with tracker sync enable --relay {}",
+            enrollment.relay, enrollment.relay
+        ))
+        .into());
+    }
+    context
+        .store
+        .set_enrollment_state(EnrollmentState::Enrolled)?;
+    let (pushed, _) = sync_recorded(paths, &mut context, &enrollment)
+        .context("sync is enabled again, but the first sync failed; it will be retried")?;
+    if json {
+        return print_json(ResultData::Message {
+            message: format!("re-enabled sync with {}", origin.as_str()),
+        });
+    }
+    println!(
+        "re-enabled sync with {}; pushed {pushed} pending changes",
+        origin.as_str()
+    );
+    Ok(())
+}
+
+pub fn disable(json: bool) -> anyhow::Result<()> {
+    let context = Context::open()?;
+    let enrolled = context
+        .store
+        .enrollment()?
+        .is_some_and(|enrollment| enrollment.state == EnrollmentState::Enrolled);
+    if !enrolled {
+        return Err(AppError::usage("sync is not enabled").into());
+    }
+    context
+        .store
+        .set_enrollment_state(EnrollmentState::Disabled)?;
+    let message = "disabled sync; local data and pending changes are kept, and tracker sync enable turns it back on";
+    if json {
+        return print_json(ResultData::Message {
+            message: message.to_owned(),
+        });
+    }
+    println!("{message}");
+    Ok(())
+}
+
+/// Syncs an enrolled store once with its recorded relay and secret store.
+fn sync_recorded(
+    paths: &StorePaths,
+    context: &mut Context,
+    enrollment: &tracker_store::Enrollment,
+) -> anyhow::Result<(usize, tracker_sync::SyncOutcome)> {
     let origin: Origin = enrollment
         .relay
         .parse()
@@ -126,7 +188,7 @@ pub fn now(json: bool) -> anyhow::Result<()> {
         .secret_backend
         .parse()
         .context("the recorded secret store is unknown")?;
-    let secrets = secret_store(&paths, backend);
+    let secrets = secret_store(paths, backend);
     let transport = transport(&origin)?;
     let outcome = sync_once(
         &mut context.store,
@@ -136,6 +198,18 @@ pub fn now(json: bool) -> anyhow::Result<()> {
         now_ms()?,
     )
     .map_err(|error| AppError::Sync(format!("sync failed: {error}")))?;
+    Ok((outcome.push.pushed, outcome))
+}
+
+pub fn now(json: bool) -> anyhow::Result<()> {
+    let paths = StorePaths::discover().context("discover Tracker paths")?;
+    let mut context = Context::open()?;
+    let enrollment = context
+        .store
+        .enrollment()?
+        .filter(|enrollment| enrollment.state == EnrollmentState::Enrolled)
+        .ok_or_else(|| AppError::usage("sync is not enabled; run tracker sync enable"))?;
+    let (_, outcome) = sync_recorded(&paths, &mut context, &enrollment)?;
     if let Some((stream, error)) = outcome.pull.faults.first() {
         return Err(AppError::Sync(format!("sync failed for stream {stream}: {error}")).into());
     }

@@ -263,3 +263,54 @@ fn sync_now_pushes_and_pulls_and_reports_failure_and_disabled_states() {
     assert_eq!(disabled.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&disabled.stderr).contains("tracker sync enable"));
 }
+
+#[test]
+fn a_disabled_store_contacts_nothing_and_re_enabling_syncs_pending_changes() {
+    let (_runtime, url) = relay();
+    let first = tempfile::tempdir().expect("home");
+    let phrase = new_account(first.path(), &url);
+    let second = tempfile::tempdir().expect("home");
+    let join = [&ENABLE[..], &["--join", "--phrase-stdin"]].concat();
+    success(second.path(), &url, &join, Some(&format!("{phrase}\n")));
+
+    success(first.path(), &url, &["sync", "disable"], None);
+    success(first.path(), &url, &["add", "made while disabled"], None);
+    // Every command that could sync points at a socket that records connections.
+    let watcher = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    watcher.set_nonblocking(true).expect("nonblocking");
+    let watched = format!("http://{}", watcher.local_addr().expect("address"));
+    let now = tracker(first.path(), &watched, &["sync", "now"], None);
+    assert_eq!(
+        now.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&now.stderr)
+    );
+    success(first.path(), &watched, &["list"], None);
+    assert!(watcher.accept().is_err(), "no connection while disabled");
+
+    let moved = tracker(
+        first.path(),
+        &url,
+        &[
+            "sync",
+            "enable",
+            "--relay",
+            "https://other.test",
+            "--secret-store",
+            "file",
+        ],
+        None,
+    );
+    assert_eq!(
+        moved.status.code(),
+        Some(4),
+        "another relay is refused: {}",
+        String::from_utf8_lossy(&moved.stderr)
+    );
+    let again = success(first.path(), &url, &ENABLE, None);
+    assert!(again.contains("re-enabled"), "{again}");
+    assert!(!again.contains("tracker-v1"), "no new phrase");
+    success(second.path(), &url, &["sync", "now"], None);
+    assert!(success(second.path(), &url, &["list"], None).contains("made while disabled"));
+}

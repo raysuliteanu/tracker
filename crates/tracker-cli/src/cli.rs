@@ -245,6 +245,8 @@ pub enum SyncCommand {
     Enable(SyncEnableArgs),
     /// Sync now, and exit with code 5 if it fails.
     Now,
+    /// Stop syncing. Local data, keys and pending changes are kept.
+    Disable,
 }
 
 #[derive(Debug, Args)]
