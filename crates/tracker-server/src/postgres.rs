@@ -8,9 +8,10 @@ use tracker_proto::{
 };
 
 use crate::storage::{
-    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Registered, Storage, StorageError,
-    StoredAccount, StreamPage, action_from, action_name, backend, check_unique_op_ids, fixed,
-    from_db, kind_from, plan_append, time_to_db, to_db,
+    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage,
+    StorageError, StoredAccount, StreamPage, Usage, action_from, action_name, backend, charge,
+    check_unique_op_ids, count_from_db, fixed, from_db, kind_from, new_bytes, plan_append,
+    time_to_db, to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
@@ -79,6 +80,12 @@ CREATE TABLE sessions (
     FOREIGN KEY (account_id, device_id) REFERENCES devices
 );
 CREATE INDEX sessions_expiry ON sessions (expires_at);
+"#,
+    r#"
+ALTER TABLE accounts
+    ADD COLUMN stored_bytes BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN window_start BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN window_ops BIGINT NOT NULL DEFAULT 0;
 "#,
 ];
 
@@ -423,6 +430,8 @@ impl Storage for PostgresStorage {
         stream: &StreamId,
         envelopes: &[Envelope],
         if_head: Option<Sequence>,
+        quota: Quota,
+        now: u64,
     ) -> Result<Vec<Entry>, StorageError> {
         check_unique_op_ids(envelopes)?;
         let account_bytes = account.as_bytes().as_slice();
@@ -471,6 +480,40 @@ impl Storage for PostgresStorage {
         }
 
         let plan = plan_append(from_db(head)?, envelopes, &existing, if_head)?;
+        if !plan.new.is_empty() {
+            let row = transaction
+                .query_one(
+                    "SELECT stored_bytes, window_start, window_ops FROM accounts
+                     WHERE account_id = $1 FOR UPDATE",
+                    &[&account_bytes],
+                )
+                .await
+                .map_err(backend)?;
+            let usage = charge(
+                Usage {
+                    bytes: count_from_db(row.get(0)),
+                    window_start: count_from_db(row.get(1)),
+                    window_ops: count_from_db(row.get(2)),
+                },
+                new_bytes(&plan),
+                plan.new.len() as u64,
+                quota,
+                now,
+            )?;
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = $2, window_start = $3, window_ops = $4
+                     WHERE account_id = $1",
+                    &[
+                        &account_bytes,
+                        &time_to_db(usage.bytes),
+                        &time_to_db(usage.window_start),
+                        &time_to_db(usage.window_ops),
+                    ],
+                )
+                .await
+                .map_err(backend)?;
+        }
         for &index in &plan.new {
             let entry = &plan.entries[index];
             let envelope = &entry.envelope;

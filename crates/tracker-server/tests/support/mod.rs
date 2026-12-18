@@ -10,7 +10,7 @@ use tracker_proto::{
     WireOpId,
 };
 use tracker_server::{
-    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Registered, Storage, StorageError,
+    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage, StorageError,
 };
 
 pub fn account_id(n: u8) -> SyncAccountId {
@@ -103,6 +103,98 @@ pub async fn register(
     storage
         .register_device(&account_id(account), device, &authorization)
         .await
+}
+
+/// Appends with no quota, at `NOW`.
+pub async fn append(
+    storage: &impl Storage,
+    account: &SyncAccountId,
+    stream: &StreamId,
+    envelopes: &[Envelope],
+    if_head: Option<Sequence>,
+) -> Result<Vec<tracker_proto::Entry>, StorageError> {
+    storage
+        .append(account, stream, envelopes, if_head, Quota::UNLIMITED, NOW)
+        .await
+}
+
+pub async fn quotas_charge_only_new_entries(storage: &impl Storage) {
+    create(storage, &new_account(1)).await.expect("create");
+    let stream = project(1);
+    let quota = Quota {
+        max_bytes: 100,
+        max_ops_per_hour: 10,
+    };
+    // Each test ciphertext is 40 bytes.
+    let two = [envelope(stream, 1), envelope(stream, 2)];
+    storage
+        .append(&account_id(1), &stream, &two, None, quota, NOW)
+        .await
+        .expect("80 bytes fit");
+    storage
+        .append(&account_id(1), &stream, &two, None, quota, NOW)
+        .await
+        .expect("a retry stores nothing new, so it is not charged");
+
+    assert_eq!(
+        storage
+            .append(
+                &account_id(1),
+                &stream,
+                &[envelope(stream, 3)],
+                None,
+                quota,
+                NOW
+            )
+            .await,
+        Err(StorageError::QuotaExceeded)
+    );
+    let page = storage
+        .read(&account_id(1), &stream, Sequence::ZERO, 10)
+        .await
+        .expect("read")
+        .expect("stream");
+    assert_eq!(page.entries.len(), 2);
+    // Another account has its own quota.
+    create(storage, &new_account(2)).await.expect("create");
+    storage
+        .append(&account_id(2), &stream, &two, None, quota, NOW)
+        .await
+        .expect("separate quota");
+}
+
+pub async fn the_op_rate_is_limited_per_hour(storage: &impl Storage) {
+    create(storage, &new_account(1)).await.expect("create");
+    let quota = Quota {
+        max_bytes: u64::MAX,
+        max_ops_per_hour: 2,
+    };
+    async fn at(
+        storage: &impl Storage,
+        quota: Quota,
+        op: u8,
+        now: u64,
+    ) -> Result<Vec<tracker_proto::Entry>, StorageError> {
+        let stream = project(1);
+        storage
+            .append(
+                &account_id(1),
+                &stream,
+                &[envelope(stream, op)],
+                None,
+                quota,
+                now,
+            )
+            .await
+    }
+
+    at(storage, quota, 1, NOW).await.expect("first");
+    at(storage, quota, 2, NOW + 10).await.expect("second");
+    assert_eq!(
+        at(storage, quota, 3, NOW + 20).await,
+        Err(StorageError::QuotaExceeded)
+    );
+    at(storage, quota, 3, NOW + 3600).await.expect("a new hour");
 }
 
 pub fn seq(n: u64) -> Sequence {
@@ -218,19 +310,24 @@ pub async fn appends_get_consecutive_sequences(storage: &impl Storage) {
         Ok(None)
     );
 
-    let first = storage
-        .append(
-            &account_id(1),
-            &stream,
-            &[envelope(stream, 1), envelope(stream, 2)],
-            None,
-        )
-        .await
-        .expect("append");
-    let second = storage
-        .append(&account_id(1), &stream, &[envelope(stream, 3)], None)
-        .await
-        .expect("append");
+    let first = append(
+        storage,
+        &account_id(1),
+        &stream,
+        &[envelope(stream, 1), envelope(stream, 2)],
+        None,
+    )
+    .await
+    .expect("append");
+    let second = append(
+        storage,
+        &account_id(1),
+        &stream,
+        &[envelope(stream, 3)],
+        None,
+    )
+    .await
+    .expect("append");
 
     assert_eq!(seqs(&first), [1, 2]);
     assert_eq!(seqs(&second), [3]);
@@ -255,23 +352,28 @@ pub async fn appends_get_consecutive_sequences(storage: &impl Storage) {
 pub async fn a_known_op_id_returns_its_original_entry(storage: &impl Storage) {
     create(storage, &new_account(1)).await.expect("create");
     let stream = project(1);
-    let original = storage
-        .append(
-            &account_id(1),
-            &stream,
-            &[envelope(stream, 1), envelope(stream, 2)],
-            None,
-        )
-        .await
-        .expect("append");
+    let original = append(
+        storage,
+        &account_id(1),
+        &stream,
+        &[envelope(stream, 1), envelope(stream, 2)],
+        None,
+    )
+    .await
+    .expect("append");
 
     // Another encryption of op 2, mixed with a new op 3.
     let mut copy = envelope(stream, 2);
     copy.sig = EnvelopeSignature::from_bytes([77; 64]);
-    let mixed = storage
-        .append(&account_id(1), &stream, &[envelope(stream, 3), copy], None)
-        .await
-        .expect("append");
+    let mixed = append(
+        storage,
+        &account_id(1),
+        &stream,
+        &[envelope(stream, 3), copy],
+        None,
+    )
+    .await
+    .expect("append");
 
     assert_eq!(seqs(&mixed), [3, 2]);
     assert_eq!(mixed[1], original[1]);
@@ -288,18 +390,18 @@ pub async fn a_batch_with_a_repeated_op_id_stores_nothing(storage: &impl Storage
     let stream = project(1);
 
     assert_eq!(
-        storage
-            .append(
-                &account_id(1),
-                &stream,
-                &[
-                    envelope(stream, 1),
-                    envelope(stream, 2),
-                    envelope(stream, 1)
-                ],
-                None,
-            )
-            .await,
+        append(
+            storage,
+            &account_id(1),
+            &stream,
+            &[
+                envelope(stream, 1),
+                envelope(stream, 2),
+                envelope(stream, 1)
+            ],
+            None,
+        )
+        .await,
         Err(StorageError::DuplicateOpId { index: 2 })
     );
     assert_eq!(
@@ -313,37 +415,37 @@ pub async fn a_batch_with_a_repeated_op_id_stores_nothing(storage: &impl Storage
 pub async fn a_keyring_append_checks_the_head(storage: &impl Storage) {
     create(storage, &new_account(1)).await.expect("create");
     let stream = keyring(1);
-    let first = storage
-        .append(
-            &account_id(1),
-            &stream,
-            &[envelope(stream, 1)],
-            Some(Sequence::ZERO),
-        )
-        .await
-        .expect("append at the expected head");
+    let first = append(
+        storage,
+        &account_id(1),
+        &stream,
+        &[envelope(stream, 1)],
+        Some(Sequence::ZERO),
+    )
+    .await
+    .expect("append at the expected head");
 
     assert_eq!(
-        storage
-            .append(
-                &account_id(1),
-                &stream,
-                &[envelope(stream, 2)],
-                Some(Sequence::ZERO)
-            )
-            .await,
+        append(
+            storage,
+            &account_id(1),
+            &stream,
+            &[envelope(stream, 2)],
+            Some(Sequence::ZERO)
+        )
+        .await,
         Err(StorageError::HeadChanged)
     );
     // A retry of a stored record succeeds whatever head it names.
     assert_eq!(
-        storage
-            .append(
-                &account_id(1),
-                &stream,
-                &[envelope(stream, 1)],
-                Some(Sequence::ZERO)
-            )
-            .await,
+        append(
+            storage,
+            &account_id(1),
+            &stream,
+            &[envelope(stream, 1)],
+            Some(Sequence::ZERO)
+        )
+        .await,
         Ok(first)
     );
     let page = storage
@@ -358,10 +460,15 @@ pub async fn streams_are_scoped_to_their_account(storage: &impl Storage) {
     create(storage, &new_account(1)).await.expect("create");
     create(storage, &new_account(2)).await.expect("create");
     let stream = project(1);
-    storage
-        .append(&account_id(1), &stream, &[envelope(stream, 1)], None)
-        .await
-        .expect("append");
+    append(
+        storage,
+        &account_id(1),
+        &stream,
+        &[envelope(stream, 1)],
+        None,
+    )
+    .await
+    .expect("append");
 
     assert_eq!(
         storage
@@ -376,15 +483,25 @@ pub async fn streams_are_scoped_to_their_account(storage: &impl Storage) {
         Ok(None)
     );
     // The same stream ID in another account is a separate stream.
-    let other = storage
-        .append(&account_id(2), &stream, &[envelope(stream, 1)], None)
-        .await
-        .expect("append");
+    let other = append(
+        storage,
+        &account_id(2),
+        &stream,
+        &[envelope(stream, 1)],
+        None,
+    )
+    .await
+    .expect("append");
     assert_eq!(seqs(&other), [1]);
     assert_eq!(
-        storage
-            .append(&account_id(9), &stream, &[envelope(stream, 1)], None)
-            .await,
+        append(
+            storage,
+            &account_id(9),
+            &stream,
+            &[envelope(stream, 1)],
+            None
+        )
+        .await,
         Err(StorageError::NotFound)
     );
 }
@@ -562,10 +679,15 @@ pub async fn streams_are_listed_per_account_in_id_order(storage: &impl Storage) 
     let a = StreamId::from_bytes([1; 32]);
     let z = StreamId::from_bytes([250; 32]);
     for stream in [z, a] {
-        storage
-            .append(&account_id(1), &stream, &[envelope(stream, 1)], None)
-            .await
-            .expect("append");
+        append(
+            storage,
+            &account_id(1),
+            &stream,
+            &[envelope(stream, 1)],
+            None,
+        )
+        .await
+        .expect("append");
     }
 
     let all = storage
@@ -604,15 +726,15 @@ pub async fn streams_are_listed_per_account_in_id_order(storage: &impl Storage) 
 pub async fn the_op_at_a_sequence_can_be_checked(storage: &impl Storage) {
     create(storage, &new_account(1)).await.expect("create");
     let stream = project(1);
-    storage
-        .append(
-            &account_id(1),
-            &stream,
-            &[envelope(stream, 1), envelope(stream, 2)],
-            None,
-        )
-        .await
-        .expect("append");
+    append(
+        storage,
+        &account_id(1),
+        &stream,
+        &[envelope(stream, 1), envelope(stream, 2)],
+        None,
+    )
+    .await
+    .expect("append");
 
     assert_eq!(
         storage.op_at(&account_id(1), &stream, seq(2)).await,
@@ -648,6 +770,8 @@ macro_rules! storage_suite {
             devices_are_listed_per_account_in_id_order,
             streams_are_listed_per_account_in_id_order,
             the_op_at_a_sequence_can_be_checked,
+            quotas_charge_only_new_entries,
+            the_op_rate_is_limited_per_hour,
         );
     };
     ($fresh:expr; $($case:ident,)*) => {$(

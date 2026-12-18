@@ -13,16 +13,18 @@ use axum::{
 use tracker_proto::{Error, ErrorCode};
 
 mod api;
+mod limits;
 mod postgres;
 mod sqlite;
 mod storage;
 
 pub use api::Config;
+pub use limits::RateLimits;
 pub use postgres::PostgresStorage;
 pub use sqlite::SqliteStorage;
 pub use storage::{
-    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Registered, Storage, StorageError,
-    StoredAccount, StreamPage,
+    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage,
+    StorageError, StoredAccount, StreamPage,
 };
 
 /// The relay's routes, serving `storage` as `config` describes.
@@ -32,6 +34,7 @@ pub fn router<S: Storage + Clone + 'static>(storage: S, config: Config) -> Route
     let state = api::AppState {
         storage,
         config: std::sync::Arc::new(config),
+        limiter: std::sync::Arc::default(),
     };
     Router::new()
         .route("/v1/challenges", post(api::issue_challenge::<S>))
@@ -49,6 +52,10 @@ pub fn router<S: Storage + Clone + 'static>(storage: S, config: Config) -> Route
         .fallback(not_found)
         // Room for a full batch as base64 JSON.
         .layer(DefaultBodyLimit::max(body_limit))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            limits::limit::<S>,
+        ))
         .with_state(state)
         .layer(middleware::map_response(no_store))
 }

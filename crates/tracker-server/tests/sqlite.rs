@@ -34,8 +34,7 @@ async fn two_instances_share_one_sequence() {
                 envelope(stream, op + 1),
                 envelope(stream, op + 2),
             ];
-            storage
-                .append(&account_id(1), &stream, &batch, None)
+            support::append(&storage, &account_id(1), &stream, &batch, None)
                 .await
                 .expect("concurrent append");
         }
@@ -65,10 +64,15 @@ async fn an_exhausted_stream_stores_nothing() {
         .await
         .expect("create");
     let stream = project(1);
-    storage
-        .append(&account_id(1), &stream, &[envelope(stream, 1)], None)
-        .await
-        .expect("append");
+    support::append(
+        &storage,
+        &account_id(1),
+        &stream,
+        &[envelope(stream, 1)],
+        None,
+    )
+    .await
+    .expect("append");
     rusqlite::Connection::open(&path)
         .expect("connect")
         .execute_batch(
@@ -78,14 +82,14 @@ async fn an_exhausted_stream_stores_nothing() {
         .expect("move the head near the end");
 
     assert_eq!(
-        storage
-            .append(
-                &account_id(1),
-                &stream,
-                &[envelope(stream, 2), envelope(stream, 3)],
-                None
-            )
-            .await,
+        support::append(
+            &storage,
+            &account_id(1),
+            &stream,
+            &[envelope(stream, 2), envelope(stream, 3)],
+            None
+        )
+        .await,
         Err(StorageError::SequenceExhausted)
     );
     let page = storage

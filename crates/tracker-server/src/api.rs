@@ -21,8 +21,11 @@ use tracker_proto::{
     WireOpId, device_certificate_frame, from_json,
 };
 
-use crate::storage::{
-    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Storage, StorageError,
+use crate::{
+    limits::RateLimits,
+    storage::{
+        ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Storage, StorageError,
+    },
 };
 
 const CHALLENGE_SECONDS: u64 = 60;
@@ -45,6 +48,11 @@ pub struct Config {
     pub max_batch_envelopes: u64,
     /// The most ciphertext bytes in one push, and in one pull page.
     pub max_batch_bytes: u64,
+    pub quota: Quota,
+    pub rate_limits: RateLimits,
+    /// Proxies whose `X-Forwarded-For` header names the client. Trust no
+    /// other source of client addresses.
+    pub trusted_proxies: Vec<std::net::IpAddr>,
 }
 
 impl Config {
@@ -56,6 +64,15 @@ impl Config {
             max_ciphertext_bytes: 64 * 1024,
             max_batch_envelopes: 256,
             max_batch_bytes: 1024 * 1024,
+            quota: Quota {
+                max_bytes: 1024 * 1024 * 1024,
+                max_ops_per_hour: 100_000,
+            },
+            rate_limits: RateLimits {
+                requests_per_minute: 600,
+                challenges_per_minute: 20,
+            },
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -64,6 +81,7 @@ impl Config {
 pub(crate) struct AppState<S> {
     pub storage: S,
     pub config: std::sync::Arc<Config>,
+    pub limiter: std::sync::Arc<crate::limits::Limiter>,
 }
 
 /// A protocol error response. Its body names only the error code, and for a
@@ -92,6 +110,9 @@ impl From<StorageError> for ApiError {
             StorageError::InvalidChallenge => invalid_proof(),
             StorageError::InvalidInvite => {
                 Self(StatusCode::FORBIDDEN, ErrorCode::InvalidInvite, None)
+            }
+            StorageError::QuotaExceeded => {
+                Self(StatusCode::FORBIDDEN, ErrorCode::QuotaExceeded, None)
             }
             StorageError::HeadChanged => Self(StatusCode::CONFLICT, ErrorCode::HeadChanged, None),
             StorageError::SequenceExhausted => {
@@ -618,7 +639,14 @@ pub(crate) async fn push<S: Storage>(
     }
     let entries = state
         .storage
-        .append(&account, &stream, &push.envelopes, push.if_head)
+        .append(
+            &account,
+            &stream,
+            &push.envelopes,
+            push.if_head,
+            config.quota,
+            now()?,
+        )
         .await?;
     Ok(Json(PushResult { entries }))
 }

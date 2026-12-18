@@ -73,6 +73,8 @@ pub enum StorageError {
     NotFound,
     #[error("the stream's head is not the one the append expected")]
     HeadChanged,
+    #[error("the account has used its quota")]
+    QuotaExceeded,
     #[error("the stream has used every sequence number")]
     SequenceExhausted,
     /// Missing, expired or already used.
@@ -171,12 +173,17 @@ pub trait Storage: Send + Sync {
     /// is never replaced. New envelopes get consecutive sequence numbers, and a
     /// missing stream is created as a project stream. `if_head` must equal the
     /// head when the batch adds anything.
+    ///
+    /// New entries are charged to the account's `quota` at `now`; a refused
+    /// append stores nothing.
     fn append(
         &self,
         account: &SyncAccountId,
         stream: &StreamId,
         envelopes: &[Envelope],
         if_head: Option<Sequence>,
+        quota: Quota,
+        now: u64,
     ) -> impl Future<Output = Result<Vec<Entry>, StorageError>> + Send;
 
     /// The account's streams in stream ID order, after `after`.
@@ -317,5 +324,119 @@ pub(crate) fn kind_from(name: &str) -> Result<StreamKind, StorageError> {
         other => Err(StorageError::Backend(format!(
             "unknown stream kind {other}"
         ))),
+    }
+}
+
+/// Per-account limits, enforced in the append transaction so that every server
+/// instance sees the same totals. Only new entries are charged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quota {
+    /// Ciphertext bytes the account may store in total.
+    pub max_bytes: u64,
+    /// New ops the account may append in one hour.
+    pub max_ops_per_hour: u64,
+}
+
+impl Quota {
+    pub const UNLIMITED: Self = Self {
+        max_bytes: u64::MAX,
+        max_ops_per_hour: u64::MAX,
+    };
+}
+
+/// An account's usage as stored: total bytes, and the current one-hour
+/// window's start time and op count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Usage {
+    pub bytes: u64,
+    pub window_start: u64,
+    pub window_ops: u64,
+}
+
+/// The ciphertext bytes that an append adds.
+pub(crate) fn new_bytes(plan: &AppendPlan) -> u64 {
+    plan.new
+        .iter()
+        .map(|&index| plan.entries[index].envelope.ciphertext.as_bytes().len() as u64)
+        .sum()
+}
+
+/// Reads a stored count, which is never negative.
+pub(crate) fn count_from_db(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
+}
+
+/// Adds an append to `usage`, or refuses it if it would pass `quota`.
+pub(crate) fn charge(
+    usage: Usage,
+    new_bytes: u64,
+    new_ops: u64,
+    quota: Quota,
+    now: u64,
+) -> Result<Usage, StorageError> {
+    let (window_start, window_ops) = if now >= usage.window_start.saturating_add(3600) {
+        (now, 0)
+    } else {
+        (usage.window_start, usage.window_ops)
+    };
+    let bytes = usage.bytes.saturating_add(new_bytes);
+    let window_ops = window_ops.saturating_add(new_ops);
+    if bytes > quota.max_bytes || window_ops > quota.max_ops_per_hour {
+        return Err(StorageError::QuotaExceeded);
+    }
+    Ok(Usage {
+        bytes,
+        window_start,
+        window_ops,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Quota, StorageError, Usage, charge};
+
+    const QUOTA: Quota = Quota {
+        max_bytes: 100,
+        max_ops_per_hour: 3,
+    };
+
+    fn usage(bytes: u64, window_start: u64, window_ops: u64) -> Usage {
+        Usage {
+            bytes,
+            window_start,
+            window_ops,
+        }
+    }
+
+    #[test]
+    fn an_append_within_the_quota_is_charged() {
+        assert_eq!(
+            charge(usage(10, 1000, 1), 50, 2, QUOTA, 1500),
+            Ok(usage(60, 1000, 3))
+        );
+    }
+
+    #[test]
+    fn stored_bytes_never_reset() {
+        assert_eq!(
+            charge(usage(90, 0, 0), 11, 1, QUOTA, 999_999),
+            Err(StorageError::QuotaExceeded)
+        );
+        assert_eq!(
+            charge(usage(90, 0, 0), 10, 1, QUOTA, 999_999),
+            Ok(usage(100, 999_999, 1))
+        );
+    }
+
+    #[test]
+    fn the_op_rate_resets_after_an_hour() {
+        assert_eq!(
+            charge(usage(0, 1000, 3), 1, 1, QUOTA, 4599),
+            Err(StorageError::QuotaExceeded)
+        );
+        assert_eq!(
+            charge(usage(0, 1000, 3), 1, 1, QUOTA, 4600),
+            Ok(usage(1, 4600, 1))
+        );
     }
 }
