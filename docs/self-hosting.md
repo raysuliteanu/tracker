@@ -46,6 +46,16 @@ docker compose up -d
 docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt relay-root.crt
 ```
 
+To get the certificate onto another machine without copying files by hand,
+pipe it over SSH from that machine:
+
+```sh
+ssh <relay host> 'cd <path to tracker> && docker compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt' > relay-root.crt
+```
+
+Do not take it from a TLS connection to the relay instead: the handshake does
+not include the root, and trusting whatever answered would defeat the check.
+
 Then, on every device that syncs, including the relay host if it is one:
 
 1. Map the name to the relay host in `/etc/hosts`. Use the address of the
