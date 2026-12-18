@@ -78,7 +78,12 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     // Reject a bad project before opening an editor, and never hold the write
     // lock while one is open.
-    find_project(&context.ensure_inbox()?, args.project.as_deref())?;
+    let view = context.ensure_inbox()?;
+    find_project(
+        &view,
+        args.project.as_deref(),
+        context.store.account_inbox()?,
+    )?;
     let notes = if args.edit_notes {
         Some(edit_notes(args.notes.as_deref().unwrap_or_default())?)
     } else {
@@ -348,6 +353,12 @@ fn project(command: ProjectCommand, json: bool) -> anyhow::Result<()> {
             }
             ProjectCommand::Archive { id } => {
                 let project = writer.project(Some(&id))?;
+                if writer.account_inbox()? == Some(project) {
+                    return Err(crate::error::AppError::conflict(
+                        "the Inbox cannot be archived while sync is enabled",
+                    )
+                    .into());
+                }
                 let meta = writer.next_meta()?;
                 let op = archive_project(writer.view(), project, meta)?;
                 writer.append(&op)?;

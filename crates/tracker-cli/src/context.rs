@@ -66,7 +66,8 @@ impl Context {
     /// Returns the view that has the Inbox, so a caller need not load it again.
     pub fn ensure_inbox(&mut self) -> anyhow::Result<View> {
         let view = self.view()?;
-        if default_project(&view).is_some() {
+        // Once enrolled, the account's Inbox arrives by sync; never make another.
+        if default_project(&view).is_some() || self.store.account_inbox()?.is_some() {
             return Ok(view);
         }
         self.write(|writer| writer.ensure_inbox())?;
@@ -74,7 +75,7 @@ impl Context {
     }
 
     pub fn project(&self, value: Option<&str>) -> anyhow::Result<ProjectId> {
-        find_project(&self.view()?, value)
+        find_project(&self.view()?, value, self.store.account_inbox()?)
     }
 
     pub fn task(&self, value: &str) -> anyhow::Result<TaskId> {
@@ -151,7 +152,12 @@ impl Writer<'_> {
     }
 
     pub fn project(&self, value: Option<&str>) -> anyhow::Result<ProjectId> {
-        find_project(self.view(), value)
+        find_project(self.view(), value, self.transaction.account_inbox()?)
+    }
+
+    /// The account's Inbox, while sync is enabled.
+    pub fn account_inbox(&self) -> anyhow::Result<Option<ProjectId>> {
+        Ok(self.transaction.account_inbox()?)
     }
 
     pub fn task(&self, value: &str) -> anyhow::Result<TaskId> {
@@ -159,11 +165,27 @@ impl Writer<'_> {
     }
 }
 
-pub(crate) fn find_project(view: &View, value: Option<&str>) -> anyhow::Result<ProjectId> {
+/// Finds a project by ID, name or key. With no value it is the configured
+/// default project, else the Inbox: by `account_inbox` once sync has one.
+pub(crate) fn find_project(
+    view: &View,
+    value: Option<&str>,
+    account_inbox: Option<ProjectId>,
+) -> anyhow::Result<ProjectId> {
     let Some(value) = value else {
         let paths = tracker_store::StorePaths::discover()?;
         if let Some(project) = crate::config::Config::load(&paths)?.default_project {
-            return find_project(view, Some(&project));
+            return find_project(view, Some(&project), account_inbox);
+        }
+        if let Some(inbox) = account_inbox {
+            return if view.projects.contains_key(&inbox) {
+                Ok(inbox)
+            } else {
+                Err(crate::error::AppError::not_found(
+                    "the account's Inbox has not synced to this device yet; sync, then try again",
+                )
+                .into())
+            };
         }
         return default_project(view).ok_or_else(|| {
             crate::error::AppError::not_found("inbox project was not found").into()

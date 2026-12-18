@@ -446,6 +446,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             return Ok(None);
         };
         let person = AccountId::from_bytes(person);
+        self.store.set_account_inbox(ProjectId::from_bytes(inbox))?;
         let mut write = self.store.begin_write()?;
         let Some((account, device)) = write.local_identity()? else {
             return Ok(None);

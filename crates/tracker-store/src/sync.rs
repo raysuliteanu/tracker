@@ -121,6 +121,23 @@ impl Store {
         Ok(())
     }
 
+    /// Records the account's Inbox once the keyring confirms it.
+    pub fn set_account_inbox(&self, inbox: tracker_core::ProjectId) -> Result<(), Error> {
+        let changed = self
+            .connection()
+            .execute("UPDATE sync_enrollment SET inbox = ?1", [inbox.to_string()])?;
+        if changed == 0 {
+            return Err(Error::NotEnrolled);
+        }
+        Ok(())
+    }
+
+    /// The account's Inbox while sync is enabled and the keyring has confirmed
+    /// it. The Inbox is then found by this ID, never by name.
+    pub fn account_inbox(&self) -> Result<Option<tracker_core::ProjectId>, Error> {
+        account_inbox_from(self.connection())
+    }
+
     pub fn set_enrollment_state(&self, state: EnrollmentState) -> Result<(), Error> {
         let changed = self
             .connection()
@@ -570,3 +587,21 @@ CREATE TABLE sync_rejected (
     PRIMARY KEY (stream, seq)
 );
 "#;
+
+pub(crate) fn account_inbox_from(
+    connection: &Connection,
+) -> Result<Option<tracker_core::ProjectId>, Error> {
+    let inbox: Option<Option<String>> = connection
+        .query_row(
+            "SELECT inbox FROM sync_enrollment WHERE state = 'enrolled'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    inbox
+        .flatten()
+        .map(|id| Ok(tracker_core::ProjectId::from(uuid::Uuid::parse_str(&id)?)))
+        .transpose()
+}
+
+pub(super) const INBOX_SCHEMA: &str = "ALTER TABLE sync_enrollment ADD COLUMN inbox TEXT;";

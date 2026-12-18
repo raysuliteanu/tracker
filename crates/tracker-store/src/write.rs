@@ -59,6 +59,10 @@ impl WriteTransaction<'_> {
         local_identity_from(&self.transaction)
     }
 
+    pub fn account_inbox(&self) -> Result<Option<tracker_core::ProjectId>, Error> {
+        crate::sync::account_inbox_from(&self.transaction)
+    }
+
     /// Replaces the local account ID with a sync account's person ID, so that
     /// new ops and projects use it. Existing ops keep their actor.
     pub fn adopt_account(&self, person: AccountId) -> Result<(), Error> {

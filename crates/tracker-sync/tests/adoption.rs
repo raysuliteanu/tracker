@@ -96,6 +96,11 @@ fn a_used_inbox_becomes_an_ordinary_project_and_keeps_its_tasks() {
             vec![ProjectId::from_bytes(ACCOUNT_INBOX)],
             "one Inbox"
         );
+        assert_eq!(
+            store.account_inbox().expect("read"),
+            Some(ProjectId::from_bytes(ACCOUNT_INBOX)),
+            "recorded on both devices"
+        );
         let view = store.load_summary().expect("view");
         let own = &view.projects[&ProjectId::from_bytes(OWN_INBOX)];
         assert_eq!(own.name, "Inbox (0707)");
