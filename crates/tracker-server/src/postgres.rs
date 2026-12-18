@@ -8,7 +8,8 @@ use tracker_proto::{
 };
 
 use crate::storage::{
-    NewAccount, Registered, Storage, StorageError, StoredAccount, StreamPage, check_unique_op_ids,
+    NewAccount, Registered, Storage, StorageError, StoredAccount, StreamPage, backend,
+    check_unique_op_ids, fixed, from_db, plan_append, to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
@@ -262,25 +263,10 @@ impl Storage for PostgresStorage {
             existing.insert(entry.envelope.op_id, entry);
         }
 
-        let new_count = envelopes
-            .iter()
-            .filter(|envelope| !existing.contains_key(&envelope.op_id))
-            .count();
-        if new_count > 0 && if_head.is_some_and(|expected| to_db(expected) != head) {
-            return Err(StorageError::HeadChanged);
-        }
-        let last = i64::try_from(new_count)
-            .ok()
-            .and_then(|count| head.checked_add(count))
-            .ok_or(StorageError::SequenceExhausted)?;
-        let mut next = head;
-        let mut entries = Vec::with_capacity(envelopes.len());
-        for envelope in envelopes {
-            if let Some(entry) = existing.get(&envelope.op_id) {
-                entries.push(entry.clone());
-                continue;
-            }
-            next += 1;
+        let plan = plan_append(from_db(head)?, envelopes, &existing, if_head)?;
+        for &index in &plan.new {
+            let entry = &plan.entries[index];
+            let envelope = &entry.envelope;
             transaction
                 .execute(
                     "INSERT INTO entries
@@ -289,7 +275,7 @@ impl Storage for PostgresStorage {
                     &[
                         &account_bytes,
                         &stream_bytes,
-                        &next,
+                        &to_db(entry.seq),
                         &envelope.op_id.as_bytes().as_slice(),
                         &i64::from(envelope.v),
                         &i64::from(envelope.key_epoch),
@@ -300,27 +286,24 @@ impl Storage for PostgresStorage {
                 )
                 .await
                 .map_err(backend)?;
-            entries.push(Entry {
-                seq: from_db(next)?,
-                envelope: envelope.clone(),
-            });
         }
-        if new_count > 0 {
-            let head_op = entries
-                .iter()
-                .find(|entry| to_db(entry.seq) == last)
-                .map(|entry| entry.envelope.op_id.as_bytes().to_vec());
+        if let Some((head, head_op)) = plan.head {
             transaction
                 .execute(
                     "UPDATE streams SET head = $3, head_op = $4
                      WHERE account_id = $1 AND stream_id = $2",
-                    &[&account_bytes, &stream_bytes, &last, &head_op],
+                    &[
+                        &account_bytes,
+                        &stream_bytes,
+                        &to_db(head),
+                        &head_op.as_bytes().as_slice(),
+                    ],
                 )
                 .await
                 .map_err(backend)?;
         }
         transaction.commit().await.map_err(backend)?;
-        Ok(entries)
+        Ok(plan.entries)
     }
 
     async fn read(
@@ -476,28 +459,6 @@ fn entry_from(row: &Row, stream: StreamId) -> Result<Entry, StorageError> {
             sig: EnvelopeSignature::from_bytes(fixed(row.get(6))?),
         },
     })
-}
-
-fn fixed<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], StorageError> {
-    bytes
-        .try_into()
-        .map_err(|_| StorageError::Backend("stored value has the wrong length".to_owned()))
-}
-
-/// Every `Sequence` fits, because it is at most `i64::MAX`.
-fn to_db(sequence: Sequence) -> i64 {
-    i64::try_from(sequence.get()).unwrap_or(i64::MAX)
-}
-
-fn from_db(value: i64) -> Result<Sequence, StorageError> {
-    u64::try_from(value)
-        .ok()
-        .and_then(Sequence::new)
-        .ok_or_else(|| StorageError::Backend("stored sequence out of range".to_owned()))
-}
-
-fn backend(error: impl std::fmt::Display) -> StorageError {
-    StorageError::Backend(error.to_string())
 }
 
 /// Two accounts cannot share a keyring stream; the IDs are derived, so a

@@ -2503,6 +2503,8 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "deadpool-postgres",
+ "rusqlite",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-postgres",

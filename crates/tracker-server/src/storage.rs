@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::{collections::HashMap, future::Future};
 
 use thiserror::Error;
 use tracker_proto::{
@@ -121,4 +121,72 @@ pub(crate) fn check_unique_op_ids(envelopes: &[Envelope]) -> Result<(), StorageE
         Some(index) => Err(StorageError::DuplicateOpId { index }),
         None => Ok(()),
     }
+}
+
+/// What an append adds, decided before anything is written.
+pub(crate) struct AppendPlan {
+    /// One entry per envelope, in request order.
+    pub entries: Vec<Entry>,
+    /// The positions in `entries` that are new.
+    pub new: Vec<usize>,
+    /// The new head and its op, if the append adds anything.
+    pub head: Option<(Sequence, WireOpId)>,
+}
+
+/// Applies the append rules that every backend shares. `existing` holds the
+/// stream's entries for the batch's op IDs, read under the stream's lock.
+pub(crate) fn plan_append(
+    head: Sequence,
+    envelopes: &[Envelope],
+    existing: &HashMap<WireOpId, Entry>,
+    if_head: Option<Sequence>,
+) -> Result<AppendPlan, StorageError> {
+    let adds = envelopes
+        .iter()
+        .any(|envelope| !existing.contains_key(&envelope.op_id));
+    if adds && if_head.is_some_and(|expected| expected != head) {
+        return Err(StorageError::HeadChanged);
+    }
+    let mut next = head;
+    let mut plan = AppendPlan {
+        entries: Vec::with_capacity(envelopes.len()),
+        new: Vec::new(),
+        head: None,
+    };
+    for envelope in envelopes {
+        if let Some(entry) = existing.get(&envelope.op_id) {
+            plan.entries.push(entry.clone());
+            continue;
+        }
+        next = next.next().ok_or(StorageError::SequenceExhausted)?;
+        plan.new.push(plan.entries.len());
+        plan.entries.push(Entry {
+            seq: next,
+            envelope: envelope.clone(),
+        });
+        plan.head = Some((next, envelope.op_id));
+    }
+    Ok(plan)
+}
+
+/// Every `Sequence` fits, because it is at most `i64::MAX`.
+pub(crate) fn to_db(sequence: Sequence) -> i64 {
+    i64::try_from(sequence.get()).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn from_db(value: i64) -> Result<Sequence, StorageError> {
+    u64::try_from(value)
+        .ok()
+        .and_then(Sequence::new)
+        .ok_or_else(|| StorageError::Backend("stored sequence out of range".to_owned()))
+}
+
+pub(crate) fn fixed<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], StorageError> {
+    bytes
+        .try_into()
+        .map_err(|_| StorageError::Backend("stored value has the wrong length".to_owned()))
+}
+
+pub(crate) fn backend(error: impl std::fmt::Display) -> StorageError {
+    StorageError::Backend(error.to_string())
 }
