@@ -4,3 +4,5 @@ just = "1.59.0"
 # Release tools: changelog (cliff.toml) and release builds (dist-workspace.toml).
 git-cliff = "2.14.2"
 cargo-dist = "0.34.0"
+# Checks the GitHub Actions workflows: actionlint .github/workflows/*.yml
+actionlint = "1.7.12"

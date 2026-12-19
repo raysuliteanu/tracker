@@ -15,11 +15,13 @@ lint:
 test:
     cargo nextest run --workspace --no-tests=pass
 
+# Advisories are checked by `audit`, which CI runs daily, not on pushes.
 deny:
-    cargo deny check
+    cargo deny check bans licenses sources
 
 audit:
     cargo audit
+    cargo deny check advisories
 
 # The CLI without the `sync` feature: lints, tests, leaves the generated JSON
 # schema unchanged, and has no sync, crypto or network crates.
