@@ -70,3 +70,57 @@ fn dependency_conflicts_use_exit_code_four_and_name_the_problem() {
     assert_eq!(cross_project.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&cross_project.stderr).contains("different projects"));
 }
+
+#[test]
+fn add_with_deps_creates_the_task_and_its_dependencies_or_nothing() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let home = temp.path();
+    for title in ["first", "second", "third"] {
+        assert!(run(home, &["add", title]).status.success());
+    }
+    assert!(run(home, &["project", "add", "Work"]).status.success());
+    assert!(
+        run(home, &["add", "elsewhere", "--project", "Work"])
+            .status
+            .success()
+    );
+
+    let added = run(
+        home,
+        &[
+            "add",
+            "blocked",
+            "--deps",
+            "INBOX-1,INBOX-2",
+            "--deps",
+            "INBOX-3",
+        ],
+    );
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&added.stdout),
+        "added INBOX-4, blocked by INBOX-1, INBOX-2, INBOX-3\n"
+    );
+    let listed =
+        String::from_utf8_lossy(&run(home, &["dep", "list", "INBOX-4"]).stdout).into_owned();
+    assert_eq!(listed.lines().count(), 3, "{listed}");
+
+    let tasks_before = String::from_utf8_lossy(&run(home, &["list"]).stdout)
+        .lines()
+        .count();
+    let unknown = run(home, &["add", "nope", "--deps", "INBOX-1,INBOX-99"]);
+    assert_eq!(unknown.status.code(), Some(3));
+    let other_project = run(home, &["add", "nope", "--deps", "WOR-1"]);
+    assert_eq!(other_project.status.code(), Some(4));
+    let tasks_after = String::from_utf8_lossy(&run(home, &["list"]).stdout)
+        .lines()
+        .count();
+    assert_eq!(
+        tasks_after, tasks_before,
+        "a rejected dependency stores no task"
+    );
+}

@@ -96,6 +96,10 @@ pub struct AddArgs {
     /// Set recurrence: daily, weekly:mon,wed, monthly:31, or every:3.
     #[arg(long)]
     pub recur: Option<String>,
+    /// Tasks that block the new one, comma-separated or repeated. They must be
+    /// in the same project; if any is rejected, nothing is added.
+    #[arg(long, value_delimiter = ',', value_name = "TASKS")]
+    pub deps: Vec<String>,
 }
 
 #[derive(Debug, Args)]

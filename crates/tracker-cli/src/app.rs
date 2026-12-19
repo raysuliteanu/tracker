@@ -127,12 +127,32 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
             meta,
         )?;
         writer.append(&op)?;
-        Ok(crate::ids::DisplayIds::new(writer.view()).get(task))
+        // In the same transaction, so a rejected blocker stores nothing.
+        let mut blockers = Vec::new();
+        for value in &args.deps {
+            let blocker = writer.task(value)?;
+            let meta = writer.next_meta()?;
+            let op = add_dependency(writer.view(), task, blocker, meta)?;
+            writer.append(&op)?;
+            blockers.push(blocker);
+        }
+        let names = crate::ids::DisplayIds::new(writer.view());
+        Ok((
+            names.get(task),
+            blockers
+                .into_iter()
+                .map(|blocker| names.get(blocker))
+                .collect::<Vec<_>>(),
+        ))
     })?;
+    let (name, blockers) = name;
     if json {
         print_task(&context, task)
-    } else {
+    } else if blockers.is_empty() {
         outln!("added {name}")?;
+        Ok(())
+    } else {
+        outln!("added {name}, blocked by {}", blockers.join(", "))?;
         Ok(())
     }
 }

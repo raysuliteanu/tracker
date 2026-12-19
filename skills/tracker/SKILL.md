@@ -25,6 +25,7 @@ tracker add <title> [--project <name-or-id>] [--due YYYY-MM-DD]
                     [--priority low|medium|high] [--label <label>]
                     [--notes <text>] [--edit-notes]
                     [--recur daily|weekly:mon,wed|monthly:31|every:3]
+                    [--deps <task>,<task>]
 tracker done|start|wait|cancel|reopen <task>
 tracker edit <task> [--title <title>] [--notes <text>]
                  [--due YYYY-MM-DD | --clear-due]
