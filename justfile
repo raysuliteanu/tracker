@@ -22,9 +22,14 @@ audit:
 without-sync:
     #!/usr/bin/env bash
     set -euo pipefail
+    # Building regenerates the schemas; both builds must write the same ones.
+    cargo build -p tracker-cli
+    mkdir -p target/schemas
+    cp docs/json-schema.json docs/export-schema.json target/schemas/
     cargo clippy -p tracker-cli --all-targets --no-default-features -- -D warnings
     cargo nextest run -p tracker-cli --no-default-features --no-tests=pass
-    git diff --quiet -- docs/json-schema.json docs/export-schema.json
+    cmp docs/json-schema.json target/schemas/json-schema.json
+    cmp docs/export-schema.json target/schemas/export-schema.json
     if cargo tree -p tracker-cli --no-default-features -e normal | grep -E "tracker-(sync|crypto|proto)|ureq|rustls|ring "; then
         echo "the CLI without sync depends on the crates above" >&2
         exit 1
