@@ -1,7 +1,7 @@
 # Tracker — Simple Sync for One Person: Proposal
 
 **Date:** 2026-12-18  
-**Status:** Proposal with options, for discussion. Not a decision: an ADR, and changes to the sync specifications, follow once options are chosen. Owner's direction so far (2026-12-18): plain HTTP is the user's choice on any private network, not only a tailnet; a standalone `tracker-server` relay is fine; growing from one person to a shared setup must stay as simple and guided as possible (Part 6).  
+**Status:** Proposal with options, for discussion. Not a decision: an ADR, and changes to the sync specifications, follow once options are chosen. Owner's direction so far (2026-12-18): plain HTTP is the user's choice on any private network, not only a tailnet; a standalone `tracker-server` relay is fine; growing from one person to a shared setup must stay as simple and guided as possible (Part 6); prebuilt release binaries are wanted regardless (Part 5).  
 **Context:** the M2 manual validation ([`m2-runbook.md`](m2-runbook.md)), [sync guide](sync.md), [self-hosting guide](self-hosting.md), [encryption](sync-encryption.md) and [wire protocol](sync-wire-protocol.md) specifications.
 
 ## Why
@@ -174,9 +174,12 @@ and `tracker relay uninstall` undoes it.
 What it needs:
 
 - **A way to get `tracker-server` onto the machine.** Today the only way is
-  building from source with Cargo. Prebuilt release binaries for macOS and
-  Linux (and later Windows) would make it a download; building over SSH is
-  slow and needs Rust there; the Docker image brings Docker back.
+  building from source with Cargo. Decided: prebuilt release binaries of both
+  `tracker` and `tracker-server` for macOS and Linux (later Windows), as
+  tarballs on each release and installable with `cargo binstall`, whatever
+  else is chosen here. The relay install then downloads the server; building
+  over SSH (slow, needs Rust there) and the Docker image are not needed for
+  it.
 - **Service files for the relay**, as `tracker daemon install` writes for the
   daemon: a systemd user unit with lingering, or a launchd agent.
 - **The relay's address,** which proofs bind: the tailnet name or private
@@ -226,7 +229,5 @@ rather than starting over. What this proposal should keep possible:
 
 - Part 3: whether a relay inside a daemon (B) is wanted at all, now that the
   standalone relay (A) is fine and Part 5 makes it easy to set up.
-- Part 5: how `tracker-server` reaches the relay machine: prebuilt release
-  binaries (proposed), building over SSH, or the Docker image.
 - Part 1: how much beyond sync belongs in `tracker setup`.
 - Part 4: whether pairing is worth a new certificate model before sharing.
