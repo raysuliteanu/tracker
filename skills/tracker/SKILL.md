@@ -10,6 +10,7 @@ Tracker is an offline-first, non-interactive personal task CLI. Use it to record
 ## Rules
 
 - Do not prompt the user through Tracker; commands never ask for interactive input.
+- Dates (`--due`): `YYYY-MM-DD` always works; also `today`, `tomorrow`, `3d`/`2w`/`1m` from today, a weekday such as `fri` (the next one), or a numeric date in the user's `date_format` setting (`DD-MM-YYYY` or `MM-DD-YYYY`). Prefer `YYYY-MM-DD` in scripts. Text output shows dates in `date_format`; `--json` is always ISO. `add` and `edit` print the stored date.
 - Field limits: title 1–200 characters on one line; notes at most 32 KiB; labels 1–50 characters on one line, no commas, no leading or trailing whitespace, at most 20 per task; project names 1–100 characters on one line; project keys 2–10 letters or digits, starting with a letter. Over a limit, the command fails and stores nothing.
 - Notes open `$EDITOR` only when `--edit-notes` is explicitly requested. `config edit` opens it only on request. `add` and `edit` accept `--notes` values that start with a hyphen, such as `--notes "- first item"`.
 - Put `--json` before a data command when automation needs structured output, for example `tracker --json next`.
@@ -22,14 +23,14 @@ Tracker is an offline-first, non-interactive personal task CLI. Use it to record
 ## Commands
 
 ```text
-tracker add <title> [--project <name-or-id>] [--due YYYY-MM-DD]
+tracker add <title> [--project <name-or-id>] [--due <date>]
                     [--priority low|medium|high] [--label <label>]
                     [--notes <text>] [--edit-notes]
                     [--recur daily|weekly:mon,wed|monthly:31|every:3]
                     [--deps <task>,<task>]
 tracker done|start|wait|cancel|reopen <task>
 tracker edit <task> [--title <title>] [--notes <text>]
-                 [--due YYYY-MM-DD | --clear-due]
+                 [--due <date> | --clear-due]
                  [--priority low|medium|high | --clear-priority]
                  [--label <label>] [--unlabel <label>] [--position <key>]
                  [--recur daily|weekly:mon,wed|monthly:31|every:3]
@@ -39,7 +40,7 @@ tracker move --all-from <name-or-id> --project <name-or-id>
 tracker next [--explain] [--project <name-or-id> | --all-projects] [--label <label>]
 tracker list [--project <name-or-id> | --all-projects] [--label <label>]
              [--status pending|active|waiting|done|cancelled]
-             [--due YYYY-MM-DD] [--priority low|medium|high]
+             [--due <date>] [--priority low|medium|high]
              [--sort created|due|priority|title] [--reverse]
 tracker find <text> [--project <name-or-id> | --all-projects] [--label <label>]
 tracker labels [--project <name-or-id> | --all-projects]

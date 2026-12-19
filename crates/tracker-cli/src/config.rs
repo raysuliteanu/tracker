@@ -22,6 +22,10 @@ pub struct Config {
     /// must be moved with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<String>,
+    /// How dates are shown and typed: YYYY-MM-DD (the default), DD-MM-YYYY
+    /// or MM-DD-YYYY.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date_format: Option<String>,
 }
 
 impl Default for Config {
@@ -31,6 +35,7 @@ impl Default for Config {
             default_project: None,
             sync_poll_seconds: None,
             data_dir: None,
+            date_format: None,
         }
     }
 }
@@ -70,10 +75,21 @@ impl Config {
             values.insert("data_dir".to_owned(), data_dir.clone());
         }
         values.insert(
+            "date_format".to_owned(),
+            self.date_format().name().to_owned(),
+        );
+        values.insert(
             "sync_poll_seconds".to_owned(),
             self.sync_poll_seconds().to_string(),
         );
         values
+    }
+
+    pub fn date_format(&self) -> tracker_core::DateFormat {
+        self.date_format
+            .as_deref()
+            .and_then(|format| format.parse().ok())
+            .unwrap_or_default()
     }
 
     pub fn sync_poll_seconds(&self) -> u32 {
@@ -99,6 +115,9 @@ impl Config {
             && !SYNC_POLL_SECONDS.contains(&seconds)
         {
             anyhow::bail!("sync_poll_seconds must be from 15 to 86400, not {seconds}");
+        }
+        if let Some(format) = &self.date_format {
+            format.parse::<tracker_core::DateFormat>()?;
         }
         if let Some(data_dir) = &self.data_dir
             && !(data_dir.starts_with("~/") || std::path::Path::new(data_dir).is_absolute())

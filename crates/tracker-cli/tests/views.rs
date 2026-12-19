@@ -129,9 +129,9 @@ fn view_shows_full_task_details() {
             "weekly:mon,wed",
         ],
     )
-    .strip_prefix("added ")
-    .expect("task ID")
-    .trim()
+    .split_whitespace()
+    .nth(1)
+    .expect("task name after added")
     .to_owned();
     success(temp.path(), &["start", &id]);
     add_dependency(temp.path(), "Detailed task", "Open blocker");

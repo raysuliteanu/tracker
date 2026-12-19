@@ -1,7 +1,5 @@
 use std::str::FromStr;
 
-use jiff::civil::Date;
-
 use crate::{Error, Priority, TaskStatus};
 
 pub fn validate_title(title: &str) -> Result<(), Error> {
@@ -90,15 +88,6 @@ pub fn validate_project_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub fn parse_due_date(value: &str) -> Result<Date, Error> {
-    value.parse().map_err(|error| {
-        invalid(
-            "due date",
-            format!("expected a valid YYYY-MM-DD date: {error}"),
-        )
-    })
-}
-
 fn invalid(field: &'static str, reason: impl Into<String>) -> Error {
     Error::InvalidField {
         field,
@@ -141,7 +130,8 @@ impl FromStr for TaskStatus {
 mod tests {
     use jiff::civil::date;
 
-    use super::{parse_due_date, validate_label, validate_title};
+    use super::{validate_label, validate_title};
+    use crate::parse_due_date;
 
     #[test]
     fn title_boundaries_count_characters_not_bytes() {

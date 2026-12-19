@@ -19,7 +19,7 @@ fn exit_code_table_matches_the_contract() {
     assert_eq!(run(temp.path(), &["config", "path"]).status.code(), Some(0));
     assert_eq!(run(temp.path(), &["add"]).status.code(), Some(2));
     assert_eq!(
-        run(temp.path(), &["add", "Bad", "--due", "tomorrow"])
+        run(temp.path(), &["add", "Bad", "--due", "someday"])
             .status
             .code(),
         Some(2)

@@ -3,6 +3,7 @@
 mod adoption;
 mod clock;
 mod commands;
+mod dates;
 mod dependency;
 mod fold;
 mod id;
@@ -24,6 +25,7 @@ pub use commands::{
     AddTask, OpMeta, TaskPatch, add_project, add_project_with_key, add_task, archive_project,
     change_status, complete_task, rename_project, set_label, set_ranking_mode, set_task_fields,
 };
+pub use dates::{DateFormat, parse_date_input, parse_due_date};
 pub use dependency::{
     DependencyLink, add_dependency, list_dependencies, open_blockers, remove_dependency,
 };
@@ -42,7 +44,7 @@ pub use recurrence::{RecurrenceRule, Weekday, next_due_date, occurrence_id, vali
 pub use sorting::{TaskSort, sort_tasks};
 pub use transition::{TaskState, transition};
 pub use validation::{
-    LABELS_MAX_PER_TASK, parse_due_date, validate_label, validate_label_count, validate_notes,
+    LABELS_MAX_PER_TASK, validate_label, validate_label_count, validate_notes,
     validate_project_name, validate_title,
 };
 pub use view::{

@@ -57,7 +57,8 @@ Keep syncing in the background, also after a restart? › Yes
 Done. On your next device, run: tracker setup
 ```
 
-It also asks where to keep the configuration and the data, defaulting to the
+It also asks how to show dates (`date_format`: `YYYY-MM-DD`, `DD-MM-YYYY` or
+`MM-DD-YYYY`; owner's request, 2026-12-19). It asks where to keep the configuration and the data, defaulting to the
 platform directories in the [user guide](user-guide.md#where-files-live). Someone using Linux and
 macOS with a dotfile manager can choose `~/.config/tracker` for the
 configuration and `~/.local/share/tracker` for the data on both; setup then

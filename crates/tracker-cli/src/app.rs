@@ -130,12 +130,7 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
     } else {
         args.notes
     };
-    let due = args
-        .due
-        .as_deref()
-        .map(parse_due_date)
-        .transpose()
-        .context("parse due date")?;
+    let due = args.due.as_deref().map(parse_due).transpose()?;
     let priority = args
         .priority
         .as_deref()
@@ -184,11 +179,21 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
     let (name, blockers) = name;
     if json {
         print_task(&context, task)
-    } else if blockers.is_empty() {
-        outln!("added {name}")?;
-        Ok(())
     } else {
-        outln!("added {name}, blocked by {}", blockers.join(", "))?;
+        // The resolved date, so a relative one such as 3d can be checked.
+        // In parentheses, so the name stays the second word for scripts.
+        let mut details = Vec::new();
+        if let Some(due) = due {
+            details.push(format!("due {}", format_date(due)));
+        }
+        if !blockers.is_empty() {
+            details.push(format!("blocked by {}", blockers.join(", ")));
+        }
+        if details.is_empty() {
+            outln!("added {name}")?;
+        } else {
+            outln!("added {name} ({})", details.join("; "))?;
+        }
         Ok(())
     }
 }
@@ -270,7 +275,7 @@ fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
         due: args
             .due
             .as_deref()
-            .map(parse_due_date)
+            .map(parse_due)
             .transpose()?
             .map(Some)
             .or_else(|| args.clear_due.then_some(None)),
@@ -297,6 +302,8 @@ fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
         || patch.priority.is_some()
         || patch.explicit_position.is_some()
         || patch.recurrence.is_some();
+    // Shown afterwards, so a relative date such as fri can be checked.
+    let new_due = patch.due.flatten();
     let has_labels = !args.labels.is_empty() || !args.unlabels.is_empty();
     if !has_patch && !has_labels {
         return Err(crate::error::AppError::usage("no fields were named for editing").into());
@@ -326,7 +333,11 @@ fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
     if json {
         print_task(&context, task)
     } else {
-        outln!("edited {}", context.display_task(task)?)?;
+        let due = match new_due {
+            Some(due) => format!(" (due {})", format_date(due)),
+            None => String::new(),
+        };
+        outln!("edited {}{due}", context.display_task(task)?)?;
         Ok(())
     }
 }
@@ -523,12 +534,12 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
                     )?;
                     continue;
                 }
-                outln!(
-                    "  {:?}: {} ({})",
-                    factor.name,
-                    factor.value,
-                    factor.contribution
-                )?;
+                let value = match factor.name {
+                    tracker_core::FactorName::Due => parse_due_date(&factor.value)
+                        .map_or_else(|_| factor.value.clone(), format_date),
+                    _ => factor.value.clone(),
+                };
+                outln!("  {:?}: {value} ({})", factor.name, factor.contribution)?;
             }
         } else {
             outln!("{id} {}{blocked_by}", task.task.title)?;
@@ -544,7 +555,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
         project: project_filter(&context, args.project.as_deref(), args.all_projects)?,
         label: args.label,
         status: args.status.as_deref().map(str::parse).transpose()?,
-        due: args.due.as_deref().map(parse_due_date).transpose()?,
+        due: args.due.as_deref().map(parse_due).transpose()?,
         priority: args.priority.as_deref().map(str::parse).transpose()?,
     };
     let view = context.view()?;
@@ -572,8 +583,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
             display_ids.get(task.id),
             task.title,
             task.status,
-            task.due
-                .map_or_else(|| "none".to_owned(), |date| date.to_string()),
+            task.due.map_or_else(|| "none".to_owned(), format_date),
             task.priority.map_or("none", tracker_core::Priority::as_str),
             task.labels.into_iter().collect::<Vec<_>>().join(",")
         )?;
@@ -764,8 +774,7 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
     }
     outln!(
         "Due: {}",
-        task.due
-            .map_or_else(|| "none".to_owned(), |date| date.to_string())
+        task.due.map_or_else(|| "none".to_owned(), format_date)
     )?;
     outln!(
         "Priority: {}",
@@ -908,11 +917,38 @@ fn dependency_line(
 pub(crate) fn format_timestamp(value: u64) -> anyhow::Result<String> {
     let milliseconds =
         i64::try_from(value).context("task timestamp exceeds the supported range")?;
-    Ok(jiff::Timestamp::from_millisecond(milliseconds)
+    let local = jiff::Timestamp::from_millisecond(milliseconds)
         .context("task timestamp is outside the supported range")?
-        .to_zoned_datetime(jiff::tz::TimeZone::system())
-        .strftime("%Y-%m-%d %H:%M:%S %:z")
-        .to_string())
+        .to_zoned_datetime(jiff::tz::TimeZone::system());
+    Ok(format!(
+        "{} {}",
+        format_date(local.date()),
+        local.strftime("%H:%M:%S %:z")
+    ))
+}
+
+/// The `date_format` setting, read once per command.
+fn date_format() -> tracker_core::DateFormat {
+    static FORMAT: std::sync::OnceLock<tracker_core::DateFormat> = std::sync::OnceLock::new();
+    *FORMAT.get_or_init(|| {
+        tracker_store::StorePaths::discover()
+            .ok()
+            .and_then(|paths| crate::config::Config::load(&paths).ok())
+            .map(|config| config.date_format())
+            .unwrap_or_default()
+    })
+}
+
+/// A date for people, in the `date_format` setting. JSON stays ISO.
+pub(crate) fn format_date(date: jiff::civil::Date) -> String {
+    date_format().format(date)
+}
+
+/// A date a person typed: relative, in the `date_format` setting, or ISO,
+/// resolved against today in the local time zone.
+fn parse_due(value: &str) -> anyhow::Result<jiff::civil::Date> {
+    let today = jiff::ZonedDateTime::now().date();
+    Ok(tracker_core::parse_date_input(value, today, date_format())?)
 }
 
 fn dependency(command: DepCommand, json: bool) -> anyhow::Result<()> {
@@ -1325,6 +1361,13 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                             )
                         })?;
                     config.sync_poll_seconds = Some(seconds);
+                }
+                "date_format" => {
+                    let format: tracker_core::DateFormat =
+                        value.parse().map_err(|error: tracker_core::Error| {
+                            crate::error::AppError::usage(error.to_string())
+                        })?;
+                    config.date_format = Some(format.name().to_owned());
                 }
                 "data_dir" => {
                     return Err(crate::error::AppError::usage(

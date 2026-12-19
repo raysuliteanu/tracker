@@ -106,7 +106,7 @@ fn add_with_deps_creates_the_task_and_its_dependencies_or_nothing() {
     );
     assert_eq!(
         String::from_utf8_lossy(&added.stdout),
-        "added INBOX-4, blocked by INBOX-1, INBOX-2, INBOX-3\n"
+        "added INBOX-4 (blocked by INBOX-1, INBOX-2, INBOX-3)\n"
     );
     let listed =
         String::from_utf8_lossy(&run(home, &["dep", "list", "INBOX-4"]).stdout).into_owned();

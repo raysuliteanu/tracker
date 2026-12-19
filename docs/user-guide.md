@@ -123,7 +123,7 @@ tracker add "Write the report" --project Work --due 2026-12-21 \
 | Option | Meaning |
 | --- | --- |
 | `--project <project>` | The project, by name, key or ID. Without it, the default project ([§5](#default-project)), else the Inbox. |
-| `--due YYYY-MM-DD` | A due date. Dates only, no times. |
+| `--due <date>` | A due date ([below](#dates)). Dates only, no times. |
 | `--priority low\|medium\|high` | A priority. The scale is fixed. |
 | `--label <label>` | A label; repeat for more. |
 | `--notes <text>` | Notes, on as many lines as you like. Values starting with a hyphen work: `--notes "- first item"`. |
@@ -139,6 +139,24 @@ Tracker limits what it accepts, so every task stays small enough to sync:
 | Notes | at most 32 KiB |
 | Label | 1 to 50 characters on one line, without commas or leading or trailing spaces; at most 20 per task |
 | Project name | 1 to 100 characters, on one line |
+
+### Dates
+
+`--due` on `add`, `edit` and `list` takes:
+
+| Form | Means |
+| --- | --- |
+| `2026-12-31` | that date; ISO dates always work |
+| `31-12-2026` or `12-31-2026` | that date, when `date_format` is `DD-MM-YYYY` or `MM-DD-YYYY` ([§8](#settings)) |
+| `today`, `tomorrow` | as named |
+| `3d`, `2w`, `1m` | that many days, weeks or months from today; a month that is too short ends on its last day |
+| `mon` to `sun`, or `friday` | the next such weekday after today; on a Friday, `fri` is a week away |
+
+A relative date is worked out once, in local time, when the command runs, and
+stored as a plain date: a task added with `--due 3d` stays due on that day.
+`add` and `edit` print the date they stored, such as
+`added INBOX-3 (due 2026-12-22)`. Dates are shown in the `date_format`
+setting everywhere except `--json` output, which is always ISO.
 
 A value over a limit fails with exit code 2 and changes nothing. Values stored
 before these limits existed, or received from another device, are kept, and
@@ -354,6 +372,7 @@ tracker config path                         # where the files are
 | Setting | Meaning | Default |
 | --- | --- | --- |
 | `default_project` | The project for `add`, and the view for `next`, `list`, `find` and `labels` ([§5](#default-project)). Stored by name. | none |
+| `date_format` | How dates are shown and how numeric dates are typed: `YYYY-MM-DD`, `DD-MM-YYYY` or `MM-DD-YYYY` ([§4](#dates)). ISO dates are always accepted, and `--json` always uses them. | `YYYY-MM-DD` |
 | `sync_poll_seconds` | How often the sync daemon syncs when nothing else wakes it, from 15 to 86400. | 300 |
 | `data_dir` | Where the data lives (below). Edited in the file, not with `config set`. | the platform default |
 
@@ -630,6 +649,10 @@ Every result has a `schema_version` and a `result` with a `kind` and its
 [JSON schema reference](json-schema.md) describes every kind.
 
 ### Output, errors and exit codes
+
+Text output is for people, but `add` always prints `added <name>` with the
+name as the second word, and any details after it in parentheses. For anything
+more, use `--json`.
 
 Results go to stdout, and warnings to stderr, so `--json` output stays valid
 when there are warnings. Errors are printed to stderr as `error: <message>`;
