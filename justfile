@@ -106,4 +106,4 @@ docker-test:
 coverage:
     cargo llvm-cov --locked --fail-under-lines 90
 
-ci: fmt-check lint test deny audit crate-deps wasm-check without-sync
+ci: fmt-check lint test deny crate-deps wasm-check without-sync

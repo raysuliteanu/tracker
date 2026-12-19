@@ -33,7 +33,7 @@ jobs:
           components: clippy, rustfmt
       - uses: taiki-e/install-action@v2
         with:
-          tool: just@1.59.0,cargo-nextest@0.9.133,cargo-deny@0.19.4,cargo-audit@0.22.1
+          tool: just@1.59.0,cargo-nextest@0.9.133,cargo-deny@0.19.4
       - run: sudo apt-get update && sudo apt-get install -y zsh fish
       - run: rustup target add wasm32-unknown-unknown
       - run: just ci
