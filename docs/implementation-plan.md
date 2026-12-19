@@ -398,15 +398,20 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 
 ### M2 exit criteria
 
-- [ ] AC-24 to AC-32, AC-35, AC-36, AC-39 and AC-40 pass as automated tests.
-- [ ] The server cannot read content: the dependency check (M2-C.2) and the AC-27 test (M2-C.8) pass.
-- [ ] Crypto negative tests and the fuzz target pass (M2-B.7).
-- [ ] The three-client scenario suite and the real-device test pass with identical views on all devices.
-- [ ] A crash at any point in push, pull, or enrollment loses no data and needs no manual repair.
-- [ ] Local commands never wait on the network (timing test), with and without the daemon.
-- [ ] `tracker-crypto` and `tracker-core` compile for `wasm32-unknown-unknown`.
-- [ ] A build without the `sync` feature omits `sync`/`daemon` commands and sync/network/crypto crates, and passes local tests.
+Checked 2026-12-19 against the tests named below, which run in `just ci` and GitHub Actions (TRK-134).
+
+- [x] AC-24 to AC-32, AC-35, AC-36, AC-39 and AC-40 pass as automated tests:
+  AC-24 `no_command_contacts_the_network_unless_sync_is_enabled`; AC-25 `merge.rs`; AC-26 `pull.rs` and `a_device_joins_with_the_phrase_on_stdin_and_gets_the_history`; AC-27 `relay_blindness.rs`; AC-28 `the_daemon_syncs_a_change_without_a_command` and `daemon.rs`; AC-29 `every_command_warns_while_sync_fails_until_a_sync_succeeds` and `being_offline_warns_only_after_seven_days_with_changes_pending`; AC-30 `sync_now_pushes_and_pulls_and_reports_failure_and_disabled_states`; AC-31 `a_disabled_store_contacts_nothing_and_re_enabling_syncs_pending_changes`; AC-32 `sync_status_reports_state_last_success_pending_and_errors`; AC-35 `adoption.rs`; AC-36 `repair.rs`, `recovery.rs` and `sync_repair_restores_a_relay_and_moves_to_another`; AC-39 `sync_devices_lists_every_device_and_marks_this_one`; AC-40 `a_device_joins_with_the_phrase_on_stdin_and_gets_the_history` and `joining_without_a_terminal_needs_phrase_stdin`.
+- [x] The server cannot read content: `scripts/check-crate-deps` (in `just ci`) keeps `tracker-server` to `tracker-proto`, so it cannot depend on `tracker-crypto`, and `relay_blindness.rs` checks AC-27.
+- [x] Crypto negative tests (wrong keys, tampering, invalid and forged records in `tracker-crypto/tests`) and the fuzz targets (`envelope`, `keyring_record`, `phrase`; the Fuzz job in CI) pass.
+- [x] The three-client scenario suite (`three_clients_converge_through_partitions_duplicates_and_reordering`, seeded) and the real-device test (macOS and Linux, [`m2-runbook.md`](m2-runbook.md), TRK-54, 2026-12-18; AC-25 and AC-26 passed) end with identical views.
+- [x] A crash at any point in push, pull or enrollment loses no data and needs no manual repair: `a_push_whose_response_is_lost_is_retried_without_duplicates`, `a_lost_pull_response_loses_nothing_and_duplicates_nothing`, `a_failed_commit_stores_none_of_the_page`, `an_interrupted_enrollment_resumes_with_the_same_device_key`, `an_interrupted_repair_can_be_run_again`.
+- [x] Local commands never wait on the network, with and without the daemon: `a_command_never_waits_on_the_network` and `a_command_never_waits_on_the_network_with_the_daemon_running` (added 2026-12-19, which closed a gap: the first ran only with the daemon off).
+- [x] `tracker-crypto` and `tracker-core` compile for `wasm32-unknown-unknown` (`just wasm-check`, in `just ci`).
+- [x] A build without the `sync` feature omits `sync`/`daemon` commands and sync/network/crypto crates, and passes local tests (`just without-sync`, in `just ci`).
 - [ ] **Release gate (open):** independent security review (M2-G.6), deferred by the owner. v1 is **not released** to other users until this is resolved.
+
+Also open, outside this list: M2-E.4's macOS reboot check (TRK-44) and M2-G.5's second-person run of the self-hosting guide (TRK-57).
 
 ## 6. After v1
 

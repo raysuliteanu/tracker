@@ -19,15 +19,21 @@ to others too:
 
 ## Project status
 
-Tracker is a work in progress and is not yet a stable release. The current builds are intended for the owner's testing and dogfooding; interfaces and stored formats may change.
+Tracker is a work in progress and not yet released; interfaces and stored
+formats may still change.
 
-- **M0 — Dogfood CLI:** implemented, including local projects and tasks, ranking, search, configuration, JSON output, completions, export/import, and the agent skill. Dogfooding continues in parallel and is not a fixed-duration milestone gate.
-- **M1 — Dependencies and recurrence:** implemented, including task blockers, cycle handling, and recurring tasks. Real-world validation continues in parallel.
-- **M2 — Personal sync:** planned encrypted multi-device sync and background synchronization.
-- **M3 — TUI:** planned terminal interface over the same core and store.
-- **M4 — Web UI:** planned browser peer, building on the core's WebAssembly compatibility.
+| Version | Milestone | Status | Notes |
+| --- | --- | --- | --- |
+| v1 | M0: dogfood CLI | Complete | Local projects and tasks, ranking, search, configuration, JSON output, completions, export and import, the agent skill |
+| | M1: dependencies and recurrence | Complete | Blockers, cycle handling, recurring tasks, moving tasks between projects |
+| | M2: personal sync | Complete | End-to-end encrypted sync between your devices through a self-hostable relay, a background daemon, recovery and repair |
+| | M2: release checks | Pending | The independent security review, required before release to others; a reboot check of the daemon on macOS; a second person following the self-hosting guide |
+| v2 | M3: terminal UI | Pending | Not started |
+| v3 | M4: web UI | Pending | Not started |
+| v4 | M5: sharing | Pending | Not started; designed for from v1 |
 
-M0, M1, and M2 make up the planned v1. See `docs/implementation-plan.md` for task-level details and `docs/dogfood.md` for the current dogfood checklist.
+Dogfooding continues alongside every milestone. The
+[implementation plan](docs/implementation-plan.md) has the task-level detail.
 
 ## Install
 

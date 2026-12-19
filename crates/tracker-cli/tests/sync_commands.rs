@@ -546,6 +546,36 @@ fn a_command_never_waits_on_the_network() {
     assert!(silent.accept().is_err(), "no command connected");
 }
 
+/// The same with the daemon on: a write starts it, it then hangs on a relay
+/// that never answers, and commands still finish at once (M2 exit criteria).
+#[test]
+fn a_command_never_waits_on_the_network_with_the_daemon_running() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let silent_url = format!("http://{}", silent.local_addr().expect("address"));
+    let _guard = StopDaemon(home.path(), silent_url.clone());
+
+    let timed = |label: &str| {
+        let started = std::time::Instant::now();
+        for args in [&["add", "fast"][..], &["list"][..], &["sync", "status"][..]] {
+            let output = on_demand(home.path(), &silent_url, args);
+            assert!(output.status.success(), "{label} {args:?}");
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{label}: {:?}",
+            started.elapsed()
+        );
+    };
+    timed("while the daemon starts");
+    wait_until("the daemon", || {
+        daemon_status(home.path(), &silent_url)["running"] == true
+    });
+    timed("while the daemon waits on the relay");
+}
+
 /// AC-24: with sync never enabled, or disabled, no command contacts the
 /// network.
 #[test]
