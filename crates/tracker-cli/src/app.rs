@@ -41,6 +41,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Next(args)) => next(args, json),
         Some(Command::List(args)) => list(args, json),
         Some(Command::Find(args)) => find(args, json),
+        Some(Command::Labels(args)) => labels(args, json),
         Some(Command::View(args)) => view_task(args, json),
         Some(Command::Dep(command)) => dependency(command, json),
         Some(Command::Project(command)) => project(command, json),
@@ -517,6 +518,37 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
             task.priority.map_or("none", tracker_core::Priority::as_str),
             task.labels.into_iter().collect::<Vec<_>>().join(",")
         )?;
+    }
+    Ok(())
+}
+
+/// Every label on the tasks, done ones included, with how many tasks have
+/// it, in label order.
+fn labels(args: crate::cli::LabelsArgs, json: bool) -> anyhow::Result<()> {
+    let context = Context::open()?;
+    let project = args
+        .project
+        .as_deref()
+        .map(|value| context.project(Some(value)))
+        .transpose()?;
+    let mut counts: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+    for task in context.view()?.tasks.values() {
+        if project.is_none_or(|project| task.project == project) {
+            for label in &task.labels {
+                *counts.entry(label.clone()).or_default() += 1;
+            }
+        }
+    }
+    if json {
+        return print_json(ResultData::Labels(
+            counts
+                .into_iter()
+                .map(|(label, tasks)| crate::output::LabelJson { label, tasks })
+                .collect(),
+        ));
+    }
+    for (label, tasks) in counts {
+        outln!("{label} {tasks}")?;
     }
     Ok(())
 }

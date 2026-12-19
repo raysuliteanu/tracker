@@ -40,6 +40,8 @@ pub enum Command {
     List(ListArgs),
     /// Search task titles and notes.
     Find(FindArgs),
+    /// List the labels on tasks, with how many tasks have each.
+    Labels(LabelsArgs),
     /// Show full details for one task.
     View(IdArgs),
     /// Manage task dependencies.
@@ -142,6 +144,13 @@ pub struct MoveArgs {
     /// The project to move to.
     #[arg(long)]
     pub project: String,
+}
+
+#[derive(Debug, Args)]
+pub struct LabelsArgs {
+    /// Only labels on this project's tasks.
+    #[arg(long)]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Args)]

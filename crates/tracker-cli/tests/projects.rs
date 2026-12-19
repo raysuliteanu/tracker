@@ -127,3 +127,45 @@ fn find_filters_by_label_together_with_project() {
     let none = success(temp.path(), &["find", "needle", "--label", "missing"]);
     assert!(none.is_empty(), "{none}");
 }
+
+#[test]
+fn labels_lists_each_label_with_its_task_count() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    assert_eq!(success(temp.path(), &["labels"]), "", "no labels yet");
+    success(temp.path(), &["project", "add", "Work"]);
+    success(
+        temp.path(),
+        &["add", "one", "--label", "urgent", "--label", "home"],
+    );
+    success(temp.path(), &["add", "two", "--label", "urgent"]);
+    success(
+        temp.path(),
+        &[
+            "add",
+            "three",
+            "--label",
+            "urgent",
+            "--label",
+            "deep",
+            "--project",
+            "Work",
+        ],
+    );
+    success(temp.path(), &["done", "INBOX-2"]);
+
+    assert_eq!(
+        success(temp.path(), &["labels"]),
+        "deep 1\nhome 1\nurgent 3\n"
+    );
+    assert_eq!(
+        success(temp.path(), &["labels", "--project", "Work"]),
+        "deep 1\nurgent 1\n"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&success(temp.path(), &["--json", "labels"])).expect("JSON");
+    assert_eq!(json["result"]["kind"], "labels");
+    assert_eq!(
+        json["result"]["data"][2],
+        serde_json::json!({"label": "urgent", "tasks": 3})
+    );
+}

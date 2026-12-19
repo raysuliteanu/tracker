@@ -105,6 +105,25 @@
         "contribution"
       ]
     },
+    "LabelJson": {
+      "description": "One label, as `labels` lists it.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "tasks": {
+          "description": "How many tasks have the label, in any status.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "label",
+        "tasks"
+      ]
+    },
     "MovedTaskJson": {
       "type": "object",
       "properties": {
@@ -506,6 +525,25 @@
             "kind": {
               "type": "string",
               "const": "tasks"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/LabelJson"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "labels"
             }
           },
           "required": [

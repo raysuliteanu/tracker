@@ -21,6 +21,14 @@ impl JsonResult {
     }
 }
 
+/// One label, as `labels` lists it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LabelJson {
+    pub label: String,
+    /// How many tasks have the label, in any status.
+    pub tasks: u64,
+}
+
 /// One enrolled device, as `sync devices` lists it.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DeviceJson {
@@ -36,6 +44,7 @@ pub enum ResultData {
     Task(Box<TaskJson>),
     TaskDetails(Box<TaskDetailsJson>),
     Tasks(Vec<RankedTaskJson>),
+    Labels(Vec<LabelJson>),
     Moved(Vec<MovedTaskJson>),
     Project(ProjectJson),
     Paths(PathsJson),
