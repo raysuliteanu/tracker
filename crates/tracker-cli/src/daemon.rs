@@ -12,7 +12,7 @@ use std::{
 use anyhow::Context as _;
 use tracker_store::StorePaths;
 use tracker_sync::{
-    DaemonLock, DaemonSettings, IpcServer, Wake, ask_daemon_to_stop, daemon_pid,
+    DaemonLock, DaemonSettings, IpcServer, Wake, ask_daemon_to_stop, daemon_pid, daemon_version,
     run_daemon_with_wake, signal_daemon_stop, wake_daemon,
 };
 
@@ -52,15 +52,40 @@ pub fn command(command: DaemonCommand, json: bool) -> anyhow::Result<()> {
         }
         DaemonCommand::Status => {
             let pid = daemon_pid(&paths.database())?;
+            let running_version = pid.and_then(|_| daemon_version(&socket(&paths.database())));
             if json {
                 return print_json(ResultData::DaemonStatus {
                     running: pid.is_some(),
                     pid,
+                    version: running_version,
                 });
             }
-            match pid {
-                Some(pid) => outln!("the daemon is running (pid {pid})")?,
-                None => outln!("the daemon is not running")?,
+            let Some(pid) = pid else {
+                outln!("the daemon is not running")?;
+                return Ok(());
+            };
+            match running_version {
+                Some(theirs) if theirs == version() => {
+                    outln!(
+                        "the daemon is running (pid {pid}, version {})",
+                        display_version(&theirs)
+                    )?;
+                }
+                Some(theirs) => {
+                    outln!(
+                        "the daemon is running (pid {pid}, version {})",
+                        display_version(&theirs)
+                    )?;
+                    outln!(
+                        "this tracker is {}; the daemon updates on the next change, or run tracker daemon restart",
+                        display_version(&version())
+                    )?;
+                }
+                None => {
+                    outln!(
+                        "the daemon is running (pid {pid}), from a version too old to report it; run tracker daemon restart"
+                    )?;
+                }
             }
             Ok(())
         }
@@ -88,6 +113,16 @@ fn report(json: bool, message: String) -> anyhow::Result<()> {
 /// binary replaces a running daemon.
 fn version() -> String {
     format!("{}+{}", env!("CARGO_PKG_VERSION"), env!("GIT_SHA"))
+}
+
+/// `0.1.0+3da64d5` as `tracker version` shows it: `0.1.0 (3da64d5)`, or
+/// just the number when the build had no commit.
+fn display_version(version: &str) -> String {
+    match version.split_once('+') {
+        Some((number, sha)) if sha != "unknown" => format!("{number} ({sha})"),
+        Some((number, _)) => number.to_owned(),
+        None => version.to_owned(),
+    }
 }
 
 fn socket(database: &Path) -> PathBuf {

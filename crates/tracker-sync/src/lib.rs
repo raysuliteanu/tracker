@@ -18,7 +18,7 @@ pub use engine::{PullReport, PushReport, SyncEngine, TooLarge};
 pub use enroll::{Enroll, create_account, join_account};
 pub use error::SyncError;
 pub use http::HttpTransport;
-pub use ipc::{IpcServer, Wake, ask_daemon_to_stop, wake_daemon};
+pub use ipc::{IpcServer, Wake, ask_daemon_to_stop, daemon_version, wake_daemon};
 pub use lock::{DaemonLock, daemon_pid, signal_daemon_stop};
 // Types the CLI needs, which may depend only on core, store and sync.
 pub use keyring::KeyringConflict;

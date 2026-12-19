@@ -69,6 +69,9 @@ pub enum ResultData {
     DaemonStatus {
         running: bool,
         pid: Option<u32>,
+        /// The running daemon's version, such as `0.1.0+3da64d5`; null when
+        /// it is not running or too old to report it.
+        version: Option<String>,
     },
     SyncStatus {
         /// `never_enabled`, `enrolling`, `enabled` or `disabled`.

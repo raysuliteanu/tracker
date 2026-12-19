@@ -513,7 +513,7 @@ trustworthy.
 | --- | --- |
 | `tracker daemon start` | Start it now, in the background. |
 | `tracker daemon stop`, `restart` | Stop it safely, or stop and start it. |
-| `tracker daemon status` | Whether it runs. |
+| `tracker daemon status` | Whether it runs, and its version. After an upgrade it names both versions until the daemon has updated, which happens on the next change or with `tracker daemon restart`. |
 | `tracker daemon install` | Write a launchd agent (macOS) or systemd user unit (Linux) that starts it at login, and print the command that loads it. |
 
 Commands that change something wake the daemon through a local socket, and it

@@ -2,7 +2,8 @@
 //! (M2-E.2). Each connection carries one line. To `wake <version>` the daemon
 //! answers `ok`, or `replace` if its version differs, and then stops so a
 //! daemon of the CLI's version can take over (architecture §8.5). To `stop`
-//! it answers `ok` and stops once any sync in progress ends.
+//! it answers `ok` and stops once any sync in progress ends. To `version` it
+//! answers with its version, without waking; older daemons do not answer.
 
 use std::{
     io::{BufRead as _, BufReader, Write as _},
@@ -51,6 +52,22 @@ pub fn wake_daemon(socket: &Path, version: &str) -> Wake {
         Ok("replace") => Wake::Replace,
         _ => Wake::NotRunning,
     }
+}
+
+/// The version of the daemon on `socket`, or `None` if none answers, as a
+/// daemon from before this request does not.
+pub fn daemon_version(socket: &Path) -> Option<String> {
+    let mut stream = UnixStream::connect(socket).ok()?;
+    let answered = (|| {
+        stream.set_read_timeout(Some(ANSWER_TIMEOUT))?;
+        stream.set_write_timeout(Some(ANSWER_TIMEOUT))?;
+        writeln!(stream, "version")?;
+        let mut answer = String::new();
+        BufReader::new(&stream).read_line(&mut answer)?;
+        std::io::Result::Ok(answer)
+    })();
+    let version = answered.ok()?.trim().to_owned();
+    (!version.is_empty()).then_some(version)
 }
 
 /// Asks the daemon on `socket` to stop once any sync in progress ends.
@@ -118,6 +135,10 @@ fn serve(mut stream: UnixStream, version: &str, wake: &Sender<()>, stop: &Atomic
         return;
     }
     let line = line.trim();
+    if line == "version" {
+        let _ = writeln!(stream, "{version}");
+        return;
+    }
     if line == "stop" {
         stop.store(true, Ordering::SeqCst);
         let _ = writeln!(stream, "ok");

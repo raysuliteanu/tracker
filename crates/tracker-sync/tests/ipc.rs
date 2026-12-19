@@ -79,3 +79,40 @@ fn a_stop_request_stops_the_daemon_loop() {
         "nobody to ask"
     );
 }
+
+#[test]
+fn the_daemon_reports_its_version_without_waking() {
+    let home = tempfile::tempdir().expect("home");
+    let (sender, wakes) = std::sync::mpsc::channel();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _server = IpcServer::listen(&socket(&home), "1.2.3+abc1234", sender, Arc::clone(&stop))
+        .expect("listen");
+
+    assert_eq!(
+        tracker_sync::daemon_version(&socket(&home)).as_deref(),
+        Some("1.2.3+abc1234")
+    );
+    assert!(
+        wakes.try_recv().is_err(),
+        "asking the version does not wake it"
+    );
+    assert!(!stop.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[test]
+fn a_daemon_too_old_to_answer_has_no_version() {
+    let home = tempfile::tempdir().expect("home");
+    // An older daemon reads the line and closes without an answer.
+    let listener = std::os::unix::net::UnixListener::bind(socket(&home)).expect("bind");
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(&stream), &mut line);
+        }
+    });
+    assert_eq!(tracker_sync::daemon_version(&socket(&home)), None);
+    assert_eq!(
+        tracker_sync::daemon_version(&home.path().join("none.sock")),
+        None
+    );
+}

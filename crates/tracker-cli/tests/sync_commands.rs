@@ -669,6 +669,19 @@ fn the_daemon_starts_once_stops_and_restarts() {
     let running = daemon_status(home.path(), &url);
     assert_eq!(running["running"], true);
     let pid = running["pid"].as_u64().expect("pid");
+    // Its version is this build's, as tracker version shows it.
+    let own = success(home.path(), &url, &["version"], None);
+    let own = own.trim().strip_prefix("tracker ").expect("version line");
+    let version = running["version"].as_str().expect("version");
+    assert!(
+        own.starts_with(version.split('+').next().expect("number")),
+        "{own} vs {version}"
+    );
+    let text = success(home.path(), &url, &["daemon", "status"], None);
+    assert_eq!(
+        text,
+        format!("the daemon is running (pid {pid}, version {own})\n")
+    );
 
     let second = tracker(home.path(), &url, &["daemon", "start"], None);
     assert_eq!(
