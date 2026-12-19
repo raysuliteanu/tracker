@@ -80,6 +80,10 @@ tracker completions fish > ~/.config/fish/completions/tracker.fish
 tracker completions bash > ~/.local/share/bash-completion/completions/tracker
 ```
 
+In a checkout of the repository, `just completions zsh` (or `bash`, `fish`) does
+the same with the installed `tracker`, after `just install`; give a folder as a
+second argument if your shell looks elsewhere.
+
 ### Upgrading
 
 Install the new version the same way. The first command after an upgrade may

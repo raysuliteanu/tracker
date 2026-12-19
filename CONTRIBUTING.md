@@ -8,6 +8,8 @@ people and AI agents alike.
 
 ## Build and test
 
+`just install` installs `tracker` from the checkout, and `just completions zsh` (or `bash`, `fish`) then updates its shell completions.
+
 The Rust toolchain is pinned in `rust-toolchain.toml`. `rustup` selects it automatically.
 
 ```sh

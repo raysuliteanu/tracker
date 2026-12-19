@@ -6,6 +6,34 @@ default:
 install:
     cargo install --path crates/tracker-cli
 
+# Install the installed tracker's shell completions (zsh, bash or fish), into DIR if given.
+completions shell dir="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    shell="{{shell}}"
+    command -v tracker >/dev/null || { echo "tracker is not on PATH; run just install first" >&2; exit 1; }
+    dir="{{dir}}"
+    case "$shell" in
+        zsh)
+            if [[ -z "$dir" ]]; then
+                for candidate in "$HOME/.zsh/completions" "$HOME/.zfunc"; do
+                    if [[ -d "$candidate" ]]; then dir="$candidate"; break; fi
+                done
+            fi
+            [[ -n "$dir" ]] || { echo "no zsh completions directory found; give one on your fpath: just completions zsh <dir>" >&2; exit 1; }
+            file="$dir/_tracker" ;;
+        bash) file="${dir:-${XDG_DATA_HOME:-$HOME/.local/share}/bash-completion/completions}/tracker" ;;
+        fish) file="${dir:-${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions}/tracker.fish" ;;
+        *) echo "unknown shell $shell; use zsh, bash or fish" >&2; exit 1 ;;
+    esac
+    mkdir -p "$(dirname "$file")"
+    tracker completions "$shell" > "$file.tmp"
+    mv "$file.tmp" "$file"
+    echo "wrote $file for $(tracker version)"
+    if [[ "$shell" == zsh ]]; then
+        echo "start a new shell, or run: rm -f ~/.zcompdump* && exec zsh"
+    fi
+
 fmt-check:
     cargo fmt --all -- --check
 
