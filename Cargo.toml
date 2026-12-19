@@ -16,6 +16,7 @@ edition = "2024"
 rust-version = "1.100"
 publish = false
 repository = "https://github.com/raysuliteanu/tracker"
+license = "MIT OR Apache-2.0"
 
 [workspace.lints.clippy]
 expect_used = "warn"
