@@ -844,17 +844,7 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
     } else {
         outln!("Dependencies:")?;
         for dependency in dependencies {
-            let state = if dependency.dropped {
-                "dropped to resolve a cycle"
-            } else {
-                "active"
-            };
-            outln!(
-                "  {} {} [{}, {state}]",
-                display_ids.get(dependency.blocker.id),
-                dependency.blocker.title,
-                dependency.blocker.status
-            )?;
+            outln!("  {}", dependency_line(&display_ids, &dependency))?;
         }
     }
     let blockers = open_blockers(&view, task.id);
@@ -891,6 +881,27 @@ fn task_details_data(view: &tracker_core::View, task: TaskId) -> anyhow::Result<
     })))
 }
 
+/// A blocker by name and title with its status, such as
+/// `INBOX-1 Write the report [pending]`. A dependency dropped to resolve a
+/// cycle says so; otherwise the link itself is not mentioned, since its
+/// state read like a second status (TRK-129).
+fn dependency_line(
+    display_ids: &crate::ids::DisplayIds,
+    dependency: &tracker_core::DependencyLink,
+) -> String {
+    let dropped = if dependency.dropped {
+        ", dropped to resolve a cycle"
+    } else {
+        ""
+    };
+    format!(
+        "{} {} [{}{dropped}]",
+        display_ids.get(dependency.blocker.id),
+        dependency.blocker.title,
+        dependency.blocker.status
+    )
+}
+
 /// A stored UTC time in Unix milliseconds, for people: in the local time
 /// zone, with its offset so the conversion is unambiguous. JSON output keeps
 /// the stored UTC value.
@@ -917,16 +928,7 @@ fn dependency(command: DepCommand, json: bool) -> anyhow::Result<()> {
                 let view = context.view()?;
                 let display_ids = crate::ids::DisplayIds::new(&view);
                 for dependency in list_dependencies(&view, task) {
-                    let state = if dependency.dropped {
-                        "dropped to resolve a cycle"
-                    } else {
-                        "active"
-                    };
-                    outln!(
-                        "{} {} [{state}]",
-                        display_ids.get(dependency.blocker.id),
-                        dependency.blocker.title
-                    )?;
+                    outln!("{}", dependency_line(&display_ids, &dependency))?;
                 }
                 Ok(())
             }
