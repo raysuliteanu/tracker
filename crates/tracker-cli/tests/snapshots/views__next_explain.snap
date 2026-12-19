@@ -7,10 +7,10 @@ INBOX-1 Needle high score=300
   Priority: high (300)
   Active: false (0)
   Blocked: false (0)
-  Age: [created] (0)
+  Created: [local time] (tie-break)
 INBOX-2 Other score=100
   Due: none (0)
   Priority: low (100)
   Active: false (0)
   Blocked: false (0)
-  Age: [created] (0)
+  Created: [local time] (tie-break)

@@ -515,6 +515,14 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
         if args.explain {
             outln!("{id} {} score={}{blocked_by}", task.task.title, task.score)?;
             for factor in task.factors {
+                if factor.name == tracker_core::FactorName::Age {
+                    // Creation time only breaks ties; JSON keeps the raw value.
+                    outln!(
+                        "  Created: {} (tie-break)",
+                        format_timestamp(task.task.created)?
+                    )?;
+                    continue;
+                }
                 outln!(
                     "  {:?}: {} ({})",
                     factor.name,

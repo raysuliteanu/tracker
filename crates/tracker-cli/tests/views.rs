@@ -89,7 +89,10 @@ fn text_view_snapshots() {
 
     insta::with_settings!({
         filters => vec![
-            (r"(?m)^  Age: [0-9]+ \(0\)$", "  Age: [created] (0)"),
+            (
+                r"(?m)^  Created: [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{2}:[0-9]{2} \(tie-break\)$",
+                "  Created: [local time] (tie-break)",
+            ),
         ]
     }, {
         insta::assert_snapshot!("next", success(temp.path(), &["next"]));
