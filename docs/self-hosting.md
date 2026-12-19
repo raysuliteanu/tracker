@@ -107,6 +107,8 @@ The command prints the code once; the relay stores only its digest.
 
 ## Settings
 
+`tracker-server help` lists these settings and the commands.
+
 | Variable | Meaning | Default |
 | --- | --- | --- |
 | `TRACKER_SERVER_ORIGIN` | The public origin clients use, such as `https://relay.example.org`. Proofs are bound to it. | required |

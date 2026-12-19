@@ -5,6 +5,39 @@ use std::{net::IpAddr, path::PathBuf, str::FromStr};
 
 use crate::Config;
 
+/// What `tracker-server help` prints. Settings come from the environment, so
+/// they are listed here rather than as flags.
+pub const USAGE: &str = "\
+The Tracker sync relay. It stores and forwards encrypted changes; it never has keys.
+
+Usage: tracker-server [serve | add-invite | help]
+
+Commands:
+  serve       Serve the relay (the default)
+  add-invite  Create an invite code and print it once
+  help        Print this help (also -h, --help)
+
+Settings, from environment variables:
+  TRACKER_SERVER_ORIGIN           The public origin clients use, such as
+                                  https://relay.example.org (required)
+  TRACKER_SERVER_ADDRESS          Listening address [default: 127.0.0.1:8080]
+  TRACKER_SERVER_DATABASE         A SQLite path or a postgresql:// URL
+                                  [default: tracker-server.sqlite3]
+  TRACKER_SERVER_INVITE_REQUIRED  1 to require an invite code to create an
+                                  account [default: 0]
+  TRACKER_SERVER_MAX_OP_BYTES     The largest encrypted change accepted, from
+                                  65536 to 1048576 [default: 65536]
+  TRACKER_SERVER_TRUSTED_PROXIES  Comma-separated proxy addresses or networks
+                                  whose X-Forwarded-For names the client
+
+See docs/self-hosting.md.
+";
+
+/// Whether the first argument asks for help.
+pub fn wants_help(first: Option<&str>) -> bool {
+    matches!(first, Some("help" | "-h" | "--help"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     /// Serve the relay.
@@ -51,7 +84,7 @@ impl Settings {
             Some("add-invite") => Command::AddInvite,
             Some(other) => {
                 return Err(format!(
-                    "unknown command {other:?}; use serve or add-invite"
+                    "unknown command {other:?}; run tracker-server help"
                 ));
             }
         };

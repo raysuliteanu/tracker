@@ -1,19 +1,46 @@
 //! The relay server. `tracker-server` serves; `tracker-server add-invite`
-//! prints a new invite code. Settings come from environment variables; see
-//! `docs/self-hosting.md`.
+//! prints a new invite code; `tracker-server help` lists the settings, which
+//! come from environment variables; see `docs/self-hosting.md`.
 
 use sha2::{Digest, Sha256};
+use std::process::ExitCode;
 use tracker_proto::InviteCode;
+
 use tracker_server::{
-    Command, Database, PostgresStorage, Settings, SqliteStorage, Storage, router,
+    Command, Database, PostgresStorage, Settings, SqliteStorage, Storage, USAGE, router, wants_help,
 };
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let settings = Settings::from_env(|name| std::env::var(name).ok(), std::env::args().skip(1))?;
-    match settings.database.clone() {
-        Database::Sqlite(path) => run(SqliteStorage::open(path).await?, settings).await,
-        Database::Postgres(config) => run(PostgresStorage::connect(*config).await?, settings).await,
+async fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if wants_help(args.first().map(String::as_str)) {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    // Errors print plainly; a usage or settings mistake exits with 2.
+    let settings = match Settings::from_env(|name| std::env::var(name).ok(), args.into_iter()) {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let result = match settings.database.clone() {
+        Database::Sqlite(path) => match SqliteStorage::open(path).await {
+            Ok(storage) => run(storage, settings).await,
+            Err(error) => Err(error.into()),
+        },
+        Database::Postgres(config) => match PostgresStorage::connect(*config).await {
+            Ok(storage) => run(storage, settings).await,
+            Err(error) => Err(error.into()),
+        },
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
     }
 }
 
