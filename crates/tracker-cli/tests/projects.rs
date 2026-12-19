@@ -169,3 +169,43 @@ fn labels_lists_each_label_with_its_task_count() {
         serde_json::json!({"label": "urgent", "tasks": 3})
     );
 }
+
+#[test]
+fn project_list_shows_keys_names_and_open_tasks() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let home = temp.path();
+    success(home, &["project", "add", "Work", "--key", "WRK"]);
+    success(home, &["project", "add", "Old Stuff"]);
+    success(home, &["add", "one", "--project", "Work"]);
+    success(home, &["add", "two", "--project", "Work"]);
+    success(home, &["done", "WRK-2"]);
+    success(home, &["add", "inbox task"]);
+    success(home, &["project", "archive", "Old Stuff"]);
+    success(home, &["config", "set", "default_project", "Work"]);
+
+    assert_eq!(
+        success(home, &["project", "list"]),
+        "INBOX Inbox 1 open\nWRK   Work  1 open (default)\n"
+    );
+    assert_eq!(
+        success(home, &["project", "list", "--all"]),
+        "INBOX Inbox     1 open\nOS    Old Stuff 0 open [archived]\nWRK   Work      1 open (default)\n"
+    );
+
+    let json: serde_json::Value =
+        serde_json::from_str(&success(home, &["--json", "project", "list", "--all"]))
+            .expect("json");
+    assert_eq!(json["result"]["kind"], "projects");
+    let projects = json["result"]["data"].as_array().expect("array");
+    assert_eq!(projects.len(), 3);
+    let work = &projects[2];
+    assert_eq!(work["key"], "WRK");
+    assert_eq!(work["name"], "Work");
+    assert_eq!(work["ranking"], "computed");
+    assert_eq!(work["archived"], false);
+    assert_eq!(work["default"], true);
+    assert_eq!(work["open_tasks"], 1);
+    assert_eq!(work["tasks"], 2);
+    assert!(work["id"].as_str().is_some_and(|id| id.len() == 36));
+    assert_eq!(projects[1]["archived"], true);
+}

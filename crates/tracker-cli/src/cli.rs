@@ -230,6 +230,12 @@ pub struct DependencyArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ProjectCommand {
+    /// List projects with their keys and open tasks.
+    List {
+        /// Include archived projects.
+        #[arg(long)]
+        all: bool,
+    },
     /// Add a project.
     Add {
         name: String,

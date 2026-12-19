@@ -283,6 +283,60 @@
         "archived"
       ]
     },
+    "ProjectSummaryJson": {
+      "description": "One project, as `project list` shows it.",
+      "type": "object",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "default": {
+          "description": "True for the project that `add` uses without `--project`.",
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "key": {
+          "description": "Prefix of the project's task names.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "open_tasks": {
+          "description": "Tasks that are pending, active or waiting.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "owner": {
+          "type": "string"
+        },
+        "ranking": {
+          "type": "string"
+        },
+        "tasks": {
+          "description": "Tasks in any status.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "owner",
+        "ranking",
+        "archived",
+        "default",
+        "open_tasks",
+        "tasks"
+      ]
+    },
     "RankedTaskJson": {
       "type": "object",
       "properties": {
@@ -544,6 +598,25 @@
             "kind": {
               "type": "string",
               "const": "labels"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ProjectSummaryJson"
+              }
+            },
+            "kind": {
+              "type": "string",
+              "const": "projects"
             }
           },
           "required": [

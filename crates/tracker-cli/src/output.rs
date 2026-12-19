@@ -45,6 +45,7 @@ pub enum ResultData {
     TaskDetails(Box<TaskDetailsJson>),
     Tasks(Vec<RankedTaskJson>),
     Labels(Vec<LabelJson>),
+    Projects(Vec<ProjectSummaryJson>),
     Moved(Vec<MovedTaskJson>),
     Project(ProjectJson),
     Paths(PathsJson),
@@ -292,6 +293,19 @@ impl From<&Project> for ProjectJson {
             archived: project.archived,
         }
     }
+}
+
+/// One project, as `project list` shows it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ProjectSummaryJson {
+    #[serde(flatten)]
+    pub project: ProjectJson,
+    /// True for the project that `add` uses without `--project`.
+    pub default: bool,
+    /// Tasks that are pending, active or waiting.
+    pub open_tasks: u64,
+    /// Tasks in any status.
+    pub tasks: u64,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

@@ -78,6 +78,8 @@ fn run_command(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Labels(args)) => labels(args, json),
         Some(Command::View(args)) => view_task(args, json),
         Some(Command::Dep(command)) => dependency(command, json),
+        // Read-only, unlike the other project commands.
+        Some(Command::Project(ProjectCommand::List { all })) => list_projects(all, json),
         Some(Command::Project(command)) => project(command, json),
         Some(Command::Admin(AdminCommand::Rebuild)) => {
             let mut store = tracker_store::Store::open_default().context("open Tracker store")?;
@@ -399,6 +401,9 @@ fn project(command: ProjectCommand, json: bool) -> anyhow::Result<()> {
             writer.assign_missing_names()?;
         }
         Ok(match command {
+            ProjectCommand::List { .. } => {
+                unreachable!("project list is dispatched to list_projects")
+            }
             ProjectCommand::Add { name, key } => {
                 writer.ensure_inbox()?;
                 let project = ProjectId::from(uuid::Uuid::new_v4());
@@ -578,6 +583,83 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
 
 /// Every label on the tasks, done ones included, with how many tasks have
 /// it, in label order.
+fn list_projects(all: bool, json: bool) -> anyhow::Result<()> {
+    let context = Context::open()?;
+    let view = context.view()?;
+    // A configured default that no longer exists marks no project.
+    let default = context.project(None).ok();
+    let mut projects: Vec<_> = view
+        .projects
+        .values()
+        .filter(|project| all || !project.archived)
+        .map(|project| {
+            let tasks = view
+                .tasks
+                .values()
+                .filter(|task| task.project == project.id);
+            let (open, total) = tasks.fold((0_u64, 0_u64), |(open, total), task| {
+                (
+                    open + u64::from(!matches!(
+                        task.status,
+                        TaskStatus::Done | TaskStatus::Cancelled
+                    )),
+                    total + 1,
+                )
+            });
+            crate::output::ProjectSummaryJson {
+                project: ProjectJson::from(project),
+                default: default == Some(project.id),
+                open_tasks: open,
+                tasks: total,
+            }
+        })
+        .collect();
+    // Unnamed projects, from before keys existed, come last.
+    projects.sort_by(|a, b| {
+        (a.project.key.is_none(), &a.project.key, &a.project.name).cmp(&(
+            b.project.key.is_none(),
+            &b.project.key,
+            &b.project.name,
+        ))
+    });
+    if json {
+        return print_json(ResultData::Projects(projects));
+    }
+    let key = |project: &crate::output::ProjectSummaryJson| {
+        project
+            .project
+            .key
+            .clone()
+            .unwrap_or_else(|| "-".to_owned())
+    };
+    let key_width = projects
+        .iter()
+        .map(|p| key(p).chars().count())
+        .max()
+        .unwrap_or(0);
+    let name_width = projects
+        .iter()
+        .map(|p| p.project.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    for project in &projects {
+        let mut line = format!(
+            "{:key_width$} {:name_width$} {} open",
+            key(project),
+            project.project.name,
+            project.open_tasks
+        );
+        if project.default {
+            line.push_str(" (default)");
+        }
+        if project.project.archived {
+            line.push_str(" [archived]");
+        }
+        outln!("{line}")?;
+    }
+    Ok(())
+}
+
 fn labels(args: crate::cli::LabelsArgs, json: bool) -> anyhow::Result<()> {
     let context = Context::open()?;
     let project = args
