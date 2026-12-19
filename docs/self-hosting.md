@@ -74,7 +74,19 @@ Then, on every device that syncs, including the relay host if it is one:
    - Arch: `sudo trust anchor --store relay-root.crt`
 3. Check: `curl https://relay.internal/v1/info` prints the relay's limits.
 
-Devices need to reach port 443 on the relay host; on a Mac, allow incoming connections for Docker if the macOS firewall asks. The certificate authority's
+Devices need to reach port 443 on the relay host.
+
+With Docker Desktop on a Mac as the relay host, connections from other machines
+to ports 80 and 443 can be reset even though `curl` on the Mac itself works
+through `127.0.0.1`. Docker Desktop opens ports below 1024 through a helper that
+drops connections from the network unless it is allowed to: turn on Settings →
+Advanced → **Allow privileged port mapping**, which asks for an administrator
+password. Docker may also need **Local Network** access (System Settings →
+Privacy & Security → Local Network; add Docker if it is not listed). Then quit
+Docker Desktop and start it again; its Restart command does not restart the
+part that accepts connections. To check from the Mac itself, test the Mac's
+network address rather than `127.0.0.1`:
+`curl --resolve relay.internal:443:<Mac's address> https://relay.internal/v1/info`. The certificate authority's
 key lives in the `caddy-data` volume: keep it, because a new one has to be
 trusted again everywhere, and protect the host, because whoever has that key
 can impersonate any site to the devices that trust it. To stop trusting it,

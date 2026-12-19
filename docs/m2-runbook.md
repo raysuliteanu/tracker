@@ -208,6 +208,7 @@ Keep TRK-56 open: dogfooding is ongoing.
 
 | Symptom | Look at |
 | --- | --- |
+| `curl` from the other machine gets `Connection reset by peer` | With Docker Desktop on a Mac as the relay host, see the Mac note in the guide's [Without a public domain](self-hosting.md#without-a-public-domain) section |
 | `sync enable` fails | Its message; `curl https://relay.internal/v1/info`; `docker compose logs relay`; the `/etc/hosts` entry and the trusted certificate |
 | `sync enable` failed after showing the phrase | Run it again with `--resume` and the phrase it showed |
 | A change does not arrive | `tracker sync status` on both; `tracker sync now` on both |
