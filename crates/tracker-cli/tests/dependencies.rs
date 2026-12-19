@@ -60,9 +60,12 @@ fn dependency_conflicts_use_exit_code_four_and_name_the_problem() {
     let cycle = run(temp.path(), &["dep", "add", &blocker, &task]);
     assert_eq!(cycle.status.code(), Some(4));
     let cycle_error = String::from_utf8_lossy(&cycle.stderr);
-    assert!(cycle_error.contains("dependency would create a cycle"));
-    assert!(cycle_error.contains(&task));
-    assert!(cycle_error.contains(&blocker));
+    // Named, not by ID (TRK-130): Task is INBOX-1 and Blocker INBOX-2.
+    assert!(
+        cycle_error.contains("dependency would create a cycle: INBOX-2 -> INBOX-1 -> INBOX-2"),
+        "{cycle_error}"
+    );
+    assert!(!cycle_error.contains(&task) && !cycle_error.contains(&blocker));
 
     success(temp.path(), &["project", "add", "Work"]);
     let other = add(temp.path(), "Other", Some("Work"));

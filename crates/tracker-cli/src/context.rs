@@ -65,7 +65,8 @@ impl Context {
             device,
             clock,
         };
-        let result = change(&mut writer)?;
+        let result =
+            change(&mut writer).map_err(|error| crate::error::with_names(error, writer.view()))?;
         writer
             .transaction
             .commit()

@@ -153,3 +153,49 @@ fn starting_an_active_task_warns_and_changes_nothing() {
     let json = run(temp.path(), &["--json", "start", "INBOX-1"]);
     serde_json::from_slice::<serde_json::Value>(&json.stdout).expect("JSON stdout stays valid");
 }
+
+#[test]
+fn conflicts_name_tasks_and_projects_instead_of_ids() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let home = temp.path();
+    for args in [
+        &["add", "open task"][..],
+        &["add", "finished task"],
+        &["project", "add", "Work", "--key", "WRK"],
+        &["add", "work task", "--project", "Work"],
+        &["project", "add", "Old Stuff", "--key", "OLD"],
+        &["project", "archive", "Old Stuff"],
+        &["done", "INBOX-2"],
+    ] {
+        assert!(run(home, args).status.success(), "{args:?}");
+    }
+    let uuid = regex_lite::Regex::new("[0-9a-f]{8}-[0-9a-f]{4}-").expect("regex");
+    for (args, expected) in [
+        (
+            &["add", "x", "--project", "Old Stuff"][..],
+            "project OLD Old Stuff is archived",
+        ),
+        (
+            &["move", "INBOX-1", "--project", "Old Stuff"],
+            "project OLD Old Stuff is archived",
+        ),
+        (
+            &["move", "INBOX-2", "--project", "Work"],
+            "INBOX-2 finished task is done",
+        ),
+        (
+            &["dep", "add", "INBOX-1", "WRK-1"],
+            "INBOX-1 open task and WRK-1 work task belong to different projects",
+        ),
+        (
+            &["dep", "add", "INBOX-1", "INBOX-1"],
+            "a cycle: INBOX-1 -> INBOX-1",
+        ),
+    ] {
+        let output = run(home, args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(4), "{args:?}: {stderr}");
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        assert!(!uuid.is_match(&stderr), "{args:?} printed an ID: {stderr}");
+    }
+}

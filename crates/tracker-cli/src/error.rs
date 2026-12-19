@@ -52,3 +52,49 @@ impl AppError {
         }
     }
 }
+
+/// Rewrites a core error that names tasks or projects by ID, using their
+/// names and titles instead (TRK-130). The exit code stays the same.
+pub fn with_names(error: anyhow::Error, view: &tracker_core::View) -> anyhow::Error {
+    use tracker_core::Error as Core;
+    let Some(core) = error.downcast_ref::<Core>() else {
+        return error;
+    };
+    let names = crate::ids::DisplayIds::new(view);
+    let task = |id: &tracker_core::TaskId| match view.tasks.get(id) {
+        Some(task) => format!("{} {}", names.get(*id), task.title),
+        None => id.to_string(),
+    };
+    let project = |id: &tracker_core::ProjectId| match view.projects.get(id) {
+        Some(project) => match &project.key {
+            Some(key) => format!("{key} {}", project.name),
+            None => project.name.clone(),
+        },
+        None => id.to_string(),
+    };
+    let message = match core {
+        Core::ProjectArchived(id) => format!("project {} is archived", project(id)),
+        Core::TaskNotOpen { task: id, status } => {
+            format!("{} is {status}; only open tasks can be moved", task(id))
+        }
+        Core::TaskAlreadyMoved { task: id, copy } => {
+            format!("{} was already moved there as {}", task(id), task(copy))
+        }
+        Core::CrossProjectDependency { task: id, blocker } => format!(
+            "{} and {} belong to different projects",
+            task(id),
+            task(blocker)
+        ),
+        Core::DependencyCycle { cycle } => format!(
+            "dependency would create a cycle: {}",
+            cycle
+                .iter()
+                .map(|id| names.get(*id))
+                .collect::<Vec<_>>()
+                .join(" -> ")
+        ),
+        _ => return error,
+    };
+    // Every rewritten error is a conflict (exit code 4), as before.
+    AppError::conflict(message).into()
+}
