@@ -361,3 +361,34 @@ fn a_wake_starts_a_sync_without_waiting_for_the_next_check() {
     wake.send(()).expect("wake to stop");
     handle.join().expect("daemon thread");
 }
+
+#[test]
+fn changes_too_large_for_the_relay_are_reported_while_the_rest_syncs() {
+    let relay = InProcess::with_config(tracker_server::Config {
+        // Keyring records fit; ops, which are larger, do not.
+        max_ciphertext_bytes: 130,
+        ..tracker_server::Config::new(origin())
+    });
+    let home = tempfile::tempdir().expect("home");
+    let mut store = store(home.path());
+    add_project(&mut store, INBOX, "Inbox");
+    add_task(&mut store, INBOX, "first");
+    let file = secrets(home.path());
+    create_account(&mut store, &relay, &mut random(), enroll(&phrase(1), &file)).expect("create");
+
+    let outcome =
+        sync_once(&mut store, &relay, &file, &mut random(), now()).expect("sync itself works");
+
+    assert_eq!(outcome.push.too_large.len(), 2);
+    assert_eq!(outcome.push.limit, 130);
+    assert!(outcome.push.too_large.iter().all(|op| op.bytes > 130));
+    let status = store.sync_status().expect("status");
+    assert!(status.last_success.is_some(), "the rest of sync succeeded");
+    let error = status.last_error.expect("the unsent changes are reported");
+    for expected in ["2 changes", "130 bytes", "TRACKER_SERVER_MAX_OP_BYTES"] {
+        assert!(
+            error.contains(expected),
+            "{expected:?} missing from {error:?}"
+        );
+    }
+}

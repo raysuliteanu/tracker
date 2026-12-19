@@ -113,6 +113,7 @@ The command prints the code once; the relay stores only its digest.
 | `TRACKER_SERVER_ADDRESS` | Listening address. | `127.0.0.1:8080` (`0.0.0.0:8080` in the image) |
 | `TRACKER_SERVER_DATABASE` | A SQLite path, or a `postgresql://` URL. | `tracker-server.sqlite3` |
 | `TRACKER_SERVER_INVITE_REQUIRED` | `1` to require an invite code to create an account. | `0` |
+| `TRACKER_SERVER_MAX_OP_BYTES` | The largest encrypted change the relay accepts, from 65536 to 1048576. Raise it only if a device reports changes too large to send, which can happen for tasks created before Tracker limited field sizes. Never lower it once changes are stored. | `65536` |
 | `TRACKER_SERVER_TRUSTED_PROXIES` | Comma-separated addresses or networks of proxies whose `X-Forwarded-For` names the client. Rate limits apply per client address. | none |
 
 The relay limits each client address to 600 requests and 20 challenges a

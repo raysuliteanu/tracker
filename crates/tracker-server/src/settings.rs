@@ -74,6 +74,22 @@ impl Settings {
                 .collect::<Result<_, _>>()
                 .map_err(|error| format!("TRACKER_SERVER_TRUSTED_PROXIES: {error}"))?;
         }
+        if let Some(value) = var("TRACKER_SERVER_MAX_OP_BYTES") {
+            // At least the default, which every op that clients accept fits
+            // (TRK-123); at most one batch, or the op could never be sent.
+            let range = config.max_ciphertext_bytes..=config.max_batch_bytes;
+            config.max_ciphertext_bytes = value
+                .parse()
+                .ok()
+                .filter(|bytes| range.contains(bytes))
+                .ok_or_else(|| {
+                    format!(
+                        "TRACKER_SERVER_MAX_OP_BYTES must be a number of bytes from {} to {}",
+                        range.start(),
+                        range.end()
+                    )
+                })?;
+        }
         let database = match var("TRACKER_SERVER_DATABASE") {
             Some(url) if url.starts_with("postgres://") || url.starts_with("postgresql://") => {
                 Database::Postgres(Box::new(url.parse().map_err(|_| {

@@ -47,7 +47,14 @@ pub fn sync_once<T: Transport + ?Sized>(
     // Being offline, or another sync running, is normal and not a failure.
     match &result {
         Ok(outcome) => match outcome.pull.faults.first() {
-            None => store.record_sync_success(now)?,
+            None => {
+                store.record_sync_success(now)?;
+                // The rest synced, but these never will until the relay's
+                // limit is raised, so they stay in the status (TRK-121).
+                if let Some(message) = too_large_message(&outcome.push) {
+                    store.record_sync_failure(&message)?;
+                }
+            }
             Some((stream, error)) => {
                 store.record_sync_failure(&format!("stream {stream}: {error}"))?;
             }
@@ -56,6 +63,22 @@ pub fn sync_once<T: Transport + ?Sized>(
         Err(error) => store.record_sync_failure(&error.to_string())?,
     }
     result
+}
+
+/// Why some changes stay unsent, or `None` if none are too large.
+fn too_large_message(push: &PushReport) -> Option<String> {
+    let largest = push.too_large.iter().map(|op| op.bytes).max()?;
+    let count = push.too_large.len();
+    let changes = if count == 1 {
+        "change is"
+    } else {
+        "changes are"
+    };
+    Some(format!(
+        "{count} {changes} larger than the relay accepts ({} bytes; the largest is {largest} bytes) and will not be sent; \
+         the relay's operator can raise TRACKER_SERVER_MAX_OP_BYTES",
+        push.limit
+    ))
 }
 
 #[derive(Debug, Clone)]

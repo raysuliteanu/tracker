@@ -934,13 +934,20 @@
                   "type": "integer",
                   "format": "uint",
                   "minimum": 0
+                },
+                "too_large": {
+                  "description": "Local changes larger than the relay accepts, which stay unsent\nuntil the relay's limit is raised.",
+                  "type": "integer",
+                  "format": "uint",
+                  "minimum": 0
                 }
               },
               "required": [
                 "pushed",
                 "pulled",
                 "quarantined",
-                "rejected"
+                "rejected",
+                "too_large"
               ]
             },
             "kind": {

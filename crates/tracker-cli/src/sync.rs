@@ -489,6 +489,7 @@ pub fn now(json: bool) -> anyhow::Result<()> {
             pulled,
             quarantined,
             rejected,
+            too_large: outcome.push.too_large.len(),
         });
     }
     outln!("synced: pushed {pushed}, pulled {pulled}")?;
@@ -497,6 +498,13 @@ pub fn now(json: bool) -> anyhow::Result<()> {
     }
     if rejected > 0 {
         outln!("kept {rejected} records that cannot be applied")?;
+    }
+    if !outcome.push.too_large.is_empty() {
+        outln!(
+            "not sent, too large for the relay ({} bytes): {}",
+            outcome.push.limit,
+            too_large_items(&context, &outcome.push.too_large)?.join(", ")
+        )?;
     }
     Ok(())
 }
@@ -548,4 +556,33 @@ fn enroll_error(error: SyncError) -> anyhow::Error {
         }
         other => anyhow::Error::new(other).context("enroll this device"),
     }
+}
+
+/// The tasks and projects that unsent ops change, by name and title.
+fn too_large_items(
+    context: &Context,
+    too_large: &[tracker_sync::TooLarge],
+) -> anyhow::Result<Vec<String>> {
+    let ops: std::collections::BTreeSet<_> = too_large.iter().map(|op| op.op).collect();
+    let view = context.view()?;
+    let names = crate::ids::DisplayIds::new(&view);
+    let mut items = std::collections::BTreeSet::new();
+    for entry in context.store.outbox()? {
+        if !ops.contains(&entry.op.id) {
+            continue;
+        }
+        for entity in tracker_core::affected_entities(&entry.op) {
+            items.insert(match entity {
+                tracker_core::Entity::Task(task) => match view.tasks.get(&task) {
+                    Some(found) => format!("{} {}", names.get(task), found.title),
+                    None => format!("task {task}"),
+                },
+                tracker_core::Entity::Project(project) => match view.projects.get(&project) {
+                    Some(found) => format!("project {}", found.name),
+                    None => format!("project {project}"),
+                },
+            });
+        }
+    }
+    Ok(items.into_iter().collect())
 }

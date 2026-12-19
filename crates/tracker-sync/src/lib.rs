@@ -14,7 +14,7 @@ mod secrets;
 mod transport;
 
 pub use daemon::{DaemonSettings, SyncOutcome, run_daemon, run_daemon_with_wake, sync_once};
-pub use engine::{PullReport, PushReport, SyncEngine};
+pub use engine::{PullReport, PushReport, SyncEngine, TooLarge};
 pub use enroll::{Enroll, create_account, join_account};
 pub use error::SyncError;
 pub use http::HttpTransport;

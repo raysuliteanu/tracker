@@ -45,6 +45,7 @@ fn every_setting_can_be_given() {
             ),
             ("TRACKER_SERVER_INVITE_REQUIRED", "1"),
             ("TRACKER_SERVER_TRUSTED_PROXIES", "10.0.0.0/8, fd00::1"),
+            ("TRACKER_SERVER_MAX_OP_BYTES", "131072"),
         ],
         &["serve"],
     )
@@ -54,6 +55,7 @@ fn every_setting_can_be_given() {
     assert!(matches!(settings.database, Database::Postgres(_)));
     assert!(settings.config.invite_required);
     assert_eq!(settings.config.trusted_proxies.len(), 2);
+    assert_eq!(settings.config.max_ciphertext_bytes, 131_072);
 }
 
 #[test]
@@ -88,6 +90,23 @@ fn bad_settings_are_named() {
             "TRACKER_SERVER_DATABASE",
         ),
         (vec![ORIGIN], vec!["frobnicate"], "frobnicate"),
+        // Below the default, ops that clients accept could not be sent.
+        (
+            vec![ORIGIN, ("TRACKER_SERVER_MAX_OP_BYTES", "65535")],
+            vec![],
+            "TRACKER_SERVER_MAX_OP_BYTES",
+        ),
+        // Above the batch limit, an op could never be sent at all.
+        (
+            vec![ORIGIN, ("TRACKER_SERVER_MAX_OP_BYTES", "1048577")],
+            vec![],
+            "TRACKER_SERVER_MAX_OP_BYTES",
+        ),
+        (
+            vec![ORIGIN, ("TRACKER_SERVER_MAX_OP_BYTES", "64k")],
+            vec![],
+            "TRACKER_SERVER_MAX_OP_BYTES",
+        ),
     ] {
         let error = parse(&vars, &args).expect_err("bad settings");
         assert!(error.contains(named), "{error}");

@@ -31,8 +31,19 @@ use crate::{
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PushReport {
     pub pushed: usize,
-    pub too_large: Vec<OpId>,
+    /// Ops whose sealed size is over `limit`. Only a higher relay limit
+    /// sends them: editing the task adds an op but leaves these waiting.
+    pub too_large: Vec<TooLarge>,
+    /// The relay's `max_ciphertext_bytes`, or 0 if push did not ask.
+    pub limit: u64,
     pub conflicts: Vec<OpId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooLarge {
+    pub op: OpId,
+    /// Sealed size in bytes.
+    pub bytes: u64,
 }
 
 /// What a pull did. Faults name streams that stopped; rejected records and
@@ -432,6 +443,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             return Ok(report);
         }
         let info: Info = self.relay.get("/v1/info", None)?;
+        report.limit = info.max_ciphertext_bytes;
         let mut streams: BTreeMap<StreamId, Vec<(Op, Envelope)>> = BTreeMap::new();
         for entry in self.store.outbox()? {
             let Some((stream, epoch, key)) = self.keyring.latest(entry.op.project.as_bytes())
@@ -449,8 +461,12 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     envelope
                 }
             };
-            if envelope.ciphertext.as_bytes().len() as u64 > info.max_ciphertext_bytes {
-                report.too_large.push(entry.op.id);
+            let bytes = envelope.ciphertext.as_bytes().len() as u64;
+            if bytes > info.max_ciphertext_bytes {
+                report.too_large.push(TooLarge {
+                    op: entry.op.id,
+                    bytes,
+                });
                 continue;
             }
             streams

@@ -72,6 +72,14 @@ When sync needs attention, every command prints one `warning: sync ...` line on
 stderr until a sync succeeds. Being offline is normal and is not reported, until
 a week passes without a successful sync while changes wait.
 
+A change larger than the relay accepts (64 KiB by default) is not sent.
+Tracker limits field sizes so new changes always fit, but a task created by an
+older version, with very long notes, can exceed it. `tracker sync now` names
+the task, and the warning stays until it is sent; the rest of sync carries on.
+Editing the task does not help, because the original change still waits. Ask
+whoever runs the relay to raise `TRACKER_SERVER_MAX_OP_BYTES`
+([self-hosting](self-hosting.md#settings)); the next sync sends it.
+
 A change from a device whose clock is more than a day ahead is held rather than
 applied, so one wrong clock cannot override everything else. It is applied once
 your clock catches up, or at once with `tracker sync accept`.

@@ -89,6 +89,9 @@ pub enum ResultData {
         quarantined: usize,
         /// Records kept but not applied.
         rejected: usize,
+        /// Local changes larger than the relay accepts, which stay unsent
+        /// until the relay's limit is raised.
+        too_large: usize,
     },
     SyncEnabled {
         relay: String,

@@ -13,6 +13,10 @@ const ORIGIN: &str = "https://relay.test";
 
 /// Serves a relay whose origin is `ORIGIN` on 127.0.0.1 until the runtime drops.
 fn relay() -> (tokio::runtime::Runtime, String) {
+    relay_with(tracker_server::Config::new(ORIGIN.parse().expect("origin")))
+}
+
+fn relay_with(config: tracker_server::Config) -> (tokio::runtime::Runtime, String) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -22,7 +26,6 @@ fn relay() -> (tokio::runtime::Runtime, String) {
         let storage = tracker_server::SqliteStorage::open(":memory:")
             .await
             .expect("storage");
-        let config = tracker_server::Config::new(ORIGIN.parse().expect("origin"));
         let app = tracker_server::router(storage, config)
             .into_make_service_with_connect_info::<SocketAddr>();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1000,5 +1003,45 @@ fn a_new_phrase_is_in_the_json_before_the_relay_is_contacted() {
         json["result"]["data"]["phrase"]
             .as_str()
             .is_some_and(|phrase| phrase.starts_with("tracker-v1 "))
+    );
+}
+
+#[test]
+fn sync_now_names_tasks_too_large_for_the_relay() {
+    let (_runtime, url) = relay_with(tracker_server::Config {
+        // Keyring records fit; task ops, which are larger, do not.
+        max_ciphertext_bytes: 130,
+        ..tracker_server::Config::new(ORIGIN.parse().expect("origin"))
+    });
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+    success(home.path(), &url, &["add", "a task"], None);
+
+    let output = tracker(home.path(), &url, &["sync", "now"], None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("not sent, too large for the relay (130 bytes): INBOX-1 a task"),
+        "{stdout}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("TRACKER_SERVER_MAX_OP_BYTES"), "{stderr}");
+
+    let json: serde_json::Value = serde_json::from_str(&success(
+        home.path(),
+        &url,
+        &["--json", "sync", "now"],
+        None,
+    ))
+    .expect("JSON");
+    assert!(
+        json["result"]["data"]["too_large"]
+            .as_u64()
+            .is_some_and(|n| n >= 1),
+        "{json}"
     );
 }
