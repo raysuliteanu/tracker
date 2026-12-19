@@ -71,18 +71,47 @@ commands and no network or encryption code.
 
 ### Shell completions
 
-`tracker completions bash|zsh|fish` prints a completion script. Save it where
-your shell looks for completions, for example:
+`tracker completions bash|zsh|fish` prints a completion script. Save it in a
+folder your shell loads completions from, creating the folder if needed.
+
+**zsh** loads completions from the folders in `$fpath`. To see them, run
+`print -l $fpath`; if one of your own is listed (such as `~/.zsh/completions`),
+save `_tracker` there. Otherwise create one:
 
 ```sh
-tracker completions zsh > ~/.zfunc/_tracker         # with ~/.zfunc on fpath
+mkdir -p ~/.zfunc
+tracker completions zsh > ~/.zfunc/_tracker
+```
+
+and add it to `fpath` in `~/.zshrc`, before `compinit` runs (with Oh My Zsh,
+before it is sourced):
+
+```sh
+fpath=(~/.zfunc $fpath)
+```
+
+Then start a new shell. zsh caches completions: if `tracker` still does not
+complete, run `rm -f ~/.zcompdump* && exec zsh`.
+
+**fish** loads `~/.config/fish/completions` on its own:
+
+```sh
+mkdir -p ~/.config/fish/completions
 tracker completions fish > ~/.config/fish/completions/tracker.fish
+```
+
+**bash**, with the bash-completion package (version 2) installed, loads
+`~/.local/share/bash-completion/completions` on its own:
+
+```sh
+mkdir -p ~/.local/share/bash-completion/completions
 tracker completions bash > ~/.local/share/bash-completion/completions/tracker
 ```
 
-In a checkout of the repository, `just completions zsh` (or `bash`, `fish`) does
-the same with the installed `tracker`, after `just install`; give a folder as a
-second argument if your shell looks elsewhere.
+Repeat the command after upgrading Tracker, so new commands and options
+complete. In a checkout of the repository, `just completions zsh` (or `bash`,
+`fish`) does it with the installed `tracker`, after `just install`; give a
+folder as a second argument if your shell looks elsewhere.
 
 ### Upgrading
 
