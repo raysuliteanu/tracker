@@ -44,4 +44,4 @@ and a device on an older version could add one-letter keys again.
 
 - `normalize_key` keeps accepting 1 to 10 characters for lookup; claiming or
   deriving a key requires 2.
-- The CLI documentation (now docs/user-guide.md) and the agent skill state 2 to 10.
+- The CLI documentation (now USER_GUIDE.md) and the agent skill state 2 to 10.

@@ -123,4 +123,4 @@ minute, and each account to 1 GiB of ciphertext and 100,000 new ops an hour.
 
 Once the relay is reachable at your domain, enable sync on each device with
 `tracker sync enable --relay https://<your domain>`; see the
-[user guide](user-guide.md#9-syncing-your-devices).
+[user guide](../USER_GUIDE.md#9-syncing-your-devices).

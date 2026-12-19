@@ -3,7 +3,7 @@
 | ADR | Title | Status |
 | --- | --- | --- |
 | [0001](0001-ranking-weights.md) | Deterministic ranking weights and score range | accepted |
-| [0002](0002-cargo-install-packaging.md) | Use cargo install for M0 packaging | accepted |
+| [0002](0002-cargo-install-packaging.md) | Use cargo install for M0 packaging | superseded by [0011](0011-prebuilt-release-binaries.md) |
 | [0003](0003-observed-add-set-removals.md) | Track observed add operations for label and dependency removals | accepted |
 | [0004](0004-sync-identities.md) | Keep relay identifiers separate from the local op log | accepted |
 | [0005](0005-account-identity-and-inbox.md) | Give each account one person ID and one Inbox | accepted |
@@ -12,3 +12,4 @@
 | [0008](0008-macos-secret-file-default.md) | Keep device secrets in a file by default on macOS | accepted |
 | [0009](0009-two-character-project-keys.md) | Require at least two characters in new project keys | accepted |
 | [0010](0010-separate-config-and-data-paths.md) | Keep config and data in separate directories | accepted |
+| [0011](0011-prebuilt-release-binaries.md) | Release prebuilt binaries with dist | accepted |

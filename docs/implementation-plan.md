@@ -172,7 +172,7 @@ Added 2026-12-15, after the M1 exit criteria were met. **Done 2026-12-15.** It d
 
 | Task | Work | Done when |
 | --- | --- | --- |
-| M1-3.1 | `tracker move` for one task and `--all-from` for a project ([ADR 0006](adr/0006-move-tasks-by-copy.md)). Requires the fix for Tracker task `d422`. Update the CLI documentation (then `docs/cli.md`, now `docs/user-guide.md`), the JSON schemas and `skills/tracker/SKILL.md`. | AC-37 and AC-38 pass. A test moves the same task on two devices and gets one copy. An interrupted move changes nothing. |
+| M1-3.1 | `tracker move` for one task and `--all-from` for a project ([ADR 0006](adr/0006-move-tasks-by-copy.md)). Requires the fix for Tracker task `d422`. Update the CLI documentation (then `docs/cli.md`, now `USER_GUIDE.md`), the JSON schemas and `skills/tracker/SKILL.md`. | AC-37 and AC-38 pass. A test moves the same task on two devices and gets one copy. An interrupted move changes nothing. |
 | M1-3.2 | **Done 2026-12-15.** Task names such as `TRK-12` ([ADR 0007](adr/0007-task-names.md)). | AC-41 to AC-43 pass. |
 
 ### M1 exit criteria

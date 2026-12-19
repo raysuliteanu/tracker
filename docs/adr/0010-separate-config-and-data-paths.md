@@ -51,4 +51,4 @@ No lookup rule on macOS. Users who want `~/.config` on macOS would need
 - `StorePaths` locates the two directories; `home()` is the data directory.
 - `daemon install` writes `XDG_CONFIG_HOME` and `XDG_DATA_HOME` into the service
   file when they are set, so the daemon opens the same store.
-- The [user guide](../user-guide.md#where-files-live) documents the rules (first in docs/data-paths.md).
+- The [user guide](../../USER_GUIDE.md#where-files-live) documents the rules (first in docs/data-paths.md).

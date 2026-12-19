@@ -1,6 +1,6 @@
 # Contributing to Tracker
 
-Tracker is a Rust workspace. The [architecture](docs/architecture.md), the
+Tracker is a Rust workspace. Start with [ARCHITECTURE.md](ARCHITECTURE.md) for an overview with diagrams. The [technical design](docs/architecture.md), the
 [implementation plan](docs/implementation-plan.md) and the
 [ADRs](docs/adr/README.md) explain how it is built and why. The project tracks
 its own work in Tracker; [AGENTS.md](AGENTS.md) describes that workflow, for

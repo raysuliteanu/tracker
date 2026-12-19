@@ -46,7 +46,7 @@ cargo binstall --git https://github.com/raysuliteanu/tracker tracker-cli
 ```
 
 To build from source, run `cargo install --path crates/tracker-cli` in a
-checkout. The [user guide](docs/user-guide.md#2-installing) covers checksums,
+checkout. The [user guide](USER_GUIDE.md#2-installing) covers checksums,
 shell completions and upgrading.
 
 ## Quick start
@@ -65,8 +65,9 @@ number, such as `INBOX-1`.
 
 ## Learn more
 
-- [User guide](docs/user-guide.md): tasks, projects, dependencies, recurring
+- [User guide](USER_GUIDE.md): tasks, projects, dependencies, recurring
   tasks, configuration, syncing your devices, and scripting.
+- [Architecture](ARCHITECTURE.md): how Tracker is built, with diagrams.
 - [Self-hosting a sync relay](docs/self-hosting.md).
 - [JSON schemas](docs/json-schema.md) for scripts.
 - [Contributing](CONTRIBUTING.md): building, testing and releasing Tracker.

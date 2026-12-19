@@ -1,8 +1,9 @@
 # 0002. Use cargo install for M0 packaging
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-12-13
 - Deciders: Tracker owner and implementation agent
+- Superseded by: [0011](0011-prebuilt-release-binaries.md)
 
 ## Context
 

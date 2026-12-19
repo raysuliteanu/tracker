@@ -3,7 +3,8 @@
 Tracker is a task manager for the terminal. It keeps your tasks on your own
 machine, answers "what should I do next?", and can sync between your own devices
 with end-to-end encryption. This guide covers everything a user needs; people
-running their own sync relay also want [Self-hosting a sync relay](self-hosting.md).
+running their own sync relay also want [Self-hosting a sync relay](docs/self-hosting.md).
+[ARCHITECTURE.md](ARCHITECTURE.md) explains how Tracker is built.
 
 Run `tracker help` or `tracker <command> --help` for every option of a command.
 
@@ -384,7 +385,7 @@ and `--edit-notes`.
 
 Configuration and data are kept apart, so the configuration can live in a
 dotfile repository without the database or the device's sync secrets
-([ADR 0010](adr/0010-separate-config-and-data-paths.md)).
+([ADR 0010](docs/adr/0010-separate-config-and-data-paths.md)).
 
 | | Linux | macOS |
 | --- | --- | --- |
@@ -432,7 +433,7 @@ store, such as a test.
 Tracker syncs your tasks between your own devices through a **relay**: a small
 server that stores and forwards encrypted changes. Everything is encrypted on
 your devices before it leaves them, with keys the relay never has. You can use a
-hosted relay or [run your own](self-hosting.md).
+hosted relay or [run your own](docs/self-hosting.md).
 
 Every command keeps working offline. Changes made on several devices merge field
 by field when they meet: when two devices change the same field, the newest
@@ -481,7 +482,7 @@ Inbox. An empty local Inbox is archived.
 Each device keeps its keys in the operating system's credential store (the
 Keychain or the Secret Service) or in an owner-only file in the data directory.
 The default is the file on macOS, where the Keychain asks again after every
-upgrade ([ADR 0008](adr/0008-macos-secret-file-default.md)), and the credential
+upgrade ([ADR 0008](docs/adr/0008-macos-secret-file-default.md)), and the credential
 store elsewhere; `--secret-store os|file` chooses.
 
 ### Day to day
@@ -536,7 +537,7 @@ while changes wait.
   exceed it. `tracker sync now` names the task, and the warning stays until it
   is sent; the rest of sync carries on. Editing the task does not help, because
   the original change still waits. Ask whoever runs the relay to raise
-  `TRACKER_SERVER_MAX_OP_BYTES` ([self-hosting](self-hosting.md#settings)); the
+  `TRACKER_SERVER_MAX_OP_BYTES` ([self-hosting](docs/self-hosting.md#settings)); the
   next sync sends it.
 - **A device whose clock is ahead.** A change from a device whose clock is more
   than a day ahead is held, not applied, so one wrong clock cannot override
@@ -557,7 +558,9 @@ The relay does see: that your account exists and which devices it has; how
 changes are grouped (one stream per project, without names); when and how often
 each device syncs; how many changes there are and how large each is; and the
 network addresses it is reached from. It can refuse to serve data or delay it.
-The [encryption specification](sync-encryption.md#threat-model) has the details.
+The [encryption specification](docs/sync-encryption.md#threat-model) has the details,
+and [ARCHITECTURE.md](ARCHITECTURE.md#how-devices-sync-through-the-relay) shows how
+devices and the relay interact.
 
 A device, and anyone holding the phrase, can read everything synced to the
 account, including its history.
@@ -615,7 +618,7 @@ A **state** export holds every project, task and dependency as they are now,
 including recurrence links and dropped dependencies. A **log** export holds
 every change ever made, so importing it rebuilds the store exactly, history
 included. Both formats are documented by JSON schemas
-([JSON schemas](json-schema.md)). `import` refuses a store that already has
+([JSON schemas](docs/json-schema.md)). `import` refuses a store that already has
 data; point `TRACKER_HOME` at a new directory to import into a separate store.
 
 `import` and `admin rebuild` warn about changes that were kept but skipped,
@@ -646,7 +649,7 @@ tracker --json next --explain
 
 Every result has a `schema_version` and a `result` with a `kind` and its
 `data`. JSON contains full IDs, task names and UTC times in milliseconds. The
-[JSON schema reference](json-schema.md) describes every kind.
+[JSON schema reference](docs/json-schema.md) describes every kind.
 
 ### Output, errors and exit codes
 

@@ -1,9 +1,9 @@
-# Tracker — Architecture (Draft v0.1)
+# Tracker — Architecture
 
-**Status:** Accepted baseline for M0 to M2, amended by the [ADRs](adr/README.md) and the M2 specifications. Only two open items remain, both deferred by the owner (OPEN-16, OPEN-18). Open questions are marked **[OPEN-n]** and collected in §16.
+**Status:** Accepted baseline for M0 to M2, as built (reviewed against the code 2026-12-19), amended by the [ADRs](adr/README.md) and the M2 specifications. [ARCHITECTURE.md](../ARCHITECTURE.md) is a shorter overview with diagrams. Only two open items remain, both deferred by the owner (OPEN-16, OPEN-18). Open questions are marked **[OPEN-n]** and collected in §16.
 **Inputs:** [`prd.md`](prd.md), [`product-brief.md`](product-brief.md), [`web-ui-wasm-investigation.md`](web-ui-wasm-investigation.md), and the archived [`old/design-local-first.md`](old/design-local-first.md) (concepts only; the product brief says to start fresh).
 **Decision records:** Decisions up to M1 are recorded here. Later changes are recorded as ADRs (`adr` skill) that reference the affected section.
-**Language:** Rust. Section 3 records the stack. Algorithm and library names in §9 are *candidates* for the encryption specification, not decisions.
+**Language:** Rust. Section 3 records the stack. The [encryption specification](sync-encryption.md) selected the algorithms and libraries that §9 first listed as candidates.
 **Scope:** system structure, data and sync design, and the technical decisions needed to start M0 without blocking M1–M4 or sharing. Detailed crypto specs, the wire protocol, and the UI designs are separate documents (§15).
 
 ---
@@ -44,17 +44,18 @@ Architecture is shaped by these PRD requirements, in priority order:
 | Config | `toml` + `serde`; paths via `directories` | AC-34. |
 | Local store | SQLite via `rusqlite` (bundled), WAL mode; raw SQL, no ORM | AC-20. Plain SQLite in v1 (§9.4). |
 | IDs | Random 128-bit IDs for tasks and projects; UUIDv7 for ops; CLI shows names such as `TRK-12` and accepts ID prefixes | §5.1, §10. |
-| Serialization | `serde`; ops as CBOR (`ciborium` or `minicbor`); sync envelope metadata, CLI output, and export as JSON | §5.2, §8.6. |
+| Serialization | `serde`; ops as CBOR (`ciborium`); sync envelope metadata, CLI output, and export as JSON | §5.2, §8.6. |
 | JSON schema | `schemars` generates the versioned output schema | AC-21. |
 | Server | `axum` + `tokio`; `tower` middleware | |
 | Server DB | Postgres for the hosted service; storage trait; self-host also supports SQLite | §8.7. |
-| Client HTTP | `reqwest` (rustls) | Trusts the operating system's certificate authorities. |
+| Client HTTP | `ureq` 3 with `rustls` (the `ring` provider) and `rustls-platform-verifier` | Blocking, which suits the CLI and the daemon's single sync loop. Trusts the operating system's certificate authorities. |
 | TUI | `ratatui` + `crossterm` | M3. |
 | Errors | `thiserror` in libraries; `anyhow` with `.context()` in binaries | |
 | Observability | `tracing` (+ `tracing-subscriber`); no OTel in the client | |
 | Testing | `proptest`, `insta`, `assert_cmd`, `cargo-fuzz`, `cargo-nextest` | §14. |
-| Time | `jiff` (or `time`) for civil dates and recurrence | Dates are timezone-free in v1. |
-| Crypto | RustCrypto and/or a verified PQ library | §9 candidates only. |
+| Time | `jiff` for civil dates, recurrence and local display | Dates are timezone-free in v1. |
+| Crypto | RustCrypto (`chacha20poly1305`, `hkdf`, `hmac`, `sha2`), `ed25519-dalek`, `bip39`, `getrandom`, `zeroize` | Selected in the [encryption specification](sync-encryption.md#primitives-and-review-evidence); §9.3. |
+| Releases | `dist` builds `tracker` and `tracker-server` for macOS and Linux on each version tag; `git-cliff` writes the changelog | [ADR 0011](adr/0011-prebuilt-release-binaries.md). |
 
 ## 4. System context and components
 
@@ -174,8 +175,9 @@ Rules:
 
 Two groups of tables, kept apart:
 
-1. **Log tables (authoritative):** `ops` (above, plus `received_at`, `origin`), `device`, `account`, `sync_state` (per-stream cursors), `outbox` (op IDs not yet acknowledged by the server), `keys` (wrapped key material; §9.4).
-2. **View tables (derived, droppable):** `projects`, `tasks`, `task_labels`, `task_deps`, `field_meta` (the winning `(hlc, device)` and the superseded values for each field), search index (FTS5), and `op_entities` (the projects and tasks that each op affects).
+1. **Log tables (authoritative):** `ops` (above, plus `received_at`, `origin`), `device`, `account`, and `outbox` (op IDs not yet acknowledged by the server, with their sealed envelopes).
+2. **Sync tables:** `sync_enrollment` (relay and enrollment state), `sync_streams` (per-stream cursors), `sync_keyring` (keyring records; the project keys inside stay encrypted), `sync_status` (last success, last error), `sync_quarantine` and `accepted_future` (ops from clocks too far ahead, §6.1), and `sync_rejected` (records kept but not applied). Device secrets are not in the database (§9.4).
+3. **View tables (derived, droppable):** `projects`, `tasks`, `task_labels`, `task_deps`, `field_meta` (the winning `(hlc, device)` and the superseded values for each field), `former_names` (keys and numbers that still resolve, ADR 0007), the search index (FTS5, `task_fts`), and `op_entities` (the projects and tasks that each op affects).
 
 A local command runs in **one transaction**: validate against the view, append the op, apply it to the view, append an outbox row. Either all happen or none, so a change and its outbound operation are durable together (web-ui investigation §2). `tracker admin rebuild` drops the view tables and replays `ops` in order; a test proves it matches the incremental result.
 
@@ -315,13 +317,13 @@ Design:
 
 1. **The store is the coordination point, not the daemon.** The CLI and TUI write to SQLite directly, in one transaction with the outbox row (§5.3). They work identically whether or not the daemon runs (D1, D9).
 2. **The daemon pushes the outbox, pulls streams, and applies them through the same fold.** After a pull it must update every view derived from the log (Atuin had a bug where only one record type was rematerialized after sync; ours has one fold, and a test covers it).
-3. **Wake-ups:** a local IPC (Unix domain socket) lets the CLI nudge the daemon after a write so sync starts at once. The daemon also polls the store's `data_version`, so a missed nudge only delays sync. Periodic timer and network-change events cover reconnect.
-4. **Lifecycle:** `tracker sync enable` sets `daemon.enabled` and autostart. The CLI starts the daemon on demand if it is not running (pidfile + lock). Optional `tracker daemon install` writes a launchd agent or systemd user unit. The TUI can run the same sync loop in-process if no daemon is present.
-5. **Version skew:** the CLI sends its version on the IPC handshake; a mismatched daemon is restarted (Atuin lesson).
+3. **Wake-ups:** a local IPC (Unix domain socket, `<database>.daemon.sock`) lets the CLI nudge the daemon after a write so sync starts at once. The daemon also checks the store for changes every second, so a missed nudge only delays sync. A periodic timer (`sync_poll`, five minutes by default) covers reconnecting after the network returns; there are no network-change events.
+4. **Lifecycle:** while sync is enabled, a command that writes starts the daemon if it is not running, without waiting for it (a lock file holding its PID, `<database>.daemon-lock`, keeps it to one per store); `TRACKER_DAEMON=off` prevents that. The daemon stops by itself when sync is disabled. Optional `tracker daemon install` writes a launchd agent or systemd user unit. The TUI can run the same sync loop in-process if no daemon is present.
+5. **Version skew:** the CLI sends `wake <version>`; a daemon of another version answers `replace`, stops, and a new one starts (Atuin lesson).
 6. **Subcommands:** `tracker daemon start|stop|status|restart|install`.
 7. **Fallback:** if the daemon cannot run (restricted environment, no IPC), `tracker sync now` still works in the foreground, and the CLI may spawn a short-lived detached worker after writes.
 
-Failure handling: the daemon records `last_error`, `last_success`, and pending count in `sync_state`. Each command reads that row and prints one stderr warning line while failing (AC-29, S-12). The command's own path never does network I/O.
+Failure handling: the daemon records `last_error` and `last_success` in `sync_status`; the pending count is the outbox. Each command reads that row and prints one stderr warning line while failing (AC-29, S-12). The command's own path never does network I/O.
 
 Cost accepted: a long-lived process to package, supervise, upgrade, and test, and one more thing to explain to users. Windows needs a different IPC (named pipes) and service model, which fits the "Windows follows" plan.
 
@@ -346,7 +348,7 @@ HTTPS, JSON envelopes with encrypted CBOR ops (§5.2), versioned in the path (`/
 
 In scope: an honest-but-curious or compromised server or database; network attackers; stolen server backups; tampered, replayed, reordered, or wrong-key envelopes; a lost device (before and after removal). Out of scope for v1: a compromised client device or OS; malicious modified app code for the browser peer (called out in the web investigation); traffic analysis beyond coarse metadata.
 
-### 9.2 Key hierarchy (proposed)
+### 9.2 Key hierarchy
 
 ```
 Recovery phrase (high-entropy, e.g. 256-bit, human-encoded)
@@ -364,16 +366,18 @@ Per project:   random 256-bit content key, one per key epoch
 - **Project content keys** are random, stored wrapped under the keyring key (owner's devices) and, in the sharing phase, wrapped to each member device using the hybrid KEM.
 - **Rotation:** removing a member creates a new key epoch. New ops use the new epoch; old ops stay readable with old epoch keys. A removed member keeps what they received (PRD §10.2).
 
-### 9.3 Primitive candidates
+### 9.3 Primitives
 
-| Need | Candidates (to be verified and selected in the spec) |
+Selected in the [encryption specification](sync-encryption.md#primitives-and-review-evidence), which records the rationale and review evidence for each:
+
+| Need | Selection |
 | --- | --- |
-| AEAD | XChaCha20-Poly1305 or AES-256-GCM (RustCrypto, or `aws-lc-rs`) |
-| Signatures | Ed25519 (decided for v1; S-8 requires post-quantum safety for key establishment only. Revisit in the encryption spec) |
-| KEM (hybrid) | X25519 + ML-KEM-768, combined by a standard combiner; libraries to assess include `libcrux` (formally verified ML-KEM) and RustCrypto `ml-kem` |
-| KDF | HKDF-SHA-256 |
-| Phrase encoding | BIP-39-style wordlist, or a purpose-built encoding with checksum |
+| AEAD | XChaCha20-Poly1305 (`chacha20poly1305`, RustCrypto) |
+| Signatures | Ed25519 (`ed25519-dalek` 3.x); S-8 requires post-quantum safety for key establishment only |
+| KDF, hashing, opaque IDs | HKDF-SHA-256, HMAC-SHA-256, SHA-256 (`hkdf`, `hmac`, `sha2`) |
+| Phrase encoding | BIP-39 English, 24 words, as entropy (`bip39`), prefixed `tracker-v1` |
 | Randomness | OS CSPRNG (`getrandom`), including its `wasm32` support via browser `crypto.getRandomValues` |
+| KEM (hybrid) | Deferred to sharing: X25519 + ML-KEM-768 with a standard combiner, library to be chosen then |
 
 Rules: no custom constructions; versioned key and envelope formats; constant-time comparisons through the libraries; secrets wrapped in `zeroize`-aware types.
 
@@ -408,8 +412,8 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 - Commands map to core use cases: each is `parse → load context → core function → store transaction → render`. Handlers hold no business rules.
 - **Output:** every command builds a typed result. A renderer produces human text or the JSON form. JSON types derive `Serialize` + `JsonSchema` and include `schema_version`. Changes to JSON are additive within a version; breaking changes bump it.
 - **Streams:** data goes to stdout; warnings and sync notices go to stderr (S-12). `--json` stdout is always valid JSON.
-- **Exit codes:** `0` success; `2` usage; `3` not found; `4` conflict (invalid transition, cycle, cross-project dep); `5` sync failure (for `sync now`); `1` other. Documented in `--help` and the docs.
-- **Non-interactive:** no prompts by default. The only prompts, such as confirming a destructive purge, have flags to skip them.
+- **Exit codes:** `0` success; `2` usage or invalid input; `3` not found; `4` conflict (invalid transition, cycle, cross-project dep); `5` sync failure; `141` the reader of the output stopped early (as `head` does); `1` other. Documented in the [user guide](../USER_GUIDE.md#output-errors-and-exit-codes).
+- **Non-interactive:** no prompts. The one exception is the hidden recovery-phrase prompt of `sync enable --join` on a terminal, and `--phrase-stdin` replaces it.
 - **Notes:** `$EDITOR` is launched only on request; web has an in-page editor.
 - **Task names:** lists show `<project key>-<number>` ([ADR 0007](adr/0007-task-names.md)). The ID options below still apply to IDs.
 - **Task IDs:** random 128-bit IDs, shown as the shortest unique prefix (minimum 4 characters, like git or jj), accepted anywhere as any unambiguous prefix. Example: `tracker done 7f3a`. JSON always carries the full ID. Trade-offs considered:
@@ -420,7 +424,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
   | Short random keys (e.g. 5 base32 characters) | Easy to read aloud and type | Global collisions are possible when devices create tasks offline, so one gets renamed on merge, which breaks scripts and references |
   | Per-listing numbers (Taskwarrior style: `1`, `2`, `3`) | Easiest to type | Meaning changes between commands, unsafe for scripts; could be added later as a convenience that resolves through the last listing, never in JSON |
 - **Completions and config:** `clap_complete` generates scripts; config is validated against a typed struct, and `config set` rejects unknown keys.
-- **Paths:** config and data in separate directories ([ADR 0010](adr/0010-separate-config-and-data-paths.md)): XDG config and data on Linux; `~/Library/Application Support` on macOS, with config in `~/.config/tracker` when it exists there; `data_dir` in the config moves the data; `TRACKER_HOME` puts everything in one directory. Documented in the [user guide](user-guide.md#where-files-live) (AC-20).
+- **Paths:** config and data in separate directories ([ADR 0010](adr/0010-separate-config-and-data-paths.md)): XDG config and data on Linux; `~/Library/Application Support` on macOS, with config in `~/.config/tracker` when it exists there; `data_dir` in the config moves the data; `TRACKER_HOME` puts everything in one directory. Documented in the [user guide](../USER_GUIDE.md#where-files-live) (AC-20).
 
 ## 11. Export and import
 
@@ -436,7 +440,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 - **Browser peer (M4):** follows the web investigation, Option A. `tracker-core` and `tracker-crypto` compile to WASM; the browser has its own store (SQLite-WASM on OPFS is the leading candidate), keys, and enrollment. It syncs only through the sync server. The web investigation's checks apply (offline durability, two-tab concurrency, interop, delivery trust).
 - **Constraints that apply from M0:**
   - No `std::fs`, `std::time::SystemTime`, `std::env`, threads, or native-only crates in core or crypto.
-  - `cargo check --target wasm32-unknown-unknown -p tracker-core -p tracker-crypto` runs in CI as soon as `tracker-core` has real content; until then the rules above are enforced by review.
+  - `just wasm-check` (part of `just ci`) builds `tracker-core` and `tracker-crypto` for `wasm32-unknown-unknown`.
   - Behavioral fixtures (ops in → view and ranking out) are data files used by native tests and, later, browser tests.
   - Core APIs are task-operation or query granularity, not per-field getters, to keep a WASM boundary coarse.
 - **Not decided:** UI framework, browser DB implementation, hosting of web assets.
@@ -449,7 +453,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 - **Log growth:** the log grows forever in v1. Estimated at hundreds of bytes per op; a heavy personal user is in the low tens of MB. Compaction/snapshots are deferred; ops are self-contained and streams are sequenced so a snapshot-plus-tail scheme can be added later.
 - **Logging:** `tracing` with a quiet default; never logs task content or key material at any level.
 - **Platforms:** macOS and Linux first; Windows after. Avoid POSIX-only assumptions in core, store, and sync where cheap (paths, locks via a crate).
-- **Dependency hygiene:** `cargo deny`, `cargo audit`, a minimal-dependency bias in `tracker-crypto`, and lockfile review for security-relevant crates.
+- **Dependency hygiene:** `cargo deny` (licences, bans and sources on every change; advisories daily), `cargo audit` (daily, in the Audit workflow), `scripts/check-crate-deps` for the crate rules, a minimal-dependency bias in `tracker-crypto`, and lockfile review for security-relevant crates.
 
 ## 14. Verification strategy
 
@@ -465,7 +469,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 | Crypto | Known-answer tests; negative tests (tamper, replay, wrong key, wrong epoch); fuzz of envelope parsing | PRD §14.1 |
 | AC-27 | Test that dumps the server's whole DB after a scenario and asserts no seeded plaintext (titles, notes, labels, project names) appears | AC-27 |
 | WASM | `cargo check --target wasm32-unknown-unknown` for core/crypto; browser tests at M4 | §12 |
-| CI | `just ci`: `fmt --check`, `clippy -D warnings`, `nextest`, `deny`, `audit` | |
+| CI | `just ci`: `fmt --check`, `clippy -D warnings`, `nextest`, `deny` (bans, licences, sources), the crate dependency rules, the WebAssembly check, and the build without `sync`. The advisory checks (`cargo audit`, `cargo deny check advisories`) run daily. GitHub Actions also runs coverage and fuzzing. | |
 
 ## 15. Milestone mapping
 
@@ -478,7 +482,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 | **M4** | `tracker-web`: WASM build, browser store, hosted assets, delivery-trust review. |
 | **Later** | Sharing: membership ops, grants, hybrid-KEM key distribution, rotation, owner transfer, export window. |
 
-Companion documents: [encryption specification](sync-encryption.md), [sync wire protocol](sync-wire-protocol.md), the [user guide](user-guide.md) (commands and exit codes), and the [JSON schemas](json-schema.md). Telemetry spec remains to be written.
+Companion documents: [encryption specification](sync-encryption.md), [sync wire protocol](sync-wire-protocol.md), the [user guide](../USER_GUIDE.md) (commands and exit codes), and the [JSON schemas](json-schema.md). Telemetry spec remains to be written.
 
 ## 16. Decisions from review and open questions
 
