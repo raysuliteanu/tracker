@@ -9,9 +9,11 @@
 # starts .github/workflows/release.yml (dist), which builds the binaries and
 # creates the GitHub release.
 #
-# The tag is made after the push because jj signs commits as it pushes them
-# (revsets.git-sign-on-push), which changes their IDs: a tag made before the
-# push would point at a commit that never reaches main.
+# The tag is made after the push. jj signs unsigned commits as it pushes them
+# (revsets.git-sign-on-push), which changes the git commit ID though not the
+# change ID. A tag set before the push would make the commit immutable, so jj
+# would push it unsigned. (Dreidel's cargo-release commits through git with
+# commit.gpgsign, so its commits are already signed and never rewritten.)
 #
 # Dry run (-n / --dry-run): shows the versions and every step, changes nothing.
 #
@@ -88,7 +90,7 @@ case "$LEVEL" in
 esac
 TAG="v${next_version}"
 
-if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+if [[ -n "$(jj tag list "exact:$TAG")" ]]; then
     printf 'error: tag %s already exists here\n' "$TAG" >&2
     exit 1
 fi
@@ -117,8 +119,8 @@ if "$DRY_RUN"; then
     printf '  just ci\n'
     printf '  jj commit -m "chore: release %s"\n' "$TAG"
     printf '  scripts/jj-push main\n'
-    printf '  git tag -a %s -m "Release %s" <main after the push>\n' "$TAG" "$TAG"
-    printf '  git push origin %s\n' "$TAG"
+    printf '  jj tag set %s -r main\n' "$TAG"
+    printf '  jj git push --tag %s\n' "$TAG"
     printf '  # the tag push starts the release workflow, which creates the GitHub release\n'
     exit 0
 fi
@@ -168,12 +170,11 @@ printf '\nPushing main...\n'
 scripts/jj-push main || rollback "pushing main failed"
 
 # main now points at the signed, pushed release commit.
-release_commit=$(jj log --no-graph -r main -T commit_id)
-git tag -a "$TAG" -m "Release $TAG" "$release_commit"
+jj tag set "$TAG" -r main
 printf '\nPushing %s...\n' "$TAG"
-if ! git push origin "$TAG"; then
+if ! jj git push --tag "$TAG"; then
     printf '\nerror: main is pushed, but the tag push failed. Finish with:\n' >&2
-    printf '  git push origin %s\n' "$TAG" >&2
+    printf '  jj git push --tag %s\n' "$TAG" >&2
     exit 1
 fi
 

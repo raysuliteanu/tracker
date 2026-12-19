@@ -59,7 +59,7 @@ scripts/release --dry-run minor   # show the next version and every step
 scripts/release minor             # or patch (the default) or major
 ```
 
-The script bumps `tracker-cli` and `tracker-server` together, regenerates `CHANGELOG.md`, runs `just ci`, commits, pushes `main`, then tags the pushed commit `vX.Y.Z` and pushes the tag. It tags after the push because jj signs commits as it pushes them, which changes their IDs. The tag starts `.github/workflows/release.yml`, which builds both binaries on each platform and creates the GitHub release, using that version's changelog section as the notes. If anything fails before the push, the script rolls back, so running it again starts clean. It asks once before changing anything; `-y` skips the question.
+The script bumps `tracker-cli` and `tracker-server` together, regenerates `CHANGELOG.md`, runs `just ci`, commits, pushes `main`, then tags the pushed commit `vX.Y.Z` and pushes the tag. It tags after the push because jj signs commits as it pushes them, which changes their git commit IDs, and it would push an already tagged commit unsigned, since tagged commits are immutable. The tag starts `.github/workflows/release.yml`, which builds both binaries on each platform and creates the GitHub release, using that version's changelog section as the notes. If anything fails before the push, the script rolls back, so running it again starts clean. It asks once before changing anything; `-y` skips the question.
 
 `dist plan` shows what a release would contain, and `dist build --artifacts=local` builds this machine's archives into `target/distrib`. After changing `dist-workspace.toml`, run `dist generate` to update the workflow.
 
