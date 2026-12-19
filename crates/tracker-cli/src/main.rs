@@ -11,6 +11,11 @@ fn main() {
         eprintln!("{warning}");
     }
     if let Err(error) = result {
+        if is_broken_pipe(&error) {
+            // The reader stopped early, as `head` does: end quietly, with the
+            // status a process killed by SIGPIPE has, like `cat`.
+            std::process::exit(141);
+        }
         let code = AppError::exit_code(&error);
         if code == 1 {
             // A fault in Tracker or its environment: keep the context chain.
@@ -40,4 +45,18 @@ fn init_tracing() {
         .with_target(false)
         .without_time()
         .init();
+}
+
+fn is_broken_pipe(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        let kind = cause
+            .downcast_ref::<std::io::Error>()
+            .map(std::io::Error::kind)
+            .or_else(|| {
+                cause
+                    .downcast_ref::<serde_json::Error>()
+                    .and_then(serde_json::Error::io_error_kind)
+            });
+        kind == Some(std::io::ErrorKind::BrokenPipe)
+    })
 }

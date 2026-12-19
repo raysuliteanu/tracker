@@ -95,6 +95,7 @@ Errors are printed to stderr as `error: <message>`. When the input itself is inv
 | 3 | Task or project not found |
 | 4 | Conflict, including an invalid status transition or ambiguous ID |
 | 5 | Sync failed, including an unreachable relay |
+| 141 | The reader of the output stopped early, as `head` does; nothing is printed, as for other commands killed by `SIGPIPE` |
 
 ID prefixes are shortest unique hexadecimal prefixes of at least four characters. JSON always contains full UUIDs, and the task's `name`.
 

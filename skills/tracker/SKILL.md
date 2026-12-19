@@ -105,6 +105,7 @@ The generated command schema is `/Users/raysuliteanu/src/tracker/docs/json-schem
 - `3`: task or project not found.
 - `4`: conflict, including invalid transitions, ambiguous names or ID prefixes, a project key that is already used, and moving a task that is closed or was already moved. Nothing was changed. If another process may have completed the task first, check it with `tracker view`.
 - `5`: sync failed, including an unreachable relay (`tracker sync now`).
+- `141`: the output's reader stopped early, as with `tracker list | head`; not an error.
 
 ## Data path
 

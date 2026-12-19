@@ -1,3 +1,21 @@
+/// `println!` that returns the write error, so a reader that closed the pipe
+/// ends the command quietly instead of panicking (see `main`).
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        writeln!(std::io::stdout(), $($arg)*)
+    }};
+}
+
+/// `print!` that returns the write error; see `outln!`.
+#[allow(unused_macros)]
+macro_rules! out {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        write!(std::io::stdout(), $($arg)*)
+    }};
+}
+
 pub mod app;
 pub mod cli;
 mod config;

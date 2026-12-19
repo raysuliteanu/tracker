@@ -53,7 +53,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
                     message: format!("rebuilt {}", store.path().display()),
                 })
             } else {
-                println!("rebuilt {}", store.path().display());
+                outln!("rebuilt {}", store.path().display())?;
                 Ok(())
             }
         }
@@ -66,9 +66,9 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
             let version = env!("CARGO_PKG_VERSION");
             let sha = env!("GIT_SHA");
             if sha == "unknown" {
-                println!("tracker {version}");
+                outln!("tracker {version}")?;
             } else {
-                println!("tracker {version} ({sha})");
+                outln!("tracker {version} ({sha})")?;
             }
             Ok(())
         }
@@ -131,7 +131,7 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
     if json {
         print_task(&context, task)
     } else {
-        println!("added {name}");
+        outln!("added {name}")?;
         Ok(())
     }
 }
@@ -174,7 +174,7 @@ fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
     if json {
         print_task(&context, task)
     } else {
-        println!("{} {}", status.as_str(), context.display_task(task)?);
+        outln!("{} {}", status.as_str(), context.display_task(task)?)?;
         Ok(())
     }
 }
@@ -249,7 +249,7 @@ fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
     if json {
         print_task(&context, task)
     } else {
-        println!("edited {}", context.display_task(task)?);
+        outln!("edited {}", context.display_task(task)?)?;
         Ok(())
     }
 }
@@ -303,16 +303,16 @@ fn move_to_project(args: MoveArgs, json: bool) -> anyhow::Result<()> {
         ));
     }
     if result.moved.is_empty() {
-        println!("no open tasks to move");
+        outln!("no open tasks to move")?;
     }
     let display_ids = crate::ids::DisplayIds::new(&view);
     for (from, copy) in &result.moved {
-        println!(
+        outln!(
             "moved {} to {} {}",
             display_ids.get(*from),
             display_ids.get(*copy),
             title(copy)
-        );
+        )?;
     }
     Ok(())
 }
@@ -386,11 +386,11 @@ fn project(command: ProjectCommand, json: bool) -> anyhow::Result<()> {
     } else {
         let view = context.view()?;
         let project = &view.projects[&project];
-        println!(
+        outln!(
             "{action} {} {}",
             project.key.as_deref().unwrap_or_default(),
             project.name
-        );
+        )?;
         Ok(())
     }
 }
@@ -437,15 +437,17 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
             )
         };
         if args.explain {
-            println!("{id} {} score={}{blocked_by}", task.task.title, task.score);
+            outln!("{id} {} score={}{blocked_by}", task.task.title, task.score)?;
             for factor in task.factors {
-                println!(
+                outln!(
                     "  {:?}: {} ({})",
-                    factor.name, factor.value, factor.contribution
-                );
+                    factor.name,
+                    factor.value,
+                    factor.contribution
+                )?;
             }
         } else {
-            println!("{id} {}{blocked_by}", task.task.title);
+            outln!("{id} {}{blocked_by}", task.task.title)?;
         }
     }
     Ok(())
@@ -485,7 +487,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
     }
     let display_ids = crate::ids::DisplayIds::new(&view);
     for task in tasks {
-        println!(
+        outln!(
             "{} {} [{}] due={} priority={} labels={}",
             display_ids.get(task.id),
             task.title,
@@ -494,7 +496,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
                 .map_or_else(|| "none".to_owned(), |date| date.to_string()),
             task.priority.map_or("none", tracker_core::Priority::as_str),
             task.labels.into_iter().collect::<Vec<_>>().join(",")
-        );
+        )?;
     }
     Ok(())
 }
@@ -520,7 +522,7 @@ fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
     }
     let display_ids = crate::ids::DisplayIds::new(&view);
     for task in tasks {
-        println!("{} {}", display_ids.get(task.id), task.title);
+        outln!("{} {}", display_ids.get(task.id), task.title)?;
     }
     Ok(())
 }
@@ -539,47 +541,47 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
         .get(&task.project)
         .context("task project should exist")?;
     let display_ids = crate::ids::DisplayIds::new(&view);
-    println!("{}", task.title);
+    outln!("{}", task.title)?;
     if let Some(name) = display_ids.names.name(task.id) {
-        println!("Name: {name}");
+        outln!("Name: {name}")?;
     }
-    println!("ID: {}", display_ids.prefix(task.id));
-    println!("Project: {}", project.name);
-    println!("Status: {}", task.status);
+    outln!("ID: {}", display_ids.prefix(task.id))?;
+    outln!("Project: {}", project.name)?;
+    outln!("Status: {}", task.status)?;
     for copy in moved_to(&view, task.id) {
         let project = view
             .projects
             .get(&copy.project)
             .context("copy's project should exist")?;
-        println!("Moved to: {} ({})", display_ids.get(copy.id), project.name);
+        outln!("Moved to: {} ({})", display_ids.get(copy.id), project.name)?;
     }
-    println!(
+    outln!(
         "Due: {}",
         task.due
             .map_or_else(|| "none".to_owned(), |date| date.to_string())
-    );
-    println!(
+    )?;
+    outln!(
         "Priority: {}",
         task.priority.map_or("none", tracker_core::Priority::as_str)
-    );
-    println!(
+    )?;
+    outln!(
         "Labels: {}",
         if task.labels.is_empty() {
             "none".to_owned()
         } else {
             task.labels.iter().cloned().collect::<Vec<_>>().join(", ")
         }
-    );
-    println!(
+    )?;
+    outln!(
         "Assignee: {}",
         task.assignee
             .map_or_else(|| "none".to_owned(), |id| id.to_string())
-    );
-    println!(
+    )?;
+    outln!(
         "Position: {}",
         task.explicit_position.as_deref().unwrap_or("none")
-    );
-    println!(
+    )?;
+    outln!(
         "Recurrence: {}",
         task.recurrence.as_ref().map_or_else(
             || "none".to_owned(),
@@ -597,64 +599,64 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
                 RecurrenceRule::EveryNDays { days } => format!("every {days} days"),
             }
         )
-    );
-    println!("Created: {}", format_timestamp(task.created)?);
-    println!(
+    )?;
+    outln!("Created: {}", format_timestamp(task.created)?)?;
+    outln!(
         "Started: {}",
         task.started
             .map(format_timestamp)
             .transpose()?
             .unwrap_or_else(|| "none".to_owned())
-    );
-    println!(
+    )?;
+    outln!(
         "Completed: {}",
         task.completed
             .map(format_timestamp)
             .transpose()?
             .unwrap_or_else(|| "none".to_owned())
-    );
-    println!(
+    )?;
+    outln!(
         "Occurrence created: {}",
         task.occurrence_created.map_or_else(
             || "none".to_owned(),
             |occurrence| display_ids.get(occurrence)
         )
-    );
+    )?;
     if let Some(notes) = &task.notes {
-        println!("Notes:");
+        outln!("Notes:")?;
         for line in notes.lines() {
-            println!("  {line}");
+            outln!("  {line}")?;
         }
     } else {
-        println!("Notes: none");
+        outln!("Notes: none")?;
     }
 
     let dependencies = list_dependencies(&view, task.id);
     if dependencies.is_empty() {
-        println!("Dependencies: none");
+        outln!("Dependencies: none")?;
     } else {
-        println!("Dependencies:");
+        outln!("Dependencies:")?;
         for dependency in dependencies {
             let state = if dependency.dropped {
                 "dropped to resolve a cycle"
             } else {
                 "active"
             };
-            println!(
+            outln!(
                 "  {} {} [{}, {state}]",
                 display_ids.get(dependency.blocker.id),
                 dependency.blocker.title,
                 dependency.blocker.status
-            );
+            )?;
         }
     }
     let blockers = open_blockers(&view, task.id);
     if blockers.is_empty() {
-        println!("Blocked by: none");
+        outln!("Blocked by: none")?;
     } else {
-        println!("Blocked by:");
+        outln!("Blocked by:")?;
         for blocker in blockers {
-            println!("  {} {}", display_ids.get(blocker.id), blocker.title);
+            outln!("  {} {}", display_ids.get(blocker.id), blocker.title)?;
         }
     }
     Ok(())
@@ -708,11 +710,11 @@ fn dependency(command: DepCommand, json: bool) -> anyhow::Result<()> {
                     } else {
                         "active"
                     };
-                    println!(
+                    outln!(
                         "{} {} [{state}]",
                         display_ids.get(dependency.blocker.id),
                         dependency.blocker.title
-                    );
+                    )?;
                 }
                 Ok(())
             }
@@ -739,11 +741,11 @@ fn change_dependency(args: DependencyArgs, add: bool, json: bool) -> anyhow::Res
     } else {
         let action = if add { "added" } else { "removed" };
         let blocker_title = context.view()?.tasks[&blocker].title.clone();
-        println!(
+        outln!(
             "{action} {} blocked by {} {blocker_title}",
             context.display_task(task)?,
             context.display_task(blocker)?
-        );
+        )?;
         Ok(())
     }
 }
@@ -794,7 +796,7 @@ fn import(path: &std::path::Path, json: bool) -> anyhow::Result<()> {
     if json {
         print_json(ResultData::Message { message })
     } else {
-        println!("{message}");
+        outln!("{message}")?;
         Ok(())
     }
 }
@@ -1026,7 +1028,7 @@ fn completions(shell: Option<crate::cli::CompletionShell>) -> anyhow::Result<()>
         let mut command = Cli::command();
         if let Some(completions) = command.find_subcommand_mut("completions") {
             completions.print_help()?;
-            println!();
+            outln!()?;
         }
         return Ok(());
     };
@@ -1035,12 +1037,11 @@ fn completions(shell: Option<crate::cli::CompletionShell>) -> anyhow::Result<()>
         crate::cli::CompletionShell::Zsh => clap_complete::Shell::Zsh,
         crate::cli::CompletionShell::Fish => clap_complete::Shell::Fish,
     };
-    clap_complete::generate(
-        shell,
-        &mut Cli::command(),
-        "tracker",
-        &mut std::io::stdout(),
-    );
+    // clap_complete panics if a write fails, so build the script first and
+    // let a closed pipe come back as an error.
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), "tracker", &mut script);
+    std::io::stdout().write_all(&script)?;
     Ok(())
 }
 
@@ -1054,8 +1055,8 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                     database: paths.database().display().to_string(),
                 }))
             } else {
-                println!("config: {}", paths.config().display());
-                println!("database: {}", paths.database().display());
+                outln!("config: {}", paths.config().display())?;
+                outln!("database: {}", paths.database().display())?;
                 Ok(())
             }
         }
@@ -1067,7 +1068,7 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                 })
             } else {
                 for (key, value) in config.values() {
-                    println!("{key} = {value}");
+                    outln!("{key} = {value}")?;
                 }
                 Ok(())
             }
@@ -1138,7 +1139,7 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                             values: config.values(),
                         })
                     } else {
-                        println!("edited {}", paths.config().display());
+                        outln!("edited {}", paths.config().display())?;
                         Ok(())
                     }
                 }
@@ -1193,7 +1194,7 @@ fn print_config_value(config: &crate::config::Config, key: &str, json: bool) -> 
             value,
         })
     } else {
-        println!("{value}");
+        outln!("{value}")?;
         Ok(())
     }
 }

@@ -59,8 +59,8 @@ pub fn command(command: DaemonCommand, json: bool) -> anyhow::Result<()> {
                 });
             }
             match pid {
-                Some(pid) => println!("the daemon is running (pid {pid})"),
-                None => println!("the daemon is not running"),
+                Some(pid) => outln!("the daemon is running (pid {pid})")?,
+                None => outln!("the daemon is not running")?,
             }
             Ok(())
         }
@@ -80,7 +80,7 @@ fn report(json: bool, message: String) -> anyhow::Result<()> {
     if json {
         return print_json(ResultData::Message { message });
     }
-    println!("{message}");
+    outln!("{message}")?;
     Ok(())
 }
 

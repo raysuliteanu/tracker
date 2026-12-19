@@ -123,19 +123,19 @@ pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
         });
     }
     if new_account {
-        println!("created a sync account at {}", origin.as_str());
+        outln!("created a sync account at {}", origin.as_str())?;
     } else if args.join {
-        println!("joined the sync account at {}", origin.as_str());
+        outln!("joined the sync account at {}", origin.as_str())?;
     } else {
-        println!("finished enrolling with {}", origin.as_str());
+        outln!("finished enrolling with {}", origin.as_str())?;
     }
     if let Some(name) = renamed_inbox {
-        println!();
-        println!(
+        outln!()?;
+        outln!(
             "This device's own Inbox is now the project \"{name}\". To move its open tasks into the account's Inbox:"
-        );
-        println!();
-        println!("  tracker move --all-from '{name}' --project Inbox");
+        )?;
+        outln!()?;
+        outln!("  tracker move --all-from '{name}' --project Inbox")?;
     }
     Ok(())
 }
@@ -153,12 +153,12 @@ fn show_new_phrase(phrase: &RecoveryPhrase, origin: &Origin, json: bool) -> anyh
             renamed_inbox: None,
         })?;
     } else {
-        println!("Recovery phrase for your new sync account:");
-        println!();
-        println!("  {}", shown.as_str());
-        println!();
-        println!("{LOSS_WARNING}");
-        println!();
+        outln!("Recovery phrase for your new sync account:")?;
+        outln!()?;
+        outln!("  {}", shown.as_str())?;
+        outln!()?;
+        outln!("{LOSS_WARNING}")?;
+        outln!()?;
     }
     std::io::stdout()
         .flush()
@@ -195,10 +195,10 @@ fn re_enable(
             message: format!("re-enabled sync with {}", origin.as_str()),
         });
     }
-    println!(
+    outln!(
         "re-enabled sync with {}; pushed {pushed} pending changes",
         origin.as_str()
-    );
+    )?;
     Ok(())
 }
 
@@ -220,7 +220,7 @@ pub fn disable(json: bool) -> anyhow::Result<()> {
             message: message.to_owned(),
         });
     }
-    println!("{message}");
+    outln!("{message}")?;
     Ok(())
 }
 
@@ -247,9 +247,9 @@ pub fn devices(json: bool) -> anyhow::Result<()> {
     }
     for device in devices {
         if device.current {
-            println!("{}  (this device)", device.id);
+            outln!("{}  (this device)", device.id)?;
         } else {
-            println!("{}", device.id);
+            outln!("{}", device.id)?;
         }
     }
     Ok(())
@@ -286,23 +286,23 @@ pub fn status(json: bool) -> anyhow::Result<()> {
             rejected,
         });
     }
-    println!("sync: {}", state.replace('_', " "));
+    outln!("sync: {}", state.replace('_', " "))?;
     if let Some(relay) = relay {
-        println!("relay: {relay}");
+        outln!("relay: {relay}")?;
     }
-    println!(
+    outln!(
         "last success: {}",
         last_success.as_deref().unwrap_or("never")
-    );
-    println!("pending: {pending}");
+    )?;
+    outln!("pending: {pending}")?;
     if quarantined > 0 {
-        println!("quarantined: {quarantined} (from a device whose clock is more than a day ahead)");
+        outln!("quarantined: {quarantined} (from a device whose clock is more than a day ahead)")?;
     }
     if rejected > 0 {
-        println!("rejected: {rejected} (kept, but cannot be applied)");
+        outln!("rejected: {rejected} (kept, but cannot be applied)")?;
     }
     if let Some(error) = recorded.last_error {
-        println!("last error: {error}");
+        outln!("last error: {error}")?;
     }
     Ok(())
 }
@@ -317,7 +317,7 @@ pub fn accept(json: bool) -> anyhow::Result<()> {
     if json {
         return print_json(ResultData::Message { message });
     }
-    println!("{message}");
+    outln!("{message}")?;
     Ok(())
 }
 
@@ -462,7 +462,7 @@ pub fn repair(args: crate::cli::SyncRepairArgs, json: bool) -> anyhow::Result<()
     if json {
         return print_json(ResultData::Message { message });
     }
-    println!("{message}");
+    outln!("{message}")?;
     Ok(())
 }
 
@@ -487,12 +487,12 @@ pub fn now(json: bool) -> anyhow::Result<()> {
             rejected,
         });
     }
-    println!("synced: pushed {pushed}, pulled {pulled}");
+    outln!("synced: pushed {pushed}, pulled {pulled}")?;
     if quarantined > 0 {
-        println!("held {quarantined} changes from a device whose clock is more than a day ahead");
+        outln!("held {quarantined} changes from a device whose clock is more than a day ahead")?;
     }
     if rejected > 0 {
-        println!("kept {rejected} records that cannot be applied");
+        outln!("kept {rejected} records that cannot be applied")?;
     }
     Ok(())
 }
