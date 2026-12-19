@@ -1,4 +1,392 @@
 {
+  "$defs": {
+    "dependency": {
+      "additionalProperties": false,
+      "properties": {
+        "blocker": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "dropped": {
+          "description": "True when the dependency was dropped to resolve a cycle",
+          "type": "boolean"
+        },
+        "task": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task",
+        "blocker",
+        "dropped"
+      ],
+      "type": "object"
+    },
+    "op": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "body": {
+          "description": "The op's body, CBOR bytes",
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "device": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "hlc": {
+          "additionalProperties": false,
+          "properties": {
+            "counter": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "device": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "wall_ms": {
+              "description": "Unix time in milliseconds, UTC",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "wall_ms",
+            "counter",
+            "device"
+          ],
+          "type": "object"
+        },
+        "id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Such as task.create; unknown kinds are kept",
+          "type": "string"
+        },
+        "kind_ver": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "enum": [
+            "local",
+            "remote"
+          ]
+        },
+        "project": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "received_at": {
+          "description": "Unix time in milliseconds, UTC",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "device",
+        "actor",
+        "hlc",
+        "project",
+        "kind",
+        "kind_ver",
+        "body",
+        "received_at",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "project": {
+      "additionalProperties": false,
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "key": {
+          "description": "The prefix of the project's task names, such as TRK; absent until assigned",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "ranking": {
+          "enum": [
+            "computed",
+            "explicit"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "owner",
+        "ranking",
+        "archived"
+      ],
+      "type": "object"
+    },
+    "recurrence": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "daily"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "weekly"
+            },
+            "weekdays": {
+              "items": {
+                "enum": [
+                  "monday",
+                  "tuesday",
+                  "wednesday",
+                  "thursday",
+                  "friday",
+                  "saturday",
+                  "sunday"
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "weekdays"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "day": {
+              "maximum": 31,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "monthly"
+            }
+          },
+          "required": [
+            "kind",
+            "day"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "days": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "every_n_days"
+            }
+          },
+          "required": [
+            "kind",
+            "days"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "task": {
+      "additionalProperties": false,
+      "properties": {
+        "assignee": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "completed": {
+          "anyOf": [
+            {
+              "description": "Unix time in milliseconds, UTC",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created": {
+          "description": "Unix time in milliseconds, UTC",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "due": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "explicit_position": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "labels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "number": {
+          "description": "The task's number in its name, such as 12 in TRK-12; absent until assigned",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "occurrence_created": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "recurrence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/recurrence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "started": {
+          "anyOf": [
+            {
+              "description": "Unix time in milliseconds, UTC",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "active",
+            "waiting",
+            "done",
+            "cancelled"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "project",
+        "title",
+        "notes",
+        "status",
+        "due",
+        "priority",
+        "labels",
+        "assignee",
+        "created",
+        "started",
+        "completed",
+        "explicit_position",
+        "recurrence",
+        "occurrence_created"
+      ],
+      "type": "object"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "allOf": [
     {
@@ -12,12 +400,21 @@
       "then": {
         "properties": {
           "dependencies": {
+            "items": {
+              "$ref": "#/$defs/dependency"
+            },
             "type": "array"
           },
           "projects": {
+            "items": {
+              "$ref": "#/$defs/project"
+            },
             "type": "array"
           },
           "tasks": {
+            "items": {
+              "$ref": "#/$defs/task"
+            },
             "type": "array"
           }
         },
@@ -39,6 +436,9 @@
       "then": {
         "properties": {
           "ops": {
+            "items": {
+              "$ref": "#/$defs/op"
+            },
             "type": "array"
           }
         },
