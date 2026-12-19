@@ -178,3 +178,44 @@ fn sync_poll_seconds_defaults_to_300_and_is_bounded() {
         "a bad file is refused"
     );
 }
+
+#[test]
+fn a_default_project_that_no_longer_exists_can_still_be_seen_and_changed() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    assert!(run(temp.path(), &["add", "first"]).status.success());
+    std::fs::write(
+        temp.path().join("config.toml"),
+        "schema_version = 1\ndefault_project = \"gone\"\n",
+    )
+    .expect("write config");
+
+    let show = run(temp.path(), &["config", "show"]);
+    assert!(
+        show.status.success(),
+        "{}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    assert!(String::from_utf8_lossy(&show.stdout).contains("default_project = gone"));
+    let get = run(temp.path(), &["config", "get", "default_project"]);
+    assert_eq!(String::from_utf8_lossy(&get.stdout).trim(), "gone");
+
+    let add = run(temp.path(), &["add", "where does it go"]);
+    assert_eq!(add.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&add.stderr);
+    assert!(
+        stderr.contains("default project") && stderr.contains("tracker config set default_project"),
+        "{stderr}"
+    );
+
+    let set = run(temp.path(), &["config", "set", "default_project", "Inbox"]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    assert!(
+        run(temp.path(), &["add", "goes to the Inbox"])
+            .status
+            .success()
+    );
+}

@@ -196,7 +196,13 @@ pub(crate) fn find_project(
     let Some(value) = value else {
         let paths = tracker_store::StorePaths::discover()?;
         if let Some(project) = crate::config::Config::load(&paths)?.default_project {
-            return find_project(view, Some(&project), account_inbox);
+            return find_project(view, Some(&project), account_inbox).map_err(|_| {
+                crate::error::AppError::not_found(format!(
+                    "the default project \"{project}\" set in the config was not found; \
+                     pass --project, or change it with tracker config set default_project <project>"
+                ))
+                .into()
+            });
         }
         if let Some(inbox) = account_inbox {
             return if view.projects.contains_key(&inbox) {

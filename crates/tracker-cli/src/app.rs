@@ -1165,7 +1165,11 @@ fn load_config(paths: &tracker_store::StorePaths) -> anyhow::Result<crate::confi
         return Ok(config);
     };
     let context = Context::open()?;
-    let project = context.project(Some(&value))?;
+    // A project that no longer exists stays as written, so the setting can
+    // still be shown and changed; commands that use it report it then.
+    let Ok(project) = context.project(Some(&value)) else {
+        return Ok(config);
+    };
     let name = context
         .view()?
         .projects
