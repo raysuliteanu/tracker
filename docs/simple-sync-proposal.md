@@ -1,7 +1,7 @@
 # Tracker — Simple Sync for One Person: Proposal
 
 **Date:** 2026-12-18  
-**Status:** Proposal with options, for discussion. Not a decision: an ADR, and changes to the sync specifications, follow once options are chosen.  
+**Status:** Proposal with options, for discussion. Not a decision: an ADR, and changes to the sync specifications, follow once options are chosen. Owner's direction so far (2026-12-18): plain HTTP is the user's choice on any private network, not only a tailnet; a standalone `tracker-server` relay is fine; growing from one person to a shared setup must stay as simple and guided as possible (Part 6).  
 **Context:** the M2 manual validation ([`m2-runbook.md`](m2-runbook.md)), [sync guide](sync.md), [self-hosting guide](self-hosting.md), [encryption](sync-encryption.md) and [wire protocol](sync-wire-protocol.md) specifications.
 
 ## Why
@@ -23,9 +23,11 @@ change how it is set up. Sharing with other people comes later
 - **Goals:** a single user needs no setup at all, as today. Syncing a second
   device is a short guided flow, without reading documents. Running the flow
   again shows and changes the current settings. A home network or tailnet
-  needs no certificates, reverse proxy or Docker.
-- **Non-goals:** sharing between people; a hosted service; Windows (it follows
-  M2).
+  needs no certificates, reverse proxy or Docker. Setting up the relay on
+  another machine is one guided command. A setup that starts as one person in
+  a home lab can grow into one shared with others without starting over.
+- **Non-goals:** designing sharing itself, which is M5 (plan §6); a hosted
+  service; Windows (it follows M2).
 - **Anti-goals:** anything that weakens what the relay or the internet can see
   for relays reached over the public internet; prompts in ordinary commands
   (agents and scripts must never be stopped by one, AC-22); a setup flow that
@@ -85,7 +87,9 @@ the relay's origin and a one-time challenge, so they cannot be replayed.
 
 Allow `http://` relay origins only for private destinations, keep requiring
 HTTPS for everything else, and say what plain HTTP exposes when it is not a
-tailnet. Private destinations would be:
+tailnet. On a home network without a tailnet it is the user's choice
+(owner's direction): `tracker setup` says once what it leaves exposed and
+goes on. Private destinations would be:
 
 | Kind | Examples |
 | --- | --- |
@@ -110,7 +114,8 @@ internet, and the relay is a tailnet address that Tailscale reaches directly.
 
 ## Part 3: Where the relay runs
 
-The owner wants to decide this later. The options:
+The owner is fine with a standalone `tracker-server` relay (A), and has not
+ruled out the others. The options:
 
 | Option | What it buys | What it costs |
 | --- | --- | --- |
@@ -143,21 +148,85 @@ make that simpler:
   can certify other devices), which is a security design and review question.
   The phrase stays the way to recover with no device left.
 
+## Part 5: Setting up the relay
+
+The hard part of the M2 test was the relay, not the devices. A guided command
+on the device, modelled on Rex's `rex server install ssh://USER@HOST`, would
+set it up on another machine through the user's own SSH:
+
+```text
+$ tracker relay install ssh://ray@mac-mini
+Relay address for your devices: http://mac-mini:8080   (tailnet name)
+Will run on mac-mini:
+  curl -fsSL <release URL> -o ~/.local/bin/tracker-server   [y/N] y
+  write ~/Library/LaunchAgents/dev.tracker.server.plist      [y/N] y
+  launchctl bootstrap gui/501 ~/Library/LaunchAgents/...     [y/N] y
+Checking http://mac-mini:8080/v1/info ... ok
+Relay ready. Run `tracker setup` to start syncing with it.
+```
+
+Like Rex: it uses the system `ssh`, so the user's keys and config; it shows
+each remote command and asks before running it, or runs them all with
+`--yes`; running it again is safe and updates the relay; it ends by checking
+the relay answers. `tracker setup` can offer it when no relay is configured,
+and `tracker relay uninstall` undoes it.
+
+What it needs:
+
+- **A way to get `tracker-server` onto the machine.** Today the only way is
+  building from source with Cargo. Prebuilt release binaries for macOS and
+  Linux (and later Windows) would make it a download; building over SSH is
+  slow and needs Rust there; the Docker image brings Docker back.
+- **Service files for the relay**, as `tracker daemon install` writes for the
+  daemon: a systemd user unit with lingering, or a launchd agent.
+- **The relay's address,** which proofs bind: the tailnet name or private
+  address the devices will use, chosen once. Changing it later is a move
+  (`tracker sync repair --relay`).
+- **A public relay** stays the documented Docker and Caddy path, or a hosted
+  service; the guided install is for private networks first.
+
+## Part 6: Growing into sharing
+
+A project that starts as one person's home lab may later be shared with
+other people. That cannot be fully automatic, since other people need to
+reach the relay and be trusted, but each step should be one guided command
+rather than starting over. What this proposal should keep possible:
+
+1. **Same relay, more people.** The relay already supports invite codes;
+   turning them on and handing one to a person is a `tracker relay` or
+   `tracker setup` step. Who may read which project is the sharing design
+   (M5).
+2. **Reaching the relay.** People outside the home network need to reach it.
+   Two ways that keep the relay private: share the relay machine with their
+   tailnet (Tailscale's machine sharing), so plain HTTP stays enough; or move
+   to a public HTTPS relay. Moving is `tracker sync repair --relay` on each
+   device today. A guided `tracker setup` step could do it, and a signed
+   keyring record announcing the new relay could let the other devices follow
+   on their own, as long as they can still reach the old relay once.
+3. **No dead ends.** Nothing chosen for the home-lab case may need a new
+   account or phrase to grow: the relay address can change (repair), plain
+   HTTP can become HTTPS (a move), and a relay set up by
+   `tracker relay install` is the same `tracker-server` that a shared setup
+   uses.
+
 ## Suggested order
 
 1. `tracker setup` over the existing commands (Part 1), with the phrase as
    today (Part 4, first way). No protocol change.
 2. Plain HTTP on private networks (Part 2): an ADR and specification change,
    then code.
-3. Where the relay runs (Part 3), once decided; B would need the crate rule
-   question settled first.
-4. Pairing (Part 4, second way), with the sharing design, since both change
+3. Prebuilt `tracker-server` releases, then `tracker relay install` over SSH
+   (Part 5), which makes the standalone relay (Part 3, A) the easy path.
+4. Moving relays and inviting people as guided steps (Part 6), before or with
+   sharing (M5).
+5. Pairing (Part 4, second way), with the sharing design, since both change
    who can certify a device.
 
 ## Open questions for the owner
 
-- Part 3: standalone relay, relay in a daemon, or both.
-- Part 2: whether plain HTTP on a home network without a tailnet should be
-  allowed at all, or only over a tailnet.
+- Part 3: whether a relay inside a daemon (B) is wanted at all, now that the
+  standalone relay (A) is fine and Part 5 makes it easy to set up.
+- Part 5: how `tracker-server` reaches the relay machine: prebuilt release
+  binaries (proposed), building over SSH, or the Docker image.
 - Part 1: how much beyond sync belongs in `tracker setup`.
 - Part 4: whether pairing is worth a new certificate model before sharing.
