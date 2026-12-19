@@ -15,7 +15,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 - Daemon: `daemon start|stop|status|restart|install`. See [Sync](#sync).
 - Version: `version`.
 
-Set `default_project` with `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands there without `--project`. The human-readable project name is stored in `config.toml`; UUID values are accepted and normalized to names. The fallback is Inbox.
+Set `default_project` with `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands there without `--project`. `next`, `list`, `find` and `labels` also show only that project without `--project`; `--all-projects` shows every project. Without `default_project`, they show every project. The human-readable project name is stored in `config.toml`; UUID values are accepted and normalized to names. The fallback for `add` is Inbox. A default that no longer exists is an error naming it, until `--project` or `--all-projects` is given or the setting is changed.
 
 `sync_poll_seconds` sets how often the sync daemon syncs when nothing else wakes it: a whole number of seconds from 15 to 86400, default 300. `config get` and `config show` report the effective value.
 - Shells: `completions bash|zsh|fish`.

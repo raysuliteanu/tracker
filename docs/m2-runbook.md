@@ -77,7 +77,7 @@ Back up first. Nothing should go wrong, but this store holds your real tasks:
 ```sh
 tracker export --format log > ~/tracker-before-sync.json
 cp "$HOME/Library/Application Support/tracker/tracker.sqlite3" ~/tracker-before-sync.sqlite3
-tracker list | wc -l       # note the number of open tasks
+tracker list --all-projects | wc -l   # note the number of open tasks
 ```
 
 Then:
@@ -110,8 +110,8 @@ tracker sync devices       # two devices, this one marked
 **AC-26, history from before sync.** On Linux:
 
 ```sh
-tracker list | wc -l       # the same count as on the Mac before sync
-tracker list --status done | head
+tracker list --all-projects | wc -l   # the same count as on the Mac before sync
+tracker list --all-projects --status done | head
 ```
 
 The Mac's tasks, including done ones, are on Linux.
@@ -173,7 +173,7 @@ tracker daemon status      # running, on both
 ```
 
 Check that it syncs on its own: add a task on the Mac, wait a few seconds, and
-run `tracker list` on Linux. If it is not there, see Troubleshooting.
+run `tracker list --all-projects` on Linux. If it is not there, see Troubleshooting.
 
 ## Part 6: Keep using it (TRK-56)
 

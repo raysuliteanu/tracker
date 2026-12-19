@@ -478,11 +478,7 @@ fn project(command: ProjectCommand, json: bool) -> anyhow::Result<()> {
 fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     context.ensure_inbox()?;
-    let project = args
-        .project
-        .as_deref()
-        .map(|value| context.project(Some(value)))
-        .transpose()?;
+    let project = project_filter(&context, args.project.as_deref(), args.all_projects)?;
     let view = context.view()?;
     let ranked = rank(
         &view,
@@ -537,11 +533,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     context.ensure_inbox()?;
     let filter = tracker_store::ListFilter {
-        project: args
-            .project
-            .as_deref()
-            .map(|value| context.project(Some(value)))
-            .transpose()?,
+        project: project_filter(&context, args.project.as_deref(), args.all_projects)?,
         label: args.label,
         status: args.status.as_deref().map(str::parse).transpose()?,
         due: args.due.as_deref().map(parse_due_date).transpose()?,
@@ -660,13 +652,33 @@ fn list_projects(all: bool, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The project a read command shows: `--project`, else the configured
+/// `default_project` unless `--all-projects`, else every project (`None`).
+/// Unlike `add`, there is no Inbox fallback.
+fn project_filter(
+    context: &Context,
+    project: Option<&str>,
+    all_projects: bool,
+) -> anyhow::Result<Option<ProjectId>> {
+    if all_projects {
+        return Ok(None);
+    }
+    if project.is_none() {
+        let paths = tracker_store::StorePaths::discover()?;
+        if crate::config::Config::load(&paths)?
+            .default_project
+            .is_none()
+        {
+            return Ok(None);
+        }
+    }
+    // With no value, project() resolves the configured default.
+    context.project(project).map(Some)
+}
+
 fn labels(args: crate::cli::LabelsArgs, json: bool) -> anyhow::Result<()> {
     let context = Context::open()?;
-    let project = args
-        .project
-        .as_deref()
-        .map(|value| context.project(Some(value)))
-        .transpose()?;
+    let project = project_filter(&context, args.project.as_deref(), args.all_projects)?;
     let mut counts: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
     for task in context.view()?.tasks.values() {
         if project.is_none_or(|project| task.project == project) {
@@ -692,11 +704,7 @@ fn labels(args: crate::cli::LabelsArgs, json: bool) -> anyhow::Result<()> {
 fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     context.ensure_inbox()?;
-    let project = args
-        .project
-        .as_deref()
-        .map(|value| context.project(Some(value)))
-        .transpose()?;
+    let project = project_filter(&context, args.project.as_deref(), args.all_projects)?;
     let view = context.view()?;
     let mut tasks = context.store.find(&args.text, project)?;
     if let Some(label) = &args.label {

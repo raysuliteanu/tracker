@@ -209,3 +209,57 @@ fn project_list_shows_keys_names_and_open_tasks() {
     assert!(work["id"].as_str().is_some_and(|id| id.len() == 36));
     assert_eq!(projects[1]["archived"], true);
 }
+
+#[test]
+fn read_commands_use_the_configured_default_project() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let home = temp.path();
+    success(home, &["project", "add", "Work", "--key", "WRK"]);
+    success(home, &["add", "inbox task", "--label", "home"]);
+    success(
+        home,
+        &["add", "work task", "--project", "Work", "--label", "job"],
+    );
+    let lines = |args: &[&str]| success(home, args).lines().count();
+
+    // Without a configured default, every project.
+    for args in [&["next"][..], &["list"], &["find", "task"], &["labels"]] {
+        assert_eq!(lines(args), 2, "{args:?} without a default");
+    }
+
+    success(home, &["config", "set", "default_project", "Work"]);
+    for args in [&["next"][..], &["list"], &["find", "task"], &["labels"]] {
+        let output = success(home, args);
+        assert_eq!(
+            output.lines().count(),
+            1,
+            "{args:?} with a default: {output}"
+        );
+        assert!(
+            output.contains("work task") || output.contains("job"),
+            "{args:?}: {output}"
+        );
+        let all = [args, &["--all-projects"]].concat();
+        assert_eq!(lines(&all), 2, "{all:?}");
+        let inbox = [args, &["--project", "Inbox"]].concat();
+        let output = success(home, &inbox);
+        assert!(
+            output.contains("inbox task") || output.contains("home"),
+            "{inbox:?}: {output}"
+        );
+    }
+    let both = run(home, &["list", "--project", "Work", "--all-projects"]);
+    assert_eq!(both.status.code(), Some(2), "the two options conflict");
+
+    // A default that no longer exists is reported, not ignored.
+    // As when the config is edited by hand or copied from another machine.
+    std::fs::write(
+        home.join("config.toml"),
+        "schema_version = 1\ndefault_project = \"Gone\"\n",
+    )
+    .expect("write config");
+    let missing = run(home, &["next"]);
+    assert_eq!(missing.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Gone"));
+    assert_eq!(lines(&["next", "--all-projects"]), 2);
+}

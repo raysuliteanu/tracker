@@ -155,16 +155,23 @@ pub struct MoveArgs {
 
 #[derive(Debug, Args)]
 pub struct LabelsArgs {
-    /// Only labels on this project's tasks.
+    /// Only labels on this project's tasks. Defaults to default_project if set.
     #[arg(long)]
     pub project: Option<String>,
+    /// Every project, even with default_project set.
+    #[arg(long, conflicts_with = "project")]
+    pub all_projects: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct FindArgs {
     pub text: String,
+    /// Defaults to default_project if set.
     #[arg(long)]
     pub project: Option<String>,
+    /// Every project, even with default_project set.
+    #[arg(long, conflicts_with = "project")]
+    pub all_projects: bool,
     /// Only tasks with this label.
     #[arg(long)]
     pub label: Option<String>,
@@ -174,16 +181,24 @@ pub struct FindArgs {
 pub struct NextArgs {
     #[arg(long)]
     pub explain: bool,
+    /// Defaults to default_project if set.
     #[arg(long)]
     pub project: Option<String>,
+    /// Every project, even with default_project set.
+    #[arg(long, conflicts_with = "project")]
+    pub all_projects: bool,
     #[arg(long)]
     pub label: Option<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct ListArgs {
+    /// Defaults to default_project if set.
     #[arg(long)]
     pub project: Option<String>,
+    /// Every project, even with default_project set.
+    #[arg(long, conflicts_with = "project")]
+    pub all_projects: bool,
     #[arg(long)]
     pub label: Option<String>,
     #[arg(long)]

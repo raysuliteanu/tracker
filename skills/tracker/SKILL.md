@@ -36,13 +36,13 @@ tracker edit <task> [--title <title>] [--notes <text>]
                  [--clear-recur]
 tracker move <task> --project <name-or-id>
 tracker move --all-from <name-or-id> --project <name-or-id>
-tracker next [--explain] [--project <name-or-id>] [--label <label>]
-tracker list [--project <name-or-id>] [--label <label>]
+tracker next [--explain] [--project <name-or-id> | --all-projects] [--label <label>]
+tracker list [--project <name-or-id> | --all-projects] [--label <label>]
              [--status pending|active|waiting|done|cancelled]
              [--due YYYY-MM-DD] [--priority low|medium|high]
              [--sort created|due|priority|title] [--reverse]
-tracker find <text> [--project <name-or-id>] [--label <label>]
-tracker labels [--project <name-or-id>]
+tracker find <text> [--project <name-or-id> | --all-projects] [--label <label>]
+tracker labels [--project <name-or-id> | --all-projects]
 tracker view <task>
 tracker dep add <task> <blocker>
 tracker dep list <task>
@@ -70,7 +70,7 @@ tracker daemon start|stop|status|restart|install
 tracker completions bash|zsh|fish
 ```
 
-The first command creates an Inbox project and uses it as the fallback default. Set `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands in another project without `--project`. `sync_poll_seconds` (15 to 86400, default 300) sets how often the sync daemon polls. `sync enable` prints a new account's recovery phrase once; never store or log it. To join without a terminal, pipe the phrase to `--phrase-stdin`. A `warning: sync ...` line on stderr means sync needs attention; `tracker sync status` explains it, and the command itself still succeeded. With sync enabled, writes start the background daemon automatically; set `TRACKER_DAEMON=off` to prevent that. Projects default to computed ranking. Archived projects are hidden from active views. Anywhere a project is expected, use its name, its key, or its full UUID; `tracker project list` shows them. `project add` prints the key; `--json` also returns the UUID, which you need only if a name is ambiguous. Without `--key`, Tracker derives one from the name.
+The first command creates an Inbox project and uses it as the fallback default. Set `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands in another project without `--project`; `next`, `list`, `find` and `labels` then show only that project unless given `--project` or `--all-projects`. Pass `--project` explicitly when the user's default may differ from the project you mean. `sync_poll_seconds` (15 to 86400, default 300) sets how often the sync daemon polls. `sync enable` prints a new account's recovery phrase once; never store or log it. To join without a terminal, pipe the phrase to `--phrase-stdin`. A `warning: sync ...` line on stderr means sync needs attention; `tracker sync status` explains it, and the command itself still succeeded. With sync enabled, writes start the background daemon automatically; set `TRACKER_DAEMON=off` to prevent that. Projects default to computed ranking. Archived projects are hidden from active views. Anywhere a project is expected, use its name, its key, or its full UUID; `tracker project list` shows them. `project add` prints the key; `--json` also returns the UUID, which you need only if a name is ambiguous. Without `--key`, Tracker derives one from the name.
 
 Completing a recurring task creates its next occurrence, due after both today and the task's own due date. Completing early therefore skips to the following date, and completing late does not create the missed ones. `tracker view` on the completed task shows the new one under "Occurrence created".
 
