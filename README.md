@@ -52,9 +52,9 @@ The server's storage tests need Postgres. `just test-postgres` runs them against
 
 ## Releasing
 
-Releases are built by [dist](https://opensource.axo.dev/cargo-dist/), configured in `dist-workspace.toml`. To release version `X.Y.Z`:
+Releases are built by [dist](https://opensource.axo.dev/cargo-dist/), configured in `dist-workspace.toml`; `mise install` installs it and `git-cliff`. To release version `X.Y.Z`:
 
-1. Set `version = "X.Y.Z"` in `crates/tracker-cli/Cargo.toml` and `crates/tracker-server/Cargo.toml`, run `just ci`, and commit.
+1. Set `version = "X.Y.Z"` in `crates/tracker-cli/Cargo.toml` and `crates/tracker-server/Cargo.toml`, update the changelog with `git-cliff --tag vX.Y.Z -o CHANGELOG.md`, run `just ci`, and commit. `git-cliff` builds the changelog from the conventional commit messages (`cliff.toml`); dist uses that version's section as the release notes.
 2. Tag that commit `vX.Y.Z` and push the tag, for example with `git tag vX.Y.Z <commit>` and `git push origin vX.Y.Z`.
 3. The tag starts `.github/workflows/release.yml`, which builds both binaries on each platform and creates the GitHub release with the archives and checksums.
 

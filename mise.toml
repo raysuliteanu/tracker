@@ -1,3 +1,6 @@
 [tools]
 just = "1.59.0"
 "cargo:cargo-fuzz" = "0.13.2"
+# Release tools: changelog (cliff.toml) and release builds (dist-workspace.toml).
+git-cliff = "2.14.2"
+cargo-dist = "0.34.0"
