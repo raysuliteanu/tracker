@@ -1,3 +1,7 @@
+# List the available development workflows.
+default:
+    @just --list
+
 # Install the tracker binary in Cargo's binary directory.
 install:
     cargo install --path crates/tracker-cli
