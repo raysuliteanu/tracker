@@ -116,10 +116,41 @@ The command prints the code once; the relay stores only its digest.
 | `TRACKER_SERVER_DATABASE` | A SQLite path, or a `postgresql://` URL. | `tracker-server.sqlite3` |
 | `TRACKER_SERVER_INVITE_REQUIRED` | `1` to require an invite code to create an account. | `0` |
 | `TRACKER_SERVER_MAX_OP_BYTES` | The largest encrypted change the relay accepts, from 65536 to 1048576. Raise it only if a device reports changes too large to send, which can happen for tasks created before Tracker limited field sizes. Never lower it once changes are stored. | `65536` |
+| `TRACKER_SERVER_LOG` | Log filter, such as `info` or `debug`. | `info` |
+| `TRACKER_SERVER_LOG_FORMAT` | `text`, or `json` for a log collector. | `text` |
+| `TRACKER_SERVER_LOG_DETAIL` | `short`, or `full` to keep whole account and device IDs and client addresses during an investigation (see Logs). | `short` |
 | `TRACKER_SERVER_TRUSTED_PROXIES` | Comma-separated addresses or networks of proxies whose `X-Forwarded-For` names the client. Rate limits apply per client address. | none |
 
 The relay limits each client address to 600 requests and 20 challenges a
 minute, and each account to 1 GiB of ciphertext and 100,000 new ops an hour.
+
+## Logs
+
+The relay logs to stderr; your platform collects and rotates the logs:
+`docker compose logs relay` (add `-f` to follow) with Compose, or
+`journalctl -u <unit>` for a systemd service.
+
+- **At startup**, one line with the version, origin, listening address,
+  database (never a password), limits and log detail.
+- **For each request**, one line: its ID, method, route, status, error code,
+  the reason for a refusal, duration, sizes, the account and device it acted
+  for, and the client's address. Each response carries the same ID in
+  `X-Request-Id`, and users see it in errors as `(relay request <id>)`: ask
+  for it, then search the log for it.
+- **Storage errors**, inside the request that hit them; **rate-limit events**;
+  and a warning if a proxy's `X-Forwarded-For` is ignored because the proxy is
+  not in `TRACKER_SERVER_TRUSTED_PROXIES`.
+
+The logs never contain encrypted data, session tokens, proofs or invite codes.
+Account and device IDs are shortened to 8 characters and client addresses to
+their network (`/24`, `/48`), except in rate-limit events, which keep the full
+address for blocking but name no account. `TRACKER_SERVER_LOG_DETAIL=full` keeps
+everything, for an investigation; the startup line says when it is on. The
+reasoning is in [relay issues](relay-issues.md).
+
+A refused enrollment logs why. The most common reason on a new relay is
+"proof signature does not verify": the clients use another address than
+`TRACKER_SERVER_ORIGIN`.
 
 ## Connect your devices
 

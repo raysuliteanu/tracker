@@ -1,7 +1,7 @@
 # Tracker — Relay Issues and What an Operator Needs: Analysis
 
 **Date:** 2026-12-19  
-**Status:** Analysis for discussion. Decided (2026-12-19): the relay logs to stderr only, and the platform's standard tools collect and rotate the logs (docker logs, journald, launchd, Fly.io); there is no log file. The rest is open. It informs the relay's logs
+**Status:** Analysis for discussion. Decided (2026-12-19): the relay logs to stderr only, and the platform's standard tools collect and rotate the logs (docker logs, journald, launchd, Fly.io); there is no log file. The proposed defaults below were accepted and implemented (TRK-138), except the periodic summary; [self-hosting](self-hosting.md#logs) documents them. Revisit after the first real debugging session. It informs the relay's logs
 (TRK-138), remote log viewing (TRK-139) and account-side debugging (TRK-104).  
 **Context:** [wire protocol](sync-wire-protocol.md) (errors, limits, repair),
 [encryption specification](sync-encryption.md#threat-model) (what the relay may

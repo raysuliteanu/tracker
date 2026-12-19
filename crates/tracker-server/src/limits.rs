@@ -79,8 +79,15 @@ impl Limiter {
 
 /// The client's address: the peer, unless the peer is a trusted proxy, in which
 /// case the last address it added to `X-Forwarded-For`.
-fn client_address(peer: IpAddr, headers: &HeaderMap, trusted_proxies: &[ProxyNetwork]) -> IpAddr {
+pub(crate) fn client_address(
+    peer: IpAddr,
+    headers: &HeaderMap,
+    trusted_proxies: &[ProxyNetwork],
+) -> IpAddr {
     if !trusted_proxies.iter().any(|network| network.contains(peer)) {
+        if headers.contains_key("x-forwarded-for") {
+            warn_untrusted_proxy(peer);
+        }
         return peer;
     }
     headers
@@ -121,6 +128,8 @@ pub(crate) async fn limit<S: Clone + Send + Sync + 'static>(
     }
     for (kind, per_minute) in checks {
         if let Err(wait) = state.limiter.take((address, kind), per_minute, now) {
+            // In full, to allow blocking, but without the account.
+            tracing::info!(client = %address, limit = ?kind, "rate limited");
             let mut response =
                 crate::error_response(StatusCode::TOO_MANY_REQUESTS, ErrorCode::RateLimited, None);
             let seconds = wait.as_secs_f64().ceil().max(1.0) as u64;
@@ -131,4 +140,17 @@ pub(crate) async fn limit<S: Clone + Send + Sync + 'static>(
         }
     }
     next.run(request).await
+}
+
+/// Warns once that a peer sends `X-Forwarded-For` without being a trusted
+/// proxy: behind a proxy, every client then shares the proxy's rate limit.
+fn warn_untrusted_proxy(peer: IpAddr) {
+    static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::warn!(
+            %peer,
+            "X-Forwarded-For from a peer that is not a trusted proxy is ignored; \
+             if a proxy is in front of the relay, add it to TRACKER_SERVER_TRUSTED_PROXIES"
+        );
+    }
 }

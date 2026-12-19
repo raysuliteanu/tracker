@@ -527,7 +527,9 @@ directory. `TRACKER_DAEMON=off` stops commands from starting it.
 
 While sync is failing, every command prints one `warning: sync ...` line on
 stderr, until a sync succeeds; the command itself still works, and `--json`
-output is unaffected. `tracker sync status` explains the problem. Being offline
+output is unaffected. `tracker sync status` explains the problem. When the relay
+refused a request, the message ends with `(relay request <id>)`: give that ID to
+whoever runs the relay, and they can find the request in its log. Being offline
 is normal and is not reported, until a week passes without a successful sync
 while changes wait.
 

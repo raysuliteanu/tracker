@@ -14,6 +14,7 @@ use tracker_proto::{Error, ErrorCode};
 
 mod api;
 mod limits;
+mod logging;
 mod postgres;
 mod settings;
 mod sqlite;
@@ -21,6 +22,7 @@ mod storage;
 
 pub use api::Config;
 pub use limits::RateLimits;
+pub use logging::{LogDetail, LogFormat, LogSettings, init as init_logging};
 pub use postgres::PostgresStorage;
 pub use settings::{Command, Database, ProxyNetwork, Settings, USAGE, wants_help};
 pub use sqlite::SqliteStorage;
@@ -58,6 +60,11 @@ pub fn router<S: Storage + Clone + 'static>(storage: S, config: Config) -> Route
             state.clone(),
             limits::limit::<S>,
         ))
+        // Outside the rate limit, so refused requests are logged too.
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            logging::log_requests::<S>,
+        ))
         .with_state(state)
         .layer(middleware::map_response(no_store))
 }
@@ -75,7 +82,10 @@ pub(crate) fn error_response(
         code,
         index: index.map(|index| index as u64),
     };
-    (status, Json(error)).into_response()
+    let mut response = (status, Json(error)).into_response();
+    // For the request's log line.
+    response.extensions_mut().insert(code);
+    response
 }
 
 /// Protocol responses carry credentials and private records.

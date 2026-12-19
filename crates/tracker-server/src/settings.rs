@@ -29,6 +29,14 @@ Settings, from environment variables:
                                   65536 to 1048576 [default: 65536]
   TRACKER_SERVER_TRUSTED_PROXIES  Comma-separated proxy addresses or networks
                                   whose X-Forwarded-For names the client
+  TRACKER_SERVER_LOG              Log filter, such as info or debug
+                                  [default: info]
+  TRACKER_SERVER_LOG_FORMAT       text or json [default: text]
+  TRACKER_SERVER_LOG_DETAIL       short or full: full keeps whole account and
+                                  device IDs and client addresses, for an
+                                  investigation [default: short]
+
+Logs go to stderr, for the platform to collect: docker logs, journalctl.
 
 See docs/self-hosting.md.
 ";
@@ -70,6 +78,7 @@ pub struct Settings {
     pub address: String,
     pub database: Database,
     pub config: Config,
+    pub log: crate::LogSettings,
 }
 
 impl Settings {
@@ -123,6 +132,23 @@ impl Settings {
                     )
                 })?;
         }
+        let mut log = crate::LogSettings::default();
+        if let Some(filter) = var("TRACKER_SERVER_LOG") {
+            tracing_subscriber::EnvFilter::try_new(&filter)
+                .map_err(|error| format!("TRACKER_SERVER_LOG: {error}"))?;
+            log.filter = filter;
+        }
+        log.format = match var("TRACKER_SERVER_LOG_FORMAT").as_deref() {
+            None | Some("text") => crate::LogFormat::Text,
+            Some("json") => crate::LogFormat::Json,
+            Some(_) => return Err("TRACKER_SERVER_LOG_FORMAT must be text or json".to_owned()),
+        };
+        log.detail = match var("TRACKER_SERVER_LOG_DETAIL").as_deref() {
+            None | Some("short") => crate::LogDetail::Short,
+            Some("full") => crate::LogDetail::Full,
+            Some(_) => return Err("TRACKER_SERVER_LOG_DETAIL must be short or full".to_owned()),
+        };
+        config.log_detail = log.detail;
         let database = match var("TRACKER_SERVER_DATABASE") {
             Some(url) if url.starts_with("postgres://") || url.starts_with("postgresql://") => {
                 Database::Postgres(Box::new(url.parse().map_err(|_| {
@@ -137,6 +163,7 @@ impl Settings {
             address: var("TRACKER_SERVER_ADDRESS").unwrap_or_else(|| "127.0.0.1:8080".to_owned()),
             database,
             config,
+            log,
         })
     }
 }

@@ -1088,3 +1088,19 @@ fn sync_now_names_tasks_too_large_for_the_relay() {
         "{json}"
     );
 }
+
+/// A refusal names the relay's request ID, so the user can give the
+/// operator one ID to find in the relay's log (TRK-138).
+#[test]
+fn a_relay_refusal_names_its_request_id() {
+    let (_runtime, url) = relay_with(tracker_server::Config {
+        invite_required: true,
+        ..tracker_server::Config::new(ORIGIN.parse().expect("origin"))
+    });
+    let home = tempfile::tempdir().expect("home");
+    let output = tracker(home.path(), &url, &ENABLE, None);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let id = regex_lite::Regex::new(r"\(relay request [0-9a-f]{16}\)").expect("regex");
+    assert!(id.is_match(&stderr), "{stderr}");
+}

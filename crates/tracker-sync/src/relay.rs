@@ -58,6 +58,7 @@ impl<T: Transport + ?Sized> Relay<'_, T> {
             code: error.code,
             index: error.index,
             retry_after: response.retry_after,
+            request_id: response.request_id,
         })
     }
 }

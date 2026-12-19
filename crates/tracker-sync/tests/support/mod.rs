@@ -109,6 +109,11 @@ impl Transport for InProcess {
                 .headers()
                 .get(header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok()?.parse().ok());
+            let request_id = response
+                .headers()
+                .get("x-request-id")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
             let body = to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("body")
@@ -117,6 +122,7 @@ impl Transport for InProcess {
                 status,
                 body,
                 retry_after,
+                request_id,
             })
         })
     }
@@ -159,6 +165,7 @@ impl<T: Transport> Transport for ExpiresOnce<T> {
                 status: 401,
                 body: br#"{"code":"invalid_token"}"#.to_vec(),
                 retry_after: None,
+                request_id: None,
             });
         }
         self.inner.send(request)
@@ -400,6 +407,7 @@ impl<T: Transport> Transport for Rejecting<T> {
             status: 503,
             body: br#"{"code":"unavailable"}"#.to_vec(),
             retry_after: None,
+            request_id: None,
         })
     }
 }

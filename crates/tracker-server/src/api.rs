@@ -50,6 +50,8 @@ pub struct Config {
     pub max_batch_bytes: u64,
     pub quota: Quota,
     pub rate_limits: RateLimits,
+    /// How much personal metadata the logs keep.
+    pub log_detail: crate::LogDetail,
     /// Proxies whose `X-Forwarded-For` header names the client. Trust no
     /// other source of client addresses.
     pub trusted_proxies: Vec<crate::ProxyNetwork>,
@@ -68,6 +70,7 @@ impl Config {
                 max_bytes: 1024 * 1024 * 1024,
                 max_ops_per_hour: 100_000,
             },
+            log_detail: crate::LogDetail::Short,
             rate_limits: RateLimits {
                 requests_per_minute: 600,
                 challenges_per_minute: 20,
@@ -104,10 +107,14 @@ impl From<StorageError> for ApiError {
     fn from(error: StorageError) -> Self {
         match error {
             StorageError::IdentityConflict => {
+                crate::logging::record_reason("account or device exists with other keys");
                 Self(StatusCode::CONFLICT, ErrorCode::IdentityConflict, None)
             }
             StorageError::NotFound => not_found(),
-            StorageError::InvalidChallenge => invalid_proof(),
+            StorageError::InvalidChallenge => {
+                crate::logging::record_reason("challenge unknown, used or expired");
+                invalid_proof()
+            }
             StorageError::InvalidInvite => {
                 Self(StatusCode::FORBIDDEN, ErrorCode::InvalidInvite, None)
             }
@@ -121,7 +128,8 @@ impl From<StorageError> for ApiError {
             StorageError::DuplicateOpId { index } => invalid_request().at(index),
             StorageError::Backend(message) => {
                 // The detail stays in the server's log, never in a response.
-                eprintln!("storage error: {message}");
+                tracing::error!(error = %message, "storage error");
+                crate::logging::record_reason("storage error");
                 unavailable()
             }
         }
@@ -169,10 +177,19 @@ fn random<const N: usize>() -> Result<[u8; N], ApiError> {
     Ok(bytes)
 }
 
-fn verify(public: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> Result<(), ApiError> {
+/// Checks a signature; `reason` explains a failure in the log.
+fn verify(
+    public: &[u8; 32],
+    message: &[u8],
+    signature: &[u8; 64],
+    reason: &'static str,
+) -> Result<(), ApiError> {
     VerifyingKey::from_bytes(public)
         .and_then(|key| key.verify_strict(message, &Signature::from_bytes(signature)))
-        .map_err(|_| invalid_proof())
+        .map_err(|_| {
+            crate::logging::record_reason(reason);
+            invalid_proof()
+        })
 }
 
 /// Checks a proof against the stored challenge: right action, this relay's
@@ -188,8 +205,17 @@ async fn verified_request<S: Storage>(
         .storage
         .challenge(&challenge, now)
         .await?
-        .ok_or_else(invalid_proof)?;
+        .ok_or_else(|| {
+            crate::logging::record_reason("challenge unknown, used or expired");
+            invalid_proof()
+        })?;
+    crate::logging::record_identity(
+        request.account_id.as_bytes(),
+        request.device_id.as_bytes(),
+        state.config.log_detail,
+    );
     if request.action != action {
+        crate::logging::record_reason("challenge issued for another action");
         return Err(invalid_proof());
     }
     let frame = AuthProof {
@@ -201,7 +227,14 @@ async fn verified_request<S: Storage>(
         challenge,
     }
     .frame();
-    verify(request.device_key.as_bytes(), &frame, proof.as_bytes())?;
+    // The proof covers this relay's origin, so a client using another
+    // address for the relay fails here.
+    verify(
+        request.device_key.as_bytes(),
+        &frame,
+        proof.as_bytes(),
+        "proof signature does not verify; check that TRACKER_SERVER_ORIGIN matches the clients' --relay",
+    )?;
     Ok(request)
 }
 
@@ -221,7 +254,12 @@ fn certified_device(
     certificate: tracker_proto::Certificate,
 ) -> Result<Device, ApiError> {
     let frame = device_certificate_frame(request.account_id, request.device_id, request.device_key);
-    verify(account_key, &frame, certificate.as_bytes())?;
+    verify(
+        account_key,
+        &frame,
+        certificate.as_bytes(),
+        "device certificate does not verify against the account key",
+    )?;
     Ok(Device {
         device_id: request.device_id,
         device_key: request.device_key,
@@ -264,6 +302,7 @@ pub(crate) async fn create_account<S: Storage>(
         verified_request(&state, body.challenge, Action::Create, &body.proof, now).await?;
     let account_id: [u8; 32] = Sha256::digest(body.account_key.as_bytes()).into();
     if account_id != *request.account_id.as_bytes() {
+        crate::logging::record_reason("account key does not match the account ID");
         return Err(invalid_proof());
     }
     let first_device = certified_device(body.account_key.as_bytes(), &request, body.certificate)?;
@@ -343,6 +382,7 @@ pub(crate) async fn create_session<S: Storage>(
         .device(&request.account_id, &request.device_id)
         .await?;
     if enrolled.is_none_or(|device| device.device_key != request.device_key) {
+        crate::logging::record_reason("device is not enrolled, or its key changed");
         return Err(invalid_proof());
     }
     let token = SessionToken::from_bytes(random()?);
@@ -377,13 +417,25 @@ async fn authenticate<S: Storage>(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .and_then(|token| token.parse().ok())
-        .ok_or_else(invalid_token)?;
+        .ok_or_else(|| {
+            crate::logging::record_reason("missing or malformed bearer token");
+            invalid_token()
+        })?;
     let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-    state
+    let (account, device) = state
         .storage
         .session(&digest, now()?)
         .await?
-        .ok_or_else(invalid_token)
+        .ok_or_else(|| {
+            crate::logging::record_reason("session unknown or expired");
+            invalid_token()
+        })?;
+    crate::logging::record_identity(
+        account.as_bytes(),
+        device.as_bytes(),
+        state.config.log_detail,
+    );
+    Ok((account, device))
 }
 
 pub(crate) async fn device<S: Storage>(
@@ -634,6 +686,7 @@ pub(crate) async fn push<S: Storage>(
             signer.device_key.as_bytes(),
             &header.signature_frame(&envelope.ciphertext),
             envelope.sig.as_bytes(),
+            "envelope signature does not verify for its device",
         )
         .map_err(|_| invalid_envelope().at(index))?;
     }

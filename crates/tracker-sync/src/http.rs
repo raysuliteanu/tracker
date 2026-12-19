@@ -84,6 +84,11 @@ impl Transport for HttpTransport {
             .get("Retry-After")
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse().ok());
+        let request_id = response
+            .headers()
+            .get("X-Request-Id")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         let status = response.status().as_u16();
         let mut body = Vec::new();
         response
@@ -98,6 +103,7 @@ impl Transport for HttpTransport {
             status,
             body,
             retry_after,
+            request_id,
         })
     }
 }

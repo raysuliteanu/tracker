@@ -7,7 +7,8 @@ use std::process::ExitCode;
 use tracker_proto::InviteCode;
 
 use tracker_server::{
-    Command, Database, PostgresStorage, Settings, SqliteStorage, Storage, USAGE, router, wants_help,
+    Command, Database, PostgresStorage, Settings, SqliteStorage, Storage, USAGE, init_logging,
+    router, wants_help,
 };
 
 #[tokio::main]
@@ -25,6 +26,10 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Err(error) = init_logging(&settings.log) {
+        eprintln!("error: {error}");
+        return ExitCode::from(2);
+    }
     let result = match settings.database.clone() {
         Database::Sqlite(path) => match SqliteStorage::open(path).await {
             Ok(storage) => run(storage, settings).await,
@@ -58,11 +63,44 @@ async fn run<S: Storage + Clone + 'static>(
         }
         Command::Serve => {
             let listener = tokio::net::TcpListener::bind(&settings.address).await?;
-            eprintln!("tracker-server listening on {}", listener.local_addr()?);
+            let config = &settings.config;
+            tracing::info!(
+                version = env!("CARGO_PKG_VERSION"),
+                origin = %config.origin.as_str(),
+                address = %listener.local_addr()?,
+                database = %describe(&settings.database),
+                invite_required = config.invite_required,
+                max_op_bytes = config.max_ciphertext_bytes,
+                trusted_proxies = config.trusted_proxies.len(),
+                log_detail = ?settings.log.detail,
+                "tracker-server listening"
+            );
             let app = router(storage, settings.config)
                 .into_make_service_with_connect_info::<std::net::SocketAddr>();
             axum::serve(listener, app).await?;
         }
     }
     Ok(())
+}
+
+/// The database for the startup line, without a password.
+fn describe(database: &Database) -> String {
+    match database {
+        Database::Sqlite(path) => format!("sqlite {}", path.display()),
+        Database::Postgres(config) => {
+            let hosts: Vec<String> = config
+                .get_hosts()
+                .iter()
+                .map(|host| match host {
+                    tokio_postgres::config::Host::Tcp(name) => name.clone(),
+                    tokio_postgres::config::Host::Unix(path) => path.display().to_string(),
+                })
+                .collect();
+            format!(
+                "postgres {} database {}",
+                hosts.join(","),
+                config.get_dbname().unwrap_or("(default)")
+            )
+        }
+    }
 }

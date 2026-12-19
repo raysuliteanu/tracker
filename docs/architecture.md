@@ -51,7 +51,7 @@ Architecture is shaped by these PRD requirements, in priority order:
 | Client HTTP | `ureq` 3 with `rustls` (the `ring` provider) and `rustls-platform-verifier` | Blocking, which suits the CLI and the daemon's single sync loop. Trusts the operating system's certificate authorities. |
 | TUI | `ratatui` + `crossterm` | M3. |
 | Errors | `thiserror` in libraries; `anyhow` with `.context()` in binaries | |
-| Observability | `tracing` (+ `tracing-subscriber`); no OTel in the client | |
+| Observability | `tracing` (+ `tracing-subscriber`); no OTel in the client | The relay logs to stderr for the platform to collect, one line per request with an ID returned as `X-Request-Id`; IDs shortened and addresses truncated by default ([relay issues](relay-issues.md), [self-hosting](self-hosting.md#logs)). |
 | Testing | `proptest`, `insta`, `assert_cmd`, `cargo-fuzz`, `cargo-nextest` | §14. |
 | Time | `jiff` for civil dates, recurrence and local display | Dates are timezone-free in v1. |
 | Crypto | RustCrypto (`chacha20poly1305`, `hkdf`, `hmac`, `sha2`), `ed25519-dalek`, `bip39`, `getrandom`, `zeroize` | Selected in the [encryption specification](sync-encryption.md#primitives-and-review-evidence); §9.3. |

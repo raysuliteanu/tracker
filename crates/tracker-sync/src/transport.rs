@@ -23,6 +23,8 @@ pub struct Response {
     pub body: Vec<u8>,
     /// Seconds, from `Retry-After`.
     pub retry_after: Option<u64>,
+    /// The relay's ID for the request, from `X-Request-Id`, for its log.
+    pub request_id: Option<String>,
 }
 
 /// Failures before a response arrives. DNS failures, refused connections and

@@ -11,12 +11,18 @@ pub enum SyncError {
     #[error("the connection to the relay failed: {0}")]
     Connection(String),
     /// The relay answered with a protocol error.
-    #[error("the relay refused the request with status {status}: {code:?}")]
+    #[error(
+        "the relay refused the request with status {status}: {code:?}{}",
+        request_id.as_deref().map(|id| format!(" (relay request {id})")).unwrap_or_default()
+    )]
     Rejected {
         status: u16,
         code: ErrorCode,
         index: Option<u64>,
         retry_after: Option<u64>,
+        /// The relay's ID for the request, which its operator can find in
+        /// the relay's log.
+        request_id: Option<String>,
     },
     #[error("the relay's response breaks the protocol: {0}")]
     InvalidResponse(String),
