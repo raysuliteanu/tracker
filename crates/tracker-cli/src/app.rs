@@ -704,11 +704,16 @@ fn task_details_data(view: &tracker_core::View, task: TaskId) -> anyhow::Result<
     })))
 }
 
-fn format_timestamp(value: u64) -> anyhow::Result<String> {
+/// A stored UTC time in Unix milliseconds, for people: in the local time
+/// zone, with its offset so the conversion is unambiguous. JSON output keeps
+/// the stored UTC value.
+pub(crate) fn format_timestamp(value: u64) -> anyhow::Result<String> {
     let milliseconds =
         i64::try_from(value).context("task timestamp exceeds the supported range")?;
     Ok(jiff::Timestamp::from_millisecond(milliseconds)
         .context("task timestamp is outside the supported range")?
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime("%Y-%m-%d %H:%M:%S %:z")
         .to_string())
 }
 

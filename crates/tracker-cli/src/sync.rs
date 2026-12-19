@@ -290,9 +290,13 @@ pub fn status(json: bool) -> anyhow::Result<()> {
     if let Some(relay) = relay {
         outln!("relay: {relay}")?;
     }
+    let local_success = recorded
+        .last_success
+        .map(crate::app::format_timestamp)
+        .transpose()?;
     outln!(
         "last success: {}",
-        last_success.as_deref().unwrap_or("never")
+        local_success.as_deref().unwrap_or("never")
     )?;
     outln!("pending: {pending}")?;
     if quarantined > 0 {
