@@ -17,7 +17,8 @@
 - JSON results must have `schema_version` 1; otherwise report `tracker JSON schema_version <n> is not supported; this plugin expects 1`.
 - Notifications show the CLI's own first stdout line on success, and its `error: ...` line (without the `error: ` prefix) at `vim.log.levels.ERROR` on failure.
 - Keymap prefix `<leader>T` (configurable; `keymaps = false` turns them off); which-key group "tracker" when which-key is loaded.
-- Picker keys: `<CR>` view, `<A-s>` start, `<A-x>` done (snacks already uses `<C-s>` and `<C-d>`).
+- Picker keys (configurable): `<CR>` view; in the list's normal mode (after one `<Esc>`) `s` start and `d` done; while typing in the search box `<A-s>` start and `<A-x>` done (Alt; snacks already uses `<C-s>`, `<C-d>` and `<A-d>`). The picker's title shows the keys. The README notes that on macOS the terminal must send Option as Alt/Meta for the `<A-…>` keys.
+- `:help tracker` documents the plugin (`editors/nvim/doc/tracker.txt`); the generated `doc/tags` is not committed.
 - Tests never touch the user's store or installed `tracker`: `cmd` = `TRACKER_BIN`, `env` = `{ TRACKER_HOME = <temp>, TRACKER_DAEMON = "off" }`.
 - Commit with jj (`jj commit -m ... <paths>`), conventional commits mentioning TRK-144; run `just ci` and `just nvim-test` before each commit.
 
@@ -91,7 +92,7 @@ return {
 
 **Interfaces:**
 - Consumes: `cli.run`, `cli.config` (Task 1).
-- Produces: `require("tracker").setup(opts)` with `opts = { cmd?, env?, keymaps? = true, prefix? = "<leader>T" }`; functions `add(title?)`, `view(task?)`, `start(task?)`, `done(task?)`, `config()`, `next()`, `find(text)` (the last two call `picker`, Task 3; until then they may be stubs); `task_under_cursor() -> string|nil`; `float.show(title: string, lines: string[])`. `:Tracker {subcommand} [args]` with completion of the subcommand names `next add find view start done config`; no subcommand means `next`.
+- Produces: `require("tracker").setup(opts)` with `opts = { cmd?, env?, keymaps? = true, prefix? = "<leader>T", picker_keys? = { start = { "s", "<A-s>" }, done = { "d", "<A-x>" } } }`; functions `add(title?)`, `view(task?)`, `start(task?)`, `done(task?)`, `config()`, `next()`, `find(text)` (the last two call `picker`, Task 3; until then they may be stubs); `task_under_cursor() -> string|nil`; `float.show(title: string, lines: string[])`. `:Tracker {subcommand} [args]` with completion of the subcommand names `next add find view start done config`; no subcommand means `next`.
 
 - [ ] **Step 1: Write the failing tests:**
   - `add_notifies_the_cli_line`: `add("Write the report")` → notification `added INBOX-1`.
@@ -131,7 +132,7 @@ return {
 
 - [ ] **Step 2: Run `just nvim-test`** (Expected: the new tests fail).
 
-- [ ] **Step 3: Implement `picker.pick`.** With snacks (`pcall(require, "snacks")` and `Snacks.picker`): `Snacks.picker.pick` with items `{ text = "<name> <title>[ blocked by: ...]", task = item }`; `confirm` views; actions `start` and `done` on `<A-s>` and `<A-x>` in both `i` and `n` mode, each followed by `refresh` and `picker:find()` with the new items; the preview runs `tracker view <name>` asynchronously and sets the preview's lines when it returns, caching the text per name. Without snacks: `vim.ui.select(items, { prompt = title, format_item = ... }, function(item) actions.view(item) end)`.
+- [ ] **Step 3: Implement `picker.pick`.** With snacks (`pcall(require, "snacks")` and `Snacks.picker`): `Snacks.picker.pick` with items `{ text = "<name> <title>[ blocked by: ...]", task = item }` and a title such as `Tracker: next   s/<A-s> start  d/<A-x> done`; `confirm` views; actions `start` and `done` bound from `picker_keys`: the plain letters in the list window's normal mode (`win.list.keys`) and the `<A-…>` keys in the input window in `i` and `n` mode (`win.input.keys`), each followed by `refresh` and `picker:find()` with the new items; the preview runs `tracker view <name>` asynchronously and sets the preview's lines when it returns, caching the text per name. Without snacks: `vim.ui.select(items, { prompt = title, format_item = ... }, function(item) actions.view(item) end)`.
 
 - [ ] **Step 4: Run `just nvim-test`** (Expected: all pass) **and `just ci`. Then try it by hand in your own Neovim with snacks**: `:Tracker`, preview, `<A-s>`, `<A-x>`.
 
@@ -160,13 +161,18 @@ return {
 
 - [ ] **Step 5: Commit** `feat: :checkhealth tracker (TRK-144)`.
 
-### Task 5: Documentation and dogfooding setup
+### Task 5: Documentation, `:help tracker`, and dogfooding setup
 
 **Files:**
-- Create: `editors/nvim/README.md`
-- Modify: `USER_GUIDE.md` (a "Neovim" subsection in §11, Scripting and AI agents), `README.md` ("Learn more")
+- Create: `editors/nvim/README.md`, `editors/nvim/doc/tracker.txt`
+- Modify: `USER_GUIDE.md` (a "Neovim" subsection in §11, Scripting and AI agents), `README.md` ("Learn more"), `.gitignore` (`editors/nvim/doc/tags`)
+- Test: `editors/nvim/tests/help_test.lua`
 
-- [ ] **Step 1: Write `editors/nvim/README.md`**: requirements (Neovim 0.10+, `tracker` on `PATH`, snacks.nvim optional); installing with lazy.nvim from a checkout, exactly `{ dir = "~/src/tracker/editors/nvim", name = "tracker.nvim", opts = {} }`; the commands and keymaps tables from the spec; options (`cmd`, `env`, `keymaps`, `prefix`); `:checkhealth tracker`; a note that it moves to its own repository later (TRK-145).
+- [ ] **Step 0: Write the failing test `help_tracker_opens`**: run `:helptags editors/nvim/doc` (path from `run.lua`), then `:help tracker`; the current buffer's name ends with `doc/tracker.txt`, and `:help :Tracker`, `:help tracker-keymaps` and `:help tracker-setup` also open it. Run `just nvim-test` (Expected: fail, no help file).
+
+- [ ] **Step 0b: Write `doc/tracker.txt`** in Vim help format (`*tracker.txt*` header, a table of contents, and tags `*tracker*`, `*:Tracker*`, `*tracker-commands*`, `*tracker-keymaps*`, `*tracker-picker*`, `*tracker-setup*`, `*tracker-health*`), covering requirements, commands, keymaps, picker keys (including the macOS Option note), options and `:checkhealth tracker`, with a `vim:tw=78:ts=8:ft=help:norl:` modeline. Run `just nvim-test` (Expected: pass).
+
+- [ ] **Step 1: Write `editors/nvim/README.md`** (pointing to `:help tracker` for details): requirements (Neovim 0.10+, `tracker` on `PATH`, snacks.nvim optional); installing with lazy.nvim from a checkout, exactly `{ dir = "~/src/tracker/editors/nvim", name = "tracker.nvim", opts = {} }`; the commands and keymaps tables from the spec; options (`cmd`, `env`, `keymaps`, `prefix`); `:checkhealth tracker`; a note that it moves to its own repository later (TRK-145).
 
 - [ ] **Step 2: Add the guide and README links**, then run the repository's Markdown link check (as used for TRK-127) and `just ci`.
 

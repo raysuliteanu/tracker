@@ -92,8 +92,12 @@ prefix is configurable, and keymaps can be turned off.
 - snacks.nvim's picker when it is installed: each item shows the task's name
   and title (and `[blocked by ...]` as `next` does), and the preview shows
   `tracker view <task>`.
-- Actions: `<CR>` view; one key each for start and done, chosen so they do not
-  clash with snacks' own picker keys. After start or done, the list refreshes.
+- Actions: `<CR>` view; start and done on `s` and `d` in the list's normal
+  mode (after one `<Esc>`), and on `<A-s>` and `<A-x>` while typing in the
+  search box (snacks uses `<C-s>`, `<C-d>` and `<A-d>`); configurable, and
+  shown in the picker's title. On macOS the `<A-…>` keys need the terminal to
+  send Option as Alt. After start or done, the list refreshes (owner's choice,
+  2026-12-19).
 - Without snacks, `vim.ui.select` lists the same items; choosing one views it.
   Start and done are then commands only.
 
@@ -153,12 +157,12 @@ Requires Neovim 0.10 or later (`vim.system`).
 
 ### Docs
 
+`:help tracker` (`editors/nvim/doc/tracker.txt`, added at the owner's request);
 `editors/nvim/README.md`; a short "Neovim" section in `USER_GUIDE.md` pointing
 to it; the README's "Learn more".
 
 ## Left to the builder
 
-- The picker's start and done keys, avoiding snacks' defaults.
 - How CI installs Neovim (a release archive or an action), pinned to a version.
 - Floating window size and borders; following LazyVim's look where it is free.
 - Whether `:Tracker add` also accepts `--project` (useful, small; leave out if
