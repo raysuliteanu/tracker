@@ -1353,14 +1353,16 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                         .context("default project should exist")?;
                     config.default_project = Some(name);
                 }
+                "sync_poll" => {
+                    let duration = crate::config::Config::parse_sync_poll(&value)
+                        .map_err(|error| crate::error::AppError::usage(error.to_string()))?;
+                    config.sync_poll = Some(duration);
+                }
                 "sync_poll_seconds" => {
-                    let seconds = crate::config::Config::parse_sync_poll_seconds(&value)
-                        .ok_or_else(|| {
-                            crate::error::AppError::usage(
-                                "sync_poll_seconds must be a whole number from 15 to 86400",
-                            )
-                        })?;
-                    config.sync_poll_seconds = Some(seconds);
+                    return Err(crate::error::AppError::usage(
+                        "sync_poll_seconds is now sync_poll, a duration such as 5m",
+                    )
+                    .into());
                 }
                 "date_format" => {
                     let format: tracker_core::DateFormat =

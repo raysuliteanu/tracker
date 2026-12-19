@@ -364,7 +364,7 @@ stops the repeats.
 ```sh
 tracker config show                         # every setting
 tracker config get default_project
-tracker config set sync_poll_seconds 600
+tracker config set sync_poll 10m
 tracker config edit                         # open config.toml in $EDITOR
 tracker config path                         # where the files are
 ```
@@ -373,7 +373,7 @@ tracker config path                         # where the files are
 | --- | --- | --- |
 | `default_project` | The project for `add`, and the view for `next`, `list`, `find` and `labels` ([§5](#default-project)). Stored by name. | none |
 | `date_format` | How dates are shown and how numeric dates are typed: `YYYY-MM-DD`, `DD-MM-YYYY` or `MM-DD-YYYY` ([§4](#dates)). ISO dates are always accepted, and `--json` always uses them. | `YYYY-MM-DD` |
-| `sync_poll_seconds` | How often the sync daemon syncs when nothing else wakes it, from 15 to 86400. | 300 |
+| `sync_poll` | How often the sync daemon syncs when nothing else wakes it: a number and a unit, `s`, `m`, `h` or `d`, from `15s` to `1d`. Shown in its largest whole unit, so `120s` shows as `2m`. Older files' `sync_poll_seconds` is read, and written as `sync_poll` on the next save. | `5m` |
 | `data_dir` | Where the data lives (below). Edited in the file, not with `config set`. | the platform default |
 
 `config edit` checks the file when the editor closes and puts it back if it is
@@ -488,7 +488,7 @@ store elsewhere; `--secret-store os|file` chooses.
 
 Sync runs in the background. While sync is enabled, the first command that
 changes something starts the **daemon**, which syncs at once after every change,
-every `sync_poll_seconds` (five minutes by default), and when it starts. Only
+every `sync_poll` (five minutes by default), and when it starts. Only
 `sync enable`, `sync now` and `sync devices` contact the relay themselves, so a
 slow or unreachable relay never slows other commands down.
 

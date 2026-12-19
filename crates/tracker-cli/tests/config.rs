@@ -142,41 +142,85 @@ fn invalid_editor_changes_are_rejected_and_rolled_back() {
 }
 
 #[test]
-fn sync_poll_seconds_defaults_to_300_and_is_bounded() {
+fn sync_poll_takes_a_duration_and_shows_its_largest_whole_unit() {
     let temp = tempfile::tempdir().expect("temp directory");
-    let get = |home: &std::path::Path| {
-        String::from_utf8(run(home, &["config", "get", "sync_poll_seconds"]).stdout).expect("UTF-8")
-    };
-    assert_eq!(get(temp.path()).trim(), "300");
+    let home = temp.path();
+    let get =
+        || String::from_utf8(run(home, &["config", "get", "sync_poll"]).stdout).expect("UTF-8");
+    assert_eq!(get(), "5m\n", "300 seconds by default");
 
-    assert!(
-        run(temp.path(), &["config", "set", "sync_poll_seconds", "15"])
-            .status
-            .success()
-    );
-    assert_eq!(get(temp.path()).trim(), "15");
-    for bad in ["14", "86401", "soon"] {
-        let set = run(temp.path(), &["config", "set", "sync_poll_seconds", bad]);
-        assert_eq!(set.status.code(), Some(2), "{bad}");
+    for (value, shown) in [
+        ("15s", "15s"),
+        ("90s", "90s"),
+        ("120s", "2m"),
+        ("10m", "10m"),
+        ("60m", "1h"),
+        ("2h", "2h"),
+        ("1d", "1d"),
+        ("24h", "1d"),
+    ] {
+        let set = run(home, &["config", "set", "sync_poll", value]);
+        assert!(
+            set.status.success(),
+            "{value}: {}",
+            String::from_utf8_lossy(&set.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&set.stdout),
+            format!("{shown}\n"),
+            "{value}"
+        );
+        assert_eq!(get(), format!("{shown}\n"), "{value}");
     }
-    assert!(
-        run(
-            temp.path(),
-            &["config", "set", "sync_poll_seconds", "86400"]
-        )
-        .status
-        .success()
-    );
+    for bad in ["14s", "2d", "86401s", "300", "5", "1h30m", "5 m", "soon"] {
+        let set = run(home, &["config", "set", "sync_poll", bad]);
+        assert_eq!(set.status.code(), Some(2), "{bad}");
+        assert!(
+            String::from_utf8_lossy(&set.stderr).contains("5m"),
+            "{bad}: shows an example"
+        );
+    }
+    // The old key is a usage error that names the new one.
+    let old = run(home, &["config", "set", "sync_poll_seconds", "600"]);
+    assert_eq!(old.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&old.stderr).contains("sync_poll"));
 
     std::fs::write(
-        temp.path().join("config.toml"),
-        "schema_version = 1\nsync_poll_seconds = 5\n",
+        home.join("config.toml"),
+        "schema_version = 1\nsync_poll = \"5\"\n",
     )
     .expect("write config");
     assert!(
-        !run(temp.path(), &["config", "show"]).status.success(),
+        !run(home, &["config", "show"]).status.success(),
         "a bad file is refused"
     );
+}
+
+#[test]
+fn an_old_sync_poll_seconds_setting_is_read_then_rewritten_on_save() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let home = temp.path();
+    let config = home.join("config.toml");
+    std::fs::write(&config, "schema_version = 1\nsync_poll_seconds = 600\n").expect("write");
+
+    let get = run(home, &["config", "get", "sync_poll"]);
+    assert_eq!(String::from_utf8_lossy(&get.stdout), "10m\n");
+    assert!(
+        std::fs::read_to_string(&config)
+            .expect("read")
+            .contains("sync_poll_seconds"),
+        "reading does not rewrite the file"
+    );
+
+    let set = run(home, &["config", "set", "date_format", "DD-MM-YYYY"]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let text = std::fs::read_to_string(&config).expect("read");
+    assert!(text.contains("sync_poll = \"10m\""), "{text}");
+    assert!(!text.contains("sync_poll_seconds"), "{text}");
 }
 
 #[test]

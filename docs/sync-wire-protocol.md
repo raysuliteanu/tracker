@@ -254,8 +254,8 @@ stored envelope ID; retry enrollment/session with a fresh challenge and the
 same local enrollment intent. No ordinary local command waits on these calls.
 
 The daemon syncs when it starts, after a local change, when the network returns,
-and otherwise polls every `sync_poll_seconds`. This config value defaults to 300
-and must be from 15 to 86400.
+and otherwise polls every `sync_poll`, a duration from `15s` to `1d`
+(default `5m`; older configs call it `sync_poll_seconds`, in seconds).
 When sync is never enabled or disabled, do not resolve hosts or open sockets.
 During enable, enrollment calls are explicitly authorized by that command;
 background work cannot run until it has an enabled account. Re-enable the same

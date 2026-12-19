@@ -8,6 +8,7 @@ const SCHEMA_VERSION: u32 = 1;
 /// How often the daemon syncs when nothing wakes it, in seconds.
 const DEFAULT_SYNC_POLL_SECONDS: u32 = 300;
 const SYNC_POLL_SECONDS: std::ops::RangeInclusive<u32> = 15..=86_400;
+const SYNC_POLL_HELP: &str = "sync_poll must be a duration from 15s to 1d, such as 30s, 5m or 2h";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,8 +16,13 @@ pub struct Config {
     pub schema_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_project: Option<String>,
+    /// How often the daemon syncs, as a duration such as `5m` (TRK-133).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sync_poll_seconds: Option<u32>,
+    pub sync_poll: Option<String>,
+    /// The old name of `sync_poll`, in seconds. Read, then written as
+    /// `sync_poll` the next time the config is saved.
+    #[serde(default, skip_serializing)]
+    sync_poll_seconds: Option<u32>,
     /// Where the database and other data live, if not the platform default.
     /// Read by `StorePaths::discover`; edited in the file, since the data
     /// must be moved with it.
@@ -33,6 +39,7 @@ impl Default for Config {
         Self {
             schema_version: SCHEMA_VERSION,
             default_project: None,
+            sync_poll: None,
             sync_poll_seconds: None,
             data_dir: None,
             date_format: None,
@@ -50,8 +57,13 @@ impl Config {
             }
             Err(error) => return Err(error).context("read Tracker config"),
         };
-        let config: Self = toml::from_str(&text).context("parse Tracker config")?;
+        let mut config: Self = toml::from_str(&text).context("parse Tracker config")?;
         config.validate()?;
+        if let Some(seconds) = config.sync_poll_seconds.take()
+            && config.sync_poll.is_none()
+        {
+            config.sync_poll = Some(format_duration(seconds));
+        }
         Ok(config)
     }
 
@@ -79,8 +91,8 @@ impl Config {
             self.date_format().name().to_owned(),
         );
         values.insert(
-            "sync_poll_seconds".to_owned(),
-            self.sync_poll_seconds().to_string(),
+            "sync_poll".to_owned(),
+            format_duration(self.sync_poll_seconds()),
         );
         values
     }
@@ -93,15 +105,19 @@ impl Config {
     }
 
     pub fn sync_poll_seconds(&self) -> u32 {
-        self.sync_poll_seconds.unwrap_or(DEFAULT_SYNC_POLL_SECONDS)
+        self.sync_poll
+            .as_deref()
+            .and_then(parse_duration)
+            .or(self.sync_poll_seconds)
+            .unwrap_or(DEFAULT_SYNC_POLL_SECONDS)
     }
 
-    /// Parses and checks a `sync_poll_seconds` value.
-    pub fn parse_sync_poll_seconds(value: &str) -> Option<u32> {
-        value
-            .parse()
-            .ok()
+    /// Parses and checks a `sync_poll` value, returning it normalized.
+    pub fn parse_sync_poll(value: &str) -> anyhow::Result<String> {
+        parse_duration(value)
             .filter(|seconds| SYNC_POLL_SECONDS.contains(seconds))
+            .map(format_duration)
+            .ok_or_else(|| anyhow::anyhow!("{SYNC_POLL_HELP}, not {value:?}"))
     }
 
     fn validate(&self) -> anyhow::Result<()> {
@@ -116,6 +132,9 @@ impl Config {
         {
             anyhow::bail!("sync_poll_seconds must be from 15 to 86400, not {seconds}");
         }
+        if let Some(value) = &self.sync_poll {
+            Self::parse_sync_poll(value)?;
+        }
         if let Some(format) = &self.date_format {
             format.parse::<tracker_core::DateFormat>()?;
         }
@@ -125,5 +144,32 @@ impl Config {
             anyhow::bail!("data_dir must be an absolute path or start with ~/, not {data_dir:?}");
         }
         Ok(())
+    }
+}
+
+/// Seconds from one number and one unit: `s`, `m`, `h` or `d`.
+fn parse_duration(value: &str) -> Option<u32> {
+    let (count, unit) = value.split_at_checked(value.len().checked_sub(1)?)?;
+    if count.is_empty() || !count.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let seconds_per_unit = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
+        _ => return None,
+    };
+    count.parse::<u32>().ok()?.checked_mul(seconds_per_unit)
+}
+
+/// The largest whole unit: 300 seconds is `5m`, 90 seconds stays `90s`.
+fn format_duration(seconds: u32) -> String {
+    match seconds {
+        0 => "0s".to_owned(),
+        _ if seconds.is_multiple_of(86_400) => format!("{}d", seconds / 86_400),
+        _ if seconds.is_multiple_of(3_600) => format!("{}h", seconds / 3_600),
+        _ if seconds.is_multiple_of(60) => format!("{}m", seconds / 60),
+        _ => format!("{seconds}s"),
     }
 }

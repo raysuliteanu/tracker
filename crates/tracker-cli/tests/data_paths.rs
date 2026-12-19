@@ -95,9 +95,9 @@ fn a_config_kept_with_the_data_by_older_versions_moves_to_the_config_directory()
     let output = run(
         home,
         &[("XDG_CONFIG_HOME", &config_home)],
-        &["config", "get", "sync_poll_seconds"],
+        &["config", "get", "sync_poll"],
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "60\n");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1m\n");
     assert!(!legacy.exists());
     assert!(config_home.join("tracker/config.toml").exists());
 }
