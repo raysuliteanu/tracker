@@ -41,7 +41,10 @@ pub use ranking::{Factor, FactorName, RankFilter, RankedTask, rank};
 pub use recurrence::{RecurrenceRule, Weekday, next_due_date, occurrence_id, validate_recurrence};
 pub use sorting::{TaskSort, sort_tasks};
 pub use transition::{TaskState, transition};
-pub use validation::{parse_due_date, validate_label, validate_title};
+pub use validation::{
+    LABELS_MAX_PER_TASK, parse_due_date, validate_label, validate_label_count, validate_notes,
+    validate_project_name, validate_title,
+};
 pub use view::{
     DependencyRegister, FieldMeta, FieldValue, LabelRegister, Priority, Project, ProjectField,
     RankingMode, Stamp, Task, TaskField, TaskStatus, VersionedValue, View,

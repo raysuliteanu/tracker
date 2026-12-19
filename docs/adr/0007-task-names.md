@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-15
 - Deciders: Tracker owner
+- Superseded by: [0009](0009-two-character-project-keys.md) for the minimum key length only
 
 ## Context
 

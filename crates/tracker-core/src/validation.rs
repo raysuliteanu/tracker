@@ -9,19 +9,84 @@ pub fn validate_title(title: &str) -> Result<(), Error> {
     if length == 0 {
         return Err(invalid("title", "must contain at least one character"));
     }
-    if length > 200 {
-        return Err(invalid("title", "must contain at most 200 characters"));
+    if length > TITLE_MAX_CHARS {
+        return Err(invalid(
+            "title",
+            format!("must contain at most {TITLE_MAX_CHARS} characters"),
+        ));
     }
-    if title
-        .chars()
-        .any(|character| matches!(character, '\n' | '\r'))
-    {
+    if is_multiline(title) {
         return Err(invalid("title", "must be on one line"));
     }
     Ok(())
 }
 
-pub fn validate_label(_label: &str) -> Result<(), Error> {
+// Limits on what commands accept (TRK-123). Ops from storage or other devices
+// are applied whatever they hold. With these maxima, a task with every field
+// full still fits in the relay's default 64 KiB per op once sealed, which a
+// property test in tracker-sync checks.
+const TITLE_MAX_CHARS: usize = 200;
+const NOTES_MAX_BYTES: usize = 32 * 1024;
+const LABEL_MAX_CHARS: usize = 50;
+pub const LABELS_MAX_PER_TASK: usize = 20;
+const PROJECT_NAME_MAX_CHARS: usize = 100;
+
+fn is_multiline(text: &str) -> bool {
+    text.chars()
+        .any(|character| matches!(character, '\n' | '\r'))
+}
+
+pub fn validate_notes(notes: &str) -> Result<(), Error> {
+    if notes.len() > NOTES_MAX_BYTES {
+        return Err(invalid(
+            "notes",
+            format!("must be at most 32 KiB, but are {} bytes", notes.len()),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_label(label: &str) -> Result<(), Error> {
+    let length = label.chars().count();
+    if length == 0 || length > LABEL_MAX_CHARS {
+        return Err(invalid(
+            "label",
+            format!("must contain 1 to {LABEL_MAX_CHARS} characters"),
+        ));
+    }
+    if is_multiline(label) {
+        return Err(invalid("label", "must be on one line"));
+    }
+    if label.contains(',') {
+        return Err(invalid("label", "must not contain a comma"));
+    }
+    if label.trim() != label {
+        return Err(invalid("label", "must not start or end with whitespace"));
+    }
+    Ok(())
+}
+
+pub fn validate_label_count(count: usize) -> Result<(), Error> {
+    if count > LABELS_MAX_PER_TASK {
+        return Err(invalid(
+            "labels",
+            format!("a task can have at most {LABELS_MAX_PER_TASK} labels"),
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_project_name(name: &str) -> Result<(), Error> {
+    let length = name.chars().count();
+    if length == 0 || length > PROJECT_NAME_MAX_CHARS {
+        return Err(invalid(
+            "project name",
+            format!("must contain 1 to {PROJECT_NAME_MAX_CHARS} characters"),
+        ));
+    }
+    if is_multiline(name) {
+        return Err(invalid("project name", "must be on one line"));
+    }
     Ok(())
 }
 
@@ -125,11 +190,17 @@ mod tests {
     }
 
     #[test]
-    fn labels_are_free_form_strings() {
-        for label in ["", "work", "two words", "multi\nline", "☃", " a "] {
+    fn labels_are_short_free_text_on_one_line() {
+        for label in ["work", "two words", "☃", "a"] {
             assert!(
                 validate_label(label).is_ok(),
                 "label {label:?} should be valid"
+            );
+        }
+        for label in ["", "multi\nline", " a ", "a,b"] {
+            assert!(
+                validate_label(label).is_err(),
+                "label {label:?} should be invalid"
             );
         }
     }

@@ -6,6 +6,8 @@ use crate::{
 };
 
 const MAX_KEY_LENGTH: usize = 10;
+/// New keys need two characters (TRK-123); older one-letter keys still work.
+const MIN_NEW_KEY_LENGTH: usize = 2;
 const INBOX_KEY: &str = "INBOX";
 const FALLBACK_KEY: &str = "PRJ";
 const MIN_SUFFIX_LENGTH: usize = 2;
@@ -128,9 +130,22 @@ pub fn normalize_key(key: &str) -> Result<String, Error> {
     Ok(key.to_ascii_uppercase())
 }
 
+/// Validates a key for a new or changed project: at least two characters.
+fn normalize_new_key(key: &str) -> Result<String, Error> {
+    match normalize_key(key) {
+        Ok(key) if key.len() >= MIN_NEW_KEY_LENGTH => Ok(key),
+        _ => Err(Error::InvalidField {
+            field: "project key",
+            reason: format!(
+                "expected {MIN_NEW_KEY_LENGTH} to {MAX_KEY_LENGTH} letters or digits, starting with a letter"
+            ),
+        }),
+    }
+}
+
 /// Returns the normalized key if no other project uses it or ever used it.
 pub(crate) fn claim_key(view: &View, project: ProjectId, key: &str) -> Result<String, Error> {
-    let key = normalize_key(key)?;
+    let key = normalize_new_key(key)?;
     if key_is_taken(view, project, &key) {
         return Err(Error::ProjectKeyTaken(key));
     }
@@ -160,7 +175,7 @@ pub(crate) fn derive_key(view: &View, project: ProjectId, name: &str) -> String 
     } else {
         words.concat().chars().take(3).collect()
     };
-    let base = normalize_key(&candidate).unwrap_or_else(|_| FALLBACK_KEY.to_owned());
+    let base = normalize_new_key(&candidate).unwrap_or_else(|_| FALLBACK_KEY.to_owned());
     let mut key = base.clone();
     let mut suffix = 2_u32;
     while key_is_taken(view, project, &key) {
@@ -316,7 +331,7 @@ mod tests {
             ("Inbox", "INBOX"),
             ("YouTube channel", "YC"),
             ("a b c d e", "ABCD"),
-            ("X", "X"),
+            ("X", "PRJ"),
             ("2026 goals", "PRJ"),
             ("日本語", "PRJ"),
             ("", "PRJ"),

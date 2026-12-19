@@ -75,12 +75,12 @@ Tracker is a local-first task manager for one person that is easier to start wit
 | Field | Required | Rules |
 | --- | --- | --- |
 | Title | Yes | Single line, 1–200 characters. |
-| Notes | No | Free text, multi-line. Edited in `$EDITOR` when requested. |
+| Notes | No | Free text, multi-line, at most 32 KiB. Edited in `$EDITOR` when requested. |
 | Project | Yes | Defaults to the user's inbox project if none is given. |
 | Status | Yes | One of the statuses in §6.2. Defaults to pending. |
 | Due date | No | Date only in v1. No time-of-day. |
 | Priority | No | low, medium, or high. Defaults to none. Fixed scale; not customizable. |
-| Labels | No | Free-form strings. Multiple per task. |
+| Labels | No | Free text on one line, 1–50 characters, without commas or leading or trailing whitespace. At most 20 per task. |
 | Assignee | No | Shared projects only. One person. |
 | Recurrence | No | See §6.4. |
 

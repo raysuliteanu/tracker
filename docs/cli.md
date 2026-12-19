@@ -20,13 +20,15 @@ Set `default_project` with `tracker config set default_project <name-or-uuid>` t
 `sync_poll_seconds` sets how often the sync daemon syncs when nothing else wakes it: a whole number of seconds from 15 to 86400, default 300. `config get` and `config show` report the effective value.
 - Shells: `completions bash|zsh|fish`.
 
+Commands limit the text they accept: a title has 1 to 200 characters on one line; notes at most 32 KiB; a label 1 to 50 characters on one line, without commas or leading or trailing whitespace, and at most 20 per task; a project name 1 to 100 characters on one line. These keep every task small enough to sync. Values stored before the limits, or received from another device, are kept, and any label can still be removed. A value over a limit fails with exit code 2 (invalid input).
+
 Commands do not prompt. Notes and configuration open `$EDITOR` only when explicitly requested with `--edit-notes` or `config edit`. `add` and `edit` accept `--notes` values that start with a hyphen, such as `--notes "- first item"`.
 
 ## Task names
 
 Tasks are shown as `<project key>-<number>`, for example `TRK-12`. Any command that takes a task accepts its name in any letter case, or any unambiguous prefix of its ID. `view` shows both. Options that take a project accept its name, key or full ID.
 
-A key has 1 to 10 letters or digits and starts with a letter. `project add` derives one from the project name unless you pass `--key`, and prints it. `project key` changes it; names with the old key still work, and no other project can take it.
+A key has 2 to 10 letters or digits and starts with a letter ([ADR 0009](adr/0009-two-character-project-keys.md)); one-letter keys from older versions still work. `project add` derives one from the project name unless you pass `--key`, and prints it. `project key` changes it; names with the old key still work, and no other project can take it.
 
 A number is never reused. If two devices give out the same number before they sync, both tasks keep it and are shown with part of their ID, such as `TRK-12.5c`. The plain name `TRK-12` then exits with code 4 and lists the choices, so a script never changes the wrong task.
 

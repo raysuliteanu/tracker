@@ -9,7 +9,8 @@ use crate::{
     AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, Op, OpId, OpKind, Priority,
     ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceChange, RecurrenceRule,
     TaskCreate, TaskId, TaskLabel, TaskSet, TaskState, TaskStatus, View, encode_body,
-    next_due_date, occurrence_id, transition, validate_label, validate_title,
+    next_due_date, occurrence_id, transition, validate_label, validate_label_count, validate_notes,
+    validate_project_name, validate_title,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -67,6 +68,7 @@ pub fn add_project_with_key(
     if view.projects.contains_key(&project) {
         return Err(Error::ProjectAlreadyExists(project));
     }
+    validate_project_name(&name)?;
     let key = match key {
         Some(key) => claim_key(view, project, key)?,
         None => derive_key(view, project, &name),
@@ -90,6 +92,7 @@ pub fn rename_project(
     meta: OpMeta,
 ) -> Result<Op, Error> {
     get_project(view, project)?;
+    validate_project_name(&name)?;
     operation(
         meta,
         project,
@@ -160,9 +163,13 @@ pub fn add_task(view: &View, command: AddTask, meta: OpMeta) -> Result<Op, Error
         return Err(Error::TaskAlreadyExists(command.task));
     }
     validate_title(&command.title)?;
+    if let Some(notes) = &command.notes {
+        validate_notes(notes)?;
+    }
     for label in &command.labels {
         validate_label(label)?;
     }
+    validate_label_count(command.labels.len())?;
 
     named_operation(
         meta,
@@ -196,6 +203,9 @@ pub fn set_task_fields(
     let current = get_task(view, task)?;
     if let Some(title) = &patch.title {
         validate_title(title)?;
+    }
+    if let Some(Some(notes)) = &patch.notes {
+        validate_notes(notes)?;
     }
     let set = TaskSet {
         task: current.id,
@@ -331,8 +341,13 @@ pub fn set_label(
     change: LabelChange,
     meta: OpMeta,
 ) -> Result<Op, Error> {
-    validate_label(&label)?;
     let current = get_task(view, task)?;
+    // Removing is always allowed, so labels stored before the limits, or
+    // added on another device, can be taken off.
+    if change == LabelChange::Add && !current.labels.contains(&label) {
+        validate_label(&label)?;
+        validate_label_count(current.labels.len() + 1)?;
+    }
     let target = TaskLabel {
         task: current.id,
         label,

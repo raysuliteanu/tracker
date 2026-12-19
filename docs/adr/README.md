@@ -10,3 +10,4 @@
 | [0006](0006-move-tasks-by-copy.md) | Move tasks between projects by copy and close | accepted |
 | [0007](0007-task-names.md) | Name tasks with a project key and a stored number | accepted |
 | [0008](0008-macos-secret-file-default.md) | Keep device secrets in a file by default on macOS | accepted |
+| [0009](0009-two-character-project-keys.md) | Require at least two characters in new project keys | accepted |

@@ -10,6 +10,7 @@ Tracker is an offline-first, non-interactive personal task CLI. Use it to record
 ## Rules
 
 - Do not prompt the user through Tracker; commands never ask for interactive input.
+- Field limits: title 1–200 characters on one line; notes at most 32 KiB; labels 1–50 characters on one line, no commas, no leading or trailing whitespace, at most 20 per task; project names 1–100 characters on one line; project keys 2–10 letters or digits, starting with a letter. Over a limit, the command fails and stores nothing.
 - Notes open `$EDITOR` only when `--edit-notes` is explicitly requested. `config edit` opens it only on request. `add` and `edit` accept `--notes` values that start with a hyphen, such as `--notes "- first item"`.
 - Put `--json` before a data command when automation needs structured output, for example `tracker --json next`.
 - Data is written to stdout. Warnings go to stderr; JSON stdout remains valid when warnings exist. Completing a blocked task succeeds and warns with the names of its open blockers. `import` and `admin rebuild` warn when they keep but skip operations they cannot use.
