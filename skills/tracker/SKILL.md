@@ -39,7 +39,7 @@ tracker list [--project <name-or-id>] [--label <label>]
              [--status pending|active|waiting|done|cancelled]
              [--due YYYY-MM-DD] [--priority low|medium|high]
              [--sort created|due|priority|title] [--reverse]
-tracker find <text> [--project <name-or-id>]
+tracker find <text> [--project <name-or-id>] [--label <label>]
 tracker view <task>
 tracker dep add <task> <blocker>
 tracker dep list <task>

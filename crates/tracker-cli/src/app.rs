@@ -530,7 +530,10 @@ fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
         .map(|value| context.project(Some(value)))
         .transpose()?;
     let view = context.view()?;
-    let tasks = context.store.find(&args.text, project)?;
+    let mut tasks = context.store.find(&args.text, project)?;
+    if let Some(label) = &args.label {
+        tasks.retain(|task| task.labels.contains(label));
+    }
     if json {
         let names = TaskNames::new(&view);
         return print_json(ResultData::Tasks(

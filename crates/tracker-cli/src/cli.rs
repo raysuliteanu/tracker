@@ -149,6 +149,9 @@ pub struct FindArgs {
     pub text: String,
     #[arg(long)]
     pub project: Option<String>,
+    /// Only tasks with this label.
+    #[arg(long)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Args)]

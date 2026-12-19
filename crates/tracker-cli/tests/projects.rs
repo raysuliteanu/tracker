@@ -91,3 +91,39 @@ fn project_lifecycle_and_ranking_mode_work_through_cli() {
     success(temp.path(), &["project", "archive", "Team"]);
     assert!(success(temp.path(), &["next", "--project", "Team"]).is_empty());
 }
+
+#[test]
+fn find_filters_by_label_together_with_project() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    success(temp.path(), &["project", "add", "Work"]);
+    success(temp.path(), &["add", "needle one", "--label", "urgent"]);
+    success(temp.path(), &["add", "needle two"]);
+    success(
+        temp.path(),
+        &[
+            "add",
+            "needle three",
+            "--label",
+            "urgent",
+            "--project",
+            "Work",
+        ],
+    );
+
+    let urgent = success(temp.path(), &["find", "needle", "--label", "urgent"]);
+    assert!(
+        urgent.contains("needle one") && urgent.contains("needle three"),
+        "{urgent}"
+    );
+    assert!(!urgent.contains("needle two"), "{urgent}");
+
+    let both = success(
+        temp.path(),
+        &["find", "needle", "--label", "urgent", "--project", "Work"],
+    );
+    assert_eq!(both.lines().count(), 1, "{both}");
+    assert!(both.contains("needle three"));
+
+    let none = success(temp.path(), &["find", "needle", "--label", "missing"]);
+    assert!(none.is_empty(), "{none}");
+}
