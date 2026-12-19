@@ -121,3 +121,35 @@ fn errors_that_are_not_about_usage_print_only_the_message() {
     );
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
 }
+
+#[test]
+fn starting_an_active_task_warns_and_changes_nothing() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    run(temp.path(), &["add", "busy"]);
+    let first = run(temp.path(), &["start", "INBOX-1"]);
+    assert!(first.status.success());
+    assert!(first.stderr.is_empty());
+    let ops = Store::open(temp.path().join("tracker.sqlite3"))
+        .expect("store")
+        .all_ops()
+        .expect("ops")
+        .len();
+
+    let second = run(temp.path(), &["start", "INBOX-1"]);
+
+    assert_eq!(second.status.code(), Some(0));
+    assert_eq!(second.stdout, first.stdout, "stdout is unchanged");
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(
+        stderr.starts_with("warning: INBOX-1 is already active, since "),
+        "{stderr}"
+    );
+    let after = Store::open(temp.path().join("tracker.sqlite3"))
+        .expect("store")
+        .all_ops()
+        .expect("ops")
+        .len();
+    assert_eq!(after, ops, "nothing is stored");
+    let json = run(temp.path(), &["--json", "start", "INBOX-1"]);
+    serde_json::from_slice::<serde_json::Value>(&json.stdout).expect("JSON stdout stays valid");
+}

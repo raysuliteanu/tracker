@@ -138,8 +138,18 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
 
 fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
+    let mut already_active = None;
     let (task, blockers) = context.write(|writer| {
         let task = writer.task(&args.id)?;
+        // Starting an active task changes nothing (PRD §6.2), but another
+        // agent may be working on it, so say so.
+        if status == TaskStatus::Active
+            && let Some(current) = writer.view().tasks.get(&task)
+            && current.status == TaskStatus::Active
+        {
+            already_active = Some(current.started);
+            return Ok((task, Vec::new()));
+        }
         let meta = writer.next_meta()?;
         let mut blockers = Vec::new();
         let ops = if status == TaskStatus::Done {
@@ -169,6 +179,16 @@ fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
         eprintln!(
             "warning: completed blocked task; open blockers: {}",
             blockers.join(", ")
+        );
+    }
+    if let Some(started) = already_active {
+        let since = started
+            .map(format_timestamp)
+            .transpose()?
+            .unwrap_or_else(|| "an unknown time".to_owned());
+        eprintln!(
+            "warning: {} is already active, since {since}; someone else may be working on it",
+            context.display_task(task)?
         );
     }
     if json {

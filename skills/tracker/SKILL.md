@@ -120,7 +120,8 @@ tracker --json add "Implement the requested change" --project contextus --label 
 # See what is next as JSON.
 tracker --json next --project contextus
 
-# Start the task by name.
+# Start the task by name. If it warns that the task is already active,
+# someone else may be working on it: ask before continuing.
 tracker start <task>
 
 # Re-read or edit when necessary, then complete it.

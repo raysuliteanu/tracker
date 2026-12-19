@@ -16,9 +16,9 @@ tracker next --project tracker --label m2
 tracker view <task>
 ```
 
-1. If `view` shows the task as active, someone else may be working on it; ask
-   first. `tracker start` does not warn about this. Otherwise run
-   `tracker start <task>` before changing anything.
+1. Run `tracker start <task>` before changing anything. If the task is already
+   active, `start` changes nothing and warns on stderr that someone else may
+   be working on it, and since when; ask before continuing.
 2. Read what the notes point to. For milestone tasks, the row in
    `docs/implementation-plan.md` is authoritative, not the task title.
 3. Write a failing test, implement, and run `just ci`.

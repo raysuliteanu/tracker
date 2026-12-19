@@ -4,7 +4,7 @@ Run `tracker help` or `tracker <command> --help` for the complete argument list.
 
 ## Commands
 
-- Capture and change: `add`, `done`, `start`, `wait`, `cancel`, `reopen`, `edit`.
+- Capture and change: `add`, `done`, `start`, `wait`, `cancel`, `reopen`, `edit`. `start` on a task that is already active changes nothing, exits 0 with the usual output, and warns on stderr that the task has been active since its start time, since someone else may be working on it.
 - Move: `move <task> --project <target>` or `move --all-from <project> --project <target>`. See [Moving tasks](#moving-tasks).
 - Dependencies: `dep add <task> <blocker>`, `dep list <task>`, `dep remove <task> <blocker>`.
 - Read: `next`, `next --explain`, `list [--sort created|due|priority|title] [--reverse]`, `find <text> [--project <name-or-id>]`, `view <task>`. `view` shows full task details, including notes, project name, recurrence, timestamps, dependencies, and open blockers. `list` shows the oldest tasks first by default. Tasks without a due date or priority come last when sorting by that field, in both directions. Blocked tasks remain in `next`, below unblocked tasks, and show their open blockers by name.
