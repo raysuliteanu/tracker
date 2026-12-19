@@ -15,7 +15,13 @@ resolver = "3"
 edition = "2024"
 rust-version = "1.100"
 publish = false
+repository = "https://github.com/raysuliteanu/tracker"
 
 [workspace.lints.clippy]
 expect_used = "warn"
 unwrap_used = "warn"
+
+# Release builds made by dist (dist-workspace.toml).
+[profile.dist]
+inherits = "release"
+lto = "thin"

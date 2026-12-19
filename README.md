@@ -16,7 +16,16 @@ M0, M1, and M2 make up the planned v1. See `docs/implementation-plan.md` for tas
 
 ## Install
 
-Install Rust with `rustup`, then install Tracker from this checkout:
+Each release on GitHub has prebuilt `tracker` and `tracker-server` binaries for macOS and Linux, on arm64 and x86_64. Either download the archive for your machine from the [releases page](https://github.com/raysuliteanu/tracker/releases), check it against its `.sha256` file, and put the binary on your `PATH`, or install with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall), which downloads the same archive:
+
+```sh
+cargo binstall --git https://github.com/raysuliteanu/tracker tracker-cli
+cargo binstall --git https://github.com/raysuliteanu/tracker tracker-server   # only for a relay
+```
+
+`--git` is needed because Tracker is not published on crates.io.
+
+To build from this checkout instead, install Rust with `rustup`, then:
 
 ```sh
 cargo install --path crates/tracker-cli
@@ -40,6 +49,16 @@ just ci
 `just fuzz` runs each fuzz target in `fuzz/` for 30 seconds; it needs the pinned nightly toolchain and the `cargo-fuzz` that `mise install` provides.
 
 The server's storage tests need Postgres. `just test-postgres` runs them against a throwaway Postgres in Docker; elsewhere they are skipped, except in CI, where `TRACKER_TEST_POSTGRES_URL` must be set.
+
+## Releasing
+
+Releases are built by [dist](https://opensource.axo.dev/cargo-dist/), configured in `dist-workspace.toml`. To release version `X.Y.Z`:
+
+1. Set `version = "X.Y.Z"` in `crates/tracker-cli/Cargo.toml` and `crates/tracker-server/Cargo.toml`, run `just ci`, and commit.
+2. Tag that commit `vX.Y.Z` and push the tag, for example with `git tag vX.Y.Z <commit>` and `git push origin vX.Y.Z`.
+3. The tag starts `.github/workflows/release.yml`, which builds both binaries on each platform and creates the GitHub release with the archives and checksums.
+
+`dist plan` shows what a release would contain, and `dist build --artifacts=local` builds this machine's archives into `target/distrib`. After changing `dist-workspace.toml`, run `dist generate` to update the workflow.
 
 ## Isolated M0/M1 checks
 
