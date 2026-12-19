@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Release script for Tracker, adapted from the Dreidel project's.
+#
+# Usage: scripts/release [-n|--dry-run] [-y|--yes] [patch|minor|major]
+#
+# Bumps the version of the two released crates (tracker-cli and
+# tracker-server), regenerates CHANGELOG.md with git-cliff, runs `just ci`, and
+# commits. It then pushes main and tags the pushed commit vX.Y.Z. The tag push
+# starts .github/workflows/release.yml (dist), which builds the binaries and
+# creates the GitHub release.
+#
+# The tag is made after the push because jj signs commits as it pushes them
+# (revsets.git-sign-on-push), which changes their IDs: a tag made before the
+# push would point at a commit that never reaches main.
+#
+# Dry run (-n / --dry-run): shows the versions and every step, changes nothing.
+#
+# Confirmation: a real release asks once, before changing anything. Pass
+# -y / --yes to skip the question, for example without a terminal.
+#
+# If anything fails before the push, the release commit is abandoned, so a
+# plain re-run starts clean.
+
+set -euo pipefail
+
+DRY_RUN=false
+ASSUME_YES=false
+LEVEL="patch"
+# The crates whose binaries are released; dist requires their versions to
+# match the tag.
+CRATES=(crates/tracker-cli/Cargo.toml crates/tracker-server/Cargo.toml)
+
+usage() {
+    printf 'usage: scripts/release [-n|--dry-run] [-y|--yes] [patch|minor|major]\n' >&2
+}
+
+for arg in "$@"; do
+    case "$arg" in
+        -n | --dry-run) DRY_RUN=true ;;
+        -y | --yes) ASSUME_YES=true ;;
+        patch | minor | major) LEVEL="$arg" ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            printf 'error: unknown argument "%s"\n' "$arg" >&2
+            usage
+            exit 1
+            ;;
+    esac
+done
+
+for tool in jj git git-cliff just cargo perl; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        printf 'error: %s not found on PATH; run mise install to get git-cliff and just\n' "$tool" >&2
+        exit 1
+    fi
+done
+
+if ! jj root >/dev/null 2>&1; then
+    printf 'error: must be run inside a jj repository\n' >&2
+    exit 1
+fi
+cd "$(jj root)"
+
+# The version of a crate: the first top-level `version = "..."` line, which
+# is the [package] one.
+crate_version() {
+    grep -m1 '^version = ' "$1" | cut -d'"' -f2
+}
+
+current_version=$(crate_version "${CRATES[0]}")
+for manifest in "${CRATES[@]}"; do
+    version=$(crate_version "$manifest")
+    if [[ "$version" != "$current_version" ]]; then
+        printf 'error: %s is at %s but %s is at %s; they are released together\n' \
+            "$manifest" "$version" "${CRATES[0]}" "$current_version" >&2
+        exit 1
+    fi
+done
+
+IFS='.' read -r ver_major ver_minor ver_patch <<< "$current_version"
+case "$LEVEL" in
+    major) next_version="$((ver_major + 1)).0.0" ;;
+    minor) next_version="${ver_major}.$((ver_minor + 1)).0" ;;
+    patch) next_version="${ver_major}.${ver_minor}.$((ver_patch + 1))" ;;
+esac
+TAG="v${next_version}"
+
+if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+    printf 'error: tag %s already exists here\n' "$TAG" >&2
+    exit 1
+fi
+# Also checks that origin can be reached, before a real release changes anything.
+if ! remote_tag=$(git ls-remote --tags origin "refs/tags/$TAG"); then
+    if "$DRY_RUN"; then
+        printf 'warning: cannot reach origin to check for tag %s; a real release would stop here\n' "$TAG" >&2
+    else
+        printf 'error: cannot reach origin; nothing changed\n' >&2
+        exit 1
+    fi
+elif [[ -n "$remote_tag" ]]; then
+    printf 'error: tag %s already exists on origin\n' "$TAG" >&2
+    exit 1
+fi
+
+entries=$(git-cliff --unreleased --tag "$TAG" 2>/dev/null | grep -c '^- ' || true)
+
+if "$DRY_RUN"; then
+    printf '[dry run] tracker %s -> %s, %s changelog entries\n\n' "$current_version" "$next_version" "$entries"
+    printf '[dry run] would run:\n'
+    for manifest in "${CRATES[@]}"; do
+        printf '  set version = "%s" in %s\n' "$next_version" "$manifest"
+    done
+    printf '  git-cliff --tag %s --output CHANGELOG.md\n' "$TAG"
+    printf '  just ci\n'
+    printf '  jj commit -m "chore: release %s"\n' "$TAG"
+    printf '  scripts/jj-push main\n'
+    printf '  git tag -a %s -m "Release %s" <main after the push>\n' "$TAG" "$TAG"
+    printf '  git push origin %s\n' "$TAG"
+    printf '  # the tag push starts the release workflow, which creates the GitHub release\n'
+    exit 0
+fi
+
+if ! "$ASSUME_YES"; then
+    if [[ ! -t 0 ]]; then
+        printf 'error: no terminal to confirm on; re-run with -y/--yes to release without asking\n' >&2
+        exit 1
+    fi
+    printf 'Release tracker %s -> %s (%s changelog entries): bump, changelog, just ci, commit, push main, tag %s, push the tag? [y/N] ' \
+        "$current_version" "$next_version" "$entries" "$TAG"
+    read -r answer
+    case "$answer" in
+        y | Y | yes | YES) ;;
+        *)
+            printf 'Aborted; nothing changed.\n'
+            exit 1
+            ;;
+    esac
+fi
+
+# A rollback abandons everything after the starting commit, so refuse to start
+# with uncommitted work that it would throw away.
+if [[ -n "$(jj diff --summary)" ]]; then
+    printf 'error: working copy has uncommitted changes; commit or discard them first\n' >&2
+    exit 1
+fi
+start_commit=$(jj log --no-graph -r @- -T commit_id)
+
+rollback() {
+    printf '\nerror: %s; nothing was pushed. Rolling back...\n' "$1" >&2
+    jj abandon "${start_commit}..@" >/dev/null 2>&1 || true
+    jj new "$start_commit" >/dev/null 2>&1 || true
+    printf 'Rolled back to %s.\n' "${start_commit:0:12}" >&2
+    exit 1
+}
+
+for manifest in "${CRATES[@]}"; do
+    NEXT="$next_version" perl -0pi -e 's/^version = "[^"]*"/version = "$ENV{NEXT}"/m' "$manifest"
+done
+git-cliff --tag "$TAG" --output CHANGELOG.md || rollback "git-cliff failed"
+# Also updates Cargo.lock to the new versions.
+just ci || rollback "just ci failed"
+jj commit -m "chore: release $TAG" || rollback "the release commit failed"
+
+printf '\nPushing main...\n'
+scripts/jj-push main || rollback "pushing main failed"
+
+# main now points at the signed, pushed release commit.
+release_commit=$(jj log --no-graph -r main -T commit_id)
+git tag -a "$TAG" -m "Release $TAG" "$release_commit"
+printf '\nPushing %s...\n' "$TAG"
+if ! git push origin "$TAG"; then
+    printf '\nerror: main is pushed, but the tag push failed. Finish with:\n' >&2
+    printf '  git push origin %s\n' "$TAG" >&2
+    exit 1
+fi
+
+printf '\nReleased %s. The release workflow builds the binaries and creates the GitHub release:\n' "$TAG"
+printf '  gh run list --workflow release.yml --limit 1\n'
