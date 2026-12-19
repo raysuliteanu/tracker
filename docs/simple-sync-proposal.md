@@ -57,6 +57,13 @@ Keep syncing in the background, also after a restart? › Yes
 Done. On your next device, run: tracker setup
 ```
 
+It also asks where to keep the configuration and the data, defaulting to the
+platform directories in [data-paths.md](data-paths.md). Someone using Linux and
+macOS with a dotfile manager can choose `~/.config/tracker` for the
+configuration and `~/.local/share/tracker` for the data on both; setup then
+writes `data_dir`, and moves an existing store (stopping and restarting the
+daemon) if the data directory changes (owner's request, 2026-12-19; ADR 0010).
+
 Running it again shows each current setting as the default answer, so
 pressing Enter keeps it. Decisions to make:
 

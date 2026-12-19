@@ -253,24 +253,20 @@ fn stop(paths: &StorePaths) -> anyhow::Result<Option<u32>> {
 /// left to the user, with the command printed.
 fn install(paths: &StorePaths, json: bool) -> anyhow::Result<()> {
     let exe = std::env::current_exe().context("find the tracker binary")?;
-    let tracker_home = std::env::var_os("TRACKER_HOME").map(|_| paths.home().to_owned());
+    let environment = service_environment(paths);
     let user_home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
     let (path, contents, load) = if cfg!(target_os = "macos") {
         let path = user_home
             .join("Library/LaunchAgents")
             .join(format!("{LAUNCHD_LABEL}.plist"));
         let load = format!("launchctl bootstrap gui/$(id -u) {}", path.display());
-        (
-            path,
-            launchd_agent(&exe, tracker_home.as_deref(), paths),
-            load,
-        )
+        (path, launchd_agent(&exe, &environment, paths), load)
     } else {
         let config = std::env::var_os("XDG_CONFIG_HOME")
             .map_or_else(|| user_home.join(".config"), PathBuf::from);
         let path = config.join("systemd/user").join(SYSTEMD_UNIT);
         let load = format!("systemctl --user enable --now {SYSTEMD_UNIT}");
-        (path, systemd_unit(&exe, tracker_home.as_deref()), load)
+        (path, systemd_unit(&exe, &environment), load)
     };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).context("create the service directory")?;
@@ -280,13 +276,36 @@ fn install(paths: &StorePaths, json: bool) -> anyhow::Result<()> {
     report(json, message)
 }
 
-fn launchd_agent(exe: &Path, tracker_home: Option<&Path>, paths: &StorePaths) -> String {
-    let environment = tracker_home.map_or_else(String::new, |home| {
-        format!(
-            "  <key>EnvironmentVariables</key>\n  <dict>\n    <key>TRACKER_HOME</key>\n    <string>{}</string>\n  </dict>\n",
-            xml(&home.display().to_string())
-        )
-    });
+/// The variables that locate the store, for a service that does not get the
+/// user's shell environment. Without them the daemon could open another store.
+fn service_environment(paths: &StorePaths) -> Vec<(&'static str, String)> {
+    if std::env::var_os("TRACKER_HOME").is_some() {
+        return vec![("TRACKER_HOME", paths.home().display().to_string())];
+    }
+    ["XDG_CONFIG_HOME", "XDG_DATA_HOME"]
+        .into_iter()
+        .filter_map(|name| {
+            let value = std::env::var_os(name)?;
+            Some((name, PathBuf::from(value).display().to_string()))
+        })
+        .collect()
+}
+
+fn launchd_agent(exe: &Path, environment: &[(&str, String)], paths: &StorePaths) -> String {
+    let environment = if environment.is_empty() {
+        String::new()
+    } else {
+        let entries: String = environment
+            .iter()
+            .map(|(name, value)| {
+                format!(
+                    "    <key>{name}</key>\n    <string>{}</string>\n",
+                    xml(value)
+                )
+            })
+            .collect();
+        format!("  <key>EnvironmentVariables</key>\n  <dict>\n{entries}  </dict>\n")
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -317,10 +336,11 @@ fn launchd_agent(exe: &Path, tracker_home: Option<&Path>, paths: &StorePaths) ->
     )
 }
 
-fn systemd_unit(exe: &Path, tracker_home: Option<&Path>) -> String {
-    let environment = tracker_home.map_or_else(String::new, |home| {
-        format!("Environment=\"TRACKER_HOME={}\"\n", home.display())
-    });
+fn systemd_unit(exe: &Path, environment: &[(&str, String)]) -> String {
+    let environment: String = environment
+        .iter()
+        .map(|(name, value)| format!("Environment=\"{name}={value}\"\n"))
+        .collect();
     format!(
         "[Unit]\nDescription=Tracker sync daemon\n\n[Service]\nExecStart=\"{}\" daemon run\n{environment}Restart=on-failure\n\n[Install]\nWantedBy=default.target\n",
         exe.display()

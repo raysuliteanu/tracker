@@ -28,6 +28,8 @@ use thiserror::Error;
 pub enum Error {
     #[error("could not determine the user's data directory")]
     HomeNotFound,
+    #[error("{0}")]
+    Config(String),
     #[error("domain operation failed: {0}")]
     Core(#[from] tracker_core::Error),
     #[error("invalid stored ID: {0}")]

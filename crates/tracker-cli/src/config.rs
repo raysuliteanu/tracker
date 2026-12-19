@@ -17,6 +17,11 @@ pub struct Config {
     pub default_project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_poll_seconds: Option<u32>,
+    /// Where the database and other data live, if not the platform default.
+    /// Read by `StorePaths::discover`; edited in the file, since the data
+    /// must be moved with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_dir: Option<String>,
 }
 
 impl Default for Config {
@@ -25,6 +30,7 @@ impl Default for Config {
             schema_version: SCHEMA_VERSION,
             default_project: None,
             sync_poll_seconds: None,
+            data_dir: None,
         }
     }
 }
@@ -60,6 +66,9 @@ impl Config {
         if let Some(project) = &self.default_project {
             values.insert("default_project".to_owned(), project.clone());
         }
+        if let Some(data_dir) = &self.data_dir {
+            values.insert("data_dir".to_owned(), data_dir.clone());
+        }
         values.insert(
             "sync_poll_seconds".to_owned(),
             self.sync_poll_seconds().to_string(),
@@ -90,6 +99,11 @@ impl Config {
             && !SYNC_POLL_SECONDS.contains(&seconds)
         {
             anyhow::bail!("sync_poll_seconds must be from 15 to 86400, not {seconds}");
+        }
+        if let Some(data_dir) = &self.data_dir
+            && !(data_dir.starts_with("~/") || std::path::Path::new(data_dir).is_absolute())
+        {
+            anyhow::bail!("data_dir must be an absolute path or start with ~/, not {data_dir:?}");
         }
         Ok(())
     }

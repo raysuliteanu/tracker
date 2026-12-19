@@ -1316,6 +1316,12 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                         })?;
                     config.sync_poll_seconds = Some(seconds);
                 }
+                "data_dir" => {
+                    return Err(crate::error::AppError::usage(
+                        "data_dir is set by editing config.toml, after moving the data; see docs/data-paths.md",
+                    )
+                    .into());
+                }
                 _ => {
                     return Err(crate::error::AppError::usage(format!(
                         "unknown config key {key:?}"

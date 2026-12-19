@@ -115,7 +115,7 @@ Human-readable `list`, `next`, `find` and `dep list` output goes through a pager
 
 ## Data path
 
-On macOS, Tracker uses `~/Library/Application Support/tracker/tracker.sqlite3`. On Linux it uses `${XDG_DATA_HOME:-~/.local/share}/tracker/tracker.sqlite3`. `TRACKER_HOME` overrides the directory. `tracker config path` prints config and database paths. Do not edit SQLite directly through Tracker workflows.
+Config (`config.toml`) and data (the database and sync secrets) are in separate directories; see `docs/data-paths.md`. `TRACKER_HOME` puts both in one directory. `tracker config path` prints the config and database paths in use; never put the database or secrets in a dotfile repository. Do not edit SQLite directly through Tracker workflows.
 
 ## Short workflow
 

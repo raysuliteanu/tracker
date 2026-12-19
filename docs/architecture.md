@@ -420,7 +420,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
   | Short random keys (e.g. 5 base32 characters) | Easy to read aloud and type | Global collisions are possible when devices create tasks offline, so one gets renamed on merge, which breaks scripts and references |
   | Per-listing numbers (Taskwarrior style: `1`, `2`, `3`) | Easiest to type | Meaning changes between commands, unsafe for scripts; could be added later as a convenience that resolves through the last listing, never in JSON |
 - **Completions and config:** `clap_complete` generates scripts; config is validated against a typed struct, and `config set` rejects unknown keys.
-- **Paths:** XDG on Linux, `~/Library/Application Support` on macOS, overridable with `TRACKER_HOME`. Documented (AC-20).
+- **Paths:** config and data in separate directories ([ADR 0010](adr/0010-separate-config-and-data-paths.md)): XDG config and data on Linux; `~/Library/Application Support` on macOS, with config in `~/.config/tracker` when it exists there; `data_dir` in the config moves the data; `TRACKER_HOME` puts everything in one directory. Documented in [data-paths.md](data-paths.md) (AC-20).
 
 ## 11. Export and import
 
