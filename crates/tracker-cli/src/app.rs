@@ -1318,7 +1318,7 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                 }
                 "data_dir" => {
                     return Err(crate::error::AppError::usage(
-                        "data_dir is set by editing config.toml, after moving the data; see docs/data-paths.md",
+                        "data_dir is set by editing config.toml, after moving the data; see the user guide, docs/user-guide.md",
                     )
                     .into());
                 }

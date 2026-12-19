@@ -96,5 +96,5 @@ and a link to the record.
 ## CLI documentation
 
 Whenever a CLI command or its options change, keep `skills/tracker/SKILL.md` in
-sync with `docs/cli.md` and the generated JSON schemas. Treat agent-skill
+sync with `docs/user-guide.md` and the generated JSON schemas. Treat agent-skill
 updates as part of the same task, not as optional follow-up documentation.

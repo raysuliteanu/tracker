@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-18  
 **Status:** Proposal with options, for discussion. Not a decision: an ADR, and changes to the sync specifications, follow once options are chosen. Owner's direction so far (2026-12-18): plain HTTP is the user's choice on any private network, not only a tailnet; a standalone `tracker-server` relay is fine; growing from one person to a shared setup must stay as simple and guided as possible (Part 6); prebuilt release binaries are wanted regardless (Part 5).  
-**Context:** the M2 manual validation ([`m2-runbook.md`](m2-runbook.md)), [sync guide](sync.md), [self-hosting guide](self-hosting.md), [encryption](sync-encryption.md) and [wire protocol](sync-wire-protocol.md) specifications.
+**Context:** the M2 manual validation ([`m2-runbook.md`](m2-runbook.md)), [sync guide](user-guide.md#9-syncing-your-devices), [self-hosting guide](self-hosting.md), [encryption](sync-encryption.md) and [wire protocol](sync-wire-protocol.md) specifications.
 
 ## Why
 
@@ -58,7 +58,7 @@ Done. On your next device, run: tracker setup
 ```
 
 It also asks where to keep the configuration and the data, defaulting to the
-platform directories in [data-paths.md](data-paths.md). Someone using Linux and
+platform directories in the [user guide](user-guide.md#where-files-live). Someone using Linux and
 macOS with a dotfile manager can choose `~/.config/tracker` for the
 configuration and `~/.local/share/tracker` for the data on both; setup then
 writes `data_dir`, and moves an existing store (stopping and restarting the

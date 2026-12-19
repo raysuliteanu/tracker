@@ -1,0 +1,689 @@
+# Tracker user guide
+
+Tracker is a task manager for the terminal. It keeps your tasks on your own
+machine, answers "what should I do next?", and can sync between your own devices
+with end-to-end encryption. This guide covers everything a user needs; people
+running their own sync relay also want [Self-hosting a sync relay](self-hosting.md).
+
+Run `tracker help` or `tracker <command> --help` for every option of a command.
+
+## Contents
+
+1. [Introduction](#1-introduction)
+2. [Installing](#2-installing)
+3. [Getting started](#3-getting-started)
+4. [Working with tasks](#4-working-with-tasks)
+5. [Projects](#5-projects)
+6. [Dependencies](#6-dependencies)
+7. [Recurring tasks](#7-recurring-tasks)
+8. [Configuration and files](#8-configuration-and-files)
+9. [Syncing your devices](#9-syncing-your-devices)
+10. [Your data](#10-your-data)
+11. [Scripting and AI agents](#11-scripting-and-ai-agents)
+12. [Reference](#12-reference)
+
+## 1. Introduction
+
+Every task lives in a project and has a status, and optionally notes, a due
+date, a priority, labels, blockers and a repeat rule. `tracker next` ranks your
+open tasks so the most pressing come first, and explains why when asked.
+
+- **Offline first.** Every command works without a network. Your tasks are in a
+  local SQLite database.
+- **Fast.** Commands answer in well under a tenth of a second with thousands of
+  tasks.
+- **Optional sync.** Your devices can share tasks through a relay that stores
+  only encrypted data. You can run the relay yourself.
+- **Scriptable.** Every command has versioned JSON output and documented exit
+  codes, and an agent skill lets AI coding agents use Tracker.
+
+Tracker is a work in progress: interfaces and stored formats may still change
+before a stable release.
+
+## 2. Installing
+
+### From a release
+
+Each [release](https://github.com/raysuliteanu/tracker/releases) has prebuilt
+binaries for macOS and Linux, on arm64 and x86_64. Download the `tracker-cli`
+archive for your machine, check it against its `.sha256` file, and put the
+`tracker` binary on your `PATH`. Or let
+[cargo-binstall](https://github.com/cargo-bins/cargo-binstall) do the same:
+
+```sh
+cargo binstall --git https://github.com/raysuliteanu/tracker tracker-cli
+```
+
+`--git` is needed because Tracker is not published on crates.io.
+
+### From source
+
+Install Rust with `rustup`, then, in a checkout of the repository:
+
+```sh
+cargo install --path crates/tracker-cli
+```
+
+The binary goes to Cargo's binary directory, normally `~/.cargo/bin`. A build
+with `--no-default-features` leaves out sync: it has no `sync` or `daemon`
+commands and no network or encryption code.
+
+### Shell completions
+
+`tracker completions bash|zsh|fish` prints a completion script. Save it where
+your shell looks for completions, for example:
+
+```sh
+tracker completions zsh > ~/.zfunc/_tracker         # with ~/.zfunc on fpath
+tracker completions fish > ~/.config/fish/completions/tracker.fish
+tracker completions bash > ~/.local/share/bash-completion/completions/tracker
+```
+
+### Upgrading
+
+Install the new version the same way. The first command after an upgrade may
+update the database's format, and an older version cannot open it afterwards,
+so keep a backup of the data directory ([§10](#10-your-data)) before
+upgrading. A running sync daemon replaces itself with the new version on the
+next command that changes something.
+
+`tracker version` prints the version and the commit it was built from.
+
+## 3. Getting started
+
+```sh
+tracker add "Write my first task"
+tracker next
+tracker start INBOX-1
+tracker done INBOX-1
+```
+
+The first command creates the **Inbox** project, where tasks go unless you say
+otherwise. Each task gets a name made of its project's key and a number, such as
+`INBOX-1`; commands accept the name in any letter case.
+
+From here:
+
+- `tracker add "Title" --due 2026-12-31 --priority high --label work` captures
+  a task with details.
+- `tracker list` shows every task with its status; `tracker view INBOX-1` shows
+  everything about one.
+- `tracker project add Work` creates a project, and
+  `tracker config set default_project Work` makes it the default.
+
+## 4. Working with tasks
+
+### Adding
+
+```sh
+tracker add "Write the report" --project Work --due 2026-12-21 \
+  --priority high --label work --label writing --notes "Two pages"
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--project <project>` | The project, by name, key or ID. Without it, the default project ([§5](#default-project)), else the Inbox. |
+| `--due YYYY-MM-DD` | A due date. Dates only, no times. |
+| `--priority low\|medium\|high` | A priority. The scale is fixed. |
+| `--label <label>` | A label; repeat for more. |
+| `--notes <text>` | Notes, on as many lines as you like. Values starting with a hyphen work: `--notes "- first item"`. |
+| `--edit-notes` | Write the notes in `$EDITOR` instead. |
+| `--recur <rule>` | Repeat the task ([§7](#7-recurring-tasks)). |
+| `--deps <task>,<task>` | Tasks that block this one ([§6](#6-dependencies)). |
+
+Tracker limits what it accepts, so every task stays small enough to sync:
+
+| Field | Limit |
+| --- | --- |
+| Title | 1 to 200 characters, on one line |
+| Notes | at most 32 KiB |
+| Label | 1 to 50 characters on one line, without commas or leading or trailing spaces; at most 20 per task |
+| Project name | 1 to 100 characters, on one line |
+
+A value over a limit fails with exit code 2 and changes nothing. Values stored
+before these limits existed, or received from another device, are kept, and
+any label can still be removed.
+
+### Status
+
+| Status | Meaning |
+| --- | --- |
+| pending | Open, not started. New tasks start here. |
+| active | Open, being worked on. |
+| waiting | Open, deliberately on hold; left out of `next`. |
+| done | Completed. |
+| cancelled | Abandoned. |
+
+```sh
+tracker start INBOX-1     # pending or waiting → active
+tracker wait INBOX-1      # pending or active → waiting
+tracker done INBOX-1      # any open status → done
+tracker cancel INBOX-1    # any open status → cancelled
+tracker reopen INBOX-1    # done or cancelled → pending
+```
+
+A transition that is not allowed, such as reopening an open task, fails with
+exit code 4. `start` on a task that is already active changes nothing, and warns
+when it was started, since someone else may be working on it. Completing a task
+that is still blocked works, and warns with the names of its open blockers.
+
+### Editing and viewing
+
+`tracker edit <task>` changes any field: `--title`, `--notes` or `--edit-notes`,
+`--due` or `--clear-due`, `--priority` or `--clear-priority`, `--label` and
+`--unlabel`, `--recur` or `--clear-recur`, and `--position`
+([§5](#ranking)).
+
+`tracker view <task>` shows everything about a task: its name and ID, project,
+status, fields, timestamps, notes, dependencies and open blockers. Times are
+shown in your local time zone with its offset, such as
+`2026-12-18 16:57:50 -08:00`.
+
+### Finding work
+
+**`tracker next`** lists open, actionable tasks in rank order, most pressing
+first. Waiting tasks are left out. Blocked tasks stay in the list, below the
+others, with their open blockers named:
+
+```text
+INBOX-1 Write the report
+INBOX-2 Book flights
+INBOX-3 Send the report [blocked by: Write the report]
+```
+
+`tracker next --explain` shows each task's score and the factors behind it:
+
+| Factor | Contribution |
+| --- | --- |
+| Due date | overdue: 1000 plus a point per day overdue, up to 365; due today: 1000; due later: 100 minus 5 per day until it is due, not below 0 |
+| Priority | high 300, medium 200, low 100, none 0 |
+| Active | 50 when active |
+| Blocked | −10,000 while any blocker is open |
+
+Ties go to the older task. In a project with explicit ranking ([§5](#ranking)),
+your order replaces the score, mapped onto the same scale so it mixes with
+other projects.
+
+**`tracker list`** shows tasks in every status, done and cancelled included,
+with their fields, oldest first. Filter with `--status`, `--label`, `--due YYYY-MM-DD` and
+`--priority`, and order with `--sort created|due|priority|title` and
+`--reverse`. Tasks without a due date or priority come last when sorting by
+that field, in either direction.
+
+**`tracker find <text>`** searches the titles and notes of tasks in every status. **`tracker labels`** lists
+every label with the number of tasks that have it, done ones included.
+
+`next`, `list`, `find` and `labels` all take `--project`, `--all-projects`
+([§5](#default-project)) and, except `labels`, `--label`.
+
+### Long output
+
+When the output goes to a terminal, `list`, `next`, `find` and `dep list` show
+their results through a pager: `TRACKER_PAGER`, else `PAGER`, else
+`less -FRX`, which quits at once when everything fits on the screen.
+`--no-pager`, or `TRACKER_PAGER=cat`, turns it off. Output to a pipe, and
+`--json`, is never paged.
+
+## 5. Projects
+
+```sh
+tracker project add Work --key WRK   # the key is derived from the name if omitted
+tracker project list                 # key, name, open tasks; --all adds archived
+tracker project rename Work Job
+tracker project key Job JOB
+tracker project archive Job
+```
+
+Anywhere a command takes a project, use its name, its key or its full ID.
+
+### Keys and task names
+
+A project's **key** is the prefix of its task names, such as `TRK` in `TRK-12`.
+It has 2 to 10 letters or digits and starts with a letter; one-letter keys from
+older versions still work. `project add` derives one from the name, such as
+`YC` for "YouTube channel", unless you pass `--key`, and prints it. After
+`project key` changes it, names with the old key still work, and no other
+project can take it.
+
+Numbers count up within a project and are never reused. If two devices give out
+the same number before they sync, both tasks keep it and are shown with part of
+their ID, such as `TRK-12.5c`; the plain name `TRK-12` is then refused with exit
+code 4 and the choices are listed, so a script never changes the wrong task.
+
+Any command that takes a task also accepts an unambiguous prefix of its ID, at
+least four hexadecimal characters, as `view` shows it.
+
+### Default project
+
+`tracker config set default_project Work` sends `add` to that project when no
+`--project` is given. `next`, `list`, `find` and `labels` then show only that
+project too; `--all-projects` shows every project. Without a default, `add`
+uses the Inbox and the others show every project. `tracker project list` marks
+the default with `(default)`.
+
+If the configured default no longer exists, commands that need it fail and name
+it, until you pass `--project` or `--all-projects`, or change the setting.
+
+### Ranking
+
+Each project ranks its tasks one of two ways, set with
+`tracker project ranking <project> computed|explicit`:
+
+- **computed** (the default): the score in [§4](#finding-work).
+- **explicit**: your own order. Give tasks positions with
+  `tracker edit <task> --position <text>`. Positions are compared as plain text,
+  so `a` comes before `b` and `a5` falls between `a` and `b`. Tasks without a
+  position come after those with one, and blocked tasks still sink to the
+  bottom.
+
+### Archiving
+
+`project archive` hides a project and its tasks from `next` and `list`. Tasks
+cannot be added to an archived project. While sync is enabled, the Inbox
+cannot be archived.
+
+### Moving tasks
+
+```sh
+tracker move WRK-3 --project Home        # one task
+tracker move --all-from Work --project Home
+```
+
+A move copies open tasks to the other project and cancels the originals. Each
+copy keeps its title, notes, due date, priority, labels, recurrence, status and
+created and started times; it gets a new ID and name, which the command prints,
+and loses its explicit position. `tracker view` on the original shows where it
+went.
+
+`--all-from` moves every open task of a project and keeps the dependencies
+between them. A dependency on an open task that stays behind is dropped, with a
+warning naming it. If a reopened recurring task already has a successor, its
+copy does not repeat.
+
+Moving a done or cancelled task, moving to an archived project, or repeating a
+move fails with exit code 4; moving a task to its own project fails with code 2.
+
+## 6. Dependencies
+
+```sh
+tracker dep add WRK-3 WRK-1        # WRK-3 is blocked by WRK-1
+tracker dep list WRK-3
+tracker dep remove WRK-3 WRK-1
+tracker add "Send the report" --deps WRK-1,WRK-2
+```
+
+A task is **blocked** while any of its blockers is open: pending, active or
+waiting. A cancelled blocker no longer blocks. Blockers must be in the same
+project. `add --deps` adds the task and its blockers together; if any blocker
+is rejected, nothing is added.
+
+A dependency that would create a cycle is refused. If two devices each add half
+of a cycle before syncing, one of the two dependencies is dropped when they
+meet, and `dep list` shows it as "dropped to resolve a cycle".
+
+## 7. Recurring tasks
+
+Give a task a repeat rule with `--recur` on `add` or `edit`:
+
+| Rule | Repeats |
+| --- | --- |
+| `daily` | every day |
+| `weekly:mon,wed,fri` | on those weekdays (`mon` to `sun`) |
+| `monthly:31` | on that day of the month, 1 to 31; shorter months use their last day |
+| `every:3` | every N days |
+
+Completing a recurring task creates its next occurrence, as a new pending task
+with the same title, notes, project, priority, labels and rule, but not its
+dependencies. Its due date is the first one the rule allows after both the
+completion date and the old due date, so finishing early never repeats a date
+and finishing late does not create a backlog. `tracker edit <task> --clear-recur`
+stops the repeats.
+
+## 8. Configuration and files
+
+### Settings
+
+```sh
+tracker config show                         # every setting
+tracker config get default_project
+tracker config set sync_poll_seconds 600
+tracker config edit                         # open config.toml in $EDITOR
+tracker config path                         # where the files are
+```
+
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| `default_project` | The project for `add`, and the view for `next`, `list`, `find` and `labels` ([§5](#default-project)). Stored by name. | none |
+| `sync_poll_seconds` | How often the sync daemon syncs when nothing else wakes it, from 15 to 86400. | 300 |
+| `data_dir` | Where the data lives (below). Edited in the file, not with `config set`. | the platform default |
+
+`config edit` checks the file when the editor closes and puts it back if it is
+not valid. Commands never prompt; they open `$EDITOR` only for `config edit`
+and `--edit-notes`.
+
+### Where files live
+
+Configuration and data are kept apart, so the configuration can live in a
+dotfile repository without the database or the device's sync secrets
+([ADR 0010](adr/0010-separate-config-and-data-paths.md)).
+
+| | Linux | macOS |
+| --- | --- | --- |
+| Config (`config.toml`) | `${XDG_CONFIG_HOME:-~/.config}/tracker/` | `~/Library/Application Support/tracker/`; or `$XDG_CONFIG_HOME/tracker/` when that is set; or `~/.config/tracker/` when `~/.config/tracker/config.toml` exists |
+| Data | `${XDG_DATA_HOME:-~/.local/share}/tracker/` | `~/Library/Application Support/tracker/` |
+
+The data directory holds the database (`tracker.sqlite3`), the device's sync
+secrets when they are kept in a file (`secrets/`), and the sync daemon's log,
+lock and socket. Nothing in the config directory is secret.
+
+To use the same layout on Linux and macOS, keep `config.toml` in
+`~/.config/tracker/` on both and set `data_dir` in it:
+
+```toml
+schema_version = 1
+data_dir = "~/.local/share/tracker"
+```
+
+`data_dir` is an absolute path or starts with `~/`. Changing it moves nothing:
+run `tracker daemon stop`, move the data directory's contents to the new place,
+then edit `config.toml`.
+
+Older versions kept `config.toml` in the data directory. On Linux, and on macOS
+with `XDG_CONFIG_HOME` set, the first command moves it to the config directory,
+unless one is already there.
+
+`TRACKER_HOME=<dir>` keeps everything, configuration included, in one
+directory instead, and ignores `data_dir`. It is useful for a second, separate
+store, such as a test.
+
+### Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `TRACKER_HOME` | Keep configuration and data in this one directory. |
+| `XDG_CONFIG_HOME`, `XDG_DATA_HOME` | Where configuration and data go ([above](#where-files-live)). |
+| `EDITOR` | The editor for `--edit-notes` and `config edit`. |
+| `TRACKER_PAGER`, `PAGER` | The pager for long output ([§4](#long-output)). |
+| `TRACKER_DAEMON=off` | Never start the sync daemon automatically. |
+| `TRACKER_RELAY_URL` | Reach the relay through another address than its origin, such as `http://127.0.0.1:8080` for a relay on the same machine. Plain HTTP only to a loopback address. |
+| `TZ` | The time zone for times shown to people. |
+
+## 9. Syncing your devices
+
+Tracker syncs your tasks between your own devices through a **relay**: a small
+server that stores and forwards encrypted changes. Everything is encrypted on
+your devices before it leaves them, with keys the relay never has. You can use a
+hosted relay or [run your own](self-hosting.md).
+
+Every command keeps working offline. Changes made on several devices merge field
+by field when they meet: when two devices change the same field, the newest
+change wins, and the other value stays in the task's history.
+
+### Set up the first device
+
+```sh
+tracker sync enable --relay https://relay.example.org
+```
+
+This prints a **recovery phrase**: `tracker-v1` followed by 24 words. Write it
+down or store it in a password manager now. It is shown only once and never
+stored on the device. The phrase is the only way to add another device, or to
+recover after losing every device. Anyone who has it can read your synced data.
+
+If the relay needs an invite code, add `--invite <code>`. If the command fails
+after showing the phrase, for example because the relay was unreachable, run it
+again with `--resume` and enter the phrase it showed; running it without
+`--resume` would create a second account, so it is refused.
+
+### Add another device
+
+```sh
+tracker sync enable --relay https://relay.example.org --join
+```
+
+It asks for the phrase without echoing it. Without a terminal, pass the phrase
+on standard input with `--phrase-stdin`, for example from a password manager:
+
+```sh
+op read "op://Private/Tracker/recovery phrase" \
+  | tracker sync enable --relay https://relay.example.org --join --phrase-stdin
+pass show tracker/recovery-phrase \
+  | tracker sync enable --relay https://relay.example.org --join --phrase-stdin
+```
+
+Never pass the phrase as a command-line argument or an environment variable,
+where other programs and your shell history can see it.
+
+The device then uses the account's Inbox. If it had tasks in an Inbox of its
+own, that project is kept and renamed `Inbox (xxxx)`, and the command shows the
+`tracker move --all-from` command that moves its open tasks into the account's
+Inbox. An empty local Inbox is archived.
+
+Each device keeps its keys in the operating system's credential store (the
+Keychain or the Secret Service) or in an owner-only file in the data directory.
+The default is the file on macOS, where the Keychain asks again after every
+upgrade ([ADR 0008](adr/0008-macos-secret-file-default.md)), and the credential
+store elsewhere; `--secret-store os|file` chooses.
+
+### Day to day
+
+Sync runs in the background. While sync is enabled, the first command that
+changes something starts the **daemon**, which syncs at once after every change,
+every `sync_poll_seconds` (five minutes by default), and when it starts. Only
+`sync enable`, `sync now` and `sync devices` contact the relay themselves, so a
+slow or unreachable relay never slows other commands down.
+
+```sh
+tracker sync status    # state, relay, last success, last error, pending changes
+tracker sync now       # sync at once; exit code 5 if it cannot
+tracker sync devices   # the account's devices, this one marked
+tracker sync disable   # stop all network use; data and pending changes are kept
+```
+
+`tracker sync enable --relay <same relay>` turns sync back on after `disable`,
+without the phrase, and sends what changed meanwhile.
+
+`sync devices` checks each device's certificate against the account's key; an
+invalid one fails the command with exit code 5, since the relay is then not
+trustworthy.
+
+### The daemon
+
+| Command | Effect |
+| --- | --- |
+| `tracker daemon start` | Start it now, in the background. |
+| `tracker daemon stop`, `restart` | Stop it safely, or stop and start it. |
+| `tracker daemon status` | Whether it runs. |
+| `tracker daemon install` | Write a launchd agent (macOS) or systemd user unit (Linux) that starts it at login, and print the command that loads it. |
+
+Commands that change something wake the daemon through a local socket, and it
+notices other changes within a second. One daemon runs per store: a second
+`start` fails with exit code 4, and it fails with code 2 when sync is not
+enabled. The daemon stops by itself when sync is disabled, and replaces itself
+when a command of another version wakes it. It logs to `daemon.log` in the data
+directory. `TRACKER_DAEMON=off` stops commands from starting it.
+
+### When sync needs attention
+
+While sync is failing, every command prints one `warning: sync ...` line on
+stderr, until a sync succeeds; the command itself still works, and `--json`
+output is unaffected. `tracker sync status` explains the problem. Being offline
+is normal and is not reported, until a week passes without a successful sync
+while changes wait.
+
+- **A change too large for the relay.** A change larger than the relay accepts
+  (64 KiB by default) is not sent. Tracker's field limits keep new changes
+  under it, but a task created by an older version, with very long notes, can
+  exceed it. `tracker sync now` names the task, and the warning stays until it
+  is sent; the rest of sync carries on. Editing the task does not help, because
+  the original change still waits. Ask whoever runs the relay to raise
+  `TRACKER_SERVER_MAX_OP_BYTES` ([self-hosting](self-hosting.md#settings)); the
+  next sync sends it.
+- **A device whose clock is ahead.** A change from a device whose clock is more
+  than a day ahead is held, not applied, so one wrong clock cannot override
+  everything else. It is applied once your clock catches up, or at once on this
+  device with `tracker sync accept`. Until then, a local edit that one of those
+  changes would override is refused with exit code 4.
+- **The relay lost data.** If the relay is restored from an older backup and
+  lacks records this device has, sync stops for those projects and tells you to
+  run `tracker sync repair`. It never repairs on its own.
+
+### What the relay can and cannot see
+
+The relay, its operator, its backups and anyone on the network cannot read task
+titles, notes, labels, project names or any other content, and cannot change,
+swap or replay a change without your devices rejecting it.
+
+The relay does see: that your account exists and which devices it has; how
+changes are grouped (one stream per project, without names); when and how often
+each device syncs; how many changes there are and how large each is; and the
+network addresses it is reached from. It can refuse to serve data or delay it.
+The [encryption specification](sync-encryption.md#threat-model) has the details.
+
+A device, and anyone holding the phrase, can read everything synced to the
+account, including its history.
+
+### Recovery
+
+| What happened | What to do |
+| --- | --- |
+| A device was wiped or replaced | Join again with the phrase. Everything synced before comes back. Changes that were never synced from the lost device are gone. |
+| The phrase is lost, but a device still works | Synced data stays usable on that device, but no device can be added. Start over (below) to get a new phrase. |
+| The phrase and every device are lost | The data cannot be recovered by anyone, including the relay's operator. |
+| The phrase leaked, or a device was stolen | Start over (below). Tracker cannot remove a device from an account, and whoever has the phrase or the device can still read what was already synced. |
+| The relay was restored from an older backup | Commands warn that the relay lost data. Run `tracker sync repair` on each device: it uploads everything that device has. |
+| You want to use another relay | Run `tracker sync repair --relay <new origin>` on each device. A device switches only after the move succeeds. |
+
+`tracker sync repair` registers the device, or the account, again if the relay
+lost them (an invite code may be needed, the phrase is not), restores keyring
+records the relay lost, pulls everything from the start and pushes every change
+in the local history. Every step can be repeated, so an interrupted repair can
+simply run again, and local history is never deleted. With `--relay <origin>` it
+does the same against another relay and switches to it only when it succeeds;
+it is the only way to move an enrolled store, and it restarts a running daemon.
+
+#### Starting over
+
+1. Sync every device you still trust, then run `tracker sync disable` on each.
+2. On one of them, export the history and import it into a new, empty store:
+
+   ```sh
+   tracker export --format log > tracker-log.json
+   TRACKER_HOME=~/tracker-new tracker import tracker-log.json
+   ```
+
+3. Enroll the new store as a new account, with a new phrase:
+   `TRACKER_HOME=~/tracker-new tracker sync enable --relay <origin>`. Use the new
+   store from now on, by moving it into place or keeping `TRACKER_HOME` set.
+4. On each other device, start an empty store and join with the new phrase.
+5. The relay keeps the old account's encrypted data; there is no command to
+   delete an account yet.
+
+History is kept, but whoever has the old phrase or a stolen device can still
+read everything synced to the old account before the change.
+
+## 10. Your data
+
+### Export and import
+
+```sh
+tracker export > tracker-state.json               # current state
+tracker export --format log > tracker-log.json    # the full history of changes
+tracker import tracker-log.json                   # into an empty store only
+```
+
+A **state** export holds every project, task and dependency as they are now,
+including recurrence links and dropped dependencies. A **log** export holds
+every change ever made, so importing it rebuilds the store exactly, history
+included. Both formats are documented by JSON schemas
+([JSON schemas](json-schema.md)). `import` refuses a store that already has
+data; point `TRACKER_HOME` at a new directory to import into a separate store.
+
+`import` and `admin rebuild` warn about changes that were kept but skipped,
+because their kind, version or contents are not usable by this version.
+
+### Backups
+
+The simplest backup is a log export, which any later version can import. To
+copy the database itself, stop the daemon first (`tracker daemon stop`) and copy
+the whole data directory ([§8](#where-files-live)). Never edit the database
+directly.
+
+### Rebuilding
+
+`tracker admin rebuild` rebuilds the database's derived tables from the history
+of changes. It is safe to run, and rarely needed.
+
+## 11. Scripting and AI agents
+
+### JSON output
+
+`--json`, before or after the command, prints versioned JSON on stdout:
+
+```sh
+tracker --json add "Read the JSON schema"
+tracker --json next --explain
+```
+
+Every result has a `schema_version` and a `result` with a `kind` and its
+`data`. JSON contains full IDs, task names and UTC times in milliseconds. The
+[JSON schema reference](json-schema.md) describes every kind.
+
+### Output, errors and exit codes
+
+Results go to stdout, and warnings to stderr, so `--json` output stays valid
+when there are warnings. Errors are printed to stderr as `error: <message>`;
+when the input itself is invalid, the command's usage follows. Commands never
+prompt, so a script is never stuck waiting.
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | Other error |
+| 2 | Usage or invalid input |
+| 3 | Task or project not found |
+| 4 | Conflict, such as a transition that is not allowed or an ambiguous name |
+| 5 | Sync failed, including an unreachable relay |
+| 141 | The reader of the output stopped early, as `head` does; not an error |
+
+### The agent skill
+
+`skills/tracker/SKILL.md` teaches AI coding agents to use Tracker: the
+commands, the rules above, and how to record work. Point your agent at it, or
+install it as a skill where your agent supports them.
+
+## 12. Reference
+
+### Commands
+
+| Command | Does |
+| --- | --- |
+| `add <title>` | Add a task ([§4](#adding)) |
+| `done`, `start`, `wait`, `cancel`, `reopen <task>` | Change a task's status ([§4](#status)) |
+| `edit <task>` | Change a task's fields |
+| `view <task>` | Show everything about a task |
+| `next` | Open tasks in rank order; `--explain` shows why |
+| `list` | Tasks with filters and sorting |
+| `find <text>` | Search titles and notes |
+| `labels` | Labels and how many tasks have each |
+| `move` | Move open tasks to another project ([§5](#moving-tasks)) |
+| `dep add\|list\|remove` | Dependencies ([§6](#6-dependencies)) |
+| `project list\|add\|key\|rename\|archive\|ranking` | Projects ([§5](#5-projects)) |
+| `config show\|get\|set\|edit\|path` | Settings ([§8](#8-configuration-and-files)) |
+| `sync enable\|now\|status\|devices\|accept\|repair\|disable` | Sync ([§9](#9-syncing-your-devices)) |
+| `daemon start\|stop\|restart\|status\|install` | The sync daemon ([§9](#the-daemon)) |
+| `export`, `import <path>` | Your data ([§10](#10-your-data)) |
+| `admin rebuild` | Rebuild derived tables |
+| `completions bash\|zsh\|fish` | Shell completions |
+| `version` | Version and commit |
+
+Global options: `--json` for JSON output, `--no-pager` to skip the pager.
+
+### Files
+
+| File | Where |
+| --- | --- |
+| `config.toml` | The config directory ([§8](#where-files-live)) |
+| `tracker.sqlite3` | The data directory |
+| `secrets/` | The data directory, when keys are kept in a file |
+| `daemon.log` | The data directory |

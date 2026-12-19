@@ -142,7 +142,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 - [x] The owner confirmed that a coding agent uses the CLI skill in `contextus` to manage tasks in `--project contextus` (M0-7.5; see also [dogfood evidence](dogfood.md#agent-skill-validation)).
 - [x] No known networking crates in the runtime dependency tree (`cargo tree --locked --workspace -e normal`). This supports AC-24 before sync exists.
 - [x] Injected failures after log append, view update and outbox append roll back the local write; random-op and historical-fixture checks confirm `admin rebuild` reproduces the view.
-- [x] Performance: `tracker next` and `tracker add` each have a median under 100 ms on the owner’s machine with 2,000 synthetic tasks. See [the test commands and measurements](../README.md#isolated-m0m1-checks).
+- [x] Performance: `tracker next` and `tracker add` each have a median under 100 ms on the owner’s machine with 2,000 synthetic tasks. See [the test commands and measurements](../CONTRIBUTING.md#isolated-checks).
 
 ## 4. Milestone M1 — Dependencies and recurrence
 
@@ -172,7 +172,7 @@ Added 2026-12-15, after the M1 exit criteria were met. **Done 2026-12-15.** It d
 
 | Task | Work | Done when |
 | --- | --- | --- |
-| M1-3.1 | `tracker move` for one task and `--all-from` for a project ([ADR 0006](adr/0006-move-tasks-by-copy.md)). Requires the fix for Tracker task `d422`. Update `docs/cli.md`, the JSON schemas and `skills/tracker/SKILL.md`. | AC-37 and AC-38 pass. A test moves the same task on two devices and gets one copy. An interrupted move changes nothing. |
+| M1-3.1 | `tracker move` for one task and `--all-from` for a project ([ADR 0006](adr/0006-move-tasks-by-copy.md)). Requires the fix for Tracker task `d422`. Update the CLI documentation (then `docs/cli.md`, now `docs/user-guide.md`), the JSON schemas and `skills/tracker/SKILL.md`. | AC-37 and AC-38 pass. A test moves the same task on two devices and gets one copy. An interrupted move changes nothing. |
 | M1-3.2 | **Done 2026-12-15.** Task names such as `TRK-12` ([ADR 0007](adr/0007-task-names.md)). | AC-41 to AC-43 pass. |
 
 ### M1 exit criteria
