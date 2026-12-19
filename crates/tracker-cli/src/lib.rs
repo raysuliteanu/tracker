@@ -3,7 +3,7 @@
 macro_rules! outln {
     ($($arg:tt)*) => {{
         use std::io::Write as _;
-        writeln!(std::io::stdout(), $($arg)*)
+        writeln!($crate::pager::out(), $($arg)*)
     }};
 }
 
@@ -12,7 +12,7 @@ macro_rules! outln {
 macro_rules! out {
     ($($arg:tt)*) => {{
         use std::io::Write as _;
-        write!(std::io::stdout(), $($arg)*)
+        write!($crate::pager::out(), $($arg)*)
     }};
 }
 
@@ -26,6 +26,7 @@ pub mod error;
 pub mod export;
 mod ids;
 pub mod output;
+mod pager;
 #[cfg(feature = "sync")]
 mod sync;
 

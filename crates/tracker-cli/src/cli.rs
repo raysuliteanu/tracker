@@ -12,6 +12,9 @@ pub struct Cli {
     /// Emit versioned JSON on stdout.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Do not send long results to a pager.
+    #[arg(long, global = true)]
+    pub no_pager: bool,
     #[command(subcommand)]
     pub command: Option<Command>,
 }

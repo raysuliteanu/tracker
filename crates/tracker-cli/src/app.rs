@@ -24,6 +24,40 @@ use crate::{
 };
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
+    // Result lists can be long; other output is short, or JSON for programs.
+    let pageable = matches!(
+        cli.command,
+        Some(
+            Command::List(_)
+                | Command::Next(_)
+                | Command::Find(_)
+                | Command::Dep(DepCommand::List(_))
+        )
+    );
+    let pager = (pageable && !cli.json && !cli.no_pager)
+        .then(crate::pager::Pager::start)
+        .flatten();
+    let paged = pager.is_some();
+    let result = run_command(cli);
+    if let Some(pager) = pager {
+        pager.finish();
+    }
+    match result {
+        // The reader quit the pager before the end, which is not an error.
+        Err(error) if paged && is_broken_pipe(&error) => Ok(()),
+        result => result,
+    }
+}
+
+fn is_broken_pipe(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::BrokenPipe)
+    })
+}
+
+fn run_command(cli: Cli) -> anyhow::Result<()> {
     let json = cli.json;
     match cli.command {
         None => {

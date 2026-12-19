@@ -83,6 +83,8 @@ If the relay is restored from an older backup and loses records this device alre
 
 ## Output and exit codes
 
+When stdout is a terminal, the human-readable results of `list`, `next`, `find` and `dep list` go through a pager: `TRACKER_PAGER`, else `PAGER`, else `less -FRX`, which exits at once when the results fit on the screen. `--no-pager`, or `TRACKER_PAGER=cat`, turns it off. `--json` and piped output are never paged.
+
 Data is written to stdout. Warnings are written to stderr. `import` and `admin rebuild` warn about operations that were kept but skipped because their kind, version or body is not usable. `--json` stdout remains valid JSON when warnings are present. Completing a blocked task succeeds and warns with the names of its open blockers.
 
 Errors are printed to stderr as `error: <message>`. When the input itself is invalid (code 2), the command's usage follows, as for any other usage error.

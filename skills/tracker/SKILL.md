@@ -99,6 +99,8 @@ Moving a task cancels the original and creates a copy with a **new ID**. Use the
 
 The generated command schema is `/Users/raysuliteanu/src/tracker/docs/json-schema.json`. Export documents use the separate `/Users/raysuliteanu/src/tracker/docs/export-schema.json`.
 
+Human-readable `list`, `next`, `find` and `dep list` output goes through a pager only when stdout is a terminal; agents reading piped output or `--json` are unaffected. Use `--no-pager` if a terminal is attached but paging is unwanted.
+
 ## Exit codes
 
 - `0`: success.
