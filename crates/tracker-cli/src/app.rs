@@ -1294,7 +1294,10 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                     config.schema_version = 1;
                 }
                 "default_project" => {
-                    let context = Context::open()?;
+                    let mut context = Context::open()?;
+                    // As other commands do, so the Inbox can be chosen on a
+                    // new store.
+                    context.ensure_inbox()?;
                     let project = context.project(Some(&value))?;
                     let name = context
                         .view()?

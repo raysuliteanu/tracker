@@ -219,3 +219,18 @@ fn a_default_project_that_no_longer_exists_can_still_be_seen_and_changed() {
             .success()
     );
 }
+
+#[test]
+fn the_inbox_can_be_the_default_project_on_a_new_store() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let set = run(temp.path(), &["config", "set", "default_project", "Inbox"]);
+    assert!(
+        set.status.success(),
+        "{}",
+        String::from_utf8_lossy(&set.stderr)
+    );
+    let get = run(temp.path(), &["config", "get", "default_project"]);
+    assert_eq!(String::from_utf8_lossy(&get.stdout), "Inbox\n");
+    let added = run(temp.path(), &["add", "first"]);
+    assert_eq!(String::from_utf8_lossy(&added.stdout), "added INBOX-1\n");
+}
