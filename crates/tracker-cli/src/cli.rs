@@ -175,6 +175,12 @@ pub struct FindArgs {
     /// Only tasks with this label.
     #[arg(long)]
     pub label: Option<String>,
+    /// Order the tasks. Ties are ordered oldest first.
+    #[arg(long, value_enum, default_value_t = SortArg::Name)]
+    pub sort: SortArg,
+    /// Reverse the order. Tasks without a due date or priority stay last.
+    #[arg(long)]
+    pub reverse: bool,
 }
 
 #[derive(Debug, Args)]
@@ -208,7 +214,7 @@ pub struct ListArgs {
     #[arg(long)]
     pub priority: Option<String>,
     /// Order the tasks. Ties are ordered oldest first.
-    #[arg(long, value_enum, default_value_t = SortArg::Created)]
+    #[arg(long, value_enum, default_value_t = SortArg::Name)]
     pub sort: SortArg,
     /// Reverse the order. Tasks without a due date or priority stay last.
     #[arg(long)]
@@ -217,6 +223,8 @@ pub struct ListArgs {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum SortArg {
+    /// By name: project key, then number (TRK-9 before TRK-10).
+    Name,
     /// Oldest first.
     Created,
     /// Soonest first.
@@ -225,6 +233,18 @@ pub enum SortArg {
     Priority,
     /// Alphabetical, ignoring case.
     Title,
+}
+
+impl From<SortArg> for tracker_core::TaskSort {
+    fn from(sort: SortArg) -> Self {
+        match sort {
+            SortArg::Name => Self::Name,
+            SortArg::Created => Self::Created,
+            SortArg::Due => Self::Due,
+            SortArg::Priority => Self::Priority,
+            SortArg::Title => Self::Title,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]

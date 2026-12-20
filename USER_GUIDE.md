@@ -257,12 +257,15 @@ your order replaces the score, mapped onto the same scale so it mixes with
 other projects.
 
 **`tracker list`** shows tasks in every status, done and cancelled included,
-with their fields, oldest first. Filter with `--status`, `--label`, `--due YYYY-MM-DD` and
-`--priority`, and order with `--sort created|due|priority|title` and
+with their fields, in name order: by project key, then number, so `TRK-9`
+comes before `TRK-10`. Filter with `--status`, `--label`, `--due YYYY-MM-DD` and
+`--priority`, and order with `--sort name|created|due|priority|title` and
 `--reverse`. Tasks without a due date or priority come last when sorting by
 that field, in either direction.
 
-**`tracker find <text>`** searches the titles and notes of tasks in every status. **`tracker labels`** lists
+**`tracker find <text>`** searches the titles and notes of tasks in every
+status, and lists them in name order too; it takes the same `--sort` and
+`--reverse`. **`tracker labels`** lists
 every label with the number of tasks that have it, done ones included.
 
 `next`, `list`, `find` and `labels` all take `--project`, `--all-projects`

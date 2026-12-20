@@ -41,8 +41,9 @@ tracker next [--explain] [--project <name-or-id> | --all-projects] [--label <lab
 tracker list [--project <name-or-id> | --all-projects] [--label <label>]
              [--status pending|active|waiting|done|cancelled]
              [--due <date>] [--priority low|medium|high]
-             [--sort created|due|priority|title] [--reverse]
+             [--sort name|created|due|priority|title] [--reverse]
 tracker find <text> [--project <name-or-id> | --all-projects] [--label <label>]
+             [--sort name|created|due|priority|title] [--reverse]
 tracker labels [--project <name-or-id> | --all-projects]
 tracker view <task>
 tracker dep add <task> <blocker>
@@ -75,7 +76,7 @@ The first command creates an Inbox project and uses it as the fallback default. 
 
 Completing a recurring task creates its next occurrence, due after both today and the task's own due date. Completing early therefore skips to the following date, and completing late does not create the missed ones. `tracker view` on the completed task shows the new one under "Occurrence created".
 
-`list` shows the oldest tasks first unless `--sort` is given. Use `next`, not `list`, to decide what to work on.
+`list` and `find` show tasks in name order (project key, then number) unless `--sort` is given. Use `next`, not `list`, to decide what to work on.
 
 ## JSON and schema
 

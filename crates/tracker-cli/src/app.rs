@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use clap::CommandFactory as _;
 use tracker_core::{
     AddTask, LabelChange, ProjectId, RankFilter, RankingMode, RecurrenceRule, TaskId, TaskNames,
-    TaskPatch, TaskSort, TaskStatus, Weekday, add_dependency, add_project_with_key, add_task,
+    TaskPatch, TaskStatus, Weekday, add_dependency, add_project_with_key, add_task,
     archive_project, change_status, complete_task, list_dependencies, move_tasks, moved_to,
     open_blockers, parse_due_date, rank, remove_dependency, rename_project, set_label,
     set_project_key, set_ranking_mode, set_task_fields, sort_tasks, validate_recurrence,
@@ -14,7 +14,7 @@ use crate::{
     cli::{
         AddArgs, AdminCommand, Cli, Command, ConfigCommand, DepCommand, DependencyArgs, EditArgs,
         ExportFormat, FindArgs, IdArgs, ListArgs, MoveArgs, NextArgs, ProjectCommand,
-        RankingModeArg, SortArg,
+        RankingModeArg,
     },
     context::{Context, Writer, find_project, now_ms},
     output::{
@@ -560,13 +560,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
     };
     let view = context.view()?;
     let mut tasks = context.store.list(&filter)?;
-    let sort = match args.sort {
-        SortArg::Created => TaskSort::Created,
-        SortArg::Due => TaskSort::Due,
-        SortArg::Priority => TaskSort::Priority,
-        SortArg::Title => TaskSort::Title,
-    };
-    sort_tasks(&mut tasks, sort, args.reverse);
+    sort_tasks(&mut tasks, &view, args.sort.into(), args.reverse);
     if json {
         let names = TaskNames::new(&view);
         return print_json(ResultData::Tasks(
@@ -725,6 +719,7 @@ fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
     if let Some(label) = &args.label {
         tasks.retain(|task| task.labels.contains(label));
     }
+    sort_tasks(&mut tasks, &view, args.sort.into(), args.reverse);
     if json {
         let names = TaskNames::new(&view);
         return print_json(ResultData::Tasks(

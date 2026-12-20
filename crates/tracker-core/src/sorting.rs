@@ -1,9 +1,12 @@
 use std::cmp::Ordering;
 
-use crate::Task;
+use crate::{Task, View};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskSort {
+    /// By name: project key alphabetically, then number, so TRK-9 comes
+    /// before TRK-10. Tasks not yet named come last.
+    Name,
     /// Oldest first.
     Created,
     /// Soonest first.
@@ -14,9 +17,13 @@ pub enum TaskSort {
     Title,
 }
 
-/// Sorts tasks. Tasks that lack the field come last in both directions, and
-/// ties are ordered oldest first.
-pub fn sort_tasks(tasks: &mut [Task], sort: TaskSort, reverse: bool) {
+/// Sorts tasks; `view` gives project keys for `Name`. Tasks that lack the
+/// field come last in both directions, and ties are ordered oldest first.
+pub fn sort_tasks(tasks: &mut [Task], view: &View, sort: TaskSort, reverse: bool) {
+    let name = |task: &Task| {
+        let key = view.projects.get(&task.project)?.key.clone()?;
+        Some((key, task.number?))
+    };
     let directed = |ordering: Ordering| {
         if reverse {
             ordering.reverse()
@@ -26,6 +33,7 @@ pub fn sort_tasks(tasks: &mut [Task], sort: TaskSort, reverse: bool) {
     };
     tasks.sort_by(|left, right| {
         match sort {
+            TaskSort::Name => missing_last(name(left), name(right), |a, b| directed(a.cmp(&b))),
             TaskSort::Created => directed(left.created.cmp(&right.created)),
             TaskSort::Due => missing_last(left.due, right.due, |a, b| directed(a.cmp(&b))),
             TaskSort::Priority => {
