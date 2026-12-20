@@ -20,7 +20,8 @@ the command line does: the same store, default project, date format,
 messages and errors. Nothing blocks the editor while `tracker` runs.
 
 Results and errors appear as notifications: the line `tracker` prints, such
-as "added INBOX-7", or its error.
+as "added INBOX-7", or its error. Warnings, such as a task already being
+active, appear as warnings.
 
 ==============================================================================
 2. REQUIREMENTS                                         *tracker-requirements*
@@ -56,7 +57,7 @@ as "added INBOX-7", or its error.
 For view, start and done, [task] defaults to the task name under the
 cursor, such as TRK-12 in a commit message or a note; surrounding
 punctuation is ignored. With no name under the cursor, the next picker
-opens to choose one.
+opens, and choosing a task there views, starts or finishes it.
 
 ==============================================================================
 4. KEYMAPS                                                   *tracker-keymaps*

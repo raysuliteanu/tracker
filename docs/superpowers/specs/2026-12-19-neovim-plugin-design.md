@@ -62,7 +62,8 @@ CLI; nothing in Tracker's Rust code needs to change for it.
 | `:Tracker config` | `tracker config show` and `tracker config path`, together in a floating window |
 
 `[task]` defaults to the task name under the cursor; with none there, the
-command opens the next picker to choose one. Subcommands complete on the
+command opens the next picker, and choosing a task there runs the command on
+it (added after the final review: choosing only viewed it). Subcommands complete on the
 command line.
 
 ### Health check
@@ -111,7 +112,8 @@ prefix is configurable, and keymaps can be turned off.
   shows that text as it is.
 - **Results and errors are notifications:** the CLI's own line (`added
   INBOX-7`, `done INBOX-3`), and on failure its `error: ...` line, at error
-  level.
+  level. Warnings on stderr after success (such as "already active ...;
+  someone else may be working on it") are notified at warning level.
 
 ### Running the CLI
 

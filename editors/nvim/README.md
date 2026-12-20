@@ -40,7 +40,9 @@ Then run `:checkhealth tracker`.
 | `:Tracker config` | Show `tracker config show` and `tracker config path` |
 
 `[task]` defaults to the task name under the cursor, such as `TRK-12` in a
-commit message; with none there, the next picker opens to choose one.
+commit message; with none there, the next picker opens, and choosing a task
+there views, starts or finishes it. The CLI's warnings, such as a task
+already being active, show as warnings.
 
 ## Keymaps
 

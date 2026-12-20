@@ -35,6 +35,9 @@ local function snacks_pick(snacks, title, tasks, actions, refresh)
       list_keys[key] = action
       if key:match("^<") then
         input_keys[key] = { action, mode = { "n", "i" } }
+      else
+        -- One <Esc> leaves focus in the input window, in Normal mode.
+        input_keys[key] = { action, mode = { "n" } }
       end
     end
   end
@@ -80,8 +83,12 @@ local function snacks_pick(snacks, title, tasks, actions, refresh)
         local ok, shown = pcall(function()
           return ctx.picker:current()
         end)
+        -- Nothing to update once the picker has closed.
+        if ctx.picker.closed or not ctx.preview.win:buf_valid() then
+          return
+        end
         if ok and shown and shown.task and shown.task.name == name then
-          ctx.preview:set_lines(previews[name])
+          pcall(ctx.preview.set_lines, ctx.preview, previews[name])
         end
       end)
     end,

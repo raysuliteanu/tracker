@@ -59,7 +59,8 @@ for _, file in ipairs(files) do
     local loaded, cli = pcall(require, "tracker.cli")
     if loaded then
       cli.config.cmd = bin
-      cli.config.env = nil
+      -- Never the user's store, even in a test that forgets h.home().
+      h.home()
     end
     local ok, err = pcall(tests[name], h)
     local label = vim.fn.fnamemodify(file, ":t:r") .. "." .. name

@@ -14,11 +14,16 @@ local function notify_error(message)
   vim.notify(message, vim.log.levels.ERROR, { title = "Tracker" })
 end
 
---- Runs tracker and notifies its first line, or its error.
+--- Runs tracker and notifies its first line and any warnings, or its error.
 local function run_and_notify(args, then_)
   cli.run(args, {}, function(r)
     if r.ok then
       vim.notify(r.message or "", vim.log.levels.INFO, { title = "Tracker" })
+      -- Such as "INBOX-1 is already active ...; someone else may be working on it".
+      local warning = vim.trim(r.stderr)
+      if warning ~= "" then
+        vim.notify(warning, vim.log.levels.WARN, { title = "Tracker" })
+      end
       if then_ then
         then_(r)
       end
@@ -54,14 +59,19 @@ function M.task_under_cursor()
   end
 end
 
+local pick_from
+
 --- Calls `action(task)` with `task`, the name under the cursor, or a task
---- chosen in the next picker.
-local function with_task(task, action)
+--- chosen in the next picker, where choosing it runs `action` (`verb` names
+--- it in the title).
+local function with_task(task, verb, action)
   task = task or M.task_under_cursor()
   if task then
     action(task)
   else
-    M.next()
+    pick_from({ "next" }, "Tracker: " .. verb .. " which task?", function(item)
+      action(item.name)
+    end)
   end
 end
 
@@ -80,7 +90,7 @@ end
 
 ---@param task string|nil
 function M.view(task)
-  with_task(task, function(name)
+  with_task(task, "view", function(name)
     cli.run({ "view", name }, {}, function(r)
       if r.ok then
         require("tracker.float").show("Tracker: " .. name, lines(r.stdout))
@@ -94,7 +104,7 @@ end
 ---@param task string|nil
 ---@param after fun()|nil called once tracker succeeds
 function M.start(task, after)
-  with_task(task, function(name)
+  with_task(task, "start", function(name)
     run_and_notify({ "start", name }, after)
   end)
 end
@@ -102,7 +112,7 @@ end
 ---@param task string|nil
 ---@param after fun()|nil called once tracker succeeds
 function M.done(task, after)
-  with_task(task, function(name)
+  with_task(task, "finish", function(name)
     run_and_notify({ "done", name }, after)
   end)
 end
@@ -123,7 +133,9 @@ function M.config()
   end)
 end
 
-local function pick_from(args, title)
+--- Lists tasks from `tracker --json <args>` in a picker. Choosing one views it,
+--- or runs `confirm` when given.
+function pick_from(args, title, confirm)
   cli.run(args, { json = true }, function(r)
     if not r.ok then
       return notify_error(r.error)
@@ -132,7 +144,7 @@ local function pick_from(args, title)
       return vim.notify("no tasks", vim.log.levels.INFO, { title = "Tracker" })
     end
     require("tracker.picker").pick(title, r.data.result.data, {
-      view = function(item)
+      view = confirm or function(item)
         M.view(item.name)
       end,
       start = function(item, after)
