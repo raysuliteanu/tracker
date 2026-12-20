@@ -28,7 +28,7 @@ allow = ["CC0-1.0"]
 
 # Zlib is a short permissive licence. ratatui's layout solver (kasuari, via
 # hashbrown) needs foldhash, and the architecture chose ratatui for the TUI
-# (TRK-159). Scoped to this crate until the owner approves Zlib in general.
+# (TRK-159). Approved by the owner for this crate, 2026-12-19.
 [[licenses.exceptions]]
 crate = "foldhash"
 allow = ["Zlib"]
