@@ -3,8 +3,11 @@
 ## Tracking work with Tracker
 
 This project tracks its own work in Tracker, in the `tracker` project, whose tasks
-are named `TRK-<number>`. Use these names in commit messages, docs and messages. Always
-pass `--project tracker`; the default project is usually a different one. See
+are named `TRK-<number>`. Use these names in commit messages, docs and messages. Pass
+`--project tracker` to the commands that choose or filter a project (`add`, `next`,
+`list`, `find`, `labels`): the default project is usually a different one. Commands
+that take a task name (`view`, `start`, `done`, `wait`, `edit`, `dep`, ...) need no
+`--project` and reject it, since `TRK-<number>` already names the project. See
 `skills/tracker/SKILL.md` for the full command reference.
 
 ### Regular work
