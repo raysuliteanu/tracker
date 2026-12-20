@@ -349,6 +349,32 @@ pub fn label_counts(
     Ok(counts)
 }
 
+/// Why a task ranks where it does, one factor per line, as
+/// `tracker next --explain` shows it: `Due: 2026-12-20 (40)`. Creation time
+/// only breaks ties, so it shows as a time.
+pub fn explanation(task: &Task, factors: &[tracker_core::Factor]) -> anyhow::Result<Vec<String>> {
+    factors
+        .iter()
+        .map(|factor| {
+            if factor.name == tracker_core::FactorName::Age {
+                return Ok(format!(
+                    "Created: {} (tie-break)",
+                    format_timestamp(task.created)?
+                ));
+            }
+            let value = match factor.name {
+                tracker_core::FactorName::Due => tracker_core::parse_due_date(&factor.value)
+                    .map_or_else(|_| factor.value.clone(), crate::dates::format_date),
+                _ => factor.value.clone(),
+            };
+            Ok(format!(
+                "{:?}: {value} ({})",
+                factor.name, factor.contribution
+            ))
+        })
+        .collect()
+}
+
 /// A recurrence rule for people, such as `weekly (monday, friday)`.
 pub fn describe_recurrence(rule: &RecurrenceRule) -> String {
     match rule {

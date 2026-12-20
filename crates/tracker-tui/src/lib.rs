@@ -4,6 +4,9 @@
 //! same library calls as the CLI.
 
 mod app;
+mod detail;
+mod keys;
+mod theme;
 mod ui;
 
 use std::io::IsTerminal as _;

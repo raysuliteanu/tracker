@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use clap::CommandFactory as _;
 use tracker_core::{
     ProjectId, RankFilter, RankingMode, TaskId, TaskNames, TaskPatch, TaskStatus,
-    list_dependencies, moved_to, open_blockers, parse_due_date, rank,
+    list_dependencies, moved_to, open_blockers, rank,
 };
 
 use crate::{
@@ -376,21 +376,9 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
         };
         if args.explain {
             outln!("{id} {} score={}{blocked_by}", task.task.title, task.score)?;
-            for factor in task.factors {
-                if factor.name == tracker_core::FactorName::Age {
-                    // Creation time only breaks ties; JSON keeps the raw value.
-                    outln!(
-                        "  Created: {} (tie-break)",
-                        format_timestamp(task.task.created)?
-                    )?;
-                    continue;
-                }
-                let value = match factor.name {
-                    tracker_core::FactorName::Due => parse_due_date(&factor.value)
-                        .map_or_else(|_| factor.value.clone(), format_date),
-                    _ => factor.value.clone(),
-                };
-                outln!("  {:?}: {value} ({})", factor.name, factor.contribution)?;
+            // JSON keeps the raw values.
+            for line in tasks::explanation(task.task, &task.factors)? {
+                outln!("  {line}")?;
             }
         } else {
             outln!("{id} {}{blocked_by}", task.task.title)?;

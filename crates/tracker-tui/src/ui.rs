@@ -2,11 +2,19 @@
 
 use ratatui::{
     Frame,
-    layout::{Alignment, Rect},
-    widgets::{Block, Paragraph},
+    layout::{Alignment, Constraint, Layout, Rect},
+    style::Style,
+    text::{Line, Span},
+    widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
+use tracker_app::{dates::format_date, ids::DisplayIds};
+use tracker_core::TaskStatus;
 
-use crate::{App, MIN_HEIGHT, MIN_WIDTH};
+use crate::{
+    App, MIN_HEIGHT, MIN_WIDTH,
+    app::{Entry, Focus, ListView, Message, Scope},
+    theme::Theme,
+};
 
 pub fn render(frame: &mut Frame, app: &App) {
     let area = frame.area();
@@ -14,8 +22,208 @@ pub fn render(frame: &mut Frame, app: &App) {
         render_too_small(frame, area);
         return;
     }
-    let _ = app;
-    frame.render_widget(Block::bordered().title(" Tracker "), area);
+    let theme = Theme::from_env();
+    let [main, status] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    if app.zoomed {
+        render_column(frame, app, &theme, app.focus, main);
+    } else {
+        let [projects, tasks, detail] = Layout::horizontal([
+            Constraint::Length(24),
+            Constraint::Percentage(42),
+            Constraint::Fill(1),
+        ])
+        .areas(main);
+        render_column(frame, app, &theme, Focus::Projects, projects);
+        render_column(frame, app, &theme, Focus::Tasks, tasks);
+        render_column(frame, app, &theme, Focus::Detail, detail);
+    }
+    render_status(frame, app, &theme, status);
+    if app.help {
+        render_help(frame, app, &theme, main);
+    }
+}
+
+fn render_column(frame: &mut Frame, app: &App, theme: &Theme, column: Focus, area: Rect) {
+    match column {
+        Focus::Projects => render_projects(frame, app, theme, area),
+        Focus::Tasks => render_tasks(frame, app, theme, area),
+        Focus::Detail => render_detail(frame, app, theme, area),
+    }
+}
+
+fn block<'a>(app: &App, theme: &Theme, column: Focus, title: String) -> Block<'a> {
+    let number = match column {
+        Focus::Projects => 1,
+        Focus::Tasks => 2,
+        Focus::Detail => 3,
+    };
+    Block::bordered()
+        .title(format!(" [{number}] {title} "))
+        .border_style(theme.border(app.focus == column))
+}
+
+fn render_projects(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    let open_total: u64 = app.projects.iter().map(|p| p.open_tasks).sum();
+    let mut items = Vec::new();
+    let mut selected = None;
+    for (index, entry) in app.entries.iter().enumerate() {
+        if index == app.entry {
+            selected = Some(items.len());
+        }
+        if matches!(entry, Entry::View(ListView::Next))
+            && !matches!(app.entries.get(index.wrapping_sub(1)), Some(Entry::View(_)))
+        {
+            items.push(ListItem::new(Line::styled("─ views ─", theme.dim())));
+            if let Some(position) = selected.as_mut()
+                && *position == items.len() - 1
+            {
+                *position += 1;
+            }
+        }
+        let (label, count, active) = match entry {
+            Entry::Scope(Scope::AllProjects) => (
+                "All projects".to_owned(),
+                Some(open_total),
+                app.scope == Scope::AllProjects,
+            ),
+            Entry::Scope(Scope::Project(id)) => {
+                let summary = app.projects.iter().find(|p| p.project.id == *id);
+                (
+                    summary.map_or_else(String::new, |s| s.project.name.clone()),
+                    summary.map(|s| s.open_tasks),
+                    app.scope == Scope::Project(*id),
+                )
+            }
+            Entry::View(view) => (
+                match view {
+                    ListView::Next => "Next".to_owned(),
+                    ListView::All => "All".to_owned(),
+                },
+                None,
+                app.list_view == *view,
+            ),
+        };
+        let marker = if active { "▸ " } else { "  " };
+        let count = count.map_or_else(String::new, |count| format!(" {count}"));
+        let style = if active {
+            theme.active()
+        } else {
+            Style::default()
+        };
+        items.push(ListItem::new(Line::from(vec![
+            Span::styled(format!("{marker}{label}"), style),
+            Span::styled(count, theme.dim()),
+        ])));
+    }
+    let list = List::new(items)
+        .block(block(app, theme, Focus::Projects, "Projects".to_owned()))
+        .highlight_style(theme.selected(app.focus == Focus::Projects));
+    let mut state = ListState::default().with_selected(selected);
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    let names = DisplayIds::new(&app.view);
+    let show_project = app.scope == Scope::AllProjects;
+    let items: Vec<_> = app
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let task = app.view.tasks.get(&row.task)?;
+            let name = names.get(task.id);
+            let mut spans = vec![Span::styled(
+                format!("{name:<9}"),
+                if row.blocked {
+                    theme.blocked()
+                } else {
+                    theme.status(task.status)
+                },
+            )];
+            if show_project {
+                let project = app
+                    .view
+                    .projects
+                    .get(&task.project)
+                    .map_or("", |p| p.name.as_str());
+                spans.push(Span::styled(format!("{project:<10.10} "), theme.dim()));
+            }
+            spans.push(Span::raw(task.title.clone()));
+            Some(ListItem::new(Line::from(spans)))
+        })
+        .collect();
+    let title = match app.list_view {
+        ListView::Next => "Next".to_owned(),
+        ListView::All => "All".to_owned(),
+    };
+    let list = List::new(items)
+        .block(block(app, theme, Focus::Tasks, title))
+        .highlight_style(theme.selected(app.focus == Focus::Tasks));
+    let mut state = ListState::default().with_selected((!app.rows.is_empty()).then_some(app.row));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn render_detail(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    let names = DisplayIds::new(&app.view);
+    let Some(row) = app.rows.get(app.row) else {
+        let empty = Paragraph::new("No tasks here.")
+            .style(theme.dim())
+            .block(block(app, theme, Focus::Detail, "Task".to_owned()));
+        frame.render_widget(empty, area);
+        return;
+    };
+    let lines = crate::detail::lines(app, row, &names, theme);
+    let paragraph = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .scroll((app.detail_scroll, 0))
+        .block(block(app, theme, Focus::Detail, names.get(row.task)));
+    frame.render_widget(paragraph, area);
+}
+
+fn render_status(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    let line = match &app.message {
+        Some(Message::Info(text)) => Line::raw(text.clone()),
+        Some(Message::Warning(text)) => Line::styled(format!("warning: {text}"), theme.warning()),
+        Some(Message::Error(text)) => Line::styled(format!("error: {text}"), theme.error()),
+        None => Line::styled(crate::keys::hints(app.focus), theme.dim()),
+    };
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn render_help(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    let lines: Vec<Line> = crate::keys::help(app.focus)
+        .into_iter()
+        .map(|(key, what)| {
+            Line::from(vec![
+                Span::styled(format!("{key:>12}  "), theme.active()),
+                Span::raw(what),
+            ])
+        })
+        .collect();
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2);
+    let popup = centered(area, 60, height);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .title(" Keys (Esc to close) ")
+                .border_style(theme.border(true)),
+        ),
+        popup,
+    );
+}
+
+/// A rectangle `width` by `height` in the middle of `area`.
+pub fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    )
 }
 
 fn render_too_small(frame: &mut Frame, area: Rect) {
@@ -30,6 +238,20 @@ fn render_too_small(frame: &mut Frame, area: Rect) {
     );
 }
 
+/// A due date as the CLI shows it, red once it has passed.
+pub fn due_span(due: jiff::civil::Date, status: TaskStatus, theme: &Theme) -> Span<'static> {
+    let overdue = due < jiff::ZonedDateTime::now().date()
+        && !matches!(status, TaskStatus::Done | TaskStatus::Cancelled);
+    Span::styled(
+        format_date(due),
+        if overdue {
+            theme.error()
+        } else {
+            Style::default()
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use ratatui::{Terminal, backend::TestBackend};
@@ -39,18 +261,34 @@ mod tests {
     fn app() -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().expect("temporary directory");
         let store = tracker_store::Store::open(dir.path().join("tracker.db")).expect("store");
-        (dir, App::new(tracker_app::Context::with_store(store)))
+        let app = App::new(tracker_app::Context::with_store(store)).expect("app");
+        (dir, app)
+    }
+
+    fn draw(app: &App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal.draw(|frame| render(frame, app)).expect("draw");
+        terminal.backend().to_string()
     }
 
     #[test]
     fn a_small_terminal_shows_only_the_size_it_needs() {
         let (_dir, app) = app();
-        let mut terminal = Terminal::new(TestBackend::new(80, 20)).expect("terminal");
-        terminal.draw(|frame| render(frame, &app)).expect("draw");
-        let text = terminal.backend().to_string();
+        let text = draw(&app, 80, 20);
         assert!(
             text.contains("Terminal too small: 80×20, need 100×24"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn three_columns_show_projects_tasks_and_detail() {
+        let (_dir, app) = app();
+        let text = draw(&app, 100, 24);
+        assert!(text.contains("[1] Projects"), "{text}");
+        assert!(text.contains("[2] Next"), "{text}");
+        assert!(text.contains("All projects"), "{text}");
+        assert!(text.contains("Inbox"), "{text}");
+        assert!(text.contains("No tasks here."), "{text}");
     }
 }

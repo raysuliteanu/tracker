@@ -1,0 +1,34 @@
+//! The keys, for the status bar and the help pop-up, by focused column.
+
+use crate::app::Focus;
+
+const MOVE: [(&str, &str); 8] = [
+    ("h l / Tab", "previous / next column"),
+    ("1 2 3", "jump to a column"),
+    ("j k", "move down / up"),
+    ("g G", "top / bottom"),
+    ("Enter / Esc", "drill in / back"),
+    ("+", "zoom the column"),
+    ("?", "this help"),
+    ("q", "quit"),
+];
+
+pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
+    let mut keys = MOVE.to_vec();
+    match focus {
+        Focus::Projects => {
+            keys.insert(0, ("j k", "choose a project or view"));
+        }
+        Focus::Tasks | Focus::Detail => {}
+    }
+    keys
+}
+
+pub fn hints(focus: Focus) -> String {
+    let specific = match focus {
+        Focus::Projects => "j/k choose",
+        Focus::Tasks => "j/k move  ⏎ detail",
+        Focus::Detail => "j/k scroll",
+    };
+    format!("{specific}  h/l column  + zoom  ? help  q quit")
+}
