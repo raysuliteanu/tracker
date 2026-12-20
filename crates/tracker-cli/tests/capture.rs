@@ -421,3 +421,37 @@ exit 1
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("EDITOR exited with"));
 }
+
+// TRK-185: clears were written like unchanged fields and lost, even after a
+// rebuild, while the command reported success.
+#[test]
+fn reopen_and_clear_options_clear_the_field_and_survive_a_rebuild() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let home = temp.path();
+    let task = add(home);
+    success(home, &["start", &task]);
+    success(home, &["done", &task]);
+    success(home, &["reopen", &task]);
+    let other = add(home);
+    success(
+        home,
+        &["edit", &other, "--due", "2026-12-30", "--priority", "high"],
+    );
+    success(home, &["edit", &other, "--clear-due", "--clear-priority"]);
+
+    let view = |id: &str| -> serde_json::Value {
+        let data: serde_json::Value =
+            serde_json::from_str(&success(home, &["--json", "view", id])).expect("view JSON");
+        data["result"]["data"].clone()
+    };
+    for _ in 0..2 {
+        let reopened = view(&task);
+        assert_eq!(reopened["status"], "pending");
+        assert!(reopened["started"].is_null(), "{reopened}");
+        assert!(reopened["completed"].is_null(), "{reopened}");
+        let cleared = view(&other);
+        assert!(cleared["due"].is_null(), "{cleared}");
+        assert!(cleared["priority"].is_null(), "{cleared}");
+        success(home, &["admin", "rebuild"]);
+    }
+}

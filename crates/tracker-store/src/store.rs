@@ -17,6 +17,8 @@ use crate::{
     },
 };
 
+// Version 20 refolds for task.set version 3 and the clears restored from
+// older task.set ops (ADR 0013).
 // Version 19 records sync results.
 // Version 18 adds quarantined and accepted future ops.
 // Version 17 records the account's Inbox.
@@ -29,7 +31,7 @@ use crate::{
 // Opening an older store refolds its whole log. Nothing else does, so increase
 // this whenever the fold changes its result for ops that a store may already
 // hold, including when it starts to support a kind or version that it skipped.
-const SCHEMA_VERSION: u32 = 19;
+const SCHEMA_VERSION: u32 = 20;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -226,7 +228,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 19);
+        assert_eq!(version, 20);
     }
 
     #[test]

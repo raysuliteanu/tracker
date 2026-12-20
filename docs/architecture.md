@@ -177,7 +177,7 @@ Rules:
 
 - An op that changes status, completion time, or the recurrence chain carries the data it needs. Folds never read the clock.
 - `kind_ver` is honored forever. Unknown kinds or versions are stored, synced, and skipped in the fold, not dropped. Older clients keep working with newer ones, with a warning, until upgrade. A supported op whose body does not decode is also kept and skipped; `import` and `admin rebuild` report how many were skipped. A new field or enum value in a body requires a new `kind_ver`.
-- `task.set` may carry several fields. The merge is still per field.
+- `task.set` may carry several fields. The merge is still per field. From version 3 an unchanged field is absent and null clears a field; versions 1 and 2 wrote null for both (ADR 0013). A status change writes status, start and completion time together.
 
 ### 5.3 Local store (SQLite)
 

@@ -230,7 +230,7 @@ pub fn set_task_fields(
         occurrence_created: None,
         number: None,
     };
-    operation(meta, current.project, OpKind::TaskSet, &set)
+    task_set_operation(meta, current.project, &set)
 }
 
 pub fn change_status(
@@ -265,21 +265,14 @@ fn change_status_inner(
         return Ok(Vec::new());
     }
 
+    // Each status change writes all three fields, so under concurrent changes
+    // the times come from the op whose status wins (ADR 0013).
     let mut set = TaskSet::new(current.id);
     set.status = Some(next.status);
-    if next.started != current.started {
-        set.started = Some(next.started);
-    }
-    if next.completed != current.completed {
-        set.completed = Some(next.completed);
-    }
+    set.started = Some(next.started);
+    set.completed = Some(next.completed);
     set.occurrence_created = occurrence_created;
-    Ok(vec![operation(
-        meta,
-        current.project,
-        OpKind::TaskSet,
-        &set,
-    )?])
+    Ok(vec![task_set_operation(meta, current.project, &set)?])
 }
 
 pub fn complete_task(
@@ -387,6 +380,13 @@ pub(crate) fn get_project(view: &View, project: ProjectId) -> Result<&crate::Pro
 
 pub(crate) fn get_task(view: &View, task: TaskId) -> Result<&crate::Task, Error> {
     view.tasks.get(&task).ok_or(Error::TaskNotFound(task))
+}
+
+/// Builds a `task.set` that can clear a field, which needs version 3 (ADR 0013).
+fn task_set_operation(meta: OpMeta, project: ProjectId, set: &TaskSet) -> Result<Op, Error> {
+    let mut op = operation(meta, project, OpKind::TaskSet, set)?;
+    op.kind_ver = 3;
+    Ok(op)
 }
 
 /// Builds an op that carries a project key or task number, which needs version 2.
@@ -533,6 +533,96 @@ mod tests {
         vec![project, task]
     }
 
+    fn apply(ops: &mut Vec<crate::Op>, change: impl FnOnce(&View) -> Vec<crate::Op>) {
+        let view = fold(ops).expect("ops should fold");
+        ops.extend(change(&view));
+    }
+
+    // TRK-185: a clear used to encode like an unchanged field and was lost.
+    #[test]
+    fn reopening_clears_start_and_completion() {
+        let mut ops = recurring_ops();
+        for (id, wall_ms, target) in [
+            (7, 200, TaskStatus::Active),
+            (8, 300, TaskStatus::Done),
+            (9, 400, TaskStatus::Pending),
+        ] {
+            apply(&mut ops, |view| {
+                change_status(view, TASK, target, wall_ms, op_meta(id, 4, wall_ms))
+                    .expect("transition should be valid")
+            });
+        }
+
+        let task = &fold(&ops).expect("ops should fold").tasks[&TASK];
+        assert_eq!(
+            (task.status, task.started, task.completed),
+            (TaskStatus::Pending, None, None)
+        );
+    }
+
+    #[test]
+    fn concurrent_status_changes_keep_start_and_completion_with_the_winning_status() {
+        let mut ops = recurring_ops();
+        let pending = fold(&ops).expect("ops should fold");
+        // One device completes the task; another, not having seen that, starts it later.
+        ops.extend(
+            change_status(&pending, TASK, TaskStatus::Done, 200, op_meta(7, 4, 200))
+                .expect("completion should be valid"),
+        );
+        ops.extend(
+            change_status(&pending, TASK, TaskStatus::Active, 300, op_meta(8, 5, 300))
+                .expect("start should be valid"),
+        );
+
+        let task = &fold(&ops).expect("ops should fold").tasks[&TASK];
+        assert_eq!(
+            (task.status, task.started, task.completed),
+            (TaskStatus::Active, Some(300), None)
+        );
+    }
+
+    #[test]
+    fn editing_clears_a_field() {
+        let mut ops = recurring_ops();
+        apply(&mut ops, |view| {
+            vec![
+                set_task_fields(
+                    view,
+                    TASK,
+                    TaskPatch {
+                        due: Some(Some(date(2026, 12, 30))),
+                        priority: Some(Some(Priority::High)),
+                        ..TaskPatch::default()
+                    },
+                    op_meta(7, 4, 200),
+                )
+                .expect("edit should be valid"),
+            ]
+        });
+        apply(&mut ops, |view| {
+            vec![
+                set_task_fields(
+                    view,
+                    TASK,
+                    TaskPatch {
+                        due: Some(None),
+                        ..TaskPatch::default()
+                    },
+                    op_meta(8, 4, 300),
+                )
+                .expect("edit should be valid"),
+            ]
+        });
+
+        let task = &fold(&ops).expect("ops should fold").tasks[&TASK];
+        assert_eq!(task.due, None);
+        assert_eq!(
+            task.priority,
+            Some(Priority::High),
+            "an unset field is unchanged"
+        );
+    }
+
     #[test]
     fn add_task_builds_a_pending_create() {
         let op = add_task(
@@ -632,7 +722,8 @@ mod tests {
         let set: TaskSet = body(&ops[0]);
         assert_eq!(set.status, Some(TaskStatus::Active));
         assert_eq!(set.started, Some(Some(100)));
-        assert_eq!(set.completed, None);
+        assert_eq!(set.completed, Some(None));
+        assert_eq!(ops[0].kind_ver, 3);
     }
 
     #[test]

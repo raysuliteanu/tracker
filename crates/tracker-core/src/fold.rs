@@ -131,7 +131,7 @@ pub fn affected_entities(op: &Op) -> BTreeSet<Entity> {
         OpKind::TaskCreate => {
             decode_body::<TaskCreate>(op).map(|body| vec![Entity::Task(body.task)])
         }
-        OpKind::TaskSet => decode_body::<TaskSet>(op).map(|body| {
+        OpKind::TaskSet => decode_task_set(op).map(|body| {
             [Some(body.task), body.occurrence_created]
                 .into_iter()
                 .flatten()
@@ -155,6 +155,16 @@ pub fn affected_entities(op: &Op) -> BTreeSet<Entity> {
 
 pub fn decode_body<T: DeserializeOwned>(op: &Op) -> Result<T, Error> {
     Ok(ciborium::de::from_reader(op.body.as_slice())?)
+}
+
+/// Before version 3, null meant an unchanged field (ADR 0013).
+fn decode_task_set(op: &Op) -> Result<TaskSet, Error> {
+    let body: TaskSet = decode_body(op)?;
+    Ok(if op.kind_ver < 3 {
+        body.from_legacy()
+    } else {
+        body
+    })
 }
 
 /// Projects are separate sharing boundaries, so an op may only touch tasks of
@@ -426,7 +436,7 @@ fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
 }
 
 fn apply_task_set(view: &mut View, op: &Op) -> Result<(), Error> {
-    let body: TaskSet = decode_body(op)?;
+    let body = decode_task_set(op)?;
     if !owns_task(view, op, body.task) {
         return Ok(());
     }
@@ -830,6 +840,118 @@ mod tests {
                 },
             ),
         ]
+    }
+
+    /// A `task.set` body as clients before version 3 wrote it: every field
+    /// present, with null for one that does not change.
+    fn legacy_task_set(fields: &[(&str, ciborium::Value)]) -> Vec<u8> {
+        let names = [
+            "task",
+            "title",
+            "notes",
+            "status",
+            "due",
+            "priority",
+            "assignee",
+            "created",
+            "started",
+            "completed",
+            "explicit_position",
+            "recurrence",
+            "occurrence_created",
+        ];
+        let map = names
+            .iter()
+            .map(|name| {
+                let value = if *name == "task" {
+                    ciborium::Value::serialized(&TASK).expect("task ID should encode")
+                } else {
+                    fields
+                        .iter()
+                        .find(|(field, _)| field == name)
+                        .map_or(ciborium::Value::Null, |(_, value)| value.clone())
+                };
+                (ciborium::Value::Text((*name).to_owned()), value)
+            })
+            .collect();
+        encode_body(&ciborium::Value::Map(map)).expect("legacy body should encode")
+    }
+
+    fn value<T: serde::Serialize>(value: &T) -> ciborium::Value {
+        ciborium::Value::serialized(value).expect("value should encode")
+    }
+
+    // TRK-185: before version 3 a clear was written as null, like an unchanged
+    // field. An open status still implies the clears that transition() made.
+    #[test]
+    fn legacy_task_set_reads_null_as_unchanged_except_what_an_open_status_clears() {
+        let mut ops = base_ops();
+        let legacy = |id, wall_ms, fields: &[(&str, ciborium::Value)]| Op {
+            body: legacy_task_set(fields),
+            ..op(id, wall_ms, OpKind::TaskSet, &TaskSet::new(TASK))
+        };
+        ops.push(legacy(
+            12,
+            3,
+            &[
+                ("status", value(&TaskStatus::Active)),
+                ("started", value(&3_u64)),
+                ("due", value(&jiff::civil::date(2026, 12, 30))),
+            ],
+        ));
+        ops.push(legacy(
+            13,
+            4,
+            &[
+                ("status", value(&TaskStatus::Done)),
+                ("completed", value(&4_u64)),
+            ],
+        ));
+        let done = fold(&ops).expect("fold should succeed");
+        assert_eq!(
+            done.tasks[&TASK].started,
+            Some(3),
+            "null leaves a field unchanged"
+        );
+
+        ops.push(legacy(14, 5, &[("status", value(&TaskStatus::Pending))]));
+        let task = &fold(&ops).expect("fold should succeed").tasks[&TASK];
+        assert_eq!(
+            (task.status, task.started, task.completed),
+            (TaskStatus::Pending, None, None)
+        );
+        assert_eq!(task.due, Some(jiff::civil::date(2026, 12, 30)));
+    }
+
+    #[test]
+    fn task_set_version_3_tells_a_clear_from_an_unchanged_field() {
+        let mut ops = base_ops();
+        let v3 = |id, wall_ms, set: &TaskSet| Op {
+            kind_ver: 3,
+            ..op(id, wall_ms, OpKind::TaskSet, set)
+        };
+        ops.push(v3(
+            12,
+            3,
+            &TaskSet {
+                due: Some(Some(jiff::civil::date(2026, 12, 30))),
+                priority: Some(Some(Priority::High)),
+                ..TaskSet::new(TASK)
+            },
+        ));
+        ops.push(v3(
+            13,
+            4,
+            &TaskSet {
+                due: Some(None),
+                ..TaskSet::new(TASK)
+            },
+        ));
+
+        assert!(ops.iter().all(Op::has_valid_body));
+        let task = &fold(&ops).expect("fold should succeed").tasks[&TASK];
+        assert_eq!(task.due, None);
+        assert_eq!(task.priority, Some(Priority::High));
     }
 
     #[test]

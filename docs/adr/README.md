@@ -14,3 +14,4 @@
 | [0010](0010-separate-config-and-data-paths.md) | Keep config and data in separate directories | accepted |
 | [0011](0011-prebuilt-release-binaries.md) | Release prebuilt binaries with dist | accepted |
 | [0012](0012-shared-app-crate-and-hosted-tui.md) | Share an application crate and host the TUI in the tracker binary | accepted |
+| [0013](0013-task-set-clears.md) | Tell a cleared field from an unchanged one in task.set | proposed |

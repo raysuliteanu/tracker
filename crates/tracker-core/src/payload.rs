@@ -54,25 +54,78 @@ pub enum RecurrenceChange {
     Clear,
 }
 
+/// Changes some of a task's fields. `None` leaves a field unchanged; for a
+/// field that can be empty, `Some(None)` clears it.
+///
+/// Version 3 (ADR 0013) leaves unchanged fields out and writes null for a
+/// clear. Versions 1 and 2 wrote every field, with null for one that does not
+/// change, so a clear was lost; decode them with [`TaskSet::from_legacy`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSet {
     pub task: TaskId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
     pub notes: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<TaskStatus>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
     pub due: Option<Option<Date>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
     pub priority: Option<Option<Priority>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
     pub assignee: Option<Option<AccountId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
     pub started: Option<Option<u64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
     pub completed: Option<Option<u64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "nullable"
+    )]
     pub explicit_position: Option<Option<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recurrence: Option<RecurrenceChange>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurrence_created: Option<TaskId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u32>,
+}
+
+/// A present field, null included, is a change; `default` covers an absent one.
+fn nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 impl TaskSet {
@@ -93,6 +146,39 @@ impl TaskSet {
             occurrence_created: None,
             number: None,
         }
+    }
+
+    /// Reads a version 1 or 2 body, decoded as version 3: there null meant
+    /// unchanged. The clears that `transition()` makes with an open status
+    /// were lost that way, so they are restored from the status (ADR 0013).
+    pub fn from_legacy(mut self) -> Self {
+        for field in [&mut self.started, &mut self.completed] {
+            unset_null(field);
+        }
+        for field in [&mut self.notes, &mut self.explicit_position] {
+            unset_null(field);
+        }
+        unset_null(&mut self.due);
+        unset_null(&mut self.priority);
+        unset_null(&mut self.assignee);
+        if let Some(status) = self.status {
+            if matches!(
+                status,
+                TaskStatus::Pending | TaskStatus::Active | TaskStatus::Waiting
+            ) {
+                self.completed.get_or_insert(None);
+            }
+            if status == TaskStatus::Pending {
+                self.started.get_or_insert(None);
+            }
+        }
+        self
+    }
+}
+
+fn unset_null<T>(field: &mut Option<Option<T>>) {
+    if matches!(field, Some(None)) {
+        *field = None;
     }
 }
 

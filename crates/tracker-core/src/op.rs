@@ -98,6 +98,7 @@ impl Op {
             (OpKind::Unknown(_), _) => false,
             (_, 1) => true,
             (kind, 2) => *kind != OpKind::DepAdd,
+            (OpKind::TaskSet, 3) => true,
             _ => false,
         }
     }
@@ -109,7 +110,7 @@ impl Op {
             (OpKind::ProjectCreate, 1 | 2) => self.body_is::<ProjectCreate>(),
             (OpKind::ProjectSet, 1 | 2) => self.body_is::<ProjectSet>(),
             (OpKind::TaskCreate, 1 | 2) => self.body_is::<TaskCreate>(),
-            (OpKind::TaskSet, 1 | 2) => self.body_is::<TaskSet>(),
+            (OpKind::TaskSet, 1..=3) => self.body_is::<TaskSet>(),
             (OpKind::TaskLabel, 1) => self.body_is::<TaskLabel>(),
             (OpKind::TaskLabel, 2) => self.body_is::<ObservedRemove<TaskLabel>>(),
             (OpKind::DepAdd | OpKind::DepRemove, 1) => self.body_is::<Dependency>(),
