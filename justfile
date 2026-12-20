@@ -144,6 +144,18 @@ dogfood-reset:
 dogfood-status:
     python3 scripts/dogfood-status.py --project texeron --start 2026-12-13 --days 7
 
+# Run tracker sync now on both devices first.
+# Compare this device's state with HOST's over ssh, to check sync converged (TRK-56).
+sync-compare host:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir="$(mktemp -d)"
+    trap 'rm -rf "$dir"' EXIT
+    tracker export --format state > "$dir/here.json"
+    # A non-interactive ssh shell may not have cargo's bin directory on PATH.
+    ssh "{{host}}" 'PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH" tracker export --format state' > "$dir/there.json"
+    python3 scripts/compare-state.py "$dir/here.json" "$dir/there.json" --labels "$(hostname -s)" "{{host}}"
+
 # Run the M0 latency check on the host using a synthetic dataset.
 test-scale:
     cargo test --release --locked -p tracker-cli --test scale -- --ignored --nocapture
