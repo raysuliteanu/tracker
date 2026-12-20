@@ -8,7 +8,7 @@ vim.api.nvim_create_user_command("Tracker", function(command)
   require("tracker").command(command.args)
 end, {
   nargs = "*",
-  desc = "Tracker: next, add, find, view, start, done, config",
+  desc = "Tracker: next, add, find, view, start, done, project, config",
   complete = function(lead, line)
     if line:match("^%s*Tracker!?%s+%S*$") then
       return vim.tbl_filter(function(name)

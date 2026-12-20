@@ -31,7 +31,8 @@ end
 function h.home()
   local dir = vim.fn.tempname()
   vim.fn.mkdir(dir, "p")
-  require("tracker.cli").config.env = { TRACKER_HOME = dir, TRACKER_DAEMON = "off" }
+  -- A .tracker.toml in the checkout must not choose a project (TRK-149).
+  require("tracker.cli").config.env = { TRACKER_HOME = dir, TRACKER_DAEMON = "off", TRACKER_NO_PROJECT_FILE = "1" }
   return dir
 end
 
@@ -61,6 +62,9 @@ for _, file in ipairs(files) do
       cli.config.cmd = bin
       -- Never the user's store, even in a test that forgets h.home().
       h.home()
+      if package.loaded["tracker"] then
+        package.loaded["tracker"].session_project = nil
+      end
     end
     local ok, err = pcall(tests[name], h)
     local label = vim.fn.fnamemodify(file, ":t:r") .. "." .. name

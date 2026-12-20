@@ -8,8 +8,9 @@ CONTENTS                                                    *tracker-contents*
   3. Commands ....................................... |tracker-commands|
   4. Keymaps ......................................... |tracker-keymaps|
   5. Picker ........................................... |tracker-picker|
-  6. Setup ............................................. |tracker-setup|
-  7. Health ........................................... |tracker-health|
+  6. Projects ....................................... |tracker-project|
+  7. Setup ............................................. |tracker-setup|
+  8. Health ........................................... |tracker-health|
 
 ==============================================================================
 1. INTRODUCTION                                                      *tracker*
@@ -72,6 +73,7 @@ opens, and choosing a task there views, starts or finishes it.
   <leader>Ts    start task
   <leader>Td    finish task
   <leader>Tc    configuration
+  <leader>Tp    project for this session (|tracker-project|)
 
 With which-key.nvim, the prefix shows as the group "tracker". Change the
 prefix with `prefix`, or turn the keymaps off with `keymaps = false`.
@@ -98,7 +100,32 @@ Without snacks.nvim, |vim.ui.select()| lists the same tasks; choosing one
 views it.
 
 ==============================================================================
-6. SETUP                                                       *tracker-setup*
+6. PROJECTS                                                  *tracker-project*
+
+Without a session project, each command uses the project `tracker` chooses:
+the nearest `.tracker.toml` above Neovim's current directory (so |:lcd| and
+|:tcd| count), else `default_project` in Tracker's config, else the Inbox.
+For example, `~/src/tracker/.tracker.toml` containing
+>toml
+    project = "tracker"
+<
+sends tasks added while working in `~/src/tracker` to the project tracker.
+`:Tracker config` shows the file in use, as "project file:".
+
+                                                    *:Tracker-project*
+:Tracker project [name] Set the project for this Neovim session: add, next
+                        and find then use it, and picker titles show it,
+                        such as "Tracker: next (tracker)". Without [name],
+                        pick from the projects, marked (default) and
+                        (session); "No session project" clears it and says
+                        which project applies instead, and why.
+
+The session project lasts until Neovim exits. It never changes Tracker's
+config file or any `.tracker.toml`. view, start and done are unaffected: a
+task's name already says its project. <leader>Tp opens the picker.
+
+==============================================================================
+7. SETUP                                                       *tracker-setup*
 
 :Tracker works without setup. Call setup to add keymaps or change options;
 with lazy.nvim, `opts = {}` calls it. The defaults:
@@ -123,11 +150,12 @@ lazy.nvim builds a plugin's help index only when it installs or updates it,
 and never installs a plugin from a local folder: run `:Lazy update tracker.nvim`
 once, and again after pulling changes to this help.
 ==============================================================================
-7. HEALTH                                                     *tracker-health*
+8. HEALTH                                                     *tracker-health*
 
 `:checkhealth tracker` reports whether the plugin can work: the Neovim
 version, where `tracker` was found (or that it was not), its version,
 whether its JSON output is a version this plugin reads, the config and
-database paths it uses, and whether snacks.nvim is installed.
+database paths it uses, the `.tracker.toml` that applies in the current
+directory, if any, and whether snacks.nvim is installed.
 
  vim:tw=78:ts=8:ft=help:norl:

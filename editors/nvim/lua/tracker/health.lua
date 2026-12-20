@@ -34,6 +34,9 @@ function M.check()
   else
     local data = paths.data.result.data
     health.ok("JSON schema_version 1; config " .. data.config .. ", database " .. data.database)
+    if data.project_file then
+      health.ok("project " .. data.project .. " from " .. data.project_file)
+    end
   end
 
   local has_snacks, snacks = pcall(require, "snacks")

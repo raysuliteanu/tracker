@@ -33,6 +33,17 @@ local function run_and_notify(args, then_)
   end)
 end
 
+--- `args` with `--project <session project>` after the subcommand, when a
+--- session project is set.
+local function with_project(args)
+  local out = vim.deepcopy(args)
+  if M.session_project then
+    table.insert(out, 2, "--project")
+    table.insert(out, 3, M.session_project)
+  end
+  return out
+end
+
 local function lines(text)
   return vim.split(text:gsub("\n+$", ""), "\n", { plain = true })
 end
@@ -78,12 +89,12 @@ end
 ---@param title string|nil asked for when nil
 function M.add(title)
   if title and title ~= "" then
-    run_and_notify({ "add", "--", title })
+    run_and_notify(with_project({ "add", "--", title }))
     return
   end
   vim.ui.input({ prompt = "Task: " }, function(input)
     if input and input ~= "" then
-      run_and_notify({ "add", "--", input })
+      run_and_notify(with_project({ "add", "--", input }))
     end
   end)
 end
@@ -136,6 +147,10 @@ end
 --- Lists tasks from `tracker --json <args>` in a picker. Choosing one views it,
 --- or runs `confirm` when given.
 function pick_from(args, title, confirm)
+  args = with_project(args)
+  if M.session_project then
+    title = title .. " (" .. M.session_project .. ")"
+  end
   cli.run(args, { json = true }, function(r)
     if not r.ok then
       return notify_error(r.error)
@@ -178,7 +193,79 @@ function M.find(text)
   end)
 end
 
-M.subcommands = { "next", "add", "find", "view", "start", "done", "config" }
+--- The project for add, next and find in this Neovim session, or nil for the
+--- one tracker chooses (a .tracker.toml, else default_project).
+M.session_project = nil
+
+local function notify_session_project(name)
+  vim.notify("project " .. name .. " for this Neovim session", vim.log.levels.INFO, { title = "Tracker" })
+end
+
+--- Says which project applies without a session project, and why.
+local function notify_cleared(default)
+  cli.run({ "config", "path" }, { json = true }, function(paths)
+    local file = paths.ok and paths.data.result.data.project_file
+    if file then
+      return vim.notify("no session project: using " .. default .. " from " .. file, vim.log.levels.INFO, { title = "Tracker" })
+    end
+    cli.run({ "config", "show" }, { json = true }, function(show)
+      local configured = show.ok and show.data.result.data.values.default_project
+      local where = configured and "from default_project in the config" or "(no default project)"
+      vim.notify("no session project: using " .. default .. " " .. where, vim.log.levels.INFO, { title = "Tracker" })
+    end)
+  end)
+end
+
+--- Sets the session project to `name`, or, without one, offers the projects
+--- in a picker whose first entry clears it.
+---@param name string|nil
+function M.project(name)
+  if name and name ~= "" then
+    M.session_project = name
+    return notify_session_project(name)
+  end
+  cli.run({ "project", "list" }, { json = true }, function(r)
+    if not r.ok then
+      return notify_error(r.error)
+    end
+    local default = "the Inbox"
+    local items = { { clear = true } }
+    for _, entry in ipairs(r.data.result.data) do
+      if entry.default then
+        default = entry.name
+      end
+      table.insert(items, entry)
+    end
+    vim.ui.select(items, {
+      prompt = "Tracker: project for this session",
+      format_item = function(item)
+        if item.clear then
+          return "No session project"
+        end
+        local text = string.format("%s %s (%d open)", item.key, item.name, item.open_tasks)
+        if item.default then
+          text = text .. " (default)"
+        end
+        if M.session_project and (item.name == M.session_project or item.key == M.session_project) then
+          text = text .. " (session)"
+        end
+        return text
+      end,
+    }, function(item)
+      if not item then
+        return
+      end
+      if item.clear then
+        M.session_project = nil
+        return notify_cleared(default)
+      end
+      M.session_project = item.name
+      notify_session_project(item.name)
+    end)
+  end)
+end
+
+M.subcommands = { "next", "add", "find", "view", "start", "done", "project", "config" }
 
 --- Runs `:Tracker {subcommand} [args]`; no subcommand means next.
 ---@param args string the text after :Tracker
@@ -203,6 +290,7 @@ local keymap_names = {
   s = { "start", "start task" },
   d = { "done", "finish task" },
   c = { "config", "configuration" },
+  p = { "project", "project for this session" },
 }
 
 ---@param opts { cmd?: string, env?: table, keymaps?: boolean, prefix?: string, picker_keys?: table }|nil

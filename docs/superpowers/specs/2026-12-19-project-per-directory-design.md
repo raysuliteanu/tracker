@@ -89,7 +89,11 @@ a `tracker` project would get errors. The owner creates their own file.
 ### The Neovim plugin
 
 - **Working directory:** commands run in Neovim's current directory for the
-  window (`vim.fn.getcwd()`, so `:lcd` and `:tcd` count), passed as `cwd`.
+  window, so `:lcd` and `:tcd` count. (Builder's call: Neovim already changes
+  its process directory to the window's, so no explicit `cwd` is passed; a
+  test guards it.)
+- **A session project name is not checked** when set (builder's call): the
+  next command that uses it reports an unknown project, as the CLI words it.
 - **`:Tracker project [name]`:**
   - With a name, sets the session project.
   - Without, opens a picker over `tracker --json project list`: each line

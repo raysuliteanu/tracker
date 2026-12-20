@@ -40,6 +40,7 @@ the help. Finally, `:checkhealth tracker`.
 | `:Tracker view [task]` | Show the task in a floating window |
 | `:Tracker start [task]` | Mark the task active |
 | `:Tracker done [task]` | Mark the task done |
+| `:Tracker project [name]` | Set the project for this Neovim session; without a name, pick one |
 | `:Tracker config` | Show `tracker config show` and `tracker config path` |
 
 `[task]` defaults to the task name under the cursor, such as `TRK-12` in a
@@ -60,11 +61,19 @@ already being active, show as warnings.
 | `<leader>Ts` | start task |
 | `<leader>Td` | finish task |
 | `<leader>Tc` | configuration |
+| `<leader>Tp` | project for this session |
 
 In the snacks picker, `<CR>` views a task; `s` and `d` start and finish it in
 the list's Normal mode (press `<Esc>` once in the search box), and `<A-s>` and
 `<A-x>` do the same while typing. On macOS, the `<A-…>` keys need the terminal
 to send Option as Alt (or Meta).
+
+## Projects
+
+Commands use the project `tracker` chooses for Neovim's current directory: the
+nearest `.tracker.toml` (`project = "tracker"`), else `default_project` in
+Tracker's config. `:Tracker project` sets a project for this Neovim session
+only, without changing either; see `:help tracker-project`.
 
 ## Options
 
