@@ -133,7 +133,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M0-7.3 | Docs: install and build instructions, the JSON schema reference, exit codes, and data paths. | A new machine can build and run `tracker add` by following the docs. |
 | M0-7.4 | Packaging: build and install on macOS and Linux. Decide the install method (cargo install, Homebrew tap, or a release binary) and record it. | The owner installs from the chosen method, not from `target/debug`. |
 | M0-7.5 | Agent skill: a `SKILL.md` that lets a coding agent working in another project use the Tracker CLI. Contents: when to use Tracker, the command list, the non-interactive rule, `--json` and the schema, exit codes, task ID prefixes, the data path, and a short workflow (capture, list what is next, start, done). Location: the owner's agent skills directory (`~/.agents/skills/tracker/`), so that agents in any project can load it. It is written against the M0 command surface and the generated JSON schema. | A coding agent in a fresh session, given only the skill, can add a task, list the next tasks as JSON, and complete one, without reading the full docs. Tried once with a real agent. |
-| M0-7.6 | Dogfood in parallel: the owner tracks real work in Tracker, including other projects such as `~/src/contextus`. Bugs are recorded in Tracker. | Ongoing validation, not a fixed-duration or milestone gate. No data loss. Blocking bugs are resolved. |
+| M0-7.6 | Dogfood in parallel: the owner tracks real work in Tracker, including other projects such as `~/src/contextus`. Bugs are recorded in Tracker. | Ongoing validation, not a fixed-duration or milestone gate. No data loss. Blocking bugs are resolved. **Closed by the owner, 2026-12-20;** dogfooding continues. |
 
 ### M0 exit criteria
 
@@ -164,7 +164,7 @@ M0, M1 and M2 together are v1. The founder's own daily use is the test for all t
 | M1-2.1 | CLI: `dep add <task> <blocker>`, `dep list <task>`, `dep remove`. Recurrence is set through `add` and `edit` options. | Snapshot tests. |
 | M1-2.2 | Export and import cover dependencies and recurrence. The `state` export records a recurrence link between occurrences. | Round trip passes with dependencies and recurring tasks. |
 | M1-2.3 | Convergence proptests extended with dependency and recurrence ops, including duplicates of every op. | The proptest passes with the full op set. |
-| M1-2.4 | Dogfood with real dependencies and recurring work in parallel with later development. | Ongoing validation, not a fixed-duration or milestone gate. No convergence failure in the rebuild check (`admin rebuild` equals incremental state). |
+| M1-2.4 | Dogfood with real dependencies and recurring work in parallel with later development. | Ongoing validation, not a fixed-duration or milestone gate. No convergence failure in the rebuild check (`admin rebuild` equals incremental state). **Closed by the owner, 2026-12-20;** dogfooding continues. |
 
 ### M1 addition — Moving tasks
 

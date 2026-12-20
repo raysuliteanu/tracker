@@ -78,8 +78,9 @@ failing regression test before changing the code.
 
 Using Tracker for this work is also how it is tested. Report confusing output,
 missing features and slow commands as `enhancement` or `bug` tasks. Dogfooding
-is ongoing validation, not a fixed-duration milestone gate: keep M0-7.6 and
-M1-2.4 active, and do not complete them based on elapsed time alone.
+continues after its milestone tasks: the owner closed M0-7.6 and M1-2.4 on
+2026-12-20. Close other dogfood tasks only when the owner says so, not because
+time has passed.
 
 ## After every push
 
