@@ -334,8 +334,9 @@ project = "tracker"
 The value is a project's name, key or ID. Tracker uses the nearest such file
 above the current directory, in place of `default_project`: `add` puts tasks
 in that project, and `next`, `list`, `find` and `labels` show only its tasks
-unless given `--all-projects`. `--project` still wins. `tracker config path`
-shows the file in use:
+unless given `--all-projects`. `--project` still wins. `tracker project`, with
+nothing after it, prints the project in effect where you run it (here,
+`tracker`), and `tracker config path` shows the file in use:
 
 ```text
 project file: /Users/me/src/tracker/.tracker.toml (project tracker)
@@ -845,6 +846,7 @@ to a new file.
 | `labels` | Labels and how many tasks have each |
 | `move` | Move open tasks to another project ([§5](#moving-tasks)) |
 | `dep add\|list\|remove` | Dependencies ([§6](#6-dependencies)) |
+| `project` | The project `add` would use here ([§5](#a-project-per-directory)) |
 | `project list\|add\|key\|rename\|archive\|ranking` | Projects ([§5](#5-projects)) |
 | `config show\|get\|set\|edit\|path` | Settings ([§8](#8-configuration-and-files)) |
 | `sync enable\|now\|status\|devices\|accept\|repair\|disable` | Sync ([§9](#9-syncing-your-devices)) |

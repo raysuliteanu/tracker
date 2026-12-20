@@ -14,7 +14,7 @@ use tracker_core::{
 use crate::{
     cli::{
         AddArgs, AdminCommand, Cli, Command, ConfigCommand, DepCommand, DependencyArgs, EditArgs,
-        ExportFormat, FindArgs, IdArgs, ListArgs, MoveArgs, NextArgs, ProjectCommand,
+        ExportFormat, FindArgs, IdArgs, ListArgs, MoveArgs, NextArgs, ProjectArgs, ProjectCommand,
         RankingModeArg,
     },
     context::{Context, find_project},
@@ -94,8 +94,13 @@ fn run_command(cli: Cli) -> anyhow::Result<()> {
         Some(Command::View(args)) => view_task(args, json),
         Some(Command::Dep(command)) => dependency(command, json),
         // Read-only, unlike the other project commands.
-        Some(Command::Project(ProjectCommand::List { all })) => list_projects(all, json),
-        Some(Command::Project(command)) => project(command, json),
+        Some(Command::Project(ProjectArgs { command: None })) => current_project(json),
+        Some(Command::Project(ProjectArgs {
+            command: Some(ProjectCommand::List { all }),
+        })) => list_projects(all, json),
+        Some(Command::Project(ProjectArgs {
+            command: Some(command),
+        })) => project(command, json),
         #[cfg(feature = "tui")]
         Some(Command::Tui) => run_tui(),
         Some(Command::Admin(AdminCommand::Rebuild)) => {
@@ -977,6 +982,25 @@ fn print_task(context: &Context, task: TaskId) -> anyhow::Result<()> {
         task,
         &TaskNames::new(&view),
     ))))
+}
+
+/// The project `add` would use here: `.tracker.toml`, then `default_project`,
+/// then the Inbox.
+fn current_project(json: bool) -> anyhow::Result<()> {
+    let mut context = Context::open()?;
+    // As add does, so a new store has its Inbox to report.
+    context.ensure_inbox()?;
+    let project = context.project(None)?;
+    if json {
+        return print_project(&context, project);
+    }
+    let view = context.view()?;
+    let project = view
+        .projects
+        .get(&project)
+        .context("the resolved project should exist")?;
+    outln!("{}", project.name)?;
+    Ok(())
 }
 
 fn print_project(context: &Context, project: ProjectId) -> anyhow::Result<()> {

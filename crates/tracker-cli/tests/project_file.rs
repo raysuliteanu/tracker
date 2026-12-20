@@ -176,3 +176,30 @@ fn tracker_no_project_file_ignores_it() {
         .expect("tracker should run");
     assert_eq!(stdout(&added), "added INBOX-1\n", "{}", stderr(&added));
 }
+
+/// TRK-179: bare `tracker project` prints the project in effect.
+#[test]
+fn bare_project_prints_the_project_in_effect() {
+    let fixture = Fixture::new();
+    let here = fixture.run_in(&fixture.sub(), &["project"]);
+    assert!(here.status.success(), "{}", stderr(&here));
+    assert_eq!(String::from_utf8_lossy(&here.stdout), "contextus\n");
+
+    // Outside the file's tree, with no default_project: the Inbox.
+    let elsewhere = fixture.run_in(fixture.temp.path(), &["project"]);
+    assert_eq!(String::from_utf8_lossy(&elsewhere.stdout), "Inbox\n");
+
+    let json = fixture.run_in(&fixture.sub(), &["--json", "project"]);
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).expect("JSON");
+    assert_eq!(json["result"]["kind"], "project");
+    assert_eq!(json["result"]["data"]["name"], "contextus");
+
+    fixture.write_file("project = \"missing\"\n");
+    let missing = fixture.run_in(&fixture.sub(), &["project"]);
+    assert_eq!(missing.status.code(), Some(3));
+    assert!(
+        stderr(&missing).contains(".tracker.toml"),
+        "{}",
+        stderr(&missing)
+    );
+}

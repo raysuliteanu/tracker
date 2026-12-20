@@ -57,9 +57,8 @@ pub enum Command {
     /// Manage task dependencies.
     #[command(subcommand)]
     Dep(DepCommand),
-    /// Manage projects.
-    #[command(subcommand)]
-    Project(ProjectCommand),
+    /// Manage projects; alone, print the project in effect here.
+    Project(ProjectArgs),
     /// Administrative operations.
     #[command(subcommand)]
     Admin(AdminCommand),
@@ -272,6 +271,14 @@ pub enum DepCommand {
 pub struct DependencyArgs {
     pub task: String,
     pub blocker: String,
+}
+
+/// `tracker project`: a subcommand, or none to print the project that `add`
+/// would use here (TRK-179).
+#[derive(Debug, Args)]
+pub struct ProjectArgs {
+    #[command(subcommand)]
+    pub command: Option<ProjectCommand>,
 }
 
 #[derive(Debug, Subcommand)]
