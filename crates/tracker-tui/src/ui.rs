@@ -13,6 +13,7 @@ use tracker_core::TaskStatus;
 use crate::{
     App, MIN_HEIGHT, MIN_WIDTH,
     app::{Entry, Focus, ListView, Message, Scope},
+    form::{Field, Form},
     modal::Modal,
     theme::Theme,
 };
@@ -64,6 +65,7 @@ fn render_modal(frame: &mut Frame, modal: &Modal, theme: &Theme, area: Rect) {
             let x = popup.x + 1 + u16::try_from(before).unwrap_or(u16::MAX);
             frame.set_cursor_position((x.min(popup.right().saturating_sub(2)), popup.y + 1));
         }
+        Modal::Form(form) => render_form(frame, form, theme, area),
         Modal::Confirm { prompt, .. } => {
             let text = format!("{prompt} (y/n)");
             let width = u16::try_from(text.chars().count()).unwrap_or(u16::MAX) + 4;
@@ -248,6 +250,64 @@ fn render_help(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         ),
         popup,
     );
+}
+
+fn render_form(frame: &mut Frame, form: &Form, theme: &Theme, area: Rect) {
+    let mut lines = Vec::new();
+    let mut cursor = None;
+    for (index, (field, input)) in form.fields.iter().enumerate() {
+        let focused = index == form.focus;
+        let label = Span::styled(
+            format!("{:>11}: ", field.label()),
+            if focused { theme.active() } else { theme.dim() },
+        );
+        let value = if *field == Field::Notes {
+            let notes = form.notes.as_deref().unwrap_or("");
+            let first = notes.lines().next().unwrap_or("");
+            let more = if notes.lines().count() > 1 {
+                " …"
+            } else {
+                ""
+            };
+            Span::raw(format!("{first}{more}"))
+        } else {
+            if focused {
+                let before = input.text.chars().take(input.cursor).count();
+                cursor = Some((13 + u16::try_from(before).unwrap_or(u16::MAX), index));
+            }
+            Span::raw(input.text.clone())
+        };
+        lines.push(Line::from(vec![label, value]));
+        if focused && !field.hint().is_empty() {
+            lines.push(Line::styled(
+                format!("             {}", field.hint()),
+                theme.dim(),
+            ));
+        }
+    }
+    lines.push(Line::raw(""));
+    match &form.error {
+        Some(error) => lines.push(Line::styled(format!("error: {error}"), theme.error())),
+        None => lines.push(Line::styled(
+            "Tab/↑↓ field  Enter save  Esc cancel",
+            theme.dim(),
+        )),
+    }
+    let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
+    let popup = centered(area, 76, height);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::bordered()
+                .title(format!(" {} ", form.title()))
+                .border_style(theme.border(true)),
+        ),
+        popup,
+    );
+    if let Some((x, row)) = cursor {
+        let y = popup.y + 1 + u16::try_from(row).unwrap_or(0);
+        frame.set_cursor_position(((popup.x + 1 + x).min(popup.right().saturating_sub(2)), y));
+    }
 }
 
 /// A rectangle `width` by `height` in the middle of `area`.

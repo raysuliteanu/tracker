@@ -48,6 +48,31 @@ pub fn parse_recurrence(value: &str) -> anyhow::Result<RecurrenceRule> {
     Ok(rule)
 }
 
+/// A rule as a person would type it, the inverse of `parse_recurrence`.
+pub fn recurrence_input(rule: &RecurrenceRule) -> String {
+    match rule {
+        RecurrenceRule::Daily => "daily".to_owned(),
+        RecurrenceRule::Weekly { weekdays } => format!(
+            "weekly:{}",
+            weekdays
+                .iter()
+                .map(|weekday| match weekday {
+                    Weekday::Monday => "mon",
+                    Weekday::Tuesday => "tue",
+                    Weekday::Wednesday => "wed",
+                    Weekday::Thursday => "thu",
+                    Weekday::Friday => "fri",
+                    Weekday::Saturday => "sat",
+                    Weekday::Sunday => "sun",
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        RecurrenceRule::Monthly { day } => format!("monthly:{day}"),
+        RecurrenceRule::EveryNDays { days } => format!("every:{days}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +93,10 @@ mod tests {
             parse_recurrence("every:3").expect("every"),
             RecurrenceRule::EveryNDays { days: 3 }
         );
+        for text in ["daily", "weekly:mon,fri", "monthly:31", "every:3"] {
+            let rule = parse_recurrence(text).expect("parses");
+            assert_eq!(recurrence_input(&rule), text);
+        }
         let error = parse_recurrence("weekly:xyz").expect_err("bad weekday");
         assert!(matches!(
             error.downcast_ref::<AppError>(),

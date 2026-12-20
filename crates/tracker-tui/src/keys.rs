@@ -24,6 +24,8 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
                 0..0,
                 [
                     ("a", "add a task (title only)"),
+                    ("A", "add a task with every field"),
+                    ("e", "edit the task"),
                     ("s d w", "start / done / wait"),
                     ("c o", "cancel / reopen"),
                 ],

@@ -90,6 +90,8 @@ pub struct App {
     pub help: bool,
     pub message: Option<Message>,
     pub modal: Option<Modal>,
+    /// The form asked for `$EDITOR`; the event loop runs it.
+    pub(crate) editing_notes: bool,
     /// The store's `data_version` when last read; another process's write
     /// changes it.
     data_version: i64,
@@ -125,6 +127,7 @@ impl App {
             help: false,
             message: None,
             modal: None,
+            editing_notes: false,
             data_version: 0,
             quit: false,
         };
@@ -259,6 +262,8 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('a') => self.quick_add(),
+            KeyCode::Char('A') => self.add_form(),
+            KeyCode::Char('e') if self.focus != Focus::Projects => self.edit_form(),
             KeyCode::Char('s') if self.focus != Focus::Projects => {
                 self.set_status(TaskStatus::Active);
             }
@@ -522,6 +527,96 @@ mod tests {
             Some(Message::Warning(
                 "done INBOX-2; completed blocked task; open blockers: Blocker".to_owned()
             ))
+        );
+    }
+
+    #[test]
+    fn the_full_form_adds_every_field_and_keeps_bad_input_open() {
+        let (_dir, mut app) = app();
+        add(&mut app, "Inbox", "Blocker");
+        press(&mut app, KeyCode::Char('A'));
+        type_text(&mut app, "Full");
+        press(&mut app, KeyCode::Tab);
+        type_text(&mut app, "someday");
+        press(&mut app, KeyCode::Enter);
+        let Some(Modal::Form(form)) = &app.modal else {
+            panic!("a bad date keeps the form open");
+        };
+        assert!(form.error.is_some());
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Home);
+        for _ in 0.."someday".len() + 1 {
+            press(&mut app, KeyCode::Delete);
+        }
+        type_text(&mut app, "2030-01-02");
+        press(&mut app, KeyCode::Tab);
+        type_text(&mut app, "high");
+        press(&mut app, KeyCode::Tab);
+        type_text(&mut app, "tui, m3");
+        press(&mut app, KeyCode::Tab);
+        type_text(&mut app, "daily");
+        press(&mut app, KeyCode::Tab);
+        type_text(&mut app, "INBOX-1");
+        press(&mut app, KeyCode::Tab);
+        assert!(app.wants_editor().is_none());
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.wants_editor(), Some(String::new()));
+        app.finish_editor(Ok("Some notes\n".to_owned()));
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "{:?}", app.message);
+
+        let task = app.context.task("INBOX-2").expect("added");
+        let view = app.context.view().expect("view");
+        let task = &view.tasks[&task];
+        assert_eq!(task.title, "Full");
+        assert_eq!(
+            task.due.map(|due| due.to_string()),
+            Some("2030-01-02".to_owned())
+        );
+        assert_eq!(task.priority, Some(tracker_core::Priority::High));
+        assert_eq!(task.labels.len(), 2);
+        assert!(task.recurrence.is_some());
+        assert_eq!(task.notes.as_deref(), Some("Some notes\n"));
+        assert_eq!(tracker_core::open_blockers(&view, task.id).len(), 1);
+    }
+
+    #[test]
+    fn the_edit_form_changes_only_what_changed() {
+        let (_dir, mut app) = app();
+        tracker_app::tasks::add_task(
+            &mut app.context,
+            tracker_app::tasks::NewTask {
+                project: Some("Inbox".to_owned()),
+                title: "Old".to_owned(),
+                labels: vec!["keep".to_owned(), "drop".to_owned()],
+                ..Default::default()
+            },
+        )
+        .expect("add");
+        app.reload().expect("reload");
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Char('u'));
+        press(&mut app, KeyCode::Char('u'));
+        // Ctrl-U clears; type the new title.
+        if let Some(Modal::Form(form)) = &mut app.modal {
+            form.fields[0].1 = crate::input::Input::new("New");
+            form.fields[3].1 = crate::input::Input::new("keep");
+        }
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("edited INBOX-1".to_owned()))
+        );
+        let task = app.view.tasks.values().next().expect("task");
+        assert_eq!(task.title, "New");
+        assert_eq!(task.labels.iter().collect::<Vec<_>>(), ["keep"]);
+
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("nothing changed".to_owned()))
         );
     }
 

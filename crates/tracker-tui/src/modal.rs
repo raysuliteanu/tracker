@@ -4,7 +4,7 @@
 
 use tracker_core::{ProjectId, TaskId};
 
-use crate::input::Input;
+use crate::{form::Form, input::Input};
 
 pub enum Modal {
     /// One line of text; `purpose` says what Enter does with it.
@@ -15,6 +15,8 @@ pub enum Modal {
     },
     /// A `y`/`n` question before something hard to undo.
     Confirm { prompt: String, action: Confirmed },
+    /// The full add form or the edit form.
+    Form(Box<Form>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

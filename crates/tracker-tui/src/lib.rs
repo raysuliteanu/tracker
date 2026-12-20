@@ -6,6 +6,7 @@
 mod actions;
 mod app;
 mod detail;
+mod form;
 mod input;
 mod keys;
 mod modal;
@@ -40,6 +41,14 @@ pub fn run() -> anyhow::Result<()> {
     let mut terminal = ratatui::try_init()?;
     let result = (|| -> anyhow::Result<()> {
         while !app.should_quit() {
+            if let Some(notes) = app.wants_editor() {
+                // The editor needs the terminal back; no write lock is held.
+                ratatui::restore();
+                let result = tracker_app::notes::edit_in_editor(&notes);
+                terminal = ratatui::try_init()?;
+                terminal.clear()?;
+                app.finish_editor(result);
+            }
             terminal.draw(|frame| ui::render(frame, &app))?;
             if event::poll(POLL)? {
                 app.handle(event::read()?)?;

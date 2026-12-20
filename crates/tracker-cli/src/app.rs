@@ -141,7 +141,9 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
         context.store.account_inbox()?,
     )?;
     let notes = if args.edit_notes {
-        Some(edit_notes(args.notes.as_deref().unwrap_or_default())?)
+        Some(tracker_app::notes::edit_in_editor(
+            args.notes.as_deref().unwrap_or_default(),
+        )?)
     } else {
         args.notes
     };
@@ -209,7 +211,9 @@ fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     let task = context.task(&args.id)?;
     let notes = if args.edit_notes {
-        Some(Some(edit_notes(args.notes.as_deref().unwrap_or_default())?))
+        Some(Some(tracker_app::notes::edit_in_editor(
+            args.notes.as_deref().unwrap_or_default(),
+        )?))
     } else {
         args.notes.map(Some)
     };
@@ -977,18 +981,4 @@ pub(crate) fn print_json(data: ResultData) -> anyhow::Result<()> {
     serde_json::to_writer_pretty(&mut writer, &JsonResult::new(data))?;
     writer.write_all(b"\n")?;
     Ok(())
-}
-
-fn edit_notes(initial: &str) -> anyhow::Result<String> {
-    let editor = std::env::var_os("EDITOR").context("EDITOR must be set when editing notes")?;
-    let mut file = tempfile::NamedTempFile::new().context("create temporary notes file")?;
-    file.write_all(initial.as_bytes())?;
-    let status = std::process::Command::new(editor)
-        .arg(file.path())
-        .status()
-        .context("launch EDITOR")?;
-    if !status.success() {
-        anyhow::bail!("EDITOR exited with {status}");
-    }
-    std::fs::read_to_string(file.path()).context("read edited notes")
 }

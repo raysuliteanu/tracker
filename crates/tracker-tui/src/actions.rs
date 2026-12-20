@@ -9,6 +9,7 @@ use tracker_core::{TaskId, TaskStatus};
 use crate::{
     App,
     app::{Message, Scope},
+    form::{Form, Mode, Outcome},
     input::Edit,
     modal::{Confirmed, Modal, Purpose},
 };
@@ -31,6 +32,75 @@ impl App {
 
     pub(crate) fn quick_add(&mut self) {
         self.modal = Some(Modal::prompt("Add a task", Purpose::QuickAdd));
+    }
+
+    pub(crate) fn add_form(&mut self) {
+        let form = Form::add(self.target_project());
+        self.modal = Some(Modal::Form(Box::new(form)));
+    }
+
+    pub(crate) fn edit_form(&mut self) {
+        let Some(task) = self
+            .selected_task()
+            .and_then(|task| self.view.tasks.get(&task))
+        else {
+            return;
+        };
+        self.modal = Some(Modal::Form(Box::new(Form::edit(task))));
+    }
+
+    /// Whether the open form is waiting for the notes editor.
+    pub fn wants_editor(&self) -> Option<String> {
+        match &self.modal {
+            Some(Modal::Form(form)) if self.editing_notes => {
+                Some(form.notes.clone().unwrap_or_default())
+            }
+            _ => None,
+        }
+    }
+
+    /// The editor closed with `result`; the form takes the notes.
+    pub fn finish_editor(&mut self, result: anyhow::Result<String>) {
+        self.editing_notes = false;
+        if let Some(Modal::Form(form)) = &mut self.modal {
+            match result {
+                Ok(notes) => form.notes = Some(notes),
+                Err(error) => form.error = Some(format!("{error:#}")),
+            }
+        }
+    }
+
+    fn submit_form(&mut self, mut form: Box<Form>) {
+        let result = match &form.mode {
+            Mode::Add { .. } => form.new_task().and_then(|new| {
+                let added = tasks::add_task(&mut self.context, new)?;
+                Ok((
+                    Some(added.task),
+                    Message::Info(format!("added {}", added.name)),
+                ))
+            }),
+            Mode::Edit { .. } => form.task_edit().and_then(|(task, edit)| {
+                if edit.is_empty() {
+                    return Ok((Some(task), Message::Info("nothing changed".to_owned())));
+                }
+                tasks::edit_task(&mut self.context, task, edit)?;
+                Ok((
+                    Some(task),
+                    Message::Info(format!("edited {}", self.context.display_task(task)?)),
+                ))
+            }),
+        };
+        match result {
+            Ok((task, message)) => {
+                self.act(|_| Ok(message));
+                self.select_task(task);
+            }
+            Err(error) => {
+                // Kept open, so nothing typed is lost.
+                form.error = Some(format!("{error:#}"));
+                self.modal = Some(Modal::Form(form));
+            }
+        }
     }
 
     pub(crate) fn set_status(&mut self, status: TaskStatus) {
@@ -78,6 +148,15 @@ impl App {
                         input,
                         purpose,
                     });
+                }
+            },
+            Modal::Form(mut form) => match form.handle(key) {
+                Outcome::Open => self.modal = Some(Modal::Form(form)),
+                Outcome::Cancel => {}
+                Outcome::Submit => self.submit_form(form),
+                Outcome::EditNotes => {
+                    self.editing_notes = true;
+                    self.modal = Some(Modal::Form(form));
                 }
             },
             Modal::Confirm { prompt, action } => match key.code {

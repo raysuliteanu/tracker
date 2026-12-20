@@ -9,6 +9,7 @@ pub mod error;
 pub mod export;
 pub mod ids;
 pub mod import;
+pub mod notes;
 pub mod projects;
 pub mod recurrence;
 pub mod tasks;
