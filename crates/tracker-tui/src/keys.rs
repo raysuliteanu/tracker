@@ -21,6 +21,11 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
                 0..0,
                 [
                     ("j k", "choose a project or view"),
+                    ("n", "new project"),
+                    ("r K", "rename / change key"),
+                    ("R", "ranking: computed or explicit"),
+                    ("X", "archive the project"),
+                    (".", "show / hide archived projects"),
                     ("m", "move every open task to another project"),
                 ],
             );
@@ -45,7 +50,7 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
 
 pub fn hints(focus: Focus) -> String {
     let specific = match focus {
-        Focus::Projects => "j/k choose",
+        Focus::Projects => "n new  r rename  K key  R ranking  X archive  . archived",
         Focus::Tasks => "a add  s start  d done  w wait  c cancel  o reopen",
         Focus::Detail => "j/k scroll",
     };

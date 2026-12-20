@@ -191,7 +191,13 @@ fn render_projects(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             Entry::Scope(Scope::Project(id)) => {
                 let summary = app.projects.iter().find(|p| p.project.id == *id);
                 (
-                    summary.map_or_else(String::new, |s| s.project.name.clone()),
+                    summary.map_or_else(String::new, |s| {
+                        if s.project.archived {
+                            format!("{} [archived]", s.project.name)
+                        } else {
+                            s.project.name.clone()
+                        }
+                    }),
                     summary.map(|s| s.open_tasks),
                     app.scope == Scope::Project(*id),
                 )

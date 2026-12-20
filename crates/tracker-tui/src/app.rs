@@ -92,6 +92,8 @@ pub struct App {
     pub modal: Option<Modal>,
     /// The form asked for `$EDITOR`; the event loop runs it.
     pub(crate) editing_notes: bool,
+    /// Whether the projects column lists archived projects too.
+    pub show_archived: bool,
     /// The store's `data_version` when last read; another process's write
     /// changes it.
     data_version: i64,
@@ -128,6 +130,7 @@ impl App {
             message: None,
             modal: None,
             editing_notes: false,
+            show_archived: false,
             data_version: 0,
             quit: false,
         };
@@ -150,7 +153,8 @@ impl App {
         self.data_version = self.context.store.data_version()?;
         let selected = self.selected_task();
         self.view = self.context.view()?;
-        self.projects = tracker_app::projects::project_summaries(&self.context, false)?;
+        self.projects =
+            tracker_app::projects::project_summaries(&self.context, self.show_archived)?;
         if let Scope::Project(project) = self.scope
             && !self.projects.iter().any(|p| p.project.id == project)
         {
@@ -266,6 +270,11 @@ impl App {
             KeyCode::Char('e') if self.focus != Focus::Projects => self.edit_form(),
             KeyCode::Char('D') if self.focus != Focus::Projects => self.dependencies(),
             KeyCode::Char('m') => self.move_picker(),
+            KeyCode::Char(key @ ('n' | 'r' | 'K' | 'X' | 'R' | '.'))
+                if self.focus == Focus::Projects =>
+            {
+                self.project_key(key);
+            }
             KeyCode::Char('s') if self.focus != Focus::Projects => {
                 self.set_status(TaskStatus::Active);
             }
@@ -693,6 +702,56 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Char('y'));
         assert_eq!(app.message, Some(Message::Info("moved 2 tasks".to_owned())));
+    }
+
+    #[test]
+    fn projects_are_added_renamed_rekeyed_ranked_and_archived() {
+        let (_dir, mut app) = app();
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('n'));
+        type_text(&mut app, "Work");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("added WOR Work".to_owned()))
+        );
+
+        // All projects, Inbox, Work.
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('r'));
+        press(&mut app, KeyCode::Char('u'));
+        if let Some(Modal::Prompt { input, .. }) = &mut app.modal {
+            *input = crate::input::Input::new("Job");
+        }
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("renamed WOR Job".to_owned()))
+        );
+
+        press(&mut app, KeyCode::Char('K'));
+        type_text(&mut app, "JB");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.message, Some(Message::Info("key JB Job".to_owned())));
+
+        press(&mut app, KeyCode::Char('R'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("ranking explicit JB Job".to_owned()))
+        );
+
+        press(&mut app, KeyCode::Char('X'));
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(
+            app.message,
+            Some(Message::Info("archived JB Job".to_owned()))
+        );
+        assert_eq!(app.projects.len(), 1, "archived projects are hidden");
+        press(&mut app, KeyCode::Char('.'));
+        assert_eq!(app.projects.len(), 2);
     }
 
     #[test]

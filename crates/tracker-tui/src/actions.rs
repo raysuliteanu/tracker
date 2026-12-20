@@ -3,8 +3,11 @@
 //! a rejected action never ends the TUI.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use tracker_app::tasks::{self, NewTask};
-use tracker_core::{ProjectId, TaskId, TaskStatus};
+use tracker_app::{
+    projects::{self, ProjectChange},
+    tasks::{self, NewTask},
+};
+use tracker_core::{ProjectId, RankingMode, TaskId, TaskStatus};
 
 use crate::{
     App,
@@ -155,6 +158,71 @@ impl App {
         });
     }
 
+    /// A project command on the project selected in the projects column.
+    pub(crate) fn project_key(&mut self, key: char) {
+        if key == 'n' {
+            self.modal = Some(Modal::prompt("New project name", Purpose::NewProject));
+            return;
+        }
+        if key == '.' {
+            self.show_archived = !self.show_archived;
+            self.act(|app| {
+                Ok(Message::Info(if app.show_archived {
+                    "showing archived projects".to_owned()
+                } else {
+                    "hiding archived projects".to_owned()
+                }))
+            });
+            return;
+        }
+        let Some(project) = self.selected_entry_project() else {
+            return;
+        };
+        let name = self.project_name(project);
+        self.modal = Some(match key {
+            'r' => Modal::Prompt {
+                title: format!("Rename {name} to"),
+                input: crate::input::Input::new(name),
+                purpose: Purpose::RenameProject(project),
+            },
+            'K' => Modal::prompt(format!("New key for {name}"), Purpose::ProjectKey(project)),
+            'X' => Modal::Confirm {
+                prompt: format!("Archive {name}?"),
+                action: Confirmed::Archive(project),
+            },
+            'R' => Modal::Pick {
+                title: format!("Ranking for {name}"),
+                options: [RankingMode::Computed, RankingMode::Explicit]
+                    .into_iter()
+                    .map(|mode| {
+                        (
+                            projects::mode_name(mode).to_owned(),
+                            Choice::Ranking { project, mode },
+                        )
+                    })
+                    .collect(),
+                selected: usize::from(
+                    self.view.projects.get(&project).map(|p| p.ranking)
+                        == Some(RankingMode::Explicit),
+                ),
+            },
+            _ => return,
+        });
+    }
+
+    fn change_project(&mut self, change: ProjectChange) {
+        self.act(|app| {
+            let (project, action) = projects::change_project(&mut app.context, change)?;
+            let view = app.context.view()?;
+            let project = &view.projects[&project];
+            Ok(Message::Info(format!(
+                "{action} {} {}",
+                project.key.as_deref().unwrap_or_default(),
+                project.name
+            )))
+        });
+    }
+
     fn selected_entry_project(&self) -> Option<ProjectId> {
         match self.entries.get(self.entry) {
             Some(crate::app::Entry::Scope(Scope::Project(project))) => Some(*project),
@@ -170,7 +238,15 @@ impl App {
     }
 
     fn picked(&mut self, choice: Choice) {
+        if let Choice::Ranking { project, mode } = choice {
+            self.change_project(ProjectChange::Ranking {
+                project: project.to_string(),
+                mode,
+            });
+            return;
+        }
         let prompt = match choice {
+            Choice::Ranking { .. } => return,
             Choice::MoveTask { task, target } => format!(
                 "Move {} to {}? It gets a new name.",
                 self.display(task),
@@ -194,6 +270,7 @@ impl App {
             let (target, task, all_from) = match choice {
                 Choice::MoveTask { task, target } => (target, Some(task.to_string()), None),
                 Choice::MoveAll { source, target } => (target, None, Some(source.to_string())),
+                Choice::Ranking { .. } => anyhow::bail!("not a move"),
             };
             let moved = tasks::move_tasks(
                 &mut app.context,
@@ -380,6 +457,18 @@ impl App {
                 // Selected, so `d` finishes what was just captured.
                 self.select_task(added);
             }
+            Purpose::NewProject => self.change_project(ProjectChange::Add {
+                name: value,
+                key: None,
+            }),
+            Purpose::RenameProject(project) => self.change_project(ProjectChange::Rename {
+                project: project.to_string(),
+                name: value,
+            }),
+            Purpose::ProjectKey(project) => self.change_project(ProjectChange::Key {
+                project: project.to_string(),
+                key: value,
+            }),
             Purpose::AddBlocker(task) => {
                 self.change_dependency(task, value, true);
                 let selected = 0;
@@ -391,7 +480,9 @@ impl App {
     fn confirmed(&mut self, action: Confirmed) {
         match action {
             Confirmed::Cancel(task) => self.apply_status(task, TaskStatus::Cancelled),
-            Confirmed::Archive(_) => {}
+            Confirmed::Archive(project) => self.change_project(ProjectChange::Archive {
+                project: project.to_string(),
+            }),
             Confirmed::Move(choice) => self.apply_move(choice),
         }
     }

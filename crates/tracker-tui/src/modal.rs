@@ -37,6 +37,10 @@ pub enum Choice {
         source: ProjectId,
         target: ProjectId,
     },
+    Ranking {
+        project: ProjectId,
+        mode: tracker_core::RankingMode,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,12 +48,14 @@ pub enum Purpose {
     QuickAdd,
     /// Make the task depend on the task named in the prompt.
     AddBlocker(TaskId),
+    NewProject,
+    RenameProject(ProjectId),
+    ProjectKey(ProjectId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirmed {
     Cancel(TaskId),
-    #[allow(dead_code)]
     Archive(ProjectId),
     Move(Choice),
 }
