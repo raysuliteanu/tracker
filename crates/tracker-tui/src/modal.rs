@@ -41,6 +41,14 @@ pub enum Choice {
         project: ProjectId,
         mode: tracker_core::RankingMode,
     },
+    /// First run: create the Inbox and begin.
+    Fresh,
+    /// First run: import an export file.
+    ImportFile,
+    /// Export the state, or with `log` the full log, to a file.
+    Export { log: bool },
+    /// What the key does where the menu was opened.
+    Key(char),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +59,10 @@ pub enum Purpose {
     NewProject,
     RenameProject(ProjectId),
     ProjectKey(ProjectId),
+    ImportPath,
+    ExportPath {
+        log: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +73,20 @@ pub enum Confirmed {
 }
 
 impl Modal {
+    pub fn first_run() -> Self {
+        Self::Pick {
+            title: "Welcome to Tracker: this store is empty".to_owned(),
+            options: vec![
+                ("Start fresh".to_owned(), Choice::Fresh),
+                (
+                    "Import a state or log export".to_owned(),
+                    Choice::ImportFile,
+                ),
+            ],
+            selected: 0,
+        }
+    }
+
     pub fn prompt(title: impl Into<String>, purpose: Purpose) -> Self {
         Self::Prompt {
             title: title.into(),

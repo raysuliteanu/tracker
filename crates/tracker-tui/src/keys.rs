@@ -2,13 +2,14 @@
 
 use crate::app::Focus;
 
-const MOVE: [(&str, &str); 8] = [
+const MOVE: [(&str, &str); 9] = [
     ("h l / Tab", "previous / next column"),
     ("1 2 3", "jump to a column"),
     ("j k", "move down / up"),
     ("g G", "top / bottom"),
     ("Enter / Esc", "drill in / back"),
     ("+", "zoom the column"),
+    ("x", "every action here, and export"),
     ("?", "this help"),
     ("q", "quit"),
 ];

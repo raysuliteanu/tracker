@@ -104,8 +104,13 @@ impl App {
     /// Opens the store the CLI would use, on the project the CLI would use
     /// here (`.tracker.toml`, then `default_project`), else on All projects,
     /// as `tracker next` covers every project then.
+    /// A store with nothing in it opens on the first-run choice instead.
     pub fn open() -> anyhow::Result<Self> {
         let mut context = Context::open()?;
+        // Before anything creates the Inbox, since import needs an empty store.
+        if tracker_app::import::is_empty(&context)? {
+            return Self::first_run(context);
+        }
         context.ensure_inbox()?;
         let project = tracker_app::tasks::project_filter(&context, None, false)?;
         Self::new(context, project)
@@ -113,6 +118,18 @@ impl App {
 
     pub fn new(mut context: Context, project: Option<ProjectId>) -> anyhow::Result<Self> {
         let view = context.ensure_inbox()?;
+        Self::build(context, view, project)
+    }
+
+    /// An empty store: offer to start fresh or import an export.
+    pub fn first_run(context: Context) -> anyhow::Result<Self> {
+        let view = context.view()?;
+        let mut app = Self::build(context, view, None)?;
+        app.modal = Some(Modal::first_run());
+        Ok(app)
+    }
+
+    fn build(context: Context, view: View, project: Option<ProjectId>) -> anyhow::Result<Self> {
         let mut app = Self {
             context,
             view,
@@ -270,6 +287,7 @@ impl App {
             KeyCode::Char('e') if self.focus != Focus::Projects => self.edit_form(),
             KeyCode::Char('D') if self.focus != Focus::Projects => self.dependencies(),
             KeyCode::Char('m') => self.move_picker(),
+            KeyCode::Char('x') => self.action_menu(),
             KeyCode::Char(key @ ('n' | 'r' | 'K' | 'X' | 'R' | '.'))
                 if self.focus == Focus::Projects =>
             {
@@ -752,6 +770,77 @@ mod tests {
         assert_eq!(app.projects.len(), 1, "archived projects are hidden");
         press(&mut app, KeyCode::Char('.'));
         assert_eq!(app.projects.len(), 2);
+    }
+
+    fn empty() -> (tempfile::TempDir, App) {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let store = tracker_store::Store::open(dir.path().join("tracker.db")).expect("store");
+        let app = App::first_run(Context::with_store(store)).expect("app");
+        (dir, app)
+    }
+
+    #[test]
+    fn an_empty_store_offers_import_and_export_round_trips() {
+        let (dir, mut app) = app();
+        add(&mut app, "Inbox", "Carried over");
+        let path = dir.path().join("state.json");
+        press(&mut app, KeyCode::Char('x'));
+        let Some(Modal::Pick { options, .. }) = &app.modal else {
+            panic!("the action menu");
+        };
+        let export = options
+            .iter()
+            .position(|(label, _)| label.starts_with("Export state"))
+            .expect("export entry");
+        for _ in 0..export {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Enter);
+        type_text(&mut app, &path.display().to_string());
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info(format!(
+                "exported state to {}",
+                path.display()
+            )))
+        );
+
+        let (_empty_dir, mut fresh) = empty();
+        assert!(matches!(fresh.modal, Some(Modal::Pick { .. })));
+        assert!(
+            fresh.projects.is_empty(),
+            "nothing created before the choice"
+        );
+        press(&mut fresh, KeyCode::Char('j'));
+        press(&mut fresh, KeyCode::Enter);
+        type_text(&mut fresh, "/no/such/file.json");
+        press(&mut fresh, KeyCode::Enter);
+        assert!(matches!(fresh.message, Some(Message::Error(_))));
+        assert!(
+            matches!(fresh.modal, Some(Modal::Pick { .. })),
+            "offered again"
+        );
+
+        press(&mut fresh, KeyCode::Char('j'));
+        press(&mut fresh, KeyCode::Enter);
+        type_text(&mut fresh, &path.display().to_string());
+        press(&mut fresh, KeyCode::Enter);
+        assert!(
+            matches!(&fresh.message, Some(Message::Info(text)) if text.starts_with("imported ")),
+            "{:?}",
+            fresh.message
+        );
+        assert!(fresh.modal.is_none());
+        assert_eq!(fresh.rows.len(), 1);
+    }
+
+    #[test]
+    fn leaving_the_first_run_choice_starts_fresh() {
+        let (_dir, mut app) = empty();
+        press(&mut app, KeyCode::Esc);
+        assert!(app.modal.is_none());
+        assert_eq!(app.projects.len(), 1, "the Inbox");
     }
 
     #[test]

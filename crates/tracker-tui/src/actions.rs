@@ -237,16 +237,85 @@ impl App {
             .map_or_else(String::new, |p| p.name.clone())
     }
 
+    /// `x`: every action available where the cursor is, then export.
+    pub(crate) fn action_menu(&mut self) {
+        let keys: &[(char, &str)] = match self.focus {
+            Focus::Projects => &[
+                ('n', "New project"),
+                ('r', "Rename project"),
+                ('K', "Change project key"),
+                ('R', "Ranking mode"),
+                ('X', "Archive project"),
+                ('.', "Show or hide archived projects"),
+                ('m', "Move every open task to another project"),
+            ],
+            Focus::Tasks | Focus::Detail => &[
+                ('a', "Add a task (title only)"),
+                ('A', "Add a task with every field"),
+                ('e', "Edit the task"),
+                ('s', "Start"),
+                ('d', "Done"),
+                ('w', "Wait"),
+                ('c', "Cancel"),
+                ('o', "Reopen"),
+                ('D', "Dependencies"),
+                ('m', "Move to another project"),
+            ],
+        };
+        let mut options: Vec<_> = keys
+            .iter()
+            .map(|(key, label)| (format!("{key}  {label}"), Choice::Key(*key)))
+            .collect();
+        options.push((
+            "Export state to a file".to_owned(),
+            Choice::Export { log: false },
+        ));
+        options.push((
+            "Export the full log to a file".to_owned(),
+            Choice::Export { log: true },
+        ));
+        self.modal = Some(Modal::Pick {
+            title: "Actions".to_owned(),
+            options,
+            selected: 0,
+        });
+    }
+
     fn picked(&mut self, choice: Choice) {
-        if let Choice::Ranking { project, mode } = choice {
-            self.change_project(ProjectChange::Ranking {
-                project: project.to_string(),
-                mode,
-            });
-            return;
-        }
         let prompt = match choice {
-            Choice::Ranking { .. } => return,
+            Choice::Ranking { project, mode } => {
+                self.change_project(ProjectChange::Ranking {
+                    project: project.to_string(),
+                    mode,
+                });
+                return;
+            }
+            Choice::Fresh => {
+                self.act(|app| {
+                    app.context.ensure_inbox()?;
+                    Ok(Message::Info("ready: press a to add a task".to_owned()))
+                });
+                return;
+            }
+            Choice::ImportFile => {
+                self.modal = Some(Modal::prompt("Import from file", Purpose::ImportPath));
+                return;
+            }
+            Choice::Export { log } => {
+                let title = if log {
+                    "Export the log to"
+                } else {
+                    "Export state to"
+                };
+                self.modal = Some(Modal::prompt(title, Purpose::ExportPath { log }));
+                return;
+            }
+            Choice::Key(key) => {
+                let _ = self.handle(ratatui::crossterm::event::Event::Key(KeyEvent::from(
+                    KeyCode::Char(key),
+                )));
+                return;
+            }
             Choice::MoveTask { task, target } => format!(
                 "Move {} to {}? It gets a new name.",
                 self.display(task),
@@ -270,7 +339,7 @@ impl App {
             let (target, task, all_from) = match choice {
                 Choice::MoveTask { task, target } => (target, Some(task.to_string()), None),
                 Choice::MoveAll { source, target } => (target, None, Some(source.to_string())),
-                Choice::Ranking { .. } => anyhow::bail!("not a move"),
+                _ => anyhow::bail!("not a move"),
             };
             let moved = tasks::move_tasks(
                 &mut app.context,
@@ -395,7 +464,12 @@ impl App {
                 options,
                 selected,
             } => match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    // Leaving the first-run choice starts fresh.
+                    if matches!(options.first(), Some((_, Choice::Fresh))) {
+                        self.picked(Choice::Fresh);
+                    }
+                }
                 KeyCode::Enter => {
                     if let Some((_, choice)) = options.get(selected) {
                         self.picked(*choice);
@@ -457,6 +531,33 @@ impl App {
                 // Selected, so `d` finishes what was just captured.
                 self.select_task(added);
             }
+            Purpose::ImportPath => {
+                let path = expand_home(&value);
+                self.act(|app| {
+                    let document = tracker_app::import::read_export(&path)?;
+                    let imported = tracker_app::import::import(&mut app.context, document)?;
+                    app.context.ensure_inbox()?;
+                    Ok(with_warnings(
+                        format!("imported {} operations", imported.operations),
+                        imported.warnings,
+                    ))
+                });
+                // Still empty after a failed import: offer the choice again.
+                if tracker_app::import::is_empty(&self.context).unwrap_or(false) {
+                    self.modal = Some(Modal::first_run());
+                }
+            }
+            Purpose::ExportPath { log } => {
+                let path = expand_home(&value);
+                self.act(|app| {
+                    tracker_app::import::export_to_file(&app.context, log, &path)?;
+                    let what = if log { "the log" } else { "state" };
+                    Ok(Message::Info(format!(
+                        "exported {what} to {}",
+                        path.display()
+                    )))
+                });
+            }
             Purpose::NewProject => self.change_project(ProjectChange::Add {
                 name: value,
                 key: None,
@@ -485,6 +586,14 @@ impl App {
             }),
             Confirmed::Move(choice) => self.apply_move(choice),
         }
+    }
+}
+
+/// A path a person typed, with a leading `~/` meaning their home directory.
+fn expand_home(value: &str) -> std::path::PathBuf {
+    match (value.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
+        _ => std::path::PathBuf::from(value),
     }
 }
 

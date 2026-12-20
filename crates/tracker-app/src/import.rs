@@ -1,4 +1,5 @@
-//! Importing an export document into an empty store (`tracker import`).
+//! Importing an export document into an empty store (`tracker import`), and
+//! writing an export to a file for front ends that cannot use stdout.
 
 use std::collections::BTreeSet;
 
@@ -47,6 +48,39 @@ pub fn import(context: &mut Context, document: ExportDocument) -> anyhow::Result
         operations,
         warnings,
     })
+}
+
+/// Writes the state, or with `log` the full operation log, to a new file at
+/// `path`, in the format `tracker export` prints. An existing file is left
+/// alone.
+pub fn export_to_file(context: &Context, log: bool, path: &std::path::Path) -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    let document = if log {
+        ExportDocument::log(&context.store.all_stored_ops()?)
+    } else {
+        ExportDocument::state(&context.store.load_summary()?)
+    };
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(AppError::conflict(format!(
+                "{} already exists; choose another path",
+                path.display()
+            ))
+            .into());
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("create {}", path.display()));
+        }
+    };
+    serde_json::to_writer_pretty(&mut file, &document)?;
+    file.write_all(b"\n")?;
+    Ok(())
 }
 
 /// Whether the store has nothing in it yet, so an import is possible.
