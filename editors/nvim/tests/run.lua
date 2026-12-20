@@ -5,6 +5,7 @@
 
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h")
 vim.opt.rtp:prepend(root)
+vim.cmd("runtime plugin/tracker.lua")
 local bin = os.getenv("TRACKER_BIN")
 if not bin or bin == "" then
   io.stderr:write("set TRACKER_BIN to a tracker binary\n")
