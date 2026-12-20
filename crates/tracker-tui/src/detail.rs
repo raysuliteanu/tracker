@@ -191,7 +191,7 @@ mod tests {
         app.select_task(Some(original));
         let row = app.rows[app.row].clone();
         let names = DisplayIds::new(&app.view);
-        let text: Vec<String> = lines(&app, &row, &names, &Theme::from_env())
+        let text: Vec<String> = lines(&app, &row, &names, &Theme::default())
             .iter()
             .map(ToString::to_string)
             .collect();

@@ -24,7 +24,7 @@ pub fn render(frame: &mut Frame, app: &App) {
         render_too_small(frame, area);
         return;
     }
-    let theme = Theme::from_env();
+    let theme = app.theme.clone();
     let [main, status] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
     for (column, column_area) in columns(main, app.zoomed, app.focus) {
         render_column(frame, app, &theme, column, column_area);

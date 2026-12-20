@@ -126,6 +126,8 @@ pub struct App {
     /// While set, the list shows what `tracker find` finds for it.
     pub search: Option<String>,
     pub filters: Filters,
+    /// Colours from `config.toml`, read once at start.
+    pub theme: crate::theme::Theme,
     /// The store's `data_version` when last read; another process's write
     /// changes it.
     data_version: i64,
@@ -140,12 +142,15 @@ impl App {
     pub fn open() -> anyhow::Result<Self> {
         let mut context = Context::open()?;
         // Before anything creates the Inbox, since import needs an empty store.
-        if tracker_app::import::is_empty(&context)? {
-            return Self::first_run(context);
-        }
-        context.ensure_inbox()?;
-        let project = tracker_app::tasks::project_filter(&context, None, false)?;
-        Self::new(context, project)
+        let mut app = if tracker_app::import::is_empty(&context)? {
+            Self::first_run(context)?
+        } else {
+            context.ensure_inbox()?;
+            let project = tracker_app::tasks::project_filter(&context, None, false)?;
+            Self::new(context, project)?
+        };
+        app.theme = crate::theme::Theme::load();
+        Ok(app)
     }
 
     pub fn new(mut context: Context, project: Option<ProjectId>) -> anyhow::Result<Self> {
@@ -183,6 +188,7 @@ impl App {
             show_archived: false,
             search: None,
             filters: Filters::default(),
+            theme: crate::theme::Theme::default(),
             data_version: 0,
             quit: false,
         };

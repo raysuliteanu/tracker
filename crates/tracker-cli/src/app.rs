@@ -862,6 +862,15 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                         })?;
                     config.date_format = Some(format.name().to_owned());
                 }
+                "tui_theme" => {
+                    let mode: tracker_app::theme::ThemeMode = value.parse()?;
+                    config.tui_theme = Some(mode.name().to_owned());
+                }
+                "tui_colors" => {
+                    let colors = tracker_app::theme::parse_colors(&value)?;
+                    config.tui_colors =
+                        (!colors.is_empty()).then(|| tracker_app::theme::format_colors(&colors));
+                }
                 "data_dir" => {
                     return Err(crate::error::AppError::usage(
                         "data_dir is set by editing config.toml, after moving the data; see the user guide, USER_GUIDE.md",

@@ -13,6 +13,7 @@ pub mod notes;
 pub mod projects;
 pub mod recurrence;
 pub mod tasks;
+pub mod theme;
 
 pub use context::{AfterWrite, Context, Writer, find_project, now_ms, set_after_write};
 pub use dates::{date_format, format_date, format_timestamp, parse_due};

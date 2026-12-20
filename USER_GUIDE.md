@@ -437,6 +437,8 @@ tracker config path                         # where the files are
 | `default_project` | The project for `add`, and the view for `next`, `list`, `find` and `labels` ([§5](#default-project)), unless a `.tracker.toml` applies ([§5](#a-project-per-directory)). Stored by name. | none |
 | `date_format` | How dates are shown and how numeric dates are typed: `YYYY-MM-DD`, `DD-MM-YYYY` or `MM-DD-YYYY` ([§4](#dates)). ISO dates are always accepted, and `--json` always uses them. | `YYYY-MM-DD` |
 | `sync_poll` | How often the sync daemon syncs when nothing else wakes it: a number and a unit, `s`, `m`, `h` or `d`, from `15s` to `1d`. Shown in its largest whole unit, so `120s` shows as `2m`. Older files' `sync_poll_seconds` is read, and written as `sync_poll` on the next save. | `5m` |
+| `tui_theme` | The terminal UI's colours for a `dark` or `light` background. `auto` uses `COLORFGBG` where the terminal sets it, and dark otherwise ([§12](#12-the-terminal-ui)). | `auto` |
+| `tui_colors` | Terminal UI colours for single roles, as `role=colour` pairs separated by commas, such as `active=cyan,focus=#00aa00`. Roles: `focus`, `selected`, `dim`, `active`, `done`, `blocked`, `warning`, `error`. Colours: a name such as `cyan` or `lightblue`, `#rrggbb`, or a 256-colour number. Set it to an empty value to go back to the theme's. | none |
 | `data_dir` | Where the data lives (below). Edited in the file, not with `config set`. | the platform default |
 
 `config edit` checks the file when the editor closes and puts it back if it is
@@ -782,7 +784,14 @@ It opens on the project `tracker add` would use in that directory (a
 set. Quick add under All projects puts the task where `tracker add` without
 `--project` would. The terminal must be at least 100×24; below that the TUI
 shows only the size it needs. It needs a terminal, so scripts should use the
-commands. `NO_COLOR` turns colour off.
+commands.
+
+Colours come from the terminal's own palette. `tracker config set tui_theme
+light` (or `dark`) picks colours that read well on that background; the
+default, `auto`, follows `COLORFGBG` where the terminal sets it.
+`tui_colors` changes single colours, such as
+`tracker config set tui_colors active=cyan` ([§8](#settings)). `NO_COLOR`
+turns colour off whatever these say.
 
 ### Keys
 

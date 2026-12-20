@@ -278,3 +278,42 @@ fn the_inbox_can_be_the_default_project_on_a_new_store() {
     let added = run(temp.path(), &["add", "first"]);
     assert_eq!(String::from_utf8_lossy(&added.stdout), "added INBOX-1\n");
 }
+
+/// TRK-178: the TUI's colour settings.
+#[test]
+fn tui_theme_and_colors_are_set_and_checked() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let get = |key: &str| {
+        String::from_utf8(run(temp.path(), &["config", "get", key]).stdout)
+            .expect("UTF-8")
+            .trim()
+            .to_owned()
+    };
+    assert_eq!(get("tui_theme"), "auto");
+    assert_eq!(get("tui_colors"), "");
+
+    assert!(
+        run(temp.path(), &["config", "set", "tui_theme", "light"])
+            .status
+            .success()
+    );
+    assert_eq!(get("tui_theme"), "light");
+    let bad = run(temp.path(), &["config", "set", "tui_theme", "blue"]);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("auto, dark or light"));
+
+    let set = run(
+        temp.path(),
+        &["config", "set", "tui_colors", "focus=#00AA00, active=Cyan"],
+    );
+    assert!(set.status.success());
+    assert_eq!(get("tui_colors"), "active=cyan,focus=#00aa00");
+    let bad = run(temp.path(), &["config", "set", "tui_colors", "active=puce"]);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(
+        run(temp.path(), &["config", "set", "tui_colors", ""])
+            .status
+            .success()
+    );
+    assert_eq!(get("tui_colors"), "");
+}

@@ -36,6 +36,12 @@ pub struct Config {
     /// or MM-DD-YYYY.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_format: Option<String>,
+    /// The TUI's palette: auto, dark or light (TRK-178).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tui_theme: Option<String>,
+    /// TUI colours for single roles, such as `active=cyan,focus=#00aa00`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tui_colors: Option<String>,
 }
 
 /// The name of the file that sets the project for a directory tree (TRK-149).
@@ -139,6 +145,8 @@ impl Default for Config {
             sync_poll_seconds: None,
             data_dir: None,
             date_format: None,
+            tui_theme: None,
+            tui_colors: None,
         }
     }
 }
@@ -186,11 +194,32 @@ impl Config {
             "date_format".to_owned(),
             self.date_format().name().to_owned(),
         );
+        values.insert("tui_theme".to_owned(), self.tui_theme().name().to_owned());
+        values.insert(
+            "tui_colors".to_owned(),
+            self.tui_colors()
+                .map(|colors| crate::theme::format_colors(&colors))
+                .unwrap_or_default(),
+        );
         values.insert(
             "sync_poll".to_owned(),
             format_duration(self.sync_poll_seconds()),
         );
         values
+    }
+
+    pub fn tui_theme(&self) -> crate::theme::ThemeMode {
+        self.tui_theme
+            .as_deref()
+            .and_then(|mode| mode.parse().ok())
+            .unwrap_or_default()
+    }
+
+    /// The `tui_colors` overrides by role; a bad value is caught on load.
+    pub fn tui_colors(&self) -> Option<std::collections::BTreeMap<String, String>> {
+        self.tui_colors
+            .as_deref()
+            .and_then(|colors| crate::theme::parse_colors(colors).ok())
     }
 
     pub fn date_format(&self) -> tracker_core::DateFormat {
@@ -230,6 +259,12 @@ impl Config {
         }
         if let Some(value) = &self.sync_poll {
             Self::parse_sync_poll(value)?;
+        }
+        if let Some(mode) = &self.tui_theme {
+            mode.parse::<crate::theme::ThemeMode>()?;
+        }
+        if let Some(colors) = &self.tui_colors {
+            crate::theme::parse_colors(colors)?;
         }
         if let Some(format) = &self.date_format {
             format.parse::<tracker_core::DateFormat>()?;
