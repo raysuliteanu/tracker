@@ -12,7 +12,9 @@ rules='{
   "tracker-store": ["tracker-core"],
   "tracker-sync": ["tracker-core", "tracker-crypto", "tracker-proto", "tracker-store"],
   "tracker-server": ["tracker-proto"],
-  "tracker-cli": ["tracker-core", "tracker-store", "tracker-sync"]
+  "tracker-app": ["tracker-core", "tracker-store", "tracker-sync"],
+  "tracker-tui": ["tracker-app", "tracker-core", "tracker-store"],
+  "tracker-cli": ["tracker-app", "tracker-core", "tracker-store", "tracker-sync", "tracker-tui"]
 }'
 
 violations="$(cargo metadata --locked --no-deps --format-version 1 | jq -r --argjson rules "$rules" '

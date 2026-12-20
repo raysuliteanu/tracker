@@ -13,3 +13,4 @@
 | [0009](0009-two-character-project-keys.md) | Require at least two characters in new project keys | accepted |
 | [0010](0010-separate-config-and-data-paths.md) | Keep config and data in separate directories | accepted |
 | [0011](0011-prebuilt-release-binaries.md) | Release prebuilt binaries with dist | accepted |
+| [0012](0012-shared-app-crate-and-hosted-tui.md) | Share an application crate and host the TUI in the tracker binary | accepted |

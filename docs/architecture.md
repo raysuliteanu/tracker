@@ -97,8 +97,11 @@ crates/
                     queries, outbox. Native only.
   tracker-sync/     Client sync engine: push/pull, enrollment, retry, state.
   tracker-server/   Server library + binary.
-  tracker-cli/      Binary `tracker`. Commands, output rendering, exit codes.
-  tracker-tui/      (M3) ratatui front end.
+  tracker-app/      Application layer front ends share: write path, name and
+                    project lookup, parsing, front-end config (ADR 0012).
+  tracker-cli/      Binaries `tracker` and `tracker-tui`. Commands, output
+                    rendering, exit codes; hosts the TUI (`tui` feature).
+  tracker-tui/      (M3) ratatui front end, a library.
   tracker-web/      (M4) browser peer; deferred.
 ```
 
@@ -108,7 +111,8 @@ Dependency rules (enforced in CI by `scripts/check-crate-deps`):
 - `tracker-store` depends on `tracker-core`.
 - `tracker-sync` depends on core, store, crypto, proto.
 - `tracker-server` depends on proto only. It never depends on core or crypto, so it structurally cannot read content. It verifies signatures with `ed25519-dalek` directly, over the public byte frames that `tracker-proto` encodes for both sides.
-- Front ends depend on core, store, and sync; never on each other.
+- `tracker-app` depends on core, store, and sync (optional).
+- Front ends depend on core, store, sync, and app; never on each other, except that the `tracker` binary crate hosts `tracker-tui` ([ADR 0012](adr/0012-shared-app-crate-and-hosted-tui.md)). `tracker-tui` never depends on `tracker-cli`.
 
 This is more crates than the minimum. The web investigation asks for portability, not a crate per concern; the splits here are the ones that carry a rule (WASM-clean, server cannot read content, no I/O in core). If M0 feels heavy, `tracker-proto` can start as a module of `tracker-sync` and move out at M2.
 
@@ -478,7 +482,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 | **M0** | `tracker-core` (ops, fold, transitions, ranking), `tracker-store` (log + view + FTS), `tracker-cli`, export/import, config, completions. The op log, HLC, device and actor IDs exist; no envelope, no network. Dependencies and recurrence rules may land after, but the op kinds and merge slots are reserved. |
 | **M1** | `dep.*` and recurrence ops, cycle rule (§6.3), deterministic next-occurrence IDs (§6.4), their proptests. |
 | **M2** | `tracker-crypto`, `tracker-proto`, `tracker-sync`, `tracker-server`, enrollment, sync worker/daemon, sync commands. **Gated by** the crypto spec and the independent review. |
-| **M3** | `tracker-tui`. |
+| **M3** | `tracker-app`, `tracker-tui` (ADR 0012). |
 | **M4** | `tracker-web`: WASM build, browser store, hosted assets, delivery-trust review. |
 | **Later** | Sharing: membership ops, grants, hybrid-KEM key distribution, rotation, owner transfer, export window. |
 
