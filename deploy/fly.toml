@@ -4,7 +4,7 @@
 #    TRACKER_SERVER_TRUSTED_PROXIES; without it every client shares one rate
 #    limit bucket;
 #  - account deletion, which must exist before the service opens to others
-#    (plan task M2-C.9).
+#    and is not part of M2 (implementation plan, M2-C.9 decision).
 #
 # fly launch --no-deploy --copy-config --config deploy/fly.toml
 # fly secrets set TRACKER_SERVER_DATABASE=postgresql://...
