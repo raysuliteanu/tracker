@@ -264,6 +264,8 @@ impl App {
             KeyCode::Char('a') => self.quick_add(),
             KeyCode::Char('A') => self.add_form(),
             KeyCode::Char('e') if self.focus != Focus::Projects => self.edit_form(),
+            KeyCode::Char('D') if self.focus != Focus::Projects => self.dependencies(),
+            KeyCode::Char('m') => self.move_picker(),
             KeyCode::Char('s') if self.focus != Focus::Projects => {
                 self.set_status(TaskStatus::Active);
             }
@@ -618,6 +620,79 @@ mod tests {
             app.message,
             Some(Message::Info("nothing changed".to_owned()))
         );
+    }
+
+    fn add_project(app: &mut App, name: &str, key: &str) {
+        tracker_app::projects::change_project(
+            &mut app.context,
+            tracker_app::projects::ProjectChange::Add {
+                name: name.to_owned(),
+                key: Some(key.to_owned()),
+            },
+        )
+        .expect("add project");
+        app.reload().expect("reload");
+    }
+
+    #[test]
+    fn dependencies_are_added_and_removed_from_their_pop_up() {
+        let (_dir, mut app) = app();
+        add(&mut app, "Inbox", "Blocker");
+        add(&mut app, "Inbox", "Blocked");
+        let blocked = app.context.task("INBOX-2").expect("task");
+        app.select_task(Some(blocked));
+        press(&mut app, KeyCode::Char('D'));
+        press(&mut app, KeyCode::Char('a'));
+        type_text(&mut app, "INBOX-1");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("added INBOX-2 blocked by INBOX-1".to_owned()))
+        );
+        assert!(matches!(app.modal, Some(Modal::Deps { .. })), "stays open");
+        assert_eq!(tracker_core::open_blockers(&app.view, blocked).len(), 1);
+
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(tracker_core::open_blockers(&app.view, blocked).len(), 0);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn a_moved_task_stays_selected_under_its_new_name() {
+        let (_dir, mut app) = app();
+        add_project(&mut app, "Work", "WK");
+        add(&mut app, "Inbox", "Travel");
+        press(&mut app, KeyCode::Char('m'));
+        let Some(Modal::Pick { options, .. }) = &app.modal else {
+            panic!("a project picker");
+        };
+        assert_eq!(options.len(), 1, "every project but the task's own");
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(
+            app.message,
+            Some(Message::Info("moved INBOX-1 to WK-1".to_owned()))
+        );
+        assert_eq!(
+            app.selected_task().map(|task| app.display(task)),
+            Some("WK-1".to_owned())
+        );
+    }
+
+    #[test]
+    fn m_on_a_project_moves_all_its_open_tasks() {
+        let (_dir, mut app) = app();
+        add_project(&mut app, "Work", "WK");
+        add(&mut app, "Inbox", "One");
+        add(&mut app, "Inbox", "Two");
+        press(&mut app, KeyCode::Char('1'));
+        // All projects, Inbox, Work: the Inbox comes first by key.
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('m'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.message, Some(Message::Info("moved 2 tasks".to_owned())));
     }
 
     #[test]

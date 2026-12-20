@@ -17,11 +17,33 @@ pub enum Modal {
     Confirm { prompt: String, action: Confirmed },
     /// The full add form or the edit form.
     Form(Box<Form>),
+    /// Choose one of several options with `j`/`k` and Enter.
+    Pick {
+        title: String,
+        options: Vec<(String, Choice)>,
+        selected: usize,
+    },
+    /// A task's dependencies: `a` adds a blocker, `x` removes the selected one.
+    Deps { task: TaskId, selected: usize },
+}
+
+/// What picking an option does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// Move a task to the project; asks first.
+    MoveTask { task: TaskId, target: ProjectId },
+    /// Move every open task of `source` to the project; asks first.
+    MoveAll {
+        source: ProjectId,
+        target: ProjectId,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Purpose {
     QuickAdd,
+    /// Make the task depend on the task named in the prompt.
+    AddBlocker(TaskId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +51,7 @@ pub enum Confirmed {
     Cancel(TaskId),
     #[allow(dead_code)]
     Archive(ProjectId),
+    Move(Choice),
 }
 
 impl Modal {

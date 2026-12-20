@@ -44,12 +44,76 @@ pub fn render(frame: &mut Frame, app: &App) {
         render_help(frame, app, &theme, main);
     }
     if let Some(modal) = &app.modal {
-        render_modal(frame, modal, &theme, main);
+        render_modal(frame, app, modal, &theme, main);
     }
 }
 
-fn render_modal(frame: &mut Frame, modal: &Modal, theme: &Theme, area: Rect) {
+fn render_modal(frame: &mut Frame, app: &App, modal: &Modal, theme: &Theme, area: Rect) {
     match modal {
+        Modal::Pick {
+            title,
+            options,
+            selected,
+        } => {
+            let items: Vec<_> = options
+                .iter()
+                .map(|(label, _)| ListItem::new(label.clone()))
+                .collect();
+            let height = u16::try_from(items.len())
+                .unwrap_or(u16::MAX)
+                .saturating_add(2);
+            let popup = centered(area, 50, height);
+            frame.render_widget(Clear, popup);
+            let list = List::new(items)
+                .block(
+                    Block::bordered()
+                        .title(format!(" {title} "))
+                        .border_style(theme.border(true)),
+                )
+                .highlight_style(theme.selected(true));
+            frame.render_stateful_widget(
+                list,
+                popup,
+                &mut ListState::default().with_selected(Some(*selected)),
+            );
+        }
+        Modal::Deps { task, selected } => {
+            let names = DisplayIds::new(&app.view);
+            let links = tracker_core::list_dependencies(&app.view, *task);
+            let mut items: Vec<_> = links
+                .iter()
+                .map(|link| ListItem::new(tracker_app::tasks::dependency_line(&names, link)))
+                .collect();
+            if items.is_empty() {
+                items.push(ListItem::new(Line::styled("No dependencies.", theme.dim())));
+            }
+            let height = u16::try_from(items.len())
+                .unwrap_or(u16::MAX)
+                .saturating_add(3);
+            let popup = centered(area, 70, height);
+            frame.render_widget(Clear, popup);
+            let [list_area, hint] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)])
+                .areas(popup.inner(ratatui::layout::Margin {
+                    horizontal: 1,
+                    vertical: 1,
+                }));
+            frame.render_widget(
+                Block::bordered()
+                    .title(format!(" {} is blocked by ", names.get(*task)))
+                    .border_style(theme.border(true)),
+                popup,
+            );
+            let list = List::new(items).highlight_style(theme.selected(true));
+            frame.render_stateful_widget(
+                list,
+                list_area,
+                &mut ListState::default().with_selected((!links.is_empty()).then_some(*selected)),
+            );
+            frame.render_widget(
+                Paragraph::new(Line::styled("a add  x remove  Esc close", theme.dim())),
+                hint,
+            );
+        }
         Modal::Prompt { title, input, .. } => {
             let popup = centered(area, 70, 3);
             frame.render_widget(Clear, popup);

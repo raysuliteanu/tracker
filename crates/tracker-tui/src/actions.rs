@@ -4,14 +4,14 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tracker_app::tasks::{self, NewTask};
-use tracker_core::{TaskId, TaskStatus};
+use tracker_core::{ProjectId, TaskId, TaskStatus};
 
 use crate::{
     App,
-    app::{Message, Scope},
+    app::{Focus, Message, Scope},
     form::{Form, Mode, Outcome},
     input::Edit,
-    modal::{Confirmed, Modal, Purpose},
+    modal::{Choice, Confirmed, Modal, Purpose},
 };
 
 impl App {
@@ -103,6 +103,160 @@ impl App {
         }
     }
 
+    pub(crate) fn dependencies(&mut self) {
+        if let Some(task) = self.selected_task() {
+            self.modal = Some(Modal::Deps { task, selected: 0 });
+        }
+    }
+
+    /// `m` on a task moves it; on a project in the projects column, moves
+    /// every open task in it. Either way, pick the target project.
+    pub(crate) fn move_picker(&mut self) {
+        // What moves: every open task of a project, or one task.
+        let (title, source, task) = match (self.focus, self.selected_entry_project()) {
+            (Focus::Projects, Some(source)) => (
+                format!("Move every open task in {} to", self.project_name(source)),
+                source,
+                None,
+            ),
+            (Focus::Projects, None) => return,
+            _ => {
+                let Some(task) = self.selected_task().and_then(|t| self.view.tasks.get(&t)) else {
+                    return;
+                };
+                (
+                    format!("Move {} to", self.display(task.id)),
+                    task.project,
+                    Some(task.id),
+                )
+            }
+        };
+        let options: Vec<_> = self
+            .projects
+            .iter()
+            .filter(|summary| summary.project.id != source)
+            .map(|summary| {
+                let target = summary.project.id;
+                let choice = match task {
+                    Some(task) => Choice::MoveTask { task, target },
+                    None => Choice::MoveAll { source, target },
+                };
+                (summary.project.name.clone(), choice)
+            })
+            .collect();
+        if options.is_empty() {
+            self.message = Some(Message::Info("no other project to move to".to_owned()));
+            return;
+        }
+        self.modal = Some(Modal::Pick {
+            title,
+            options,
+            selected: 0,
+        });
+    }
+
+    fn selected_entry_project(&self) -> Option<ProjectId> {
+        match self.entries.get(self.entry) {
+            Some(crate::app::Entry::Scope(Scope::Project(project))) => Some(*project),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn project_name(&self, project: ProjectId) -> String {
+        self.view
+            .projects
+            .get(&project)
+            .map_or_else(String::new, |p| p.name.clone())
+    }
+
+    fn picked(&mut self, choice: Choice) {
+        let prompt = match choice {
+            Choice::MoveTask { task, target } => format!(
+                "Move {} to {}? It gets a new name.",
+                self.display(task),
+                self.project_name(target)
+            ),
+            Choice::MoveAll { source, target } => format!(
+                "Move every open task in {} to {}?",
+                self.project_name(source),
+                self.project_name(target)
+            ),
+        };
+        self.modal = Some(Modal::Confirm {
+            prompt,
+            action: Confirmed::Move(choice),
+        });
+    }
+
+    fn apply_move(&mut self, choice: Choice) {
+        let mut copy = None;
+        self.act(|app| {
+            let (target, task, all_from) = match choice {
+                Choice::MoveTask { task, target } => (target, Some(task.to_string()), None),
+                Choice::MoveAll { source, target } => (target, None, Some(source.to_string())),
+            };
+            let moved = tasks::move_tasks(
+                &mut app.context,
+                &target.to_string(),
+                task.as_deref(),
+                all_from.as_deref(),
+            )?;
+            copy = moved.moved.first().map(|(_, copy)| *copy);
+            let names = tracker_app::ids::DisplayIds::new(&app.context.view()?);
+            let text = match moved.moved.as_slice() {
+                [] => "no open tasks to move".to_owned(),
+                [(from, to)] => format!("moved {} to {}", names.get(*from), names.get(*to)),
+                many => format!("moved {} tasks", many.len()),
+            };
+            Ok(with_warnings(text, moved.warnings))
+        });
+        // The copy has a new ID (ADR 0006); follow it where it is listed.
+        self.select_task(copy);
+    }
+
+    fn handle_deps(&mut self, task: TaskId, selected: usize, key: KeyEvent) {
+        let links = tracker_core::list_dependencies(&self.view, task);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {}
+            KeyCode::Char('j') | KeyCode::Down => {
+                let selected = (selected + 1).min(links.len().saturating_sub(1));
+                self.modal = Some(Modal::Deps { task, selected });
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                let selected = selected.saturating_sub(1);
+                self.modal = Some(Modal::Deps { task, selected });
+            }
+            KeyCode::Char('a') => {
+                self.modal = Some(Modal::prompt(
+                    format!("{} is blocked by", self.display(task)),
+                    Purpose::AddBlocker(task),
+                ));
+            }
+            KeyCode::Char('x' | 'd') => {
+                if let Some(link) = links.get(selected) {
+                    let blocker = link.blocker.id;
+                    self.change_dependency(task, blocker.to_string(), false);
+                }
+                let selected = selected.saturating_sub(1);
+                self.modal = Some(Modal::Deps { task, selected });
+            }
+            _ => self.modal = Some(Modal::Deps { task, selected }),
+        }
+    }
+
+    fn change_dependency(&mut self, task: TaskId, blocker: String, add: bool) {
+        self.act(|app| {
+            let (task, blocker) =
+                tasks::change_dependency(&mut app.context, &task.to_string(), &blocker, add)?;
+            let action = if add { "added" } else { "removed" };
+            Ok(Message::Info(format!(
+                "{action} {} blocked by {}",
+                app.context.display_task(task)?,
+                app.context.display_task(blocker)?
+            )))
+        });
+    }
+
     pub(crate) fn set_status(&mut self, status: TaskStatus) {
         let Some(task) = self.selected_task() else {
             return;
@@ -159,6 +313,42 @@ impl App {
                     self.modal = Some(Modal::Form(form));
                 }
             },
+            Modal::Pick {
+                title,
+                options,
+                selected,
+            } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {}
+                KeyCode::Enter => {
+                    if let Some((_, choice)) = options.get(selected) {
+                        self.picked(*choice);
+                    }
+                }
+                KeyCode::Char('j') | KeyCode::Down => {
+                    let selected = (selected + 1).min(options.len().saturating_sub(1));
+                    self.modal = Some(Modal::Pick {
+                        title,
+                        options,
+                        selected,
+                    });
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    let selected = selected.saturating_sub(1);
+                    self.modal = Some(Modal::Pick {
+                        title,
+                        options,
+                        selected,
+                    });
+                }
+                _ => {
+                    self.modal = Some(Modal::Pick {
+                        title,
+                        options,
+                        selected,
+                    });
+                }
+            },
+            Modal::Deps { task, selected } => self.handle_deps(task, selected, key),
             Modal::Confirm { prompt, action } => match key.code {
                 KeyCode::Char('y' | 'Y') => self.confirmed(action),
                 KeyCode::Char('n' | 'N') | KeyCode::Esc => {}
@@ -190,6 +380,11 @@ impl App {
                 // Selected, so `d` finishes what was just captured.
                 self.select_task(added);
             }
+            Purpose::AddBlocker(task) => {
+                self.change_dependency(task, value, true);
+                let selected = 0;
+                self.modal = Some(Modal::Deps { task, selected });
+            }
         }
     }
 
@@ -197,6 +392,7 @@ impl App {
         match action {
             Confirmed::Cancel(task) => self.apply_status(task, TaskStatus::Cancelled),
             Confirmed::Archive(_) => {}
+            Confirmed::Move(choice) => self.apply_move(choice),
         }
     }
 }

@@ -17,7 +17,13 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
     let mut keys = MOVE.to_vec();
     match focus {
         Focus::Projects => {
-            keys.insert(0, ("j k", "choose a project or view"));
+            keys.splice(
+                0..0,
+                [
+                    ("j k", "choose a project or view"),
+                    ("m", "move every open task to another project"),
+                ],
+            );
         }
         Focus::Tasks | Focus::Detail => {
             keys.splice(
@@ -26,6 +32,8 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
                     ("a", "add a task (title only)"),
                     ("A", "add a task with every field"),
                     ("e", "edit the task"),
+                    ("D", "dependencies: a add, x remove"),
+                    ("m", "move to another project"),
                     ("s d w", "start / done / wait"),
                     ("c o", "cancel / reopen"),
                 ],
