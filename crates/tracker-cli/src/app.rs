@@ -4,10 +4,10 @@ use anyhow::Context as _;
 use clap::CommandFactory as _;
 use tracker_core::{
     AddTask, LabelChange, ProjectId, RankFilter, RankingMode, RecurrenceRule, TaskId, TaskNames,
-    TaskPatch, TaskStatus, Weekday, add_dependency, add_project_with_key, add_task,
-    archive_project, change_status, complete_task, list_dependencies, move_tasks, moved_to,
-    open_blockers, parse_due_date, rank, remove_dependency, rename_project, set_label,
-    set_project_key, set_ranking_mode, set_task_fields, sort_tasks, validate_recurrence,
+    TaskPatch, TaskStatus, add_dependency, add_project_with_key, add_task, archive_project,
+    change_status, complete_task, list_dependencies, move_tasks, moved_to, open_blockers,
+    parse_due_date, rank, remove_dependency, rename_project, set_label, set_project_key,
+    set_ranking_mode, set_task_fields, sort_tasks,
 };
 
 use crate::{
@@ -17,10 +17,12 @@ use crate::{
         RankingModeArg,
     },
     context::{Context, Writer, find_project, now_ms},
+    dates::{format_date, format_timestamp, parse_due},
     output::{
         BlockerJson, DependencyJson, JsonResult, MovedTaskJson, PathsJson, ProjectJson,
         RankedTaskJson, ResultData, TaskDetailsJson, TaskJson,
     },
+    recurrence::parse_recurrence,
 };
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
@@ -905,46 +907,6 @@ fn dependency_line(
     )
 }
 
-/// A stored UTC time in Unix milliseconds, for people: in the local time
-/// zone, with its offset so the conversion is unambiguous. JSON output keeps
-/// the stored UTC value.
-pub(crate) fn format_timestamp(value: u64) -> anyhow::Result<String> {
-    let milliseconds =
-        i64::try_from(value).context("task timestamp exceeds the supported range")?;
-    let local = jiff::Timestamp::from_millisecond(milliseconds)
-        .context("task timestamp is outside the supported range")?
-        .to_zoned_datetime(jiff::tz::TimeZone::system());
-    Ok(format!(
-        "{} {}",
-        format_date(local.date()),
-        local.strftime("%H:%M:%S %:z")
-    ))
-}
-
-/// The `date_format` setting, read once per command.
-fn date_format() -> tracker_core::DateFormat {
-    static FORMAT: std::sync::OnceLock<tracker_core::DateFormat> = std::sync::OnceLock::new();
-    *FORMAT.get_or_init(|| {
-        tracker_store::StorePaths::discover()
-            .ok()
-            .and_then(|paths| crate::config::Config::load(&paths).ok())
-            .map(|config| config.date_format())
-            .unwrap_or_default()
-    })
-}
-
-/// A date for people, in the `date_format` setting. JSON stays ISO.
-pub(crate) fn format_date(date: jiff::civil::Date) -> String {
-    date_format().format(date)
-}
-
-/// A date a person typed: relative, in the `date_format` setting, or ISO,
-/// resolved against today in the local time zone.
-fn parse_due(value: &str) -> anyhow::Result<jiff::civil::Date> {
-    let today = jiff::ZonedDateTime::now().date();
-    Ok(tracker_core::parse_date_input(value, today, date_format())?)
-}
-
 fn dependency(command: DepCommand, json: bool) -> anyhow::Result<()> {
     match command {
         DepCommand::Add(args) => change_dependency(args, true, json),
@@ -1469,47 +1431,6 @@ fn print_config_value(config: &crate::config::Config, key: &str, json: bool) -> 
         outln!("{value}")?;
         Ok(())
     }
-}
-
-fn parse_recurrence(value: &str) -> anyhow::Result<RecurrenceRule> {
-    let rule = match value {
-        "daily" => RecurrenceRule::Daily,
-        _ if value.starts_with("weekly:") => RecurrenceRule::Weekly {
-            weekdays: value["weekly:".len()..]
-                .split(',')
-                .map(|weekday| match weekday {
-                    "mon" => Ok(Weekday::Monday),
-                    "tue" => Ok(Weekday::Tuesday),
-                    "wed" => Ok(Weekday::Wednesday),
-                    "thu" => Ok(Weekday::Thursday),
-                    "fri" => Ok(Weekday::Friday),
-                    "sat" => Ok(Weekday::Saturday),
-                    "sun" => Ok(Weekday::Sunday),
-                    _ => Err(crate::error::AppError::usage(format!(
-                        "unknown weekday {weekday:?}; expected mon, tue, wed, thu, fri, sat, or sun"
-                    ))),
-                })
-                .collect::<Result<BTreeSet<_>, _>>()?,
-        },
-        _ if value.starts_with("monthly:") => RecurrenceRule::Monthly {
-            day: value["monthly:".len()..].parse().map_err(|_| {
-                crate::error::AppError::usage("monthly recurrence day must be an integer")
-            })?,
-        },
-        _ if value.starts_with("every:") => RecurrenceRule::EveryNDays {
-            days: value["every:".len()..].parse().map_err(|_| {
-                crate::error::AppError::usage("recurrence interval must be an integer")
-            })?,
-        },
-        _ => {
-            return Err(crate::error::AppError::usage(
-                "expected daily, weekly:<weekdays>, monthly:<day>, or every:<days>",
-            )
-            .into());
-        }
-    };
-    validate_recurrence(&rule)?;
-    Ok(rule)
 }
 
 fn print_task(context: &Context, task: TaskId) -> anyhow::Result<()> {

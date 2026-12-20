@@ -292,7 +292,7 @@ pub fn status(json: bool) -> anyhow::Result<()> {
     }
     let local_success = recorded
         .last_success
-        .map(crate::app::format_timestamp)
+        .map(tracker_app::format_timestamp)
         .transpose()?;
     outln!(
         "last success: {}",

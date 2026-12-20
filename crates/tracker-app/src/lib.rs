@@ -4,8 +4,12 @@
 
 pub mod config;
 pub mod context;
+pub mod dates;
 pub mod error;
 pub mod ids;
+pub mod recurrence;
 
 pub use context::{AfterWrite, Context, Writer, find_project, now_ms, set_after_write};
+pub use dates::{date_format, format_date, format_timestamp, parse_due};
 pub use error::AppError;
+pub use recurrence::parse_recurrence;
