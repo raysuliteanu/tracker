@@ -119,6 +119,9 @@ Installing from a checkout of the Tracker repository, with lazy.nvim:
 >lua
     { dir = "~/src/tracker/editors/nvim", name = "tracker.nvim", opts = {} }
 <
+lazy.nvim builds a plugin's help index only when it installs or updates it,
+and never installs a plugin from a local folder: run `:Lazy update tracker.nvim`
+once, and again after pulling changes to this help.
 ==============================================================================
 7. HEALTH                                                     *tracker-health*
 

@@ -25,7 +25,10 @@ Tracker repository:
 { dir = "~/src/tracker/editors/nvim", name = "tracker.nvim", opts = {} }
 ```
 
-Then run `:checkhealth tracker`.
+Then run `:Lazy update tracker.nvim` once, so `:help tracker` works: lazy.nvim
+builds a plugin's help index only when it installs or updates it, and it never
+installs a plugin from a local folder. Run it again after pulling changes to
+the help. Finally, `:checkhealth tracker`.
 
 ## Commands
 
