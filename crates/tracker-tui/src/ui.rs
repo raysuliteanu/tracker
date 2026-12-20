@@ -26,18 +26,8 @@ pub fn render(frame: &mut Frame, app: &App) {
     }
     let theme = Theme::from_env();
     let [main, status] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
-    if app.zoomed {
-        render_column(frame, app, &theme, app.focus, main);
-    } else {
-        let [projects, tasks, detail] = Layout::horizontal([
-            Constraint::Length(24),
-            Constraint::Percentage(42),
-            Constraint::Fill(1),
-        ])
-        .areas(main);
-        render_column(frame, app, &theme, Focus::Projects, projects);
-        render_column(frame, app, &theme, Focus::Tasks, tasks);
-        render_column(frame, app, &theme, Focus::Detail, detail);
+    for (column, column_area) in columns(main, app.zoomed, app.focus) {
+        render_column(frame, app, &theme, column, column_area);
     }
     render_status(frame, app, &theme, status);
     if app.help {
@@ -143,6 +133,31 @@ fn render_modal(frame: &mut Frame, app: &App, modal: &Modal, theme: &Theme, area
             );
         }
     }
+}
+
+/// Where each shown column goes in `main`: all three, or the focused one
+/// when zoomed. Mouse handling uses it to find what was clicked.
+pub fn columns(main: Rect, zoomed: bool, focus: Focus) -> Vec<(Focus, Rect)> {
+    if zoomed {
+        return vec![(focus, main)];
+    }
+    let [projects, tasks, detail] = Layout::horizontal([
+        Constraint::Length(24),
+        Constraint::Percentage(42),
+        Constraint::Fill(1),
+    ])
+    .areas(main);
+    vec![
+        (Focus::Projects, projects),
+        (Focus::Tasks, tasks),
+        (Focus::Detail, detail),
+    ]
+}
+
+/// The area above the status bar.
+pub fn main_area(area: Rect) -> Rect {
+    let [main, _] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
+    main
 }
 
 fn render_column(frame: &mut Frame, app: &App, theme: &Theme, column: Focus, area: Rect) {

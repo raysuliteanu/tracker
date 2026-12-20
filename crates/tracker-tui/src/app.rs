@@ -1,7 +1,9 @@
 //! The TUI's state and how input changes it, kept apart from drawing so it
 //! can be tested without a terminal.
 
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use tracker_app::{Context, projects::ProjectSummary};
 use tracker_core::{Factor, ProjectId, RankFilter, TaskId, TaskStatus, View, open_blockers, rank};
 
@@ -92,6 +94,8 @@ pub struct App {
     pub modal: Option<Modal>,
     /// The form asked for `$EDITOR`; the event loop runs it.
     pub(crate) editing_notes: bool,
+    /// The terminal's size at the last draw, for finding what a click hit.
+    pub area: ratatui::layout::Rect,
     /// Whether the projects column lists archived projects too.
     pub show_archived: bool,
     /// The store's `data_version` when last read; another process's write
@@ -147,6 +151,7 @@ impl App {
             message: None,
             modal: None,
             editing_notes: false,
+            area: ratatui::layout::Rect::default(),
             show_archived: false,
             data_version: 0,
             quit: false,
@@ -260,6 +265,7 @@ impl App {
     pub fn handle(&mut self, event: Event) -> anyhow::Result<()> {
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
+            Event::Mouse(mouse) if self.modal.is_none() && !self.help => self.handle_mouse(mouse),
             _ => Ok(()),
         }
     }
@@ -341,6 +347,83 @@ impl App {
             _ => {}
         }
         Ok(())
+    }
+
+    /// A click focuses the column and selects the row under it; the wheel
+    /// scrolls the column under the pointer.
+    fn handle_mouse(&mut self, mouse: MouseEvent) -> anyhow::Result<()> {
+        let main = crate::ui::main_area(self.area);
+        let Some((column, rect)) = crate::ui::columns(main, self.zoomed, self.focus)
+            .into_iter()
+            .find(|(_, rect)| rect.contains((mouse.column, mouse.row).into()))
+        else {
+            return Ok(());
+        };
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.message = None;
+                self.focus = column;
+                // Inside the border; lists scroll so the selection shows.
+                let height = usize::from(rect.height.saturating_sub(2));
+                let Some(line) = usize::from(mouse.row)
+                    .checked_sub(usize::from(rect.y) + 1)
+                    .filter(|line| *line < height)
+                else {
+                    return Ok(());
+                };
+                match column {
+                    Focus::Projects => {
+                        let offset = self.entry_line(self.entry).saturating_sub(height - 1);
+                        if let Some(entry) = self.line_entry(offset + line) {
+                            self.move_to(entry)?;
+                        }
+                    }
+                    Focus::Tasks => {
+                        let offset = self.row.saturating_sub(height - 1);
+                        if offset + line < self.rows.len() {
+                            self.move_to(offset + line)?;
+                        }
+                    }
+                    Focus::Detail => {}
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                self.focus = column;
+                self.move_by(1)?;
+            }
+            MouseEventKind::ScrollUp => {
+                self.focus = column;
+                self.move_by(-1)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The projects column shows a "views" line before the first view.
+    fn first_view(&self) -> usize {
+        self.entries
+            .iter()
+            .position(|entry| matches!(entry, Entry::View(_)))
+            .unwrap_or(self.entries.len())
+    }
+
+    fn entry_line(&self, entry: usize) -> usize {
+        if entry >= self.first_view() {
+            entry + 1
+        } else {
+            entry
+        }
+    }
+
+    fn line_entry(&self, line: usize) -> Option<usize> {
+        let first_view = self.first_view();
+        let entry = match line.cmp(&first_view) {
+            std::cmp::Ordering::Less => line,
+            std::cmp::Ordering::Equal => return None,
+            std::cmp::Ordering::Greater => line - 1,
+        };
+        (entry < self.entries.len()).then_some(entry)
     }
 
     fn move_by(&mut self, delta: isize) -> anyhow::Result<()> {
@@ -841,6 +924,46 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert!(app.modal.is_none());
         assert_eq!(app.projects.len(), 1, "the Inbox");
+    }
+
+    fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
+        app.handle(Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }))
+        .expect("mouse");
+    }
+
+    #[test]
+    fn clicks_focus_and_select_and_the_wheel_scrolls() {
+        let (_dir, mut app) = app();
+        add(&mut app, "Inbox", "First");
+        add(&mut app, "Inbox", "Second");
+        app.area = ratatui::layout::Rect::new(0, 0, 100, 24);
+        let click = MouseEventKind::Down(MouseButton::Left);
+
+        // Projects: border, All projects, Inbox, the views line, Next, All.
+        mouse(&mut app, click, 5, 2);
+        assert_eq!(app.focus, Focus::Projects);
+        assert!(matches!(app.scope, Scope::Project(_)));
+        mouse(&mut app, click, 5, 3);
+        assert!(
+            matches!(app.scope, Scope::Project(_)),
+            "the views line does nothing"
+        );
+        mouse(&mut app, click, 5, 5);
+        assert_eq!(app.list_view, ListView::All);
+
+        mouse(&mut app, click, 40, 2);
+        assert_eq!(app.focus, Focus::Tasks);
+        assert_eq!(app.row, 1);
+        mouse(&mut app, MouseEventKind::ScrollUp, 40, 10);
+        assert_eq!(app.row, 0);
+        mouse(&mut app, MouseEventKind::ScrollDown, 80, 10);
+        assert_eq!(app.focus, Focus::Detail);
+        assert_eq!(app.detail_scroll, 1);
     }
 
     #[test]

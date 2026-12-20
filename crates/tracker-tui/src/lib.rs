@@ -15,7 +15,10 @@ mod ui;
 
 use std::io::IsTerminal as _;
 
-use ratatui::crossterm::event;
+use ratatui::crossterm::{
+    event::{self, DisableMouseCapture, EnableMouseCapture},
+    execute,
+};
 use tracker_app::AppError;
 
 pub use app::App;
@@ -37,18 +40,28 @@ pub fn run() -> anyhow::Result<()> {
         .into());
     }
     let mut app = App::open()?;
-    // ratatui::init restores the terminal on panic as well as on return.
+    // ratatui::init restores the terminal on panic as well as on return;
+    // this hook, run first, gives the mouse back too.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(std::io::stdout(), DisableMouseCapture);
+        hook(info);
+    }));
     let mut terminal = ratatui::try_init()?;
+    execute!(std::io::stdout(), EnableMouseCapture)?;
     let result = (|| -> anyhow::Result<()> {
         while !app.should_quit() {
             if let Some(notes) = app.wants_editor() {
                 // The editor needs the terminal back; no write lock is held.
+                execute!(std::io::stdout(), DisableMouseCapture)?;
                 ratatui::restore();
                 let result = tracker_app::notes::edit_in_editor(&notes);
                 terminal = ratatui::try_init()?;
+                execute!(std::io::stdout(), EnableMouseCapture)?;
                 terminal.clear()?;
                 app.finish_editor(result);
             }
+            app.area = terminal.size()?.into();
             terminal.draw(|frame| ui::render(frame, &app))?;
             if event::poll(POLL)? {
                 app.handle(event::read()?)?;
@@ -59,6 +72,7 @@ pub fn run() -> anyhow::Result<()> {
         }
         Ok(())
     })();
+    let _ = execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     result
 }
