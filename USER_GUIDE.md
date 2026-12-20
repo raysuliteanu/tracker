@@ -316,6 +316,29 @@ the default with `(default)`.
 If the configured default no longer exists, commands that need it fail and name
 it, until you pass `--project` or `--all-projects`, or change the setting.
 
+### A project per directory
+
+A `.tracker.toml` file sets the project for commands run in its directory or
+below, such as a code repository with its own project:
+
+```toml
+project = "tracker"
+```
+
+The value is a project's name, key or ID. Tracker uses the nearest such file
+above the current directory, in place of `default_project`: `add` puts tasks
+in that project, and `next`, `list`, `find` and `labels` show only its tasks
+unless given `--all-projects`. `--project` still wins. `tracker config path`
+shows the file in use:
+
+```text
+project file: /Users/me/src/tracker/.tracker.toml (project tracker)
+```
+
+The file only names a project in your own store; if that project does not
+exist, commands fail and name the file. Project names are personal, so you may
+prefer to list `.tracker.toml` in your global gitignore rather than commit it.
+
 ### Ranking
 
 Each project ranks its tasks one of two ways, set with
@@ -405,7 +428,7 @@ tracker config path                         # where the files are
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
-| `default_project` | The project for `add`, and the view for `next`, `list`, `find` and `labels` ([§5](#default-project)). Stored by name. | none |
+| `default_project` | The project for `add`, and the view for `next`, `list`, `find` and `labels` ([§5](#default-project)), unless a `.tracker.toml` applies ([§5](#a-project-per-directory)). Stored by name. | none |
 | `date_format` | How dates are shown and how numeric dates are typed: `YYYY-MM-DD`, `DD-MM-YYYY` or `MM-DD-YYYY` ([§4](#dates)). ISO dates are always accepted, and `--json` always uses them. | `YYYY-MM-DD` |
 | `sync_poll` | How often the sync daemon syncs when nothing else wakes it: a number and a unit, `s`, `m`, `h` or `d`, from `15s` to `1d`. Shown in its largest whole unit, so `120s` shows as `2m`. Older files' `sync_poll_seconds` is read, and written as `sync_poll` on the next save. | `5m` |
 | `data_dir` | Where the data lives (below). Edited in the file, not with `config set`. | the platform default |
@@ -458,6 +481,7 @@ store, such as a test.
 | `EDITOR` | The editor for `--edit-notes` and `config edit`. |
 | `TRACKER_PAGER`, `PAGER` | The pager for long output ([§4](#long-output)). |
 | `TRACKER_DAEMON=off` | Never start the sync daemon automatically. |
+| `TRACKER_NO_PROJECT_FILE=1` | Ignore `.tracker.toml` files ([§5](#a-project-per-directory)). |
 | `TRACKER_RELAY_URL` | Reach the relay through another address than its origin, such as `http://127.0.0.1:8080` for a relay on the same machine. Plain HTTP only to a loopback address. |
 | `TZ` | The time zone for times shown to people. |
 

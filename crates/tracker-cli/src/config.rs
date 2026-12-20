@@ -34,6 +34,98 @@ pub struct Config {
     pub date_format: Option<String>,
 }
 
+/// The name of the file that sets the project for a directory tree (TRK-149).
+pub const PROJECT_FILE: &str = ".tracker.toml";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectFileContents {
+    project: String,
+}
+
+/// The nearest `.tracker.toml` above the working directory, and the project
+/// it names.
+#[derive(Debug, Clone)]
+pub struct ProjectFile {
+    pub path: std::path::PathBuf,
+    pub project: String,
+}
+
+impl ProjectFile {
+    /// Finds the nearest project file, from the working directory up to the
+    /// root. `TRACKER_NO_PROJECT_FILE` (any non-empty value) turns the lookup
+    /// off, as the repository's cargo config does for tests and dev builds.
+    pub fn find() -> anyhow::Result<Option<Self>> {
+        if std::env::var_os("TRACKER_NO_PROJECT_FILE").is_some_and(|value| !value.is_empty()) {
+            return Ok(None);
+        }
+        let Ok(start) = std::env::current_dir() else {
+            return Ok(None);
+        };
+        for dir in start.ancestors() {
+            let path = dir.join(PROJECT_FILE);
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| format!("read {}", path.display()));
+                }
+            };
+            let contents: ProjectFileContents = toml::from_str(&text).map_err(|error| {
+                crate::error::AppError::usage(format!(
+                    "{} is not valid: {}",
+                    path.display(),
+                    error.message()
+                ))
+            })?;
+            return Ok(Some(Self {
+                path,
+                project: contents.project,
+            }));
+        }
+        Ok(None)
+    }
+}
+
+/// Where the default project comes from, when no `--project` is given.
+#[derive(Debug, Clone)]
+pub enum DefaultProject {
+    File(ProjectFile),
+    Config(String),
+}
+
+impl DefaultProject {
+    /// The nearest project file, else `default_project` in the config.
+    pub fn find(paths: &StorePaths) -> anyhow::Result<Option<Self>> {
+        if let Some(file) = ProjectFile::find()? {
+            return Ok(Some(Self::File(file)));
+        }
+        Ok(Config::load(paths)?.default_project.map(Self::Config))
+    }
+
+    pub fn project(&self) -> &str {
+        match self {
+            Self::File(file) => &file.project,
+            Self::Config(project) => project,
+        }
+    }
+
+    /// The error when the project it names does not exist.
+    pub fn not_found(&self) -> String {
+        match self {
+            Self::File(file) => format!(
+                "the project \"{}\" set in {} was not found; pass --project, or change that file",
+                file.project,
+                file.path.display()
+            ),
+            Self::Config(project) => format!(
+                "the default project \"{project}\" set in the config was not found; \
+                 pass --project, or change it with tracker config set default_project <project>"
+            ),
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {

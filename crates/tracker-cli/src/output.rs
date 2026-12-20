@@ -318,6 +318,12 @@ pub struct ProjectSummaryJson {
 pub struct PathsJson {
     pub config: String,
     pub database: String,
+    /// The `.tracker.toml` that sets the project here, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_file: Option<String>,
+    /// The project that file names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 pub fn document_schema() -> schemars::Schema {

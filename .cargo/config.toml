@@ -5,3 +5,6 @@
 TRACKER_HOME = { value = "target/tracker-home", relative = true }
 # Nor does a write start a sync daemon unless a test asks for one.
 TRACKER_DAEMON = "off"
+# Nor does a .tracker.toml in the checkout (TRK-149) choose a project that the
+# scratch store does not have.
+TRACKER_NO_PROJECT_FILE = "1"

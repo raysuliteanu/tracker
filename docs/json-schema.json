@@ -242,6 +242,20 @@
         },
         "database": {
           "type": "string"
+        },
+        "project": {
+          "description": "The project that file names.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "project_file": {
+          "description": "The `.tracker.toml` that sets the project here, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

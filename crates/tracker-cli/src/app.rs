@@ -683,10 +683,7 @@ fn project_filter(
     }
     if project.is_none() {
         let paths = tracker_store::StorePaths::discover()?;
-        if crate::config::Config::load(&paths)?
-            .default_project
-            .is_none()
-        {
+        if crate::config::DefaultProject::find(&paths)?.is_none() {
             return Ok(None);
         }
     }
@@ -1299,14 +1296,24 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
     let paths = tracker_store::StorePaths::discover().context("discover Tracker paths")?;
     match command {
         ConfigCommand::Path => {
+            let file = crate::config::ProjectFile::find()?;
             if json {
                 print_json(ResultData::Paths(PathsJson {
                     config: paths.config().display().to_string(),
                     database: paths.database().display().to_string(),
+                    project_file: file.as_ref().map(|file| file.path.display().to_string()),
+                    project: file.map(|file| file.project),
                 }))
             } else {
                 outln!("config: {}", paths.config().display())?;
                 outln!("database: {}", paths.database().display())?;
+                if let Some(file) = file {
+                    outln!(
+                        "project file: {} (project {})",
+                        file.path.display(),
+                        file.project
+                    )?;
+                }
                 Ok(())
             }
         }
