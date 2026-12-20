@@ -6,8 +6,12 @@ pub mod config;
 pub mod context;
 pub mod dates;
 pub mod error;
+pub mod export;
 pub mod ids;
+pub mod import;
+pub mod projects;
 pub mod recurrence;
+pub mod tasks;
 
 pub use context::{AfterWrite, Context, Writer, find_project, now_ms, set_after_write};
 pub use dates::{date_format, format_date, format_timestamp, parse_due};

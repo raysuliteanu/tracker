@@ -20,7 +20,6 @@ pub mod app;
 pub mod cli;
 #[cfg(feature = "sync")]
 mod daemon;
-pub mod export;
 pub mod output;
 mod pager;
 #[cfg(feature = "sync")]
@@ -32,8 +31,8 @@ pub use cli::Cli;
 pub use sync::warning as sync_warning;
 // The shared application layer (ADR 0012), under the paths the CLI used
 // before it moved.
-pub use tracker_app::error;
-use tracker_app::{config, context, dates, ids, recurrence};
+use tracker_app::{config, context, dates, ids, projects, recurrence, tasks};
+pub use tracker_app::{error, export};
 
 /// `message` as clap reports invalid input for the subcommand this process
 /// was invoked with: the error, the usage, and where to find help.

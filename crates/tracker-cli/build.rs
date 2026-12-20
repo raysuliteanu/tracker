@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-#[path = "src/export.rs"]
+#[path = "../tracker-app/src/export.rs"]
 mod export;
 #[path = "src/output.rs"]
 mod output;
@@ -8,6 +8,7 @@ mod output;
 fn main() {
     emit_git_sha();
     println!("cargo:rerun-if-changed=src/output.rs");
+    println!("cargo:rerun-if-changed=../tracker-app/src/export.rs");
     let schema = output::document_schema();
     let json = serde_json::to_string_pretty(&schema)
         .unwrap_or_else(|error| panic!("schema should serialize: {error}"));

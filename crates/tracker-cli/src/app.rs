@@ -1,13 +1,10 @@
-use std::{collections::BTreeSet, io::Write as _};
+use std::io::Write as _;
 
 use anyhow::Context as _;
 use clap::CommandFactory as _;
 use tracker_core::{
-    AddTask, LabelChange, ProjectId, RankFilter, RankingMode, RecurrenceRule, TaskId, TaskNames,
-    TaskPatch, TaskStatus, add_dependency, add_project_with_key, add_task, archive_project,
-    change_status, complete_task, list_dependencies, move_tasks, moved_to, open_blockers,
-    parse_due_date, rank, remove_dependency, rename_project, set_label, set_project_key,
-    set_ranking_mode, set_task_fields, sort_tasks,
+    ProjectId, RankFilter, RankingMode, TaskId, TaskNames, TaskPatch, TaskStatus,
+    list_dependencies, moved_to, open_blockers, parse_due_date, rank,
 };
 
 use crate::{
@@ -16,13 +13,15 @@ use crate::{
         ExportFormat, FindArgs, IdArgs, ListArgs, MoveArgs, NextArgs, ProjectCommand,
         RankingModeArg,
     },
-    context::{Context, Writer, find_project, now_ms},
+    context::{Context, find_project},
     dates::{format_date, format_timestamp, parse_due},
     output::{
         BlockerJson, DependencyJson, JsonResult, MovedTaskJson, PathsJson, ProjectJson,
         RankedTaskJson, ResultData, TaskDetailsJson, TaskJson,
     },
+    projects::{self, ProjectChange},
     recurrence::parse_recurrence,
+    tasks::{self, project_filter},
 };
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
@@ -87,7 +86,9 @@ fn run_command(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Project(command)) => project(command, json),
         Some(Command::Admin(AdminCommand::Rebuild)) => {
             let mut store = tracker_store::Store::open_default().context("open Tracker store")?;
-            warn_skipped(&store.all_ops()?);
+            if let Some(warning) = tracker_app::import::skipped_warning(&store.all_ops()?) {
+                eprintln!("warning: {warning}");
+            }
             store.rebuild().context("rebuild Tracker view")?;
             if json {
                 print_json(ResultData::Message {
@@ -142,45 +143,23 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
         .transpose()
         .context("parse priority")?;
     let recurrence = args.recur.as_deref().map(parse_recurrence).transpose()?;
-    let task = TaskId::from(uuid::Uuid::new_v4());
-    let name = context.write(|writer| {
-        let meta = writer.next_meta()?;
-        let op = add_task(
-            writer.view(),
-            AddTask {
-                project: writer.project(args.project.as_deref())?,
-                task,
-                title: args.title,
-                notes,
-                due,
-                priority,
-                labels: BTreeSet::from_iter(args.labels),
-                assignee: None,
-                created: now_ms()?,
-                recurrence,
-            },
-            meta,
-        )?;
-        writer.append(&op)?;
-        // In the same transaction, so a rejected blocker stores nothing.
-        let mut blockers = Vec::new();
-        for value in &args.deps {
-            let blocker = writer.task(value)?;
-            let meta = writer.next_meta()?;
-            let op = add_dependency(writer.view(), task, blocker, meta)?;
-            writer.append(&op)?;
-            blockers.push(blocker);
-        }
-        let names = crate::ids::DisplayIds::new(writer.view());
-        Ok((
-            names.get(task),
-            blockers
-                .into_iter()
-                .map(|blocker| names.get(blocker))
-                .collect::<Vec<_>>(),
-        ))
-    })?;
-    let (name, blockers) = name;
+    let tasks::Added {
+        task,
+        name,
+        blockers,
+    } = tasks::add_task(
+        &mut context,
+        tasks::NewTask {
+            project: args.project,
+            title: args.title,
+            notes,
+            due,
+            priority,
+            labels: args.labels,
+            recurrence,
+            deps: args.deps,
+        },
+    )?;
     if json {
         print_task(&context, task)
     } else {
@@ -204,58 +183,9 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
 
 fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
-    let mut already_active = None;
-    let (task, blockers) = context.write(|writer| {
-        let task = writer.task(&args.id)?;
-        // Starting an active task changes nothing (PRD §6.2), but another
-        // agent may be working on it, so say so.
-        if status == TaskStatus::Active
-            && let Some(current) = writer.view().tasks.get(&task)
-            && current.status == TaskStatus::Active
-        {
-            already_active = Some(current.started);
-            return Ok((task, Vec::new()));
-        }
-        let meta = writer.next_meta()?;
-        let mut blockers = Vec::new();
-        let ops = if status == TaskStatus::Done {
-            let occurrence_meta = writer.next_meta()?;
-            blockers.extend(
-                open_blockers(writer.view(), task)
-                    .iter()
-                    .map(|blocker| blocker.title.clone()),
-            );
-            complete_task(
-                writer.view(),
-                task,
-                now_ms()?,
-                jiff::ZonedDateTime::now().date(),
-                meta,
-                occurrence_meta,
-            )?
-        } else {
-            change_status(writer.view(), task, status, now_ms()?, meta)?
-        };
-        for op in &ops {
-            writer.append(op)?;
-        }
-        Ok((task, blockers))
-    })?;
-    if !blockers.is_empty() {
-        eprintln!(
-            "warning: completed blocked task; open blockers: {}",
-            blockers.join(", ")
-        );
-    }
-    if let Some(started) = already_active {
-        let since = started
-            .map(format_timestamp)
-            .transpose()?
-            .unwrap_or_else(|| "an unknown time".to_owned());
-        eprintln!(
-            "warning: {} is already active, since {since}; someone else may be working on it",
-            context.display_task(task)?
-        );
+    let tasks::Changed { task, warnings } = tasks::set_status(&mut context, &args.id, status)?;
+    for warning in warnings {
+        eprintln!("warning: {warning}");
     }
     if json {
         print_task(&context, task)
@@ -300,40 +230,17 @@ fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
             .map(Some)
             .or_else(|| args.clear_recur.then_some(None)),
     };
-    let has_patch = patch.title.is_some()
-        || patch.notes.is_some()
-        || patch.due.is_some()
-        || patch.priority.is_some()
-        || patch.explicit_position.is_some()
-        || patch.recurrence.is_some();
     // Shown afterwards, so a relative date such as fri can be checked.
     let new_due = patch.due.flatten();
-    let has_labels = !args.labels.is_empty() || !args.unlabels.is_empty();
-    if !has_patch && !has_labels {
-        return Err(crate::error::AppError::usage("no fields were named for editing").into());
-    }
-    context.write(|writer| {
-        if has_patch {
-            let meta = writer.next_meta()?;
-            let op = set_task_fields(writer.view(), task, patch, meta)?;
-            writer.append(&op)?;
-        }
-        for (label, change) in args
-            .labels
-            .into_iter()
-            .map(|label| (label, LabelChange::Add))
-            .chain(
-                args.unlabels
-                    .into_iter()
-                    .map(|label| (label, LabelChange::Remove)),
-            )
-        {
-            let meta = writer.next_meta()?;
-            let op = set_label(writer.view(), task, label, change, meta)?;
-            writer.append(&op)?;
-        }
-        Ok(())
-    })?;
+    tasks::edit_task(
+        &mut context,
+        task,
+        tasks::TaskEdit {
+            patch,
+            add_labels: args.labels,
+            remove_labels: args.unlabels,
+        },
+    )?;
     if json {
         print_task(&context, task)
     } else {
@@ -348,39 +255,17 @@ fn edit(args: EditArgs, json: bool) -> anyhow::Result<()> {
 
 fn move_to_project(args: MoveArgs, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
-    let result = context.write(|writer| {
-        let view = writer.view().clone();
-        let target = writer.project(Some(&args.project))?;
-        let tasks = match (&args.id, &args.all_from) {
-            (Some(id), _) => vec![writer.task(id)?],
-            (None, Some(source)) => {
-                let source = writer.project(Some(source))?;
-                view.tasks
-                    .values()
-                    .filter(|task| task.project == source && task.status.blocks_dependency())
-                    .map(|task| task.id)
-                    .collect()
-            }
-            (None, None) => {
-                return Err(crate::error::AppError::usage("name a task or --all-from").into());
-            }
-        };
-        let result = move_tasks(&view, &tasks, target, now_ms()?, || writer.next_meta())?;
-        for op in &result.ops {
-            writer.append(op)?;
-        }
-        Ok(result)
-    })?;
-
+    let result = tasks::move_tasks(
+        &mut context,
+        &args.project,
+        args.id.as_deref(),
+        args.all_from.as_deref(),
+    )?;
+    for warning in &result.warnings {
+        eprintln!("warning: {warning}");
+    }
     let view = context.view()?;
     let title = |task: &TaskId| view.tasks[task].title.as_str();
-    for (task, blocker) in &result.lost_dependencies {
-        eprintln!(
-            "warning: {:?} no longer depends on {:?}",
-            title(task),
-            title(blocker)
-        );
-    }
     let names = TaskNames::new(&view);
     if json {
         return print_json(ResultData::Moved(
@@ -411,71 +296,23 @@ fn move_to_project(args: MoveArgs, json: bool) -> anyhow::Result<()> {
 
 fn project(command: ProjectCommand, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
-    let (project, action) = context.write_without_naming(|writer| {
-        if !matches!(command, ProjectCommand::Key { .. }) {
-            writer.assign_missing_names()?;
+    let change = match command {
+        ProjectCommand::List { .. } => {
+            unreachable!("project list is dispatched to list_projects")
         }
-        Ok(match command {
-            ProjectCommand::List { .. } => {
-                unreachable!("project list is dispatched to list_projects")
-            }
-            ProjectCommand::Add { name, key } => {
-                writer.ensure_inbox()?;
-                let project = ProjectId::from(uuid::Uuid::new_v4());
-                let meta = writer.next_meta()?;
-                let op = add_project_with_key(
-                    writer.view(),
-                    project,
-                    name,
-                    key.as_deref(),
-                    writer.owner(),
-                    meta,
-                )?;
-                writer.append(&op)?;
-                (project, "added".to_owned())
-            }
-            ProjectCommand::Key { id, key } => {
-                let project = writer.project(Some(&id))?;
-                let meta = writer.next_meta()?;
-                let op = set_project_key(writer.view(), project, &key, meta)?;
-                writer.append(&op)?;
-                // Afterwards, so an unnamed project never gets a derived key first.
-                writer.assign_missing_names()?;
-                (project, "key".to_owned())
-            }
-            ProjectCommand::Rename { id, name } => {
-                let project = writer.project(Some(&id))?;
-                let meta = writer.next_meta()?;
-                let op = rename_project(writer.view(), project, name, meta)?;
-                writer.append(&op)?;
-                (project, "renamed".to_owned())
-            }
-            ProjectCommand::Archive { id } => {
-                let project = writer.project(Some(&id))?;
-                if writer.account_inbox()? == Some(project) {
-                    return Err(crate::error::AppError::conflict(
-                        "the Inbox cannot be archived while sync is enabled",
-                    )
-                    .into());
-                }
-                let meta = writer.next_meta()?;
-                let op = archive_project(writer.view(), project, meta)?;
-                writer.append(&op)?;
-                (project, "archived".to_owned())
-            }
-            ProjectCommand::Ranking { id, mode } => {
-                let project = writer.project(Some(&id))?;
-                let mode = match mode {
-                    RankingModeArg::Computed => RankingMode::Computed,
-                    RankingModeArg::Explicit => RankingMode::Explicit,
-                };
-                let meta = writer.next_meta()?;
-                let op = set_ranking_mode(writer.view(), project, mode, meta)?;
-                writer.append(&op)?;
-                (project, format!("ranking {}", mode_name(mode)))
-            }
-        })
-    })?;
+        ProjectCommand::Add { name, key } => ProjectChange::Add { name, key },
+        ProjectCommand::Key { id, key } => ProjectChange::Key { project: id, key },
+        ProjectCommand::Rename { id, name } => ProjectChange::Rename { project: id, name },
+        ProjectCommand::Archive { id } => ProjectChange::Archive { project: id },
+        ProjectCommand::Ranking { id, mode } => ProjectChange::Ranking {
+            project: id,
+            mode: match mode {
+                RankingModeArg::Computed => RankingMode::Computed,
+                RankingModeArg::Explicit => RankingMode::Explicit,
+            },
+        },
+    };
+    let (project, action) = projects::change_project(&mut context, change)?;
     if json {
         print_project(&context, project)
     } else {
@@ -563,8 +400,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
         priority: args.priority.as_deref().map(str::parse).transpose()?,
     };
     let view = context.view()?;
-    let mut tasks = context.store.list(&filter)?;
-    sort_tasks(&mut tasks, &view, args.sort.into(), args.reverse);
+    let tasks = tasks::list_tasks(&context, &filter, args.sort.into(), args.reverse)?;
     if json {
         let names = TaskNames::new(&view);
         return print_json(ResultData::Tasks(
@@ -593,43 +429,15 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
 /// it, in label order.
 fn list_projects(all: bool, json: bool) -> anyhow::Result<()> {
     let context = Context::open()?;
-    let view = context.view()?;
-    // A configured default that no longer exists marks no project.
-    let default = context.project(None).ok();
-    let mut projects: Vec<_> = view
-        .projects
-        .values()
-        .filter(|project| all || !project.archived)
-        .map(|project| {
-            let tasks = view
-                .tasks
-                .values()
-                .filter(|task| task.project == project.id);
-            let (open, total) = tasks.fold((0_u64, 0_u64), |(open, total), task| {
-                (
-                    open + u64::from(!matches!(
-                        task.status,
-                        TaskStatus::Done | TaskStatus::Cancelled
-                    )),
-                    total + 1,
-                )
-            });
-            crate::output::ProjectSummaryJson {
-                project: ProjectJson::from(project),
-                default: default == Some(project.id),
-                open_tasks: open,
-                tasks: total,
-            }
+    let projects: Vec<_> = projects::project_summaries(&context, all)?
+        .into_iter()
+        .map(|summary| crate::output::ProjectSummaryJson {
+            project: ProjectJson::from(&summary.project),
+            default: summary.default,
+            open_tasks: summary.open_tasks,
+            tasks: summary.tasks,
         })
         .collect();
-    // Unnamed projects, from before keys existed, come last.
-    projects.sort_by(|a, b| {
-        (a.project.key.is_none(), &a.project.key, &a.project.name).cmp(&(
-            b.project.key.is_none(),
-            &b.project.key,
-            &b.project.name,
-        ))
-    });
     if json {
         return print_json(ResultData::Projects(projects));
     }
@@ -668,38 +476,10 @@ fn list_projects(all: bool, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The project a read command shows: `--project`, else the configured
-/// `default_project` unless `--all-projects`, else every project (`None`).
-/// Unlike `add`, there is no Inbox fallback.
-fn project_filter(
-    context: &Context,
-    project: Option<&str>,
-    all_projects: bool,
-) -> anyhow::Result<Option<ProjectId>> {
-    if all_projects {
-        return Ok(None);
-    }
-    if project.is_none() {
-        let paths = tracker_store::StorePaths::discover()?;
-        if crate::config::DefaultProject::find(&paths)?.is_none() {
-            return Ok(None);
-        }
-    }
-    // With no value, project() resolves the configured default.
-    context.project(project).map(Some)
-}
-
 fn labels(args: crate::cli::LabelsArgs, json: bool) -> anyhow::Result<()> {
     let context = Context::open()?;
     let project = project_filter(&context, args.project.as_deref(), args.all_projects)?;
-    let mut counts: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
-    for task in context.view()?.tasks.values() {
-        if project.is_none_or(|project| task.project == project) {
-            for label in &task.labels {
-                *counts.entry(label.clone()).or_default() += 1;
-            }
-        }
-    }
+    let counts = tasks::label_counts(&context, project)?;
     if json {
         return print_json(ResultData::Labels(
             counts
@@ -719,11 +499,14 @@ fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
     context.ensure_inbox()?;
     let project = project_filter(&context, args.project.as_deref(), args.all_projects)?;
     let view = context.view()?;
-    let mut tasks = context.store.find(&args.text, project)?;
-    if let Some(label) = &args.label {
-        tasks.retain(|task| task.labels.contains(label));
-    }
-    sort_tasks(&mut tasks, &view, args.sort.into(), args.reverse);
+    let tasks = tasks::find_tasks(
+        &context,
+        &args.text,
+        project,
+        args.label.as_deref(),
+        args.sort.into(),
+        args.reverse,
+    )?;
     if json {
         let names = TaskNames::new(&view);
         return print_json(ResultData::Tasks(
@@ -795,22 +578,9 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
     )?;
     outln!(
         "Recurrence: {}",
-        task.recurrence.as_ref().map_or_else(
-            || "none".to_owned(),
-            |rule| match rule {
-                RecurrenceRule::Daily => "daily".to_owned(),
-                RecurrenceRule::Weekly { weekdays } => format!(
-                    "weekly ({})",
-                    weekdays
-                        .iter()
-                        .map(|weekday| format!("{weekday:?}").to_lowercase())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                RecurrenceRule::Monthly { day } => format!("monthly (day {day})"),
-                RecurrenceRule::EveryNDays { days } => format!("every {days} days"),
-            }
-        )
+        task.recurrence
+            .as_ref()
+            .map_or_else(|| "none".to_owned(), tasks::describe_recurrence)
     )?;
     outln!("Created: {}", format_timestamp(task.created)?)?;
     outln!(
@@ -849,7 +619,7 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
     } else {
         outln!("Dependencies:")?;
         for dependency in dependencies {
-            outln!("  {}", dependency_line(&display_ids, &dependency))?;
+            outln!("  {}", tasks::dependency_line(&display_ids, &dependency))?;
         }
     }
     let blockers = open_blockers(&view, task.id);
@@ -886,27 +656,6 @@ fn task_details_data(view: &tracker_core::View, task: TaskId) -> anyhow::Result<
     })))
 }
 
-/// A blocker by name and title with its status, such as
-/// `INBOX-1 Write the report [pending]`. A dependency dropped to resolve a
-/// cycle says so; otherwise the link itself is not mentioned, since its
-/// state read like a second status (TRK-129).
-fn dependency_line(
-    display_ids: &crate::ids::DisplayIds,
-    dependency: &tracker_core::DependencyLink,
-) -> String {
-    let dropped = if dependency.dropped {
-        ", dropped to resolve a cycle"
-    } else {
-        ""
-    };
-    format!(
-        "{} {} [{}{dropped}]",
-        display_ids.get(dependency.blocker.id),
-        dependency.blocker.title,
-        dependency.blocker.status
-    )
-}
-
 fn dependency(command: DepCommand, json: bool) -> anyhow::Result<()> {
     match command {
         DepCommand::Add(args) => change_dependency(args, true, json),
@@ -920,7 +669,7 @@ fn dependency(command: DepCommand, json: bool) -> anyhow::Result<()> {
                 let view = context.view()?;
                 let display_ids = crate::ids::DisplayIds::new(&view);
                 for dependency in list_dependencies(&view, task) {
-                    outln!("{}", dependency_line(&display_ids, &dependency))?;
+                    outln!("{}", tasks::dependency_line(&display_ids, &dependency))?;
                 }
                 Ok(())
             }
@@ -930,18 +679,7 @@ fn dependency(command: DepCommand, json: bool) -> anyhow::Result<()> {
 
 fn change_dependency(args: DependencyArgs, add: bool, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
-    let (task, blocker) = context.write(|writer| {
-        let task = writer.task(&args.task)?;
-        let blocker = writer.task(&args.blocker)?;
-        let meta = writer.next_meta()?;
-        let op = if add {
-            add_dependency(writer.view(), task, blocker, meta)?
-        } else {
-            remove_dependency(writer.view(), task, blocker, meta)?
-        };
-        writer.append(&op)?;
-        Ok((task, blocker))
-    })?;
+    let (task, blocker) = tasks::change_dependency(&mut context, &args.task, &args.blocker, add)?;
     if json {
         print_json(dependency_data(&context.view()?, task))
     } else {
@@ -982,238 +720,19 @@ fn dependencies_json(view: &tracker_core::View, task: TaskId) -> Vec<DependencyJ
 }
 
 fn import(path: &std::path::Path, json: bool) -> anyhow::Result<()> {
-    let text = std::fs::read_to_string(path).context("read export file")?;
-    let document: crate::export::ExportDocument = serde_json::from_str(&text)
-        .context("parse export document")
-        .map_err(|error| crate::error::AppError::usage(error.to_string()))?;
-    document
-        .validate()
-        .map_err(|error| crate::error::AppError::usage(error.to_string()))?;
-    let imported = match document {
-        crate::export::ExportDocument::Log { ops, .. } => import_log(ops)?,
-        crate::export::ExportDocument::State {
-            projects,
-            tasks,
-            dependencies,
-            ..
-        } => import_state(projects, tasks, dependencies)?,
-    };
-    let message = format!("imported {imported} operations");
+    let document = tracker_app::import::read_export(path)?;
+    let mut context = Context::open()?;
+    let imported = tracker_app::import::import(&mut context, document)?;
+    for warning in imported.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let message = format!("imported {} operations", imported.operations);
     if json {
         print_json(ResultData::Message { message })
     } else {
         outln!("{message}")?;
         Ok(())
     }
-}
-
-fn import_log(ops: Vec<crate::export::LogOp>) -> anyhow::Result<usize> {
-    let mut store = tracker_store::Store::open_default()?;
-    let existing = store.all_stored_ops()?;
-    let ops = ops
-        .into_iter()
-        .map(|op| {
-            Ok(tracker_store::StoredOp {
-                op: op.op,
-                received_at: op.received_at,
-                origin: tracker_store::Origin::parse(&op.origin)
-                    .map_err(|error| crate::error::AppError::usage(error.to_string()))?,
-            })
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    if !existing.is_empty() {
-        if ops.iter().all(|op| existing.contains(op)) {
-            return Ok(0);
-        }
-        return Err(crate::error::AppError::conflict(
-            "cannot import a log into a different nonempty store",
-        )
-        .into());
-    }
-    let count = ops.len();
-    store.import_log(&ops)?;
-    warn_skipped(ops.iter().map(|stored| &stored.op));
-    Ok(count)
-}
-
-fn warn_skipped<'a>(ops: impl IntoIterator<Item = &'a tracker_core::Op>) {
-    let skipped = ops.into_iter().filter(|op| !op.has_valid_body()).count();
-    if skipped > 0 {
-        eprintln!(
-            "warning: skipped {skipped} operation(s) with an unknown kind or version, or an invalid body"
-        );
-    }
-}
-
-fn import_state(
-    projects: Vec<tracker_core::Project>,
-    tasks: Vec<tracker_core::Task>,
-    dependencies: Vec<crate::export::StateDependency>,
-) -> anyhow::Result<usize> {
-    Context::open()?
-        .write_without_naming(|writer| import_state_to(writer, projects, tasks, dependencies))
-}
-
-fn import_state_to(
-    writer: &mut Writer<'_>,
-    projects: Vec<tracker_core::Project>,
-    tasks: Vec<tracker_core::Task>,
-    dependencies: Vec<crate::export::StateDependency>,
-) -> anyhow::Result<usize> {
-    let current = writer.view();
-    let expected_projects = projects
-        .iter()
-        .map(|project| (project.id, project.clone()))
-        .collect();
-    let expected_tasks = tasks.iter().map(|task| (task.id, task.clone())).collect();
-    let expected_dependencies: BTreeSet<_> = dependencies.iter().cloned().collect();
-    if current.projects == expected_projects
-        && current.tasks == expected_tasks
-        && dependency_states(current) == expected_dependencies
-    {
-        return Ok(0);
-    }
-    if !writer.is_empty()? {
-        return Err(crate::error::AppError::conflict(
-            "cannot import state into a different nonempty store",
-        )
-        .into());
-    }
-
-    let occurrence_links: Vec<_> = tasks
-        .iter()
-        .filter_map(|task| {
-            task.occurrence_created
-                .map(|occurrence| (task.project, task.id, occurrence))
-        })
-        .collect();
-    let task_projects: std::collections::BTreeMap<_, _> =
-        tasks.iter().map(|task| (task.id, task.project)).collect();
-    let mut count = 0;
-    for project in projects {
-        let meta = writer.next_meta()?;
-        let create = tracker_core::Op {
-            id: meta.id,
-            device: meta.device,
-            actor: meta.actor,
-            hlc: meta.hlc,
-            project: project.id,
-            kind: tracker_core::OpKind::ProjectCreate,
-            kind_ver: if project.key.is_some() { 2 } else { 1 },
-            body: tracker_core::encode_body(&tracker_core::ProjectCreate {
-                key: project.key,
-                name: project.name,
-                owner: project.owner,
-            })?,
-        };
-        writer.append(&create)?;
-        count += 1;
-        if project.ranking != tracker_core::RankingMode::Computed || project.archived {
-            let meta = writer.next_meta()?;
-            let set = tracker_core::Op {
-                id: meta.id,
-                device: meta.device,
-                actor: meta.actor,
-                hlc: meta.hlc,
-                project: project.id,
-                kind: tracker_core::OpKind::ProjectSet,
-                kind_ver: 1,
-                body: tracker_core::encode_body(&tracker_core::ProjectSet {
-                    name: None,
-                    owner: None,
-                    ranking: Some(project.ranking),
-                    archived: Some(project.archived),
-                    key: None,
-                })?,
-            };
-            writer.append(&set)?;
-            count += 1;
-        }
-    }
-    for task in tasks {
-        let meta = writer.next_meta()?;
-        let op = tracker_core::Op {
-            id: meta.id,
-            device: meta.device,
-            actor: meta.actor,
-            hlc: meta.hlc,
-            project: task.project,
-            kind: tracker_core::OpKind::TaskCreate,
-            kind_ver: if task.number.is_some() { 2 } else { 1 },
-            body: tracker_core::encode_body(&tracker_core::TaskCreate {
-                number: task.number,
-                task: task.id,
-                title: task.title,
-                notes: task.notes,
-                status: task.status,
-                due: task.due,
-                priority: task.priority,
-                labels: task.labels,
-                assignee: task.assignee,
-                created: task.created,
-                started: task.started,
-                completed: task.completed,
-                explicit_position: task.explicit_position,
-                recurrence: task.recurrence,
-            })?,
-        };
-        writer.append(&op)?;
-        count += 1;
-    }
-    for (project, parent, occurrence) in occurrence_links {
-        let meta = writer.next_meta()?;
-        let mut set = tracker_core::TaskSet::new(parent);
-        set.occurrence_created = Some(occurrence);
-        let op = tracker_core::Op {
-            id: meta.id,
-            device: meta.device,
-            actor: meta.actor,
-            hlc: meta.hlc,
-            project,
-            kind: tracker_core::OpKind::TaskSet,
-            kind_ver: 1,
-            body: tracker_core::encode_body(&set)?,
-        };
-        writer.append(&op)?;
-        count += 1;
-    }
-    for dependency in dependencies
-        .iter()
-        .filter(|dependency| !dependency.dropped)
-        .chain(dependencies.iter().filter(|dependency| dependency.dropped))
-    {
-        let meta = writer.next_meta()?;
-        let op = tracker_core::Op {
-            id: meta.id,
-            device: meta.device,
-            actor: meta.actor,
-            hlc: meta.hlc,
-            project: task_projects[&dependency.task],
-            kind: tracker_core::OpKind::DepAdd,
-            kind_ver: 1,
-            body: tracker_core::encode_body(&tracker_core::Dependency {
-                task: dependency.task,
-                blocker: dependency.blocker,
-            })?,
-        };
-        writer.append(&op)?;
-        count += 1;
-    }
-    Ok(count)
-}
-
-fn dependency_states(view: &tracker_core::View) -> BTreeSet<crate::export::StateDependency> {
-    view.dependencies
-        .iter()
-        .filter(|(_, register)| register.is_present() || register.is_dropped())
-        .map(
-            |((task, blocker), register)| crate::export::StateDependency {
-                task: *task,
-                blocker: *blocker,
-                dropped: register.is_dropped(),
-            },
-        )
-        .collect()
 }
 
 fn export(format: ExportFormat) -> anyhow::Result<()> {
@@ -1460,13 +979,6 @@ pub(crate) fn print_json(data: ResultData) -> anyhow::Result<()> {
     serde_json::to_writer_pretty(&mut writer, &JsonResult::new(data))?;
     writer.write_all(b"\n")?;
     Ok(())
-}
-
-fn mode_name(mode: RankingMode) -> &'static str {
-    match mode {
-        RankingMode::Computed => "computed",
-        RankingMode::Explicit => "explicit",
-    }
 }
 
 fn edit_notes(initial: &str) -> anyhow::Result<String> {

@@ -1,0 +1,142 @@
+//! Project commands and the project list.
+
+use tracker_core::{
+    Project, ProjectId, RankingMode, TaskStatus, add_project_with_key, archive_project,
+    rename_project, set_project_key, set_ranking_mode,
+};
+
+use crate::{context::Context, error::AppError};
+
+/// A change to one project. Projects are named as a person typed them.
+#[derive(Debug, Clone)]
+pub enum ProjectChange {
+    Add { name: String, key: Option<String> },
+    Key { project: String, key: String },
+    Rename { project: String, name: String },
+    Archive { project: String },
+    Ranking { project: String, mode: RankingMode },
+}
+
+pub fn mode_name(mode: RankingMode) -> &'static str {
+    match mode {
+        RankingMode::Computed => "computed",
+        RankingMode::Explicit => "explicit",
+    }
+}
+
+/// Applies the change and returns the project and what was done, such as
+/// `added` or `ranking explicit`.
+pub fn change_project(
+    context: &mut Context,
+    change: ProjectChange,
+) -> anyhow::Result<(ProjectId, String)> {
+    context.write_without_naming(|writer| {
+        if !matches!(change, ProjectChange::Key { .. }) {
+            writer.assign_missing_names()?;
+        }
+        Ok(match change {
+            ProjectChange::Add { name, key } => {
+                writer.ensure_inbox()?;
+                let project = ProjectId::from(uuid::Uuid::new_v4());
+                let meta = writer.next_meta()?;
+                let op = add_project_with_key(
+                    writer.view(),
+                    project,
+                    name,
+                    key.as_deref(),
+                    writer.owner(),
+                    meta,
+                )?;
+                writer.append(&op)?;
+                (project, "added".to_owned())
+            }
+            ProjectChange::Key { project, key } => {
+                let project = writer.project(Some(&project))?;
+                let meta = writer.next_meta()?;
+                let op = set_project_key(writer.view(), project, &key, meta)?;
+                writer.append(&op)?;
+                // Afterwards, so an unnamed project never gets a derived key first.
+                writer.assign_missing_names()?;
+                (project, "key".to_owned())
+            }
+            ProjectChange::Rename { project, name } => {
+                let project = writer.project(Some(&project))?;
+                let meta = writer.next_meta()?;
+                let op = rename_project(writer.view(), project, name, meta)?;
+                writer.append(&op)?;
+                (project, "renamed".to_owned())
+            }
+            ProjectChange::Archive { project } => {
+                let project = writer.project(Some(&project))?;
+                if writer.account_inbox()? == Some(project) {
+                    return Err(AppError::conflict(
+                        "the Inbox cannot be archived while sync is enabled",
+                    )
+                    .into());
+                }
+                let meta = writer.next_meta()?;
+                let op = archive_project(writer.view(), project, meta)?;
+                writer.append(&op)?;
+                (project, "archived".to_owned())
+            }
+            ProjectChange::Ranking { project, mode } => {
+                let project = writer.project(Some(&project))?;
+                let meta = writer.next_meta()?;
+                let op = set_ranking_mode(writer.view(), project, mode, meta)?;
+                writer.append(&op)?;
+                (project, format!("ranking {}", mode_name(mode)))
+            }
+        })
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectSummary {
+    pub project: Project,
+    /// Whether it is the project commands use when none is named.
+    pub default: bool,
+    pub open_tasks: u64,
+    pub tasks: u64,
+}
+
+/// Open projects, or all with `all`, by key; unnamed projects, from before
+/// keys existed, come last.
+pub fn project_summaries(context: &Context, all: bool) -> anyhow::Result<Vec<ProjectSummary>> {
+    let view = context.view()?;
+    // A configured default that no longer exists marks no project.
+    let default = context.project(None).ok();
+    let mut projects: Vec<_> = view
+        .projects
+        .values()
+        .filter(|project| all || !project.archived)
+        .map(|project| {
+            let (open, total) = view
+                .tasks
+                .values()
+                .filter(|task| task.project == project.id)
+                .fold((0_u64, 0_u64), |(open, total), task| {
+                    (
+                        open + u64::from(!matches!(
+                            task.status,
+                            TaskStatus::Done | TaskStatus::Cancelled
+                        )),
+                        total + 1,
+                    )
+                });
+            ProjectSummary {
+                project: project.clone(),
+                default: default == Some(project.id),
+                open_tasks: open,
+                tasks: total,
+            }
+        })
+        .collect();
+    projects.sort_by(|a, b| {
+        (a.project.key.is_none(), &a.project.key, &a.project.name).cmp(&(
+            b.project.key.is_none(),
+            &b.project.key,
+            &b.project.name,
+        ))
+    });
+    Ok(projects)
+}

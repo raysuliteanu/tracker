@@ -1,0 +1,385 @@
+//! Task commands: capture, status, edits, dependencies, moves and the
+//! queries behind lists. Each change runs in one write transaction; anything
+//! the CLI reports as a warning comes back in `warnings`, worded for people.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use tracker_core::{
+    AddTask, DependencyLink, LabelChange, Priority, ProjectId, RecurrenceRule, Task, TaskId,
+    TaskPatch, TaskSort, TaskStatus, add_dependency, change_status, complete_task, open_blockers,
+    remove_dependency, set_label, set_task_fields, sort_tasks,
+};
+
+use crate::{
+    context::{Context, now_ms},
+    dates::format_timestamp,
+    error::AppError,
+    ids::DisplayIds,
+};
+
+/// A task to capture. `project` and `deps` are as a person typed them.
+#[derive(Debug, Clone, Default)]
+pub struct NewTask {
+    pub project: Option<String>,
+    pub title: String,
+    pub notes: Option<String>,
+    pub due: Option<jiff::civil::Date>,
+    pub priority: Option<Priority>,
+    pub labels: Vec<String>,
+    pub recurrence: Option<RecurrenceRule>,
+    pub deps: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Added {
+    pub task: TaskId,
+    pub name: String,
+    /// The blockers' display names, in the order given.
+    pub blockers: Vec<String>,
+}
+
+/// Adds a task and its blockers in one transaction, so a rejected blocker
+/// stores nothing.
+pub fn add_task(context: &mut Context, new: NewTask) -> anyhow::Result<Added> {
+    let task = TaskId::from(uuid::Uuid::new_v4());
+    let (name, blockers) = context.write(|writer| {
+        let meta = writer.next_meta()?;
+        let op = tracker_core::add_task(
+            writer.view(),
+            AddTask {
+                project: writer.project(new.project.as_deref())?,
+                task,
+                title: new.title,
+                notes: new.notes,
+                due: new.due,
+                priority: new.priority,
+                labels: BTreeSet::from_iter(new.labels),
+                assignee: None,
+                created: now_ms()?,
+                recurrence: new.recurrence,
+            },
+            meta,
+        )?;
+        writer.append(&op)?;
+        let mut blockers = Vec::new();
+        for value in &new.deps {
+            let blocker = writer.task(value)?;
+            let meta = writer.next_meta()?;
+            let op = add_dependency(writer.view(), task, blocker, meta)?;
+            writer.append(&op)?;
+            blockers.push(blocker);
+        }
+        let names = DisplayIds::new(writer.view());
+        Ok((
+            names.get(task),
+            blockers
+                .into_iter()
+                .map(|blocker| names.get(blocker))
+                .collect::<Vec<_>>(),
+        ))
+    })?;
+    Ok(Added {
+        task,
+        name,
+        blockers,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct Changed {
+    pub task: TaskId,
+    pub warnings: Vec<String>,
+}
+
+/// Starts, finishes, holds, cancels or reopens a task. Starting an active
+/// task changes nothing (PRD §6.2) but warns, since someone else may be
+/// working on it; finishing a blocked task warns too.
+pub fn set_status(context: &mut Context, id: &str, status: TaskStatus) -> anyhow::Result<Changed> {
+    let mut already_active = None;
+    let (task, blockers) = context.write(|writer| {
+        let task = writer.task(id)?;
+        if status == TaskStatus::Active
+            && let Some(current) = writer.view().tasks.get(&task)
+            && current.status == TaskStatus::Active
+        {
+            already_active = Some(current.started);
+            return Ok((task, Vec::new()));
+        }
+        let meta = writer.next_meta()?;
+        let mut blockers = Vec::new();
+        let ops = if status == TaskStatus::Done {
+            let occurrence_meta = writer.next_meta()?;
+            blockers.extend(
+                open_blockers(writer.view(), task)
+                    .iter()
+                    .map(|blocker| blocker.title.clone()),
+            );
+            complete_task(
+                writer.view(),
+                task,
+                now_ms()?,
+                jiff::ZonedDateTime::now().date(),
+                meta,
+                occurrence_meta,
+            )?
+        } else {
+            change_status(writer.view(), task, status, now_ms()?, meta)?
+        };
+        for op in &ops {
+            writer.append(op)?;
+        }
+        Ok((task, blockers))
+    })?;
+    let mut warnings = Vec::new();
+    if !blockers.is_empty() {
+        warnings.push(format!(
+            "completed blocked task; open blockers: {}",
+            blockers.join(", ")
+        ));
+    }
+    if let Some(started) = already_active {
+        let since = started
+            .map(format_timestamp)
+            .transpose()?
+            .unwrap_or_else(|| "an unknown time".to_owned());
+        warnings.push(format!(
+            "{} is already active, since {since}; someone else may be working on it",
+            context.display_task(task)?
+        ));
+    }
+    Ok(Changed { task, warnings })
+}
+
+/// Field changes and label changes for one task.
+#[derive(Debug, Clone, Default)]
+pub struct TaskEdit {
+    pub patch: TaskPatch,
+    pub add_labels: Vec<String>,
+    pub remove_labels: Vec<String>,
+}
+
+impl TaskEdit {
+    fn has_patch(&self) -> bool {
+        let patch = &self.patch;
+        patch.title.is_some()
+            || patch.notes.is_some()
+            || patch.due.is_some()
+            || patch.priority.is_some()
+            || patch.explicit_position.is_some()
+            || patch.recurrence.is_some()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.has_patch() && self.add_labels.is_empty() && self.remove_labels.is_empty()
+    }
+}
+
+pub fn edit_task(context: &mut Context, task: TaskId, edit: TaskEdit) -> anyhow::Result<()> {
+    if edit.is_empty() {
+        return Err(AppError::usage("no fields were named for editing").into());
+    }
+    let has_patch = edit.has_patch();
+    context.write(|writer| {
+        if has_patch {
+            let meta = writer.next_meta()?;
+            let op = set_task_fields(writer.view(), task, edit.patch, meta)?;
+            writer.append(&op)?;
+        }
+        for (label, change) in edit
+            .add_labels
+            .into_iter()
+            .map(|label| (label, LabelChange::Add))
+            .chain(
+                edit.remove_labels
+                    .into_iter()
+                    .map(|label| (label, LabelChange::Remove)),
+            )
+        {
+            let meta = writer.next_meta()?;
+            let op = set_label(writer.view(), task, label, change, meta)?;
+            writer.append(&op)?;
+        }
+        Ok(())
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct Moved {
+    /// Each moved task and its copy in the target project (ADR 0006).
+    pub moved: Vec<(TaskId, TaskId)>,
+    pub warnings: Vec<String>,
+}
+
+/// Moves one task, or every open task of `all_from`, to `target`.
+pub fn move_tasks(
+    context: &mut Context,
+    target: &str,
+    task: Option<&str>,
+    all_from: Option<&str>,
+) -> anyhow::Result<Moved> {
+    let result = context.write(|writer| {
+        let view = writer.view().clone();
+        let target = writer.project(Some(target))?;
+        let tasks = match (task, all_from) {
+            (Some(id), _) => vec![writer.task(id)?],
+            (None, Some(source)) => {
+                let source = writer.project(Some(source))?;
+                view.tasks
+                    .values()
+                    .filter(|task| task.project == source && task.status.blocks_dependency())
+                    .map(|task| task.id)
+                    .collect()
+            }
+            (None, None) => {
+                return Err(AppError::usage("name a task or --all-from").into());
+            }
+        };
+        let result =
+            tracker_core::move_tasks(&view, &tasks, target, now_ms()?, || writer.next_meta())?;
+        for op in &result.ops {
+            writer.append(op)?;
+        }
+        Ok(result)
+    })?;
+    let view = context.view()?;
+    let title = |task: &TaskId| view.tasks[task].title.as_str();
+    let warnings = result
+        .lost_dependencies
+        .iter()
+        .map(|(task, blocker)| {
+            format!(
+                "{:?} no longer depends on {:?}",
+                title(task),
+                title(blocker)
+            )
+        })
+        .collect();
+    Ok(Moved {
+        moved: result.moved,
+        warnings,
+    })
+}
+
+/// Adds or removes the dependency of `task` on `blocker`.
+pub fn change_dependency(
+    context: &mut Context,
+    task: &str,
+    blocker: &str,
+    add: bool,
+) -> anyhow::Result<(TaskId, TaskId)> {
+    context.write(|writer| {
+        let task = writer.task(task)?;
+        let blocker = writer.task(blocker)?;
+        let meta = writer.next_meta()?;
+        let op = if add {
+            add_dependency(writer.view(), task, blocker, meta)?
+        } else {
+            remove_dependency(writer.view(), task, blocker, meta)?
+        };
+        writer.append(&op)?;
+        Ok((task, blocker))
+    })
+}
+
+/// The project a read command shows: the given one, else the configured
+/// default project unless `all_projects`, else every project (`None`).
+/// Unlike adding, there is no Inbox fallback.
+pub fn project_filter(
+    context: &Context,
+    project: Option<&str>,
+    all_projects: bool,
+) -> anyhow::Result<Option<ProjectId>> {
+    if all_projects {
+        return Ok(None);
+    }
+    if project.is_none() {
+        let paths = tracker_store::StorePaths::discover()?;
+        if crate::config::DefaultProject::find(&paths)?.is_none() {
+            return Ok(None);
+        }
+    }
+    // With no value, project() resolves the configured default.
+    context.project(project).map(Some)
+}
+
+pub fn list_tasks(
+    context: &Context,
+    filter: &tracker_store::ListFilter,
+    sort: TaskSort,
+    reverse: bool,
+) -> anyhow::Result<Vec<Task>> {
+    let view = context.view()?;
+    let mut tasks = context.store.list(filter)?;
+    sort_tasks(&mut tasks, &view, sort, reverse);
+    Ok(tasks)
+}
+
+/// Tasks whose title or notes match `text`, as `tracker find` matches.
+pub fn find_tasks(
+    context: &Context,
+    text: &str,
+    project: Option<ProjectId>,
+    label: Option<&str>,
+    sort: TaskSort,
+    reverse: bool,
+) -> anyhow::Result<Vec<Task>> {
+    let view = context.view()?;
+    let mut tasks = context.store.find(text, project)?;
+    if let Some(label) = label {
+        tasks.retain(|task| task.labels.contains(label));
+    }
+    sort_tasks(&mut tasks, &view, sort, reverse);
+    Ok(tasks)
+}
+
+/// Every label on the tasks, done ones included, with how many tasks have
+/// it, in label order.
+pub fn label_counts(
+    context: &Context,
+    project: Option<ProjectId>,
+) -> anyhow::Result<BTreeMap<String, u64>> {
+    let mut counts = BTreeMap::new();
+    for task in context.view()?.tasks.values() {
+        if project.is_none_or(|project| task.project == project) {
+            for label in &task.labels {
+                *counts.entry(label.clone()).or_default() += 1;
+            }
+        }
+    }
+    Ok(counts)
+}
+
+/// A recurrence rule for people, such as `weekly (monday, friday)`.
+pub fn describe_recurrence(rule: &RecurrenceRule) -> String {
+    match rule {
+        RecurrenceRule::Daily => "daily".to_owned(),
+        RecurrenceRule::Weekly { weekdays } => format!(
+            "weekly ({})",
+            weekdays
+                .iter()
+                .map(|weekday| format!("{weekday:?}").to_lowercase())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        RecurrenceRule::Monthly { day } => format!("monthly (day {day})"),
+        RecurrenceRule::EveryNDays { days } => format!("every {days} days"),
+    }
+}
+
+/// A blocker by name and title with its status, such as
+/// `INBOX-1 Write the report [pending]`. A dependency dropped to resolve a
+/// cycle says so; otherwise the link itself is not mentioned, since its
+/// state read like a second status (TRK-129).
+pub fn dependency_line(display_ids: &DisplayIds, dependency: &DependencyLink) -> String {
+    let dropped = if dependency.dropped {
+        ", dropped to resolve a cycle"
+    } else {
+        ""
+    };
+    format!(
+        "{} {} [{}{dropped}]",
+        display_ids.get(dependency.blocker.id),
+        dependency.blocker.title,
+        dependency.blocker.status
+    )
+}

@@ -2866,6 +2866,7 @@ dependencies = [
  "anyhow",
  "jiff",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "toml",
