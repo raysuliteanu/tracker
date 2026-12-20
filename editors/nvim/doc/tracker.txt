@@ -8,9 +8,10 @@ CONTENTS                                                    *tracker-contents*
   3. Commands ....................................... |tracker-commands|
   4. Keymaps ......................................... |tracker-keymaps|
   5. Picker ........................................... |tracker-picker|
-  6. Projects ....................................... |tracker-project|
-  7. Setup ............................................. |tracker-setup|
-  8. Health ........................................... |tracker-health|
+  6. Adding from a selection ...................... |tracker-selection|
+  7. Projects ....................................... |tracker-project|
+  8. Setup ............................................. |tracker-setup|
+  9. Health ........................................... |tracker-health|
 
 ==============================================================================
 1. INTRODUCTION                                                      *tracker*
@@ -75,6 +76,10 @@ opens, and choosing a task there views, starts or finishes it.
   <leader>Tc    configuration
   <leader>Tp    project for this session (|tracker-project|)
 
+and this one in Visual mode:
+
+  <leader>Ta    add a task from the selection (|tracker-selection|)
+
 With which-key.nvim, the prefix shows as the group "tracker". Change the
 prefix with `prefix`, or turn the keymaps off with `keymaps = false`.
 
@@ -100,7 +105,36 @@ Without snacks.nvim, |vim.ui.select()| lists the same tasks; choosing one
 views it.
 
 ==============================================================================
-6. PROJECTS                                                  *tracker-project*
+6. ADDING FROM A SELECTION                                 *tracker-selection*
+
+Select some code in Visual mode (charwise, linewise or blockwise) and press
+<leader>Ta. A float opens to write the task: the first line is the title,
+and the rest, which you can edit, becomes its notes. They start as:
+>
+    src/sync/relay.rs:42-51 @ 23cdd78
+    https://github.com/you/repo/blob/23cdd78.../src/sync/relay.rs#L42-L51
+
+    ```rust
+    <the selected text>
+    ```
+<
+The path is from the root of the file's git repository, so it means the
+same on your other devices; outside git it is the full path, from ~. The
+commit and the permalink pin the lines, since line numbers drift. The
+permalink appears only when `origin` is on GitHub and the file is
+committed; with unsaved or uncommitted changes the lines may not match any
+commit, so the place says "(uncommitted changes)" instead. Only the first
+100 lines, and at most 16 KiB, of the selection are kept.
+
+:w or <C-s> adds the task and closes the float; q cancels. An empty title
+is refused, and the float stays open.
+
+`tracker` runs in the file's directory, so the file's `.tracker.toml`
+chooses the project even when Neovim's current directory is elsewhere. A
+session project (|tracker-project|) still comes first.
+
+==============================================================================
+7. PROJECTS                                                  *tracker-project*
 
 Without a session project, each command uses the project `tracker` chooses:
 the nearest `.tracker.toml` above Neovim's current directory (so |:lcd| and
@@ -125,7 +159,7 @@ config file or any `.tracker.toml`. view, start and done are unaffected: a
 task's name already says its project. <leader>Tp opens the picker.
 
 ==============================================================================
-7. SETUP                                                       *tracker-setup*
+8. SETUP                                                       *tracker-setup*
 
 :Tracker works without setup. Call setup to add keymaps or change options;
 with lazy.nvim, `opts = {}` calls it. The defaults:
@@ -150,7 +184,7 @@ lazy.nvim builds a plugin's help index only when it installs or updates it,
 and never installs a plugin from a local folder: run `:Lazy update tracker.nvim`
 once, and again after pulling changes to this help.
 ==============================================================================
-8. HEALTH                                                     *tracker-health*
+9. HEALTH                                                     *tracker-health*
 
 `:checkhealth tracker` reports whether the plugin can work: the Neovim
 version, where `tracker` was found (or that it was not), its version,

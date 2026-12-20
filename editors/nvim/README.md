@@ -63,10 +63,21 @@ already being active, show as warnings.
 | `<leader>Tc` | configuration |
 | `<leader>Tp` | project for this session |
 
+In Visual mode, `<leader>Ta` adds a task from the selection (see below).
+
 In the snacks picker, `<CR>` views a task; `s` and `d` start and finish it in
 the list's Normal mode (press `<Esc>` once in the search box), and `<A-s>` and
 `<A-x>` do the same while typing. On macOS, the `<A-…>` keys need the terminal
 to send Option as Alt (or Meta).
+
+## Adding from a selection
+
+Select code in Visual mode and press `<leader>Ta`. A float opens with the
+selection as notes: its path from the git root, its lines, the commit, a
+GitHub permalink when `origin` is on GitHub and the file is committed, and the
+text in a fenced code block. Write the title on the first line, edit the
+notes if you like, then `:w` or `<C-s>` adds the task; `q` cancels. The file's
+`.tracker.toml` chooses the project. See `:help tracker-selection`.
 
 ## Projects
 

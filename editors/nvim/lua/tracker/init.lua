@@ -15,8 +15,9 @@ local function notify_error(message)
 end
 
 --- Runs tracker and notifies its first line and any warnings, or its error.
-local function run_and_notify(args, then_)
-  cli.run(args, {}, function(r)
+--- `opts` goes to cli.run.
+local function run_and_notify(args, then_, opts)
+  cli.run(args, opts or {}, function(r)
     if r.ok then
       vim.notify(r.message or "", vim.log.levels.INFO, { title = "Tracker" })
       -- Such as "INBOX-1 is already active ...; someone else may be working on it".
@@ -96,6 +97,24 @@ function M.add(title)
     if input and input ~= "" then
       run_and_notify(with_project({ "add", "--", input }))
     end
+  end)
+end
+
+--- Adds a task from the last Visual selection: a float opens with its text,
+--- file, lines and permalink as notes, to write the title and add.
+function M.add_selection()
+  local capture = require("tracker.capture")
+  local buf = vim.api.nvim_get_current_buf()
+  capture.context(buf, capture.selection(), function(ctx)
+    capture.edit(capture.notes(ctx), function(title, notes, close)
+      local args = { "add" }
+      if notes ~= "" then
+        vim.list_extend(args, { "--notes", notes })
+      end
+      vim.list_extend(args, { "--", title })
+      -- From the file's directory, so its .tracker.toml chooses the project.
+      run_and_notify(with_project(args), close, { cwd = ctx.dir })
+    end)
   end)
 end
 
@@ -312,6 +331,10 @@ function M.setup(opts)
       M[entry[1]]()
     end, { desc = "Tracker: " .. entry[2] })
   end
+  -- <Esc> first, so the '< and '> marks hold the selection.
+  vim.keymap.set("x", prefix .. "a", "<Esc><Cmd>lua require('tracker').add_selection()<CR>", {
+    desc = "Tracker: add a task from the selection",
+  })
   local has_which_key, which_key = pcall(require, "which-key")
   if has_which_key and which_key.add then
     which_key.add({ { prefix, group = "tracker" } })

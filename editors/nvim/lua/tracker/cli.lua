@@ -72,13 +72,14 @@ local function result(completed, opts)
 end
 
 --- Runs tracker with `args` and calls `callback` with the result on the main
---- loop. `opts.json` adds --json and decodes the output.
+--- loop. `opts.json` adds --json and decodes the output; `opts.cwd` runs it
+--- in that directory, so its .tracker.toml applies.
 ---@param args string[]
----@param opts { json?: boolean }|nil
+---@param opts { json?: boolean, cwd?: string }|nil
 ---@param callback fun(result: tracker.Result)
 function M.run(args, opts, callback)
   opts = opts or {}
-  local started = pcall(vim.system, command(args, opts), { text = true, env = M.config.env }, function(completed)
+  local started = pcall(vim.system, command(args, opts), { text = true, env = M.config.env, cwd = opts.cwd }, function(completed)
     vim.schedule(function()
       callback(result(completed, opts))
     end)
