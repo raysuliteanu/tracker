@@ -294,7 +294,11 @@ TRK-58 is the parent. At approval the work was split into four phases:
   views and refresh.
 - **C, workflows** (TRK-163 to TRK-170): capture and status, forms, deps and
   move, projects, import/export, mouse, reordering, find and filters.
-- **D, documentation and exit check** (TRK-171).
+- **D, documentation and exit check** (TRK-171), then module doc comments
+  across the workspace (TRK-175), added by the owner as a v2 release
+  criterion.
+- **E, release** (TRK-119): cargo-release and publishing to crates.io, which
+  the owner moved into v2 on 2026-12-19.
 
 ## Left to the builder
 

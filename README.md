@@ -28,7 +28,7 @@ formats may still change.
 | | M1: dependencies and recurrence | Complete | Blockers, cycle handling, recurring tasks, moving tasks between projects |
 | | M2: personal sync | Complete | End-to-end encrypted sync between your devices through a self-hostable relay, a background daemon, recovery and repair |
 | | M2: release checks | Pending | The independent security review, required before release to others; a second person following the self-hosting guide |
-| v2 | M3: terminal UI | Pending | Not started |
+| v2 | M3: terminal UI | In progress | `tracker tui` and `tracker-tui`: every task-management workflow in a three-column terminal UI; release with cargo-release and crates.io still to come |
 | v3 | M4: web UI | Pending | Not started |
 | v4 | M5: sharing | Pending | Not started; designed for from v1 |
 
@@ -58,6 +58,7 @@ tracker next                # most pressing first
 tracker start INBOX-1
 tracker done INBOX-1
 tracker list                # every task, with its status
+tracker tui                 # or browse and change them in the terminal UI
 ```
 
 The first command creates the Inbox project; tasks are named by project key and
@@ -66,7 +67,7 @@ number, such as `INBOX-1`.
 ## Learn more
 
 - [User guide](USER_GUIDE.md): tasks, projects, dependencies, recurring
-  tasks, configuration, syncing your devices, and scripting.
+  tasks, configuration, syncing your devices, scripting, and the terminal UI.
 - [Architecture](ARCHITECTURE.md): how Tracker is built, with diagrams.
 - [Self-hosting a sync relay](docs/self-hosting.md).
 - [JSON schemas](docs/json-schema.md) for scripts.

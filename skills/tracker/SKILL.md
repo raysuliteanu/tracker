@@ -35,6 +35,7 @@ tracker edit <task> [--title <title>] [--notes <text>]
                  [--label <label>] [--unlabel <label>] [--position <key>]
                  [--recur daily|weekly:mon,wed|monthly:31|every:3]
                  [--clear-recur]
+tracker tui            # interactive terminal UI for people; agents use the commands
 tracker move <task> --project <name-or-id>
 tracker move --all-from <name-or-id> --project <name-or-id>
 tracker next [--explain] [--project <name-or-id> | --all-projects] [--label <label>]

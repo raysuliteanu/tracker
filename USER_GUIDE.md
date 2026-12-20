@@ -21,7 +21,8 @@ Run `tracker help` or `tracker <command> --help` for every option of a command.
 9. [Syncing your devices](#9-syncing-your-devices)
 10. [Your data](#10-your-data)
 11. [Scripting and AI agents](#11-scripting-and-ai-agents)
-12. [Reference](#12-reference)
+12. [The terminal UI](#12-the-terminal-ui)
+13. [Reference](#13-reference)
 
 ## 1. Introduction
 
@@ -144,6 +145,8 @@ From here:
   everything about one.
 - `tracker project add Work` creates a project, and
   `tracker config set default_project Work` makes it the default.
+- `tracker tui` (or `tracker-tui`) opens the same tasks in a terminal UI, if
+  you would rather browse than type commands ([§12](#12-the-terminal-ui)).
 
 ## 4. Working with tasks
 
@@ -747,7 +750,77 @@ as the default task. See its README to install it, then `:help tracker`.
 commands, the rules above, and how to record work. Point your agent at it, or
 install it as a skill where your agent supports them.
 
-## 12. Reference
+## 12. The terminal UI
+
+`tracker tui`, or the `tracker-tui` command installed beside `tracker`, opens a
+full-screen view of the same store. Everything in it is also a command, with
+the same rules and messages: use whichever you prefer, even both at once. A
+change made by a command, another TUI or sync shows up within a second.
+
+```text
+┌ [1] Projects ──────┐┌ [2] Next ──────────────────────┐┌ [3] INBOX-1 ─────────┐
+│▸ All projects 3    ││INBOX-1  Inbox  Write the report││Write the report      │
+│  Inbox 2           ││WOR-1    Work   Plan the release││Status: pending       │
+│  Work 1            ││                                ││Priority: high        │
+│─ views ─           ││                                ││Why here              │
+│▸ Next              ││                                ││  Priority: high (300)│
+│  All               ││                                ││                      │
+└────────────────────┘└────────────────────────────────┘└──────────────────────┘
+a add  s start  d done  w wait  c cancel  o reopen  h/l column  + zoom  ? help
+```
+
+- **Projects** (column 1): *All projects*, then each project with its open
+  tasks, then the views. Moving onto a project shows its tasks; onto a view,
+  that view. *Next* is `tracker next`; *All* is `tracker list`.
+- **Tasks** (column 2): the list. Under All projects it shows each task's
+  project.
+- **Detail** (column 3): what `tracker view` shows, and in Next why the task
+  ranks where it does.
+
+It opens on the project `tracker add` would use in that directory (a
+`.tracker.toml`, then `default_project`), or on All projects when neither is
+set. Quick add under All projects puts the task where `tracker add` without
+`--project` would. The terminal must be at least 100×24; below that the TUI
+shows only the size it needs. It needs a terminal, so scripts should use the
+commands. `NO_COLOR` turns colour off.
+
+### Keys
+
+The keys follow lazygit's. `?` shows them for the column you are in, and `x`
+lists every action available there.
+
+| Key | Does |
+| --- | --- |
+| `h` `l`, `Tab` `Shift-Tab`, `1` `2` `3` | Change column |
+| `j` `k`, `g` `G` | Move; top, bottom |
+| `Enter`, `Esc` | Drill in, back (`Esc` also closes a pop-up or a search) |
+| `a` | Add a task: type the title, `Enter` |
+| `A` | Add a task with every field |
+| `e` | Edit the task; only changed fields are saved |
+| `s` `d` `w` `c` `o` | Start, done, wait, cancel (asks first), reopen |
+| `D` | Dependencies: `a` adds a blocker, `x` removes one |
+| `m` | Move the task to another project (asks first; it gets a new name) |
+| `J` `K` | Move the task down or up, in a project with explicit ranking |
+| `/` | Find in titles and notes, as `tracker find` |
+| `f` | Filters (label, status, due, priority) and sort; Next uses only the label |
+| `+` | Zoom the column to the whole screen |
+| `x` | Every action here, and export |
+| `q` | Quit |
+
+In the projects column: `n` new project, `r` rename, `K` change key, `R`
+ranking mode, `X` archive (asks first), `.` show archived projects, and `m`
+moves every open task in the project. In forms, `Tab` moves between fields,
+`Enter` saves, and `Enter` on *Notes* opens `$EDITOR`. The mouse selects and
+scrolls too.
+
+**Capture and finish** takes 3 keystrokes plus the title: `a`, the title,
+`Enter`, then `d` on the new task, which quick add selects.
+
+On an empty store the TUI first offers to start fresh or to import an export
+([§10](#export-and-import)). The action menu can export state or the full log
+to a new file.
+
+## 13. Reference
 
 ### Commands
 
@@ -768,6 +841,7 @@ install it as a skill where your agent supports them.
 | `sync enable\|now\|status\|devices\|accept\|repair\|disable` | Sync ([§9](#9-syncing-your-devices)) |
 | `daemon start\|stop\|restart\|status\|install` | The sync daemon ([§9](#the-daemon)) |
 | `export`, `import <path>` | Your data ([§10](#10-your-data)) |
+| `tui` | The terminal UI, also installed as `tracker-tui` ([§12](#12-the-terminal-ui)) |
 | `admin rebuild` | Rebuild derived tables |
 | `completions bash\|zsh\|fish` | Shell completions |
 | `version` | Version and commit |

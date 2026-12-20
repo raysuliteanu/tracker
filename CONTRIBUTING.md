@@ -8,7 +8,7 @@ people and AI agents alike.
 
 ## Build and test
 
-`just install` installs `tracker` from the checkout, and `just completions zsh` (or `bash`, `fish`) then updates its shell completions.
+`just install` installs `tracker` and `tracker-tui` from the checkout, and `just completions zsh` (or `bash`, `fish`) then updates its shell completions.
 
 The Neovim plugin in `editors/nvim` has its own tests: `just nvim-test` runs them in headless Neovim (mise pins the version CI uses) against a fresh debug build and a temporary store.
 
@@ -21,7 +21,7 @@ cargo install cargo-deny cargo-nextest cargo-audit
 just ci
 ```
 
-`just ci` runs formatting, Clippy with warnings denied, `nextest`, `cargo deny`, the crate dependency rules, and the WebAssembly compatibility check for `tracker-core` and `tracker-crypto`. Its `cargo deny` checks licences, banned crates and sources. The RustSec advisory checks, `cargo audit` and `cargo deny check advisories`, run daily in the Audit workflow (`.github/workflows/audit.yml`), not on pushes; run them locally with `just audit`. For local line coverage (`just coverage`), install `rustup component add llvm-tools` and `cargo-llvm-cov >= 0.9.3` (earlier releases miss test binaries produced under Cargo 1.100's `build-dir` layout).
+`just ci` runs formatting, Clippy with warnings denied, `nextest`, `cargo deny`, the crate dependency rules, the WebAssembly compatibility check for `tracker-core` and `tracker-crypto`, and builds of the CLI without the `sync` feature and without the `tui` feature. Its `cargo deny` checks licences, banned crates and sources. The RustSec advisory checks, `cargo audit` and `cargo deny check advisories`, run daily in the Audit workflow (`.github/workflows/audit.yml`), not on pushes; run them locally with `just audit`. For local line coverage (`just coverage`), install `rustup component add llvm-tools` and `cargo-llvm-cov >= 0.9.3` (earlier releases miss test binaries produced under Cargo 1.100's `build-dir` layout).
 
 `just fuzz` runs each fuzz target in `fuzz/` for 30 seconds; it needs the pinned nightly toolchain and the `cargo-fuzz` that `mise install` provides.
 

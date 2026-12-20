@@ -7,16 +7,19 @@ the [ADRs](docs/adr/README.md) record the decisions behind it.
 
 ## The system at a glance
 
-Each device has the `tracker` command, a local SQLite store and, when sync is
-on, a background daemon. Devices never talk to each other directly: they send
+Each device has the `tracker` command, its terminal UI (`tracker tui`, also
+installed as `tracker-tui`), a local SQLite store and, when sync is on, a
+background daemon. Devices never talk to each other directly: they send
 encrypted changes to a relay, which stores and forwards them.
 
 ```mermaid
 flowchart LR
   subgraph mac["Your Mac"]
     cli1["tracker<br/>(commands)"] --> store1[("SQLite store")]
+    tui1["tracker tui<br/>(terminal UI)"] --> store1
     daemon1["tracker daemon"] --> store1
     cli1 -. "wake" .-> daemon1
+    tui1 -. "wake" .-> daemon1
   end
   subgraph linux["Your Linux laptop"]
     cli2["tracker<br/>(commands)"] --> store2[("SQLite store")]
@@ -30,9 +33,9 @@ flowchart LR
   daemon2 <-- "HTTPS: encrypted changes" --> server
 ```
 
-- **Everything works offline.** Commands read and write the local store only;
-  they never wait for the network. Without sync, nothing but the command and
-  the store exists.
+- **Everything works offline.** Commands and the TUI read and write the local
+  store only; they never wait for the network. Without sync, nothing but the
+  command, the TUI and the store exists.
 - **The store is the source of truth on each device.** The daemon is optional:
   it moves changes between the store and the relay.
 - **The relay never has keys.** It stores ciphertext grouped into streams, and
@@ -44,7 +47,9 @@ The workspace is split where a rule needs enforcing, not one crate per concern.
 
 ```mermaid
 flowchart TD
-  cli["tracker-cli<br/>the tracker binary"]
+  cli["tracker-cli<br/>the tracker and tracker-tui binaries"]
+  tui["tracker-tui<br/>the terminal UI (tui feature)"]
+  app["tracker-app<br/>write path, lookup, parsing,<br/>commands shared by front ends"]
   sync["tracker-sync<br/>sync engine and daemon loop"]
   store["tracker-store<br/>SQLite: log, views, outbox"]
   core["tracker-core<br/>tasks, ops, merge, ranking<br/>no I/O, compiles to WebAssembly"]
@@ -52,9 +57,16 @@ flowchart TD
   proto["tracker-proto<br/>wire types"]
   server["tracker-server<br/>the relay"]
 
+  cli --> tui
+  cli --> app
   cli --> sync
   cli --> store
   cli --> core
+  tui --> app
+  tui --> store
+  tui --> core
+  app --> store
+  app --> core
   sync --> store
   sync --> core
   sync --> crypto
@@ -64,7 +76,7 @@ flowchart TD
 ```
 
 `scripts/check-crate-deps` fails CI if any other workspace dependency appears.
-Three rules matter most:
+These rules matter most:
 
 - **`tracker-server` depends only on `tracker-proto`.** It cannot depend on the
   crates that understand tasks or hold keys, so it cannot read your data even
@@ -75,6 +87,13 @@ Three rules matter most:
 - **`tracker-cli` never reaches the network itself.** Sync code lives in
   `tracker-sync` behind the `sync` Cargo feature; a build without it has no
   network or encryption code at all.
+- **Front ends share one application layer.** `tracker-app` holds what the CLI
+  and the TUI both need: the write path, task and project lookup, date and
+  recurrence parsing, and each command's logic, returning data and warnings
+  instead of printing. Neither front end has rules of its own.
+- **The TUI never depends on the CLI.** The `tracker` binary hosts it behind
+  the `tui` feature ([ADR 0012](docs/adr/0012-shared-app-crate-and-hosted-tui.md));
+  a build without the feature has no ratatui or crossterm.
 
 ## How a command changes your tasks
 
@@ -82,24 +101,30 @@ Every change is an **operation** (an op): an immutable record such as "set the
 title of task X", stamped with a hybrid logical clock. The store keeps the log
 of ops as the truth, and derives tables of projects and tasks from it.
 
+The CLI and the TUI make changes the same way, through `tracker-app`: `d` on
+a task in the TUI makes the same call as `tracker done`.
+
 ```mermaid
 sequenceDiagram
   participant You
-  participant CLI as tracker (CLI)
+  participant CLI as tracker (CLI or TUI)
+  participant App as tracker-app
   participant Core as tracker-core
   participant Store as SQLite store
   participant Daemon as tracker daemon
 
   You->>CLI: tracker done WRK-3
-  CLI->>Store: begin a write transaction
-  CLI->>Core: check the change against the current view
-  Core-->>CLI: a task.set op
-  CLI->>Store: append the op to the log
-  CLI->>Store: update the views from the log
-  CLI->>Store: queue the op in the outbox
-  CLI->>Store: commit (all of it, or none)
+  CLI->>App: set_status(WRK-3, done)
+  App->>Store: begin a write transaction
+  App->>Core: check the change against the current view
+  Core-->>App: a task.set op
+  App->>Store: append the op to the log
+  App->>Store: update the views from the log
+  App->>Store: queue the op in the outbox
+  App->>Store: commit (all of it, or none)
+  App--)Daemon: wake, through the binary's after-write hook (if sync is on)
+  App-->>CLI: the task, and any warnings
   CLI-->>You: done WRK-3
-  CLI--)Daemon: wake (if sync is on)
 ```
 
 - **One transaction.** The op, the updated views and the outbox entry commit
@@ -108,6 +133,32 @@ sequenceDiagram
   an op was made here or arrived from another device, in any order. When two
   devices change the same field, the later change wins and the earlier value
   stays in the history. `tracker admin rebuild` rebuilds the views from the log.
+
+## How the TUI stays current
+
+The TUI keeps no state of its own beyond what is on screen. It reads the store
+when it starts and after each of its own changes. While you are not typing it
+asks SQLite every half second whether another connection has committed
+(`PRAGMA data_version`); when the CLI, another TUI or the daemon has, it
+reloads and keeps the selected task selected.
+
+```mermaid
+sequenceDiagram
+  participant TUI as tracker tui
+  participant Store as SQLite store
+  participant Other as tracker (CLI) or daemon
+
+  TUI->>Store: read projects and tasks, remember data_version
+  Other->>Store: commit a change
+  loop every 500 ms without input
+    TUI->>Store: PRAGMA data_version
+  end
+  Store-->>TUI: changed
+  TUI->>Store: read again, keep the selection
+```
+
+Forms, prompts and the notes editor collect input before any transaction
+starts, so the TUI never holds the store's write lock while you type.
 
 ## How devices sync through the relay
 
@@ -211,6 +262,8 @@ flowchart TD
 | `crates/tracker-proto` | Wire types shared by the client and the relay |
 | `crates/tracker-sync` | Enrollment, push and pull, repair, the daemon loop, secret storage, the HTTPS transport |
 | `crates/tracker-server` | The relay: HTTP API, SQLite and Postgres storage, limits |
-| `crates/tracker-cli` | Commands, output, JSON schemas, config, the daemon process and its service files |
+| `crates/tracker-app` | The layer front ends share: the write path, lookup, parsing, config, task and project commands, import and export |
+| `crates/tracker-tui` | The terminal UI: state and keys, drawing, forms and pop-ups |
+| `crates/tracker-cli` | The `tracker` and `tracker-tui` binaries: commands, output, JSON schemas, config editing, the daemon process and its service files |
 | `fuzz/` | Fuzz targets for the envelope, keyring record and phrase decoders |
 | `docs/` | The [user guide](USER_GUIDE.md), the technical design, specifications, ADRs and plans |

@@ -23,6 +23,10 @@ pub fn lines(app: &crate::App, row: &Row, names: &DisplayIds, theme: &Theme) -> 
     };
     let none = || "none".to_owned();
     let mut lines = vec![Line::raw(task.title.clone()), Line::raw("")];
+    if let Some(name) = names.names.name(task.id) {
+        lines.push(field("Name", name));
+    }
+    lines.push(field("ID", names.prefix(task.id).to_owned()));
     let project = view
         .projects
         .get(&task.project)
@@ -32,6 +36,16 @@ pub fn lines(app: &crate::App, row: &Row, names: &DisplayIds, theme: &Theme) -> 
         Span::styled("Status: ", theme.dim()),
         Span::styled(task.status.to_string(), theme.status(task.status)),
     ]));
+    for copy in tracker_core::moved_to(view, task.id) {
+        let project = view
+            .projects
+            .get(&copy.project)
+            .map_or_else(String::new, |p| p.name.clone());
+        lines.push(field(
+            "Moved to",
+            format!("{} ({project})", names.get(copy.id)),
+        ));
+    }
     lines.push(match task.due {
         Some(due) => Line::from(vec![
             Span::styled("Due: ", theme.dim()),
@@ -53,6 +67,9 @@ pub fn lines(app: &crate::App, row: &Row, names: &DisplayIds, theme: &Theme) -> 
             task.labels.iter().cloned().collect::<Vec<_>>().join(", ")
         },
     ));
+    if let Some(assignee) = task.assignee {
+        lines.push(field("Assignee", assignee.to_string()));
+    }
     if let Some(position) = &task.explicit_position {
         lines.push(field("Position", position.clone()));
     }
@@ -73,6 +90,9 @@ pub fn lines(app: &crate::App, row: &Row, names: &DisplayIds, theme: &Theme) -> 
     }
     if task.completed.is_some() {
         lines.push(field("Completed", time(task.completed)));
+    }
+    if let Some(occurrence) = task.occurrence_created {
+        lines.push(field("Occurrence created", names.get(occurrence)));
     }
     if !row.factors.is_empty() {
         lines.push(Line::raw(""));
@@ -133,4 +153,54 @@ pub fn lines(app: &crate::App, row: &Row, names: &DisplayIds, theme: &Theme) -> 
         None => lines.push(field("Notes", none())),
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_shows_what_tracker_view_shows() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let store = tracker_store::Store::open(dir.path().join("tracker.db")).expect("store");
+        let mut context = tracker_app::Context::with_store(store);
+        context.ensure_inbox().expect("inbox");
+        tracker_app::projects::change_project(
+            &mut context,
+            tracker_app::projects::ProjectChange::Add {
+                name: "Work".to_owned(),
+                key: Some("WK".to_owned()),
+            },
+        )
+        .expect("project");
+        tracker_app::tasks::add_task(
+            &mut context,
+            tracker_app::tasks::NewTask {
+                project: Some("Inbox".to_owned()),
+                title: "Travel".to_owned(),
+                notes: Some("Book it".to_owned()),
+                ..Default::default()
+            },
+        )
+        .expect("add");
+        let original = context.task("INBOX-1").expect("task");
+        tracker_app::tasks::move_tasks(&mut context, "Work", Some("INBOX-1"), None).expect("move");
+        let mut app = crate::App::new(context, None).expect("app");
+        app.list_view = crate::app::ListView::All;
+        app.reload().expect("reload");
+        app.select_task(Some(original));
+        let row = app.rows[app.row].clone();
+        let names = DisplayIds::new(&app.view);
+        let text: Vec<String> = lines(&app, &row, &names, &Theme::from_env())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        for expected in ["Name: INBOX-1", "Moved to: WK-1 (Work)", "  Book it"] {
+            assert!(
+                text.iter().any(|line| line == expected),
+                "{expected}: {text:#?}"
+            );
+        }
+        assert!(text.iter().any(|line| line.starts_with("ID: ")));
+    }
 }

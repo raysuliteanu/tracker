@@ -62,10 +62,14 @@ Architecture is shaped by these PRD requirements, in priority order:
 ```
                       ┌────────────────────────────────────────────┐
                       │                User machine                │
-                      │                                            │
-  tracker (CLI) ──┐   │   ┌─────────────┐      ┌───────────────┐   │
-  tracker tui   ──┼──►│   │ tracker-core│◄─────│ tracker-store │   │
-  sync worker   ──┘   │   │ (pure rules)│      │ (SQLite)      │   │
+                      │   ┌────────────────────────────────────┐   │
+  tracker (CLI) ──┐   │   │ tracker-app (write path, lookup,   │   │
+  tracker tui   ──┼──►│   │ parsing, commands; ADR 0012)       │   │
+  (tracker-tui)   │   │   └──────┬──────────────────┬──────────┘   │
+                  │   │          ▼                  ▼              │
+                  │   │   ┌─────────────┐      ┌───────────────┐   │
+  sync worker   ──┴──►│   │ tracker-core│◄─────│ tracker-store │   │
+                      │   │ (pure rules)│      │ (SQLite)      │   │
                       │   └──────▲──────┘      └───────▲───────┘   │
                       │          │                     │           │
                       │   ┌──────┴──────┐       ┌──────┴────────┐  │
@@ -121,11 +125,11 @@ This is more crates than the minimum. The web investigation asks for portability
 | Process | Lifetime | Role |
 | --- | --- | --- |
 | `tracker <cmd>` | Short-lived | Opens the store, applies one command, prints, exits. |
-| `tracker tui` (M3) | Interactive | Same store; refreshes on store change. |
+| `tracker tui`, `tracker-tui` (M3) | Interactive | Same store, through `tracker-app`; reloads when `PRAGMA data_version` shows another connection committed. |
 | `tracker daemon` | Long-lived, per user | Background sync (§8.5). Optional for local use; the CLI never requires it. |
 | `tracker-server` | Long-lived | Stores and relays encrypted ops. |
 
-There is no local HTTP API in v1 (PRD §12.4). The CLI and TUI link the core directly.
+There is no local HTTP API in v1 (PRD §12.4). The CLI and TUI link `tracker-app`, and through it the core and store, directly.
 
 ## 5. Data model
 
@@ -322,7 +326,7 @@ Design:
 1. **The store is the coordination point, not the daemon.** The CLI and TUI write to SQLite directly, in one transaction with the outbox row (§5.3). They work identically whether or not the daemon runs (D1, D9).
 2. **The daemon pushes the outbox, pulls streams, and applies them through the same fold.** After a pull it must update every view derived from the log (Atuin had a bug where only one record type was rematerialized after sync; ours has one fold, and a test covers it).
 3. **Wake-ups:** a local IPC (Unix domain socket, `<database>.daemon.sock`) lets the CLI nudge the daemon after a write so sync starts at once. The daemon also checks the store for changes every second, so a missed nudge only delays sync. A periodic timer (`sync_poll`, five minutes by default) covers reconnecting after the network returns; there are no network-change events.
-4. **Lifecycle:** while sync is enabled, a command that writes starts the daemon if it is not running, without waiting for it (a lock file holding its PID, `<database>.daemon-lock`, keeps it to one per store); `TRACKER_DAEMON=off` prevents that. The daemon stops by itself when sync is disabled. Optional `tracker daemon install` writes a launchd agent or systemd user unit. The TUI can run the same sync loop in-process if no daemon is present.
+4. **Lifecycle:** while sync is enabled, a command that writes starts the daemon if it is not running, without waiting for it (a lock file holding its PID, `<database>.daemon-lock`, keeps it to one per store); `TRACKER_DAEMON=off` prevents that. The daemon stops by itself when sync is disabled. Optional `tracker daemon install` writes a launchd agent or systemd user unit. The TUI does not run the sync loop itself (M3 design, non-goals): its writes wake or start the daemon exactly as the CLI's do, through the after-write hook the `tracker` binary registers with `tracker-app`; from `tracker-tui`, the daemon is started as the `tracker` binary beside it.
 5. **Version skew:** the CLI sends `wake <version>`; a daemon of another version answers `replace`, stops, and a new one starts (Atuin lesson).
 6. **Subcommands:** `tracker daemon start|stop|status|restart|install`.
 7. **Fallback:** if the daemon cannot run (restricted environment, no IPC), `tracker sync now` still works in the foreground, and the CLI may spawn a short-lived detached worker after writes.
@@ -440,7 +444,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 
 ## 12. TUI and web readiness
 
-- **TUI (M3):** a ratatui front end calling the same core and store. No new rules. Refresh uses `data_version` polling.
+- **TUI (M3):** `tracker-tui`, a ratatui front end hosted by the `tracker` binary as `tracker tui` and the `tracker-tui` binary ([ADR 0012](adr/0012-shared-app-crate-and-hosted-tui.md), [design](superpowers/specs/2026-12-19-tui-design.md)). Every change goes through `tracker-app`, the same calls the CLI makes, so there are no new rules. Refresh polls `data_version` every 500 ms while idle. Forms collect input before a transaction starts, so the write lock is never held while the user types.
 - **Browser peer (M4):** follows the web investigation, Option A. `tracker-core` and `tracker-crypto` compile to WASM; the browser has its own store (SQLite-WASM on OPFS is the leading candidate), keys, and enrollment. It syncs only through the sync server. The web investigation's checks apply (offline durability, two-tab concurrency, interop, delivery trust).
 - **Constraints that apply from M0:**
   - No `std::fs`, `std::time::SystemTime`, `std::env`, threads, or native-only crates in core or crypto.
