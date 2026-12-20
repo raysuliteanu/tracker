@@ -24,6 +24,8 @@ use crate::{
 };
 
 pub fn run(cli: Cli) -> anyhow::Result<()> {
+    #[cfg(feature = "sync")]
+    tracker_app::set_after_write(crate::daemon::nudge);
     // Result lists can be long; other output is short, or JSON for programs.
     let pageable = matches!(
         cli.command,

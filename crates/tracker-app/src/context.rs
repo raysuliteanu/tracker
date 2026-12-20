@@ -8,7 +8,21 @@ use tracker_core::{
 use tracker_store::{Store, WriteTransaction};
 use uuid::Uuid;
 
-pub(crate) struct Context {
+/// Called after each committed write with the database path and whether sync
+/// is enabled, so the `tracker` binary can wake its daemon.
+pub type AfterWrite = fn(&std::path::Path, bool);
+
+// Set once by the binary rather than passed to every `Context::open`: only the
+// `tracker` binary can start a daemon (it runs `tracker daemon run`), and the
+// library must not depend on sync. Tests and other callers leave it unset.
+static AFTER_WRITE: std::sync::OnceLock<AfterWrite> = std::sync::OnceLock::new();
+
+/// Registers the hook every later write calls; the first call wins.
+pub fn set_after_write(hook: AfterWrite) {
+    let _ = AFTER_WRITE.set(hook);
+}
+
+pub struct Context {
     pub store: Store,
 }
 
@@ -16,6 +30,11 @@ impl Context {
     pub fn open() -> anyhow::Result<Self> {
         let store = Store::open_default().context("open Tracker store")?;
         Ok(Self { store })
+    }
+
+    /// A context over a store the caller opened, such as one in a test.
+    pub fn with_store(store: Store) -> Self {
+        Self { store }
     }
 
     pub fn view(&self) -> anyhow::Result<View> {
@@ -38,16 +57,18 @@ impl Context {
         &mut self,
         change: impl FnOnce(&mut Writer<'_>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
-        #[cfg(feature = "sync")]
+        let after_write = AFTER_WRITE.get().copied();
         let database = self.store.path().to_owned();
         // Read before the write locks the store; only the daemon needs it.
-        #[cfg(feature = "sync")]
-        let enabled = self
-            .store
-            .enrollment()
-            .ok()
-            .flatten()
-            .is_some_and(|enrollment| enrollment.state == tracker_store::EnrollmentState::Enrolled);
+        let enabled = after_write.is_some()
+            && self
+                .store
+                .enrollment()
+                .ok()
+                .flatten()
+                .is_some_and(|enrollment| {
+                    enrollment.state == tracker_store::EnrollmentState::Enrolled
+                });
         let transaction = self.store.begin_write().context("lock Tracker store")?;
         let (account, device) = transaction
             .ensure_identity(
@@ -71,8 +92,9 @@ impl Context {
             .transaction
             .commit()
             .context("commit Tracker operations")?;
-        #[cfg(feature = "sync")]
-        crate::daemon::nudge(&database, enabled);
+        if let Some(after_write) = after_write {
+            after_write(&database, enabled);
+        }
         Ok(result)
     }
 
@@ -100,7 +122,7 @@ impl Context {
     }
 }
 
-pub(crate) struct Writer<'a> {
+pub struct Writer<'a> {
     transaction: WriteTransaction<'a>,
     account: AccountId,
     device: DeviceId,
@@ -189,7 +211,7 @@ impl Writer<'_> {
 
 /// Finds a project by ID, name or key. With no value it is the configured
 /// default project, else the Inbox: by `account_inbox` once sync has one.
-pub(crate) fn find_project(
+pub fn find_project(
     view: &View,
     value: Option<&str>,
     account_inbox: Option<ProjectId>,
@@ -264,7 +286,7 @@ fn resolve_project(view: &View, value: &str) -> anyhow::Result<ProjectId> {
     Ok(selected.id)
 }
 
-pub(crate) fn now_ms() -> anyhow::Result<u64> {
+pub fn now_ms() -> anyhow::Result<u64> {
     let duration = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .context("system clock is before the Unix epoch")?;

@@ -12,7 +12,7 @@ rules='{
   "tracker-store": ["tracker-core"],
   "tracker-sync": ["tracker-core", "tracker-crypto", "tracker-proto", "tracker-store"],
   "tracker-server": ["tracker-proto"],
-  "tracker-app": ["tracker-core", "tracker-store", "tracker-sync"],
+  "tracker-app": ["tracker-core", "tracker-store"],
   "tracker-tui": ["tracker-app", "tracker-core", "tracker-store"],
   "tracker-cli": ["tracker-app", "tracker-core", "tracker-store", "tracker-sync", "tracker-tui"]
 }'

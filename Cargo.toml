@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/tracker-app",
     "crates/tracker-cli",
     "crates/tracker-core",
     "crates/tracker-crypto",

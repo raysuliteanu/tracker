@@ -22,10 +22,12 @@ the CLI crate to link the TUI.
 ## Decision
 
 - A new `tracker-app` crate holds the application layer that front ends share.
-  It depends on `tracker-core`, `tracker-store` and, behind its `sync`
-  feature, `tracker-sync`. It returns data and typed errors and never prints,
+  It depends on `tracker-core` and `tracker-store`. It returns data and typed errors and never prints,
   pages or reads the terminal. Sync, daemon, config editing, admin and
-  completions stay in `tracker-cli`, except the daemon wake every write needs.
+  completions stay in `tracker-cli`. Waking the daemon after a write stays in
+  the binary too, which registers it as a hook (`set_after_write`): only the
+  `tracker` binary can start a daemon, since that runs `tracker daemon run`,
+  and so `tracker-app` needs no sync code.
 - `tracker-tui` is a library: the ratatui front end, depending on
   `tracker-app`, `tracker-core` and `tracker-store`.
 - `tracker-cli` builds the `tracker` binary, which hosts the TUI as

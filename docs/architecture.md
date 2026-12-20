@@ -111,7 +111,7 @@ Dependency rules (enforced in CI by `scripts/check-crate-deps`):
 - `tracker-store` depends on `tracker-core`.
 - `tracker-sync` depends on core, store, crypto, proto.
 - `tracker-server` depends on proto only. It never depends on core or crypto, so it structurally cannot read content. It verifies signatures with `ed25519-dalek` directly, over the public byte frames that `tracker-proto` encodes for both sides.
-- `tracker-app` depends on core, store, and sync (optional).
+- `tracker-app` depends on core and store.
 - Front ends depend on core, store, sync, and app; never on each other, except that the `tracker` binary crate hosts `tracker-tui` ([ADR 0012](adr/0012-shared-app-crate-and-hosted-tui.md)). `tracker-tui` never depends on `tracker-cli`.
 
 This is more crates than the minimum. The web investigation asks for portability, not a crate per concern; the splits here are the ones that carry a rule (WASM-clean, server cannot read content, no I/O in core). If M0 feels heavy, `tracker-proto` can start as a module of `tracker-sync` and move out at M2.

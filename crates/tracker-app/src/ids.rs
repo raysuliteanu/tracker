@@ -5,7 +5,7 @@ use tracker_core::{TaskId, TaskNames, View};
 use crate::error::AppError;
 
 /// How tasks are shown: by name, or by ID prefix until they have a name.
-pub(crate) struct DisplayIds {
+pub struct DisplayIds {
     pub names: TaskNames,
     prefixes: BTreeMap<TaskId, String>,
 }
@@ -58,7 +58,7 @@ fn common_prefix(left: &str, right: &str) -> usize {
         .count()
 }
 
-pub(crate) fn resolve_id(input: &str, view: &View) -> anyhow::Result<TaskId> {
+pub fn resolve_id(input: &str, view: &View) -> anyhow::Result<TaskId> {
     let names = TaskNames::new(view);
     if let Some(tasks) = names.resolve(input) {
         return match tasks.as_slice() {

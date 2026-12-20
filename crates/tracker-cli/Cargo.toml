@@ -24,10 +24,9 @@ schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27.0"
-thiserror = "2.0.21"
-toml = "1.2.3"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
+tracker-app = { version = "0.1.0", path = "../tracker-app" }
 tracker-core = { version = "0.1.0", path = "../tracker-core" }
 tracker-store = { version = "0.1.0", path = "../tracker-store" }
 tracker-sync = { version = "0.1.0", path = "../tracker-sync", optional = true }

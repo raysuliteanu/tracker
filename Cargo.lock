@@ -2860,6 +2860,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tracker-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "toml",
+ "tracker-core",
+ "tracker-store",
+ "uuid",
+]
+
+[[package]]
 name = "tracker-cli"
 version = "0.1.0"
 dependencies = [
@@ -2878,11 +2892,10 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror",
  "tokio",
- "toml",
  "tracing",
  "tracing-subscriber",
+ "tracker-app",
  "tracker-core",
  "tracker-server",
  "tracker-store",

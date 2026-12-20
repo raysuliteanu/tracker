@@ -119,8 +119,8 @@ columns**. lazygit is the reference for keys and colour.
 tracker-app   application layer: store context and write path, name and
               project lookup, date/priority/recurrence parsing, config
               (what front ends need, such as the date format), import/export,
-              daemon wake (behind its own `sync` feature).
-              Depends on core, store, and sync (optional).
+              a hook the binary sets to wake the daemon after a write.
+              Depends on core and store.
 tracker-tui   ratatui front end. Library with one entry point, run().
               Depends on app, core, store.
 tracker-cli   the `tracker` binary, and a `tracker-tui` binary whose main
@@ -131,7 +131,8 @@ tracker-cli   the `tracker` binary, and a `tracker-tui` binary whose main
 
 - *Builder-check call:* `tracker-app` takes only what front ends share.
   `sync`, `daemon`, `config` editing, `admin` and `completions` stay in
-  `tracker-cli`, except the daemon wake that every write needs.
+  `tracker-cli`; the binary wakes the daemon through the after-write hook
+  (ADR 0012).
 - `tracker-app` returns plain data and typed errors (`thiserror`). It never
   prints, opens a pager or reads the terminal. Opening `$EDITOR` for notes is
   a front-end concern.
