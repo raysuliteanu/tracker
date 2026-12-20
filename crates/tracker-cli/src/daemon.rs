@@ -182,6 +182,14 @@ fn run(paths: &StorePaths) -> anyhow::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(50));
     };
+    // Debug builds only: a test stands in for a slow start (TRK-151).
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("TRACKER_DAEMON_TEST_DELAY_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     let mut context = Context::open()?;
     let enrollment = enrolled(&context)?;
     let (origin, secrets) = recorded(paths, &enrollment)?;
@@ -231,7 +239,8 @@ fn run(paths: &StorePaths) -> anyhow::Result<()> {
     .context("run the sync daemon")
 }
 
-/// Starts `tracker daemon run` detached, and waits until it holds its lock.
+/// Starts `tracker daemon run` detached, and waits until it holds its lock
+/// and answers on its socket, so a status right after sees all of it.
 fn start(paths: &StorePaths) -> anyhow::Result<u32> {
     {
         let context = Context::open()?;
@@ -245,7 +254,9 @@ fn start(paths: &StorePaths) -> anyhow::Result<u32> {
     let mut child = spawn_run(paths.home())?;
     let deadline = Instant::now() + WAIT;
     loop {
-        if let Some(pid) = daemon_pid(&paths.database())? {
+        if let Some(pid) = daemon_pid(&paths.database())?
+            && daemon_version(&socket(&paths.database())).is_some()
+        {
             return Ok(pid);
         }
         if let Some(status) = child.try_wait()? {

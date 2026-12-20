@@ -1104,3 +1104,29 @@ fn a_relay_refusal_names_its_request_id() {
     let id = regex_lite::Regex::new(r"\(relay request [0-9a-f]{16}\)").expect("regex");
     assert!(id.is_match(&stderr), "{stderr}");
 }
+
+#[test]
+fn daemon_start_returns_only_once_the_daemon_answers() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+    let _guard = StopDaemon(home.path(), url.clone());
+    // A slow start (TRK-151): the daemon holds its lock well before it
+    // listens. Debug builds read this delay; it widens what a slow CI
+    // machine showed.
+    let started = Command::new(env!("CARGO_BIN_EXE_tracker"))
+        .args(["daemon", "start"])
+        .env("TRACKER_HOME", home.path())
+        .env("TRACKER_RELAY_URL", &url)
+        .env("TRACKER_DAEMON_TEST_DELAY_MS", "700")
+        .output()
+        .expect("tracker should run");
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let status = daemon_status(home.path(), &url);
+    assert_eq!(status["running"], true);
+    assert!(status["version"].is_string(), "{status}");
+}
