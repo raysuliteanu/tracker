@@ -118,3 +118,39 @@ fn a_command_that_does_not_use_the_store_leaves_an_older_one_unchanged() {
         "a command that does not use the store must not migrate it"
     );
 }
+
+/// The names in a help page's "Commands:" section, in order, without clap's
+/// own `help`.
+fn command_names(args: &[&str]) -> Vec<String> {
+    let output = help(args);
+    let stdout = String::from_utf8(output.stdout).expect("help should be UTF-8");
+    stdout
+        .lines()
+        .skip_while(|line| *line != "Commands:")
+        .skip(1)
+        .take_while(|line| line.starts_with("  "))
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| *name != "help")
+        .map(str::to_owned)
+        .collect()
+}
+
+/// TRK-173: commands are listed alphabetically, at every level.
+#[test]
+fn help_lists_commands_alphabetically() {
+    let mut groups = vec![
+        vec!["--help"],
+        vec!["project", "--help"],
+        vec!["dep", "--help"],
+    ];
+    groups.extend([vec!["config", "--help"], vec!["admin", "--help"]]);
+    #[cfg(feature = "sync")]
+    groups.extend([vec!["sync", "--help"], vec!["daemon", "--help"]]);
+    for args in groups {
+        let names = command_names(&args);
+        assert!(!names.is_empty(), "{args:?}: {names:?}");
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted, "{args:?}");
+    }
+}

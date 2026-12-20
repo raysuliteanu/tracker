@@ -5,10 +5,15 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Parser)]
+// next_display_order = None lists subcommands alphabetically (TRK-173). It
+// is set only on commands that hold subcommands, so each command's own
+// options keep the order they are declared in; only the few global options
+// here sort too.
 #[command(
     name = "tracker",
     version,
-    about = "Offline-first personal task tracker"
+    about = "Offline-first personal task tracker",
+    next_display_order = None
 )]
 pub struct Cli {
     /// Emit versioned JSON on stdout.
@@ -253,6 +258,7 @@ impl From<SortArg> for tracker_core::TaskSort {
 }
 
 #[derive(Debug, Subcommand)]
+#[command(next_display_order = None)]
 pub enum DepCommand {
     /// Make a task depend on a blocker.
     Add(DependencyArgs),
@@ -269,6 +275,7 @@ pub struct DependencyArgs {
 }
 
 #[derive(Debug, Subcommand)]
+#[command(next_display_order = None)]
 pub enum ProjectCommand {
     /// List projects with their keys and open tasks.
     List {
@@ -304,6 +311,7 @@ pub enum RankingModeArg {
 }
 
 #[derive(Debug, Subcommand)]
+#[command(next_display_order = None)]
 pub enum AdminCommand {
     /// Drop and replay all derived views.
     Rebuild,
@@ -311,6 +319,7 @@ pub enum AdminCommand {
 
 #[cfg(feature = "sync")]
 #[derive(Debug, Subcommand)]
+#[command(next_display_order = None)]
 pub enum DaemonCommand {
     /// Start the daemon in the background.
     Start,
@@ -330,6 +339,7 @@ pub enum DaemonCommand {
 
 #[cfg(feature = "sync")]
 #[derive(Debug, Subcommand)]
+#[command(next_display_order = None)]
 pub enum SyncCommand {
     /// Create a sync account, or join one with its recovery phrase.
     Enable(SyncEnableArgs),
@@ -389,6 +399,7 @@ pub struct SyncEnableArgs {
 }
 
 #[derive(Debug, Subcommand)]
+#[command(next_display_order = None)]
 pub enum ConfigCommand {
     /// Show effective configuration.
     Show,
