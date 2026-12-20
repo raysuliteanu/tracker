@@ -411,7 +411,7 @@ Checked 2026-12-19 against the tests named below, which run in `just ci` and Git
 - [x] A build without the `sync` feature omits `sync`/`daemon` commands and sync/network/crypto crates, and passes local tests (`just without-sync`, in `just ci`).
 - [ ] **Release gate (open):** independent security review (M2-G.6), deferred by the owner. v1 is **not released** to other users until this is resolved.
 
-Also open, outside this list: M2-E.4's macOS reboot check (TRK-44) and M2-G.5's second-person run of the self-hosting guide (TRK-57).
+Also open, outside this list: M2-G.5's second-person run of the self-hosting guide (TRK-57). M2-E.4's reboot check (TRK-44) passed on Linux on 2026-12-18 and on macOS on 2026-12-19.
 
 ## 6. After v1
 
