@@ -44,10 +44,39 @@ pub fn import(context: &mut Context, document: ExportDocument) -> anyhow::Result
             import_state_to(writer, projects, tasks, dependencies)
         })?,
     };
+    if operations > 0 {
+        continue_as_owner(&mut context.store)?;
+    }
     Ok(Imported {
         operations,
         warnings,
     })
+}
+
+/// Makes the person who owns every imported project this store's local
+/// account, so later changes, and the person ID of an account enabled from
+/// this store, are theirs (TRK-187). Projects with several owners leave the
+/// local account alone: adopting an account settles them (ADR 0005).
+fn continue_as_owner(store: &mut tracker_store::Store) -> anyhow::Result<()> {
+    let view = store.load_summary().context("load imported view")?;
+    let mut owners = view.projects.values().map(|project| project.owner);
+    let Some(owner) = owners.next() else {
+        return Ok(());
+    };
+    if owners.any(|other| other != owner) {
+        return Ok(());
+    }
+    let write = store.begin_write().context("lock Tracker store")?;
+    let (account, _) = write
+        .ensure_identity(owner, tracker_core::DeviceId::from(uuid::Uuid::new_v4()))
+        .context("load local identity")?;
+    if account != owner {
+        write
+            .adopt_account(owner)
+            .context("adopt the projects' owner")?;
+    }
+    write.commit().context("commit local identity")?;
+    Ok(())
 }
 
 /// Writes the state, or with `log` the full operation log, to a new file at

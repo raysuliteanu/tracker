@@ -382,3 +382,49 @@ fn state_import_preserves_explicit_ranking_and_archived_projects() {
 
     assert_eq!(view(source.path()), view(destination.path()));
 }
+
+// TRK-187: a new account takes its person ID from the store's local account,
+// so after an import that must be the person who owns the projects, or
+// enabling sync ("starting over") leaves them owned by someone else.
+#[test]
+fn import_continues_as_the_person_who_owns_the_projects() {
+    let source = tempfile::tempdir().expect("source");
+    success(source.path(), &["add", "Owned"]);
+    success(source.path(), &["project", "add", "Work"]);
+    let (owner, _) = Store::open(source.path().join("tracker.sqlite3"))
+        .expect("store should open")
+        .local_identity()
+        .expect("identity should load")
+        .expect("source should have an identity");
+
+    for format in ["log", "state"] {
+        let export = source.path().join(format!("{format}.json"));
+        std::fs::write(
+            &export,
+            success(source.path(), &["export", "--format", format]),
+        )
+        .expect("write export");
+        let target = tempfile::tempdir().expect("target");
+        success(
+            target.path(),
+            &["import", export.to_str().expect("UTF-8 path")],
+        );
+        success(target.path(), &["project", "add", "After import"]);
+
+        let store = Store::open(target.path().join("tracker.sqlite3")).expect("store should open");
+        let (account, _) = store
+            .local_identity()
+            .expect("identity should load")
+            .expect("target should have an identity");
+        assert_eq!(account, owner, "{format} import");
+        let view = store.load_view().expect("view should load");
+        assert!(
+            view.projects.values().all(|project| project.owner == owner),
+            "{format} import: {:?}",
+            view.projects
+                .values()
+                .map(|p| (&p.name, p.owner))
+                .collect::<Vec<_>>()
+        );
+    }
+}
