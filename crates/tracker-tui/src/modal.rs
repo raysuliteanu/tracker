@@ -28,10 +28,13 @@ pub enum Modal {
 }
 
 /// What picking an option does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     /// Move a task to the project; asks first.
-    MoveTask { task: TaskId, target: ProjectId },
+    MoveTask {
+        task: TaskId,
+        target: ProjectId,
+    },
     /// Move every open task of `source` to the project; asks first.
     MoveAll {
         source: ProjectId,
@@ -46,9 +49,28 @@ pub enum Choice {
     /// First run: import an export file.
     ImportFile,
     /// Export the state, or with `log` the full log, to a file.
-    Export { log: bool },
+    Export {
+        log: bool,
+    },
     /// What the key does where the menu was opened.
     Key(char),
+    /// Open the picker or prompt for one filter.
+    Filter(FilterKind),
+    Label(Option<String>),
+    Status(Option<tracker_core::TaskStatus>),
+    Priority(Option<tracker_core::Priority>),
+    Sort(tracker_core::TaskSort),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterKind {
+    Label,
+    Status,
+    Due,
+    Priority,
+    Sort,
+    Reverse,
+    Clear,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,12 +82,14 @@ pub enum Purpose {
     RenameProject(ProjectId),
     ProjectKey(ProjectId),
     ImportPath,
+    Find,
+    FilterDue,
     ExportPath {
         log: bool,
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirmed {
     Cancel(TaskId),
     Archive(ProjectId),

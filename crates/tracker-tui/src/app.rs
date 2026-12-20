@@ -67,6 +67,31 @@ pub struct Row {
     pub blocked: bool,
 }
 
+/// The filters and sort of `tracker list` and `tracker find`. Next uses only
+/// the label, as `tracker next --label` does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filters {
+    pub label: Option<String>,
+    pub status: Option<TaskStatus>,
+    pub due: Option<jiff::civil::Date>,
+    pub priority: Option<tracker_core::Priority>,
+    pub sort: tracker_core::TaskSort,
+    pub reverse: bool,
+}
+
+impl Default for Filters {
+    fn default() -> Self {
+        Self {
+            label: None,
+            status: None,
+            due: None,
+            priority: None,
+            sort: tracker_core::TaskSort::Name,
+            reverse: false,
+        }
+    }
+}
+
 /// A transient line in the status bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
@@ -98,6 +123,9 @@ pub struct App {
     pub area: ratatui::layout::Rect,
     /// Whether the projects column lists archived projects too.
     pub show_archived: bool,
+    /// While set, the list shows what `tracker find` finds for it.
+    pub search: Option<String>,
+    pub filters: Filters,
     /// The store's `data_version` when last read; another process's write
     /// changes it.
     data_version: i64,
@@ -153,6 +181,8 @@ impl App {
             editing_notes: false,
             area: ratatui::layout::Rect::default(),
             show_archived: false,
+            search: None,
+            filters: Filters::default(),
             data_version: 0,
             quit: false,
         };
@@ -201,40 +231,60 @@ impl App {
             Scope::AllProjects => None,
             Scope::Project(project) => Some(project),
         };
-        self.rows = match self.list_view {
-            ListView::Next => rank(
-                &self.view,
-                jiff::ZonedDateTime::now().date(),
-                &RankFilter {
-                    project,
-                    label: None,
-                },
-            )
-            .into_iter()
-            .map(|ranked| Row {
-                task: ranked.task.id,
-                factors: ranked.factors,
-                blocked: !ranked.open_blockers.is_empty(),
-            })
-            .collect(),
-            ListView::All => {
-                let filter = tracker_store::ListFilter {
-                    project,
-                    ..tracker_store::ListFilter::default()
-                };
-                tracker_app::tasks::list_tasks(
-                    &self.context,
-                    &filter,
-                    tracker_core::TaskSort::Name,
-                    false,
-                )?
+        let filters = &self.filters;
+        let plain = |tasks: Vec<tracker_core::Task>, view: &View| -> Vec<Row> {
+            tasks
                 .into_iter()
                 .map(|task| Row {
                     task: task.id,
                     factors: Vec::new(),
-                    blocked: !open_blockers(&self.view, task.id).is_empty(),
+                    blocked: !open_blockers(view, task.id).is_empty(),
                 })
                 .collect()
+        };
+        self.rows = if let Some(text) = &self.search {
+            let tasks = tracker_app::tasks::find_tasks(
+                &self.context,
+                text,
+                project,
+                filters.label.as_deref(),
+                filters.sort,
+                filters.reverse,
+            )?;
+            plain(tasks, &self.view)
+        } else {
+            match self.list_view {
+                ListView::Next => rank(
+                    &self.view,
+                    jiff::ZonedDateTime::now().date(),
+                    &RankFilter {
+                        project,
+                        label: filters.label.clone(),
+                    },
+                )
+                .into_iter()
+                .map(|ranked| Row {
+                    task: ranked.task.id,
+                    factors: ranked.factors,
+                    blocked: !ranked.open_blockers.is_empty(),
+                })
+                .collect(),
+                ListView::All => {
+                    let filter = tracker_store::ListFilter {
+                        project,
+                        label: filters.label.clone(),
+                        status: filters.status,
+                        due: filters.due,
+                        priority: filters.priority,
+                    };
+                    let tasks = tracker_app::tasks::list_tasks(
+                        &self.context,
+                        &filter,
+                        filters.sort,
+                        filters.reverse,
+                    )?;
+                    plain(tasks, &self.view)
+                }
             }
         };
         Ok(())
@@ -336,8 +386,14 @@ impl App {
                 Focus::Tasks => self.focus = Focus::Detail,
                 Focus::Detail => {}
             },
+            KeyCode::Char('/') => self.find_prompt(),
+            KeyCode::Char('f') => self.filter_menu(),
             KeyCode::Esc => {
-                if self.zoomed {
+                if self.search.is_some() && self.focus != Focus::Projects {
+                    self.search = None;
+                    self.row = 0;
+                    self.load_rows()?;
+                } else if self.zoomed {
                     self.zoomed = false;
                 } else {
                     self.focus = match self.focus {
@@ -1012,6 +1068,81 @@ mod tests {
         press(&mut app, KeyCode::Char('J'));
         press(&mut app, KeyCode::Char('K'));
         assert_eq!(titles(&app), moved);
+    }
+
+    #[test]
+    fn find_shows_matches_until_esc() {
+        let (_dir, mut app) = app();
+        add(&mut app, "Inbox", "Write the report");
+        add(&mut app, "Inbox", "Call the bank");
+        press(&mut app, KeyCode::Char('/'));
+        type_text(&mut app, "report");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.rows.len(), 1);
+        assert_eq!(app.view.tasks[&app.rows[0].task].title, "Write the report");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.search, None);
+        assert_eq!(app.rows.len(), 2);
+    }
+
+    #[test]
+    fn filters_narrow_and_sort_the_all_view() {
+        let (_dir, mut app) = app();
+        tracker_app::tasks::add_task(
+            &mut app.context,
+            tracker_app::tasks::NewTask {
+                project: Some("Inbox".to_owned()),
+                title: "Labelled".to_owned(),
+                labels: vec!["work".to_owned()],
+                ..Default::default()
+            },
+        )
+        .expect("add");
+        add(&mut app, "Inbox", "Plain");
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Char('2'));
+        assert_eq!(app.rows.len(), 2);
+
+        // Label: any, then the labels in use with their counts.
+        press(&mut app, KeyCode::Char('f'));
+        press(&mut app, KeyCode::Enter);
+        let Some(Modal::Pick { options, .. }) = &app.modal else {
+            panic!("label picker");
+        };
+        assert_eq!(options[1].0, "work (1)");
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.rows.len(), 1);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("filters: label=work".to_owned()))
+        );
+
+        // Clear, then sort by title, reversed.
+        press(&mut app, KeyCode::Char('f'));
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.rows.len(), 2);
+        press(&mut app, KeyCode::Char('f'));
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('f'));
+        for _ in 0..5 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        press(&mut app, KeyCode::Enter);
+        let titles: Vec<_> = app
+            .rows
+            .iter()
+            .map(|row| app.view.tasks[&row.task].title.as_str())
+            .collect();
+        assert_eq!(titles, ["Plain", "Labelled"]);
+        assert_eq!(app.filters.summary(), "sort=title reversed");
     }
 
     #[test]

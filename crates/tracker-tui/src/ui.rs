@@ -274,9 +274,16 @@ fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             Some(ListItem::new(Line::from(spans)))
         })
         .collect();
-    let title = match app.list_view {
-        ListView::Next => "Next".to_owned(),
-        ListView::All => "All".to_owned(),
+    let view = match app.list_view {
+        ListView::Next => "Next",
+        ListView::All => "All",
+    };
+    let summary = app.filters.summary();
+    let title = match (&app.search, summary.is_empty()) {
+        (Some(text), true) => format!("Find {text:?} (Esc to go back)"),
+        (Some(text), false) => format!("Find {text:?} · {summary} (Esc to go back)"),
+        (None, true) => view.to_owned(),
+        (None, false) => format!("{view} · {summary}"),
     };
     let list = List::new(items)
         .block(block(app, theme, Focus::Tasks, title))

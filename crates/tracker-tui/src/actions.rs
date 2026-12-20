@@ -283,6 +283,14 @@ impl App {
 
     fn picked(&mut self, choice: Choice) {
         let prompt = match choice {
+            Choice::Filter(_)
+            | Choice::Label(_)
+            | Choice::Status(_)
+            | Choice::Priority(_)
+            | Choice::Sort(_) => {
+                self.picked_filter(choice);
+                return;
+            }
             Choice::Ranking { project, mode } => {
                 self.change_project(ProjectChange::Ranking {
                     project: project.to_string(),
@@ -490,7 +498,7 @@ impl App {
                 }
                 KeyCode::Enter => {
                     if let Some((_, choice)) = options.get(selected) {
-                        self.picked(*choice);
+                        self.picked(choice.clone());
                     }
                 }
                 KeyCode::Char('j') | KeyCode::Down => {
@@ -503,6 +511,21 @@ impl App {
                 }
                 KeyCode::Char('k') | KeyCode::Up => {
                     let selected = selected.saturating_sub(1);
+                    self.modal = Some(Modal::Pick {
+                        title,
+                        options,
+                        selected,
+                    });
+                }
+                KeyCode::Char('g') | KeyCode::Home => {
+                    self.modal = Some(Modal::Pick {
+                        title,
+                        options,
+                        selected: 0,
+                    });
+                }
+                KeyCode::Char('G') | KeyCode::End => {
+                    let selected = options.len().saturating_sub(1);
                     self.modal = Some(Modal::Pick {
                         title,
                         options,
@@ -527,6 +550,12 @@ impl App {
     }
 
     fn submit(&mut self, purpose: Purpose, value: Option<String>) {
+        // Empty clears these two; for the rest, empty means nothing to do.
+        match purpose {
+            Purpose::Find => return self.find(value),
+            Purpose::FilterDue => return self.filter_due(value),
+            _ => {}
+        }
         let Some(value) = value else {
             return;
         };
@@ -549,6 +578,7 @@ impl App {
                 // Selected, so `d` finishes what was just captured.
                 self.select_task(added);
             }
+            Purpose::Find | Purpose::FilterDue => {}
             Purpose::ImportPath => {
                 let path = expand_home(&value);
                 self.act(|app| {

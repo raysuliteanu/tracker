@@ -6,6 +6,7 @@
 mod actions;
 mod app;
 mod detail;
+mod filters;
 mod form;
 mod input;
 mod keys;
