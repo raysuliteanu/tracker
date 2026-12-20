@@ -13,3 +13,4 @@ editors/nvim/doc/tags
 
 # A per-person project file (TRK-149): project names are each store's own.
 .tracker.toml
+.superpowers/

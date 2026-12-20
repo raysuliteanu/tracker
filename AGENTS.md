@@ -19,8 +19,10 @@ tracker view <task>
 1. Run `tracker start <task>` before changing anything. If the task is already
    active, `start` changes nothing and warns on stderr that someone else may
    be working on it, and since when; ask before continuing.
-2. Read what the notes point to. For milestone tasks, the row in
-   `docs/implementation-plan.md` is authoritative, not the task title.
+2. Read what the notes point to. For M0–M2 tasks, the row in
+   `docs/implementation-plan.md` is authoritative, not the task title. From
+   M3 on, the task in Tracker is the plan: its notes point to the design
+   section it implements.
 3. Write a failing test, implement, and run `just ci`.
 4. Run `tracker done <task>` only after verification succeeds.
 
@@ -36,10 +38,12 @@ Label every new task:
 | `bug` | Defects in Tracker; add the milestone label too if it blocks one |
 | `enhancement` | Improvements that are not in the plan |
 
-Start the title of a plan task with its ID, such as `M2-B.1`, and point its
-notes to the plan row instead of copying the text. When you add, remove or
-change a plan task, update the plan and Tracker together, including
-dependencies (`tracker dep add <task> <blocker>`).
+Start the title of a plan task with its ID, such as `M2-B.1` or `M3-A.1`.
+Plan task-level work in Tracker, not in markdown: this is how Tracker is
+dogfooded. Markdown holds the overall plan and designs, for review. For
+M0–M2, point a task's notes to its plan row instead of copying the text, and
+change the plan and Tracker together. From M3 on, the task list exists only in
+Tracker; record dependencies there (`tracker dep add <task> <blocker>`).
 
 Record work you discover but will not do now as a new task, instead of leaving a
 TODO or widening the current change.

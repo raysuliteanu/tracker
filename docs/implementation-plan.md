@@ -14,7 +14,7 @@
   - New behavior has tests. Bug fixes get a test that fails before the fix.
   - Each task is its own commit or small set of commits, with a conventional commit message.
 - **Order:** tasks are listed in dependency order. For M2, the [dependency table](#task-dependencies) takes precedence. Tasks marked (p) can run in parallel with the task before them.
-- **Tracking:** once M0 passes, this plan's remaining work is tracked in Tracker itself (the PRD M0 gate). Until then it is tracked here. The first dogfood project is another project of the owner's (`~/src/contextus`), whose coding agent uses Tracker through an agent skill (M0-7.5).
+- **Tracking:** once M0 passes, this plan's remaining work is tracked in Tracker itself (the PRD M0 gate). Until then it is tracked here. **From M3 on, task-level planning lives only in Tracker**, as dogfooding: this plan and the milestone's design document give the outline, and each task's notes in Tracker hold or point to its details. Task tables in this plan stay for M0–M2 only. The first dogfood project is another project of the owner's (`~/src/contextus`), whose coding agent uses Tracker through an agent skill (M0-7.5).
 - **Architecture:** if a task needs a decision that `architecture.md` does not cover, record it as an ADR, because the architecture is the accepted baseline. Existing decisions are in the [ADR index](adr/README.md).
 - **Deviations from the PRD, agreed by the owner:**
   1. Ranking and the next list (AC-9 to AC-12) are in M0. PRD §15 leaves them out, but the M0 gate is dogfooding, and the next list is the default view.
@@ -420,11 +420,12 @@ Also open, outside this list: M2-G.5's second-person run of the self-hosting gui
 - **One-shot add with dependencies** (Tracker task `87f9abe4`): support a command such as `tracker add "Title" --deps fce8,fb5c` to create a task and its dependency edges without a separate `dep add`. Validate blocker IDs, same-project rules, and cycles before committing so invalid input does not leave a partial capture. Decide whether `--deps` is comma-separated, repeatable, or both during implementation.
 - **Pager for long result lists** (Tracker task `fcacf55d`): when human-readable views such as `list`, `next`, `find`, and `dep list` exceed the terminal height and stdout is a terminal, send them through `$PAGER`. Never invoke a pager for JSON, redirected output, completions, or non-interactive automation. Decide terminal-height fallbacks and explicit pager overrides during implementation, and test with a fake pager.
 
-### M3 — TUI (outlined)
+### M3 — TUI
 
+- Design: [`superpowers/specs/2026-12-19-tui-design.md`](superpowers/specs/2026-12-19-tui-design.md) (approved 2026-12-19). Tasks: `tracker list --project tracker --label m3`; TRK-58 is blocked by all of them.
 - Entry criteria: the CLI is stable. The store and core APIs support the queries the TUI needs.
-- Work: a `tracker-tui` crate with `ratatui`. Views: next list with explanation, project view, task detail, capture. It writes through the same core and store. It refreshes on store change.
-- Exit criteria: every CLI workflow for M0 and M1 is possible in the TUI. Changes appear in the CLI and TUI on refresh (PRD §12.2). The "keystrokes to capture and finish" measure is measurable (PRD §13).
+- Work: move the CLI's application layer into a shared `tracker-app` crate, then a `tracker-tui` crate with `ratatui`, run as `tracker tui` or `tracker-tui`. Three columns: projects (with All projects) and views, the task list, task detail. It writes through the same library and refreshes on store change.
+- Exit criteria: every task-management workflow from M0 and M1 is possible in the TUI (config, sync, daemon, admin and completions excluded; import only on first run). Changes appear in the CLI and TUI on refresh (PRD §12.2). The "keystrokes to capture and finish" measure is measurable (PRD §13).
 
 ### M4 — Web UI (outlined)
 
