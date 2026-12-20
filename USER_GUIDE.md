@@ -640,6 +640,7 @@ account, including its history.
 | What happened | What to do |
 | --- | --- |
 | A device was wiped or replaced | Join again with the phrase. Everything synced before comes back. Changes that were never synced from the lost device are gone. |
+| A device's database is damaged, or you want to rebuild it from its history | Restore it from a log export and join again (below). Its secrets are kept. |
 | The phrase is lost, but a device still works | Synced data stays usable on that device, but no device can be added. Start over (below) to get a new phrase. |
 | The phrase and every device are lost | The data cannot be recovered by anyone, including the relay's operator. |
 | The phrase leaked, or a device was stolen | Start over (below). Tracker cannot remove a device from an account, and whoever has the phrase or the device can still read what was already synced. |
@@ -653,6 +654,43 @@ in the local history. Every step can be repeated, so an interrupted repair can
 simply run again, and local history is never deleted. With `--relay <origin>` it
 does the same against another relay and switches to it only when it succeeds;
 it is the only way to move an enrolled store, and it restarts a running daemon.
+
+#### Restoring a database from a log export
+
+A log export holds every change ([§10](#export-and-import)), so a device can
+rebuild its database from one, keep its sync secrets, and join its account
+again. Here the device being restored is called alice, and another device on
+the same account is called bob. On alice:
+
+1. If the database still opens, send its last changes and export its history:
+
+   ```sh
+   tracker sync now
+   tracker export --format log > ~/tracker-log.json
+   ```
+
+   Otherwise use your latest log export ([Backups](#backups)).
+2. Stop the daemon: `tracker daemon stop`.
+3. Move the database aside, not the whole data directory: keep `secrets/`
+   where it is ([§8](#where-files-live)). On macOS:
+
+   ```sh
+   mkdir ~/tracker-old
+   mv ~/Library/Application\ Support/tracker/tracker.sqlite3* ~/tracker-old/
+   ```
+
+4. Import the history into the new, empty database:
+   `tracker import ~/tracker-log.json`.
+5. Join the account again with the phrase:
+   `tracker sync enable --relay <origin> --join`. Changes that reached the
+   relay after the export come back now, and nothing already on the relay is
+   sent again.
+6. Run `tracker sync now` on alice and then on bob. Both should list the same
+   tasks.
+
+Alice joins as a new device: the relay keeps its old device ID, unused, since a
+device cannot be removed from an account. Once alice works, delete
+`~/tracker-old`. Without sync, steps 1 to 4 are the whole restore.
 
 #### Starting over
 
