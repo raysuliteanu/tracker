@@ -6,3 +6,5 @@ git-cliff = "2.14.2"
 cargo-dist = "0.34.0"
 # Checks the GitHub Actions workflows: actionlint .github/workflows/*.yml
 actionlint = "1.7.12"
+# Runs the Neovim plugin's tests (just nvim-test); CI pins the same version.
+neovim = "0.13.0"

@@ -37,6 +37,14 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y zsh fish
       - run: rustup target add wasm32-unknown-unknown
       - run: just ci
+      - name: Neovim plugin
+        env:
+          NVIM_VERSION: v0.13.0
+        run: |
+          curl -fsSL "https://github.com/neovim/neovim/releases/download/$NVIM_VERSION/nvim-linux-x86_64.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/nvim-linux-x86_64/bin:$PATH"
+          nvim --version | head -1
+          just nvim-test
       - name: Linux Secret Service key storage
         run: |
           sudo apt-get install -y dbus gnome-keyring

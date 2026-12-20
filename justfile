@@ -34,6 +34,11 @@ completions shell dir="":
         echo "start a new shell, or run: rm -f ~/.zcompdump* && exec zsh"
     fi
 
+# Test the Neovim plugin in headless Neovim against a fresh debug build.
+nvim-test:
+    cargo build -p tracker-cli
+    TRACKER_BIN="$PWD/target/debug/tracker" nvim --headless -u NONE -l editors/nvim/tests/run.lua
+
 fmt-check:
     cargo fmt --all -- --check
 
