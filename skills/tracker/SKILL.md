@@ -53,7 +53,7 @@ tracker dep remove <task> <blocker>
 tracker project            # the project add would use here (.tracker.toml, default_project, Inbox)
 tracker project list [--all]
 tracker project add <name> [--key <key>]
-tracker project key <name-or-key-or-id> <new-key>
+tracker project key [<name-or-key-or-id> [<new-key>]]   # prints the key unless given a new one
 tracker project rename <name-or-id> <new-name>
 tracker project archive <name-or-id>
 tracker project ranking <name-or-id> computed|explicit

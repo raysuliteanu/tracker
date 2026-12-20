@@ -99,6 +99,9 @@ fn run_command(cli: Cli) -> anyhow::Result<()> {
             command: Some(ProjectCommand::List { all }),
         })) => list_projects(all, json),
         Some(Command::Project(ProjectArgs {
+            command: Some(ProjectCommand::Key { id, key: None }),
+        })) => project_key(id.as_deref(), json),
+        Some(Command::Project(ProjectArgs {
             command: Some(command),
         })) => project(command, json),
         #[cfg(feature = "tui")]
@@ -324,7 +327,13 @@ fn project(command: ProjectCommand, json: bool) -> anyhow::Result<()> {
             unreachable!("project list is dispatched to list_projects")
         }
         ProjectCommand::Add { name, key } => ProjectChange::Add { name, key },
-        ProjectCommand::Key { id, key } => ProjectChange::Key { project: id, key },
+        ProjectCommand::Key {
+            id: Some(id),
+            key: Some(key),
+        } => ProjectChange::Key { project: id, key },
+        ProjectCommand::Key { .. } => {
+            unreachable!("project key without a new key is dispatched to project_key")
+        }
         ProjectCommand::Rename { id, name } => ProjectChange::Rename { project: id, name },
         ProjectCommand::Archive { id } => ProjectChange::Archive { project: id },
         ProjectCommand::Ranking { id, mode } => ProjectChange::Ranking {
@@ -1000,6 +1009,30 @@ fn current_project(json: bool) -> anyhow::Result<()> {
         .get(&project)
         .context("the resolved project should exist")?;
     outln!("{}", project.name)?;
+    Ok(())
+}
+
+/// The key of the named project, or of the one in effect here (TRK-180).
+fn project_key(id: Option<&str>, json: bool) -> anyhow::Result<()> {
+    let mut context = Context::open()?;
+    context.ensure_inbox()?;
+    let project = context.project(id)?;
+    if json {
+        return print_project(&context, project);
+    }
+    let view = context.view()?;
+    let project = view
+        .projects
+        .get(&project)
+        .context("the resolved project should exist")?;
+    let Some(key) = &project.key else {
+        return Err(crate::error::AppError::not_found(format!(
+            "project {} has no key yet; set one with tracker project key {} <key>",
+            project.name, project.name
+        ))
+        .into());
+    };
+    outln!("{key}")?;
     Ok(())
 }
 

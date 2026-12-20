@@ -299,9 +299,11 @@ Anywhere a command takes a project, use its name, its key or its full ID.
 A project's **key** is the prefix of its task names, such as `TRK` in `TRK-12`.
 It has 2 to 10 letters or digits and starts with a letter; one-letter keys from
 older versions still work. `project add` derives one from the name, such as
-`YC` for "YouTube channel", unless you pass `--key`, and prints it. After
-`project key` changes it, names with the old key still work, and no other
-project can take it.
+`YC` for "YouTube channel", unless you pass `--key`, and prints it.
+`tracker project key` prints the key of the project in effect where you run it,
+and `tracker project key Work` that of Work. After `tracker project key Work WK`
+changes it, names with the old key still work, and no other project can take
+it.
 
 Numbers count up within a project and are never reused. If two devices give out
 the same number before they sync, both tasks keep it and are shown with part of

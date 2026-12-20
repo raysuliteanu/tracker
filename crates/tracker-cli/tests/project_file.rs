@@ -203,3 +203,26 @@ fn bare_project_prints_the_project_in_effect() {
         stderr(&missing)
     );
 }
+
+/// TRK-180: `tracker project key` prints a key unless given a new one.
+#[test]
+fn project_key_prints_the_key_without_a_new_one() {
+    let fixture = Fixture::new();
+    let here = fixture.run_in(&fixture.sub(), &["project", "key"]);
+    assert!(here.status.success(), "{}", stderr(&here));
+    assert_eq!(stdout(&here), "CON\n");
+
+    let named = fixture.run_in(&fixture.sub(), &["project", "key", "Inbox"]);
+    assert_eq!(stdout(&named), "INBOX\n");
+
+    let json = fixture.run_in(&fixture.sub(), &["--json", "project", "key"]);
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).expect("JSON");
+    assert_eq!(json["result"]["data"]["key"], "CON");
+
+    let set = fixture.run_in(&fixture.sub(), &["project", "key", "contextus", "CTX"]);
+    assert!(set.status.success(), "{}", stderr(&set));
+    assert_eq!(
+        stdout(&fixture.run_in(&fixture.sub(), &["project", "key"])),
+        "CTX\n"
+    );
+}

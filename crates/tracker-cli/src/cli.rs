@@ -297,8 +297,13 @@ pub enum ProjectCommand {
         #[arg(long)]
         key: Option<String>,
     },
-    /// Change the prefix of a project's task names. Names with the old one still work.
-    Key { id: String, key: String },
+    /// Print a project's key, the prefix of its task names; with a new key,
+    /// change it. Names with the old one still work. Without a project, the
+    /// project in effect here.
+    Key {
+        id: Option<String>,
+        key: Option<String>,
+    },
     /// Rename a project.
     Rename { id: String, name: String },
     /// Archive a project.
