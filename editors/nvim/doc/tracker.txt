@@ -1,0 +1,129 @@
+*tracker.txt*  Tracker tasks from Neovim, through the tracker CLI
+
+==============================================================================
+CONTENTS                                                    *tracker-contents*
+
+  1. Introduction ............................................ |tracker|
+  2. Requirements ............................... |tracker-requirements|
+  3. Commands ....................................... |tracker-commands|
+  4. Keymaps ......................................... |tracker-keymaps|
+  5. Picker ........................................... |tracker-picker|
+  6. Setup ............................................. |tracker-setup|
+  7. Health ........................................... |tracker-health|
+
+==============================================================================
+1. INTRODUCTION                                                      *tracker*
+
+Add, list, find, view, start and finish Tracker tasks without leaving
+Neovim. The plugin runs the installed `tracker` program, so it behaves as
+the command line does: the same store, default project, date format,
+messages and errors. Nothing blocks the editor while `tracker` runs.
+
+Results and errors appear as notifications: the line `tracker` prints, such
+as "added INBOX-7", or its error.
+
+==============================================================================
+2. REQUIREMENTS                                         *tracker-requirements*
+
+- Neovim 0.10 or later.
+- `tracker` on your PATH, or named with the `cmd` option (|tracker-setup|).
+- Optional: snacks.nvim, for a picker with previews and keys to start and
+  finish tasks (|tracker-picker|). Without it, lists use |vim.ui.select()|.
+
+==============================================================================
+3. COMMANDS                                    *tracker-commands* *:Tracker*
+
+:Tracker [next]         Open tasks in rank order (`tracker next`), in a
+                        picker.
+
+:Tracker add [title]    Add a task. Without a title, asks for one. The
+                        title is passed as it is, quotes and all.
+
+:Tracker find {text}    Tasks whose title or notes contain {text}, in a
+                        picker.
+
+:Tracker view [task]    Show the task in a floating window, as
+                        `tracker view` prints it. q or <Esc> closes it.
+
+:Tracker start [task]   Mark the task active.
+
+:Tracker done [task]    Mark the task done.
+
+:Tracker config         Show `tracker config show` and `tracker config path`
+                        together in a floating window.
+
+                                                        *tracker-task-name*
+For view, start and done, [task] defaults to the task name under the
+cursor, such as TRK-12 in a commit message or a note; surrounding
+punctuation is ignored. With no name under the cursor, the next picker
+opens to choose one.
+
+==============================================================================
+4. KEYMAPS                                                   *tracker-keymaps*
+
+|tracker-setup| maps these in Normal mode, under the prefix <leader>T
+(neotest and others often use <leader>t):
+
+  <leader>Tn    next
+  <leader>Ta    add a task
+  <leader>Tf    find tasks (asks for the text)
+  <leader>Tv    view task
+  <leader>Ts    start task
+  <leader>Td    finish task
+  <leader>Tc    configuration
+
+With which-key.nvim, the prefix shows as the group "tracker". Change the
+prefix with `prefix`, or turn the keymaps off with `keymaps = false`.
+
+==============================================================================
+5. PICKER                                                     *tracker-picker*
+
+Each line shows a task's name and title, and the tasks blocking it, as
+`tracker next` does. In snacks.nvim's picker, the preview shows
+`tracker view` for the task under the cursor, and:
+
+  <CR>            view the task
+  s  /  <A-s>     start the task
+  d  /  <A-x>     finish the task
+
+s and d act in the list's Normal mode (press <Esc> once in the search box);
+<A-s> and <A-x> (Alt) also work while typing. The picker's title shows the
+keys. After start or done the list refreshes.
+
+On macOS, the <A-...> keys need the terminal to send Option as Alt (or
+Meta); otherwise use s and d. Change the keys with `picker_keys`.
+
+Without snacks.nvim, |vim.ui.select()| lists the same tasks; choosing one
+views it.
+
+==============================================================================
+6. SETUP                                                       *tracker-setup*
+
+:Tracker works without setup. Call setup to add keymaps or change options;
+with lazy.nvim, `opts = {}` calls it. The defaults:
+>lua
+    require("tracker").setup({
+      cmd = "tracker",          -- the tracker program
+      env = nil,                -- extra environment, such as
+                                -- { TRACKER_HOME = "/path/to/store" }
+      keymaps = true,
+      prefix = "<leader>T",
+      picker_keys = {
+        start = { "s", "<A-s>" },
+        done = { "d", "<A-x>" },
+      },
+    })
+<
+Installing from a checkout of the Tracker repository, with lazy.nvim:
+>lua
+    { dir = "~/src/tracker/editors/nvim", name = "tracker.nvim", opts = {} }
+<
+==============================================================================
+7. HEALTH                                                     *tracker-health*
+
+`:checkhealth tracker` reports whether the plugin can work: the Neovim
+version, where `tracker` was found (or that it was not), its version,
+whether its JSON output is a version this plugin reads, the config and
+database paths it uses, and whether snacks.nvim is installed.
+
+ vim:tw=78:ts=8:ft=help:norl:

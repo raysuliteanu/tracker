@@ -707,6 +707,13 @@ prompt, so a script is never stuck waiting.
 | 5 | Sync failed, including an unreachable relay |
 | 141 | The reader of the output stopped early, as `head` does; not an error |
 
+### Neovim
+
+The Neovim plugin in [`editors/nvim`](editors/nvim/README.md) adds, lists,
+finds, views, starts and finishes tasks from the editor, through the installed
+`tracker`: `:Tracker`, `<leader>T` keymaps, and the task name under the cursor
+as the default task. See its README to install it, then `:help tracker`.
+
 ### The agent skill
 
 `skills/tracker/SKILL.md` teaches AI coding agents to use Tracker: the

@@ -10,6 +10,8 @@ people and AI agents alike.
 
 `just install` installs `tracker` from the checkout, and `just completions zsh` (or `bash`, `fish`) then updates its shell completions.
 
+The Neovim plugin in `editors/nvim` has its own tests: `just nvim-test` runs them in headless Neovim (mise pins the version CI uses) against a fresh debug build and a temporary store.
+
 The Rust toolchain is pinned in `rust-toolchain.toml`. `rustup` selects it automatically.
 
 ```sh

@@ -70,6 +70,7 @@ number, such as `INBOX-1`.
 - [Architecture](ARCHITECTURE.md): how Tracker is built, with diagrams.
 - [Self-hosting a sync relay](docs/self-hosting.md).
 - [JSON schemas](docs/json-schema.md) for scripts.
+- [Neovim plugin](editors/nvim/README.md): Tracker from your editor.
 - [Contributing](CONTRIBUTING.md): building, testing and releasing Tracker.
 
 ## License
