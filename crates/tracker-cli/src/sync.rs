@@ -346,6 +346,17 @@ pub fn warning() -> Option<String> {
             "warning: sync is failing: {error}; run tracker sync status"
         ));
     }
+    let unsupported = store.unsupported_op_count().ok()?;
+    if unsupported > 0 {
+        let (changes, verb) = if unsupported == 1 {
+            ("change", "is")
+        } else {
+            ("changes", "are")
+        };
+        return Some(format!(
+            "warning: {unsupported} {changes} from a newer version of Tracker {verb} kept but not applied; upgrade tracker"
+        ));
+    }
     let (pending, _, _) = store.sync_counts().ok()?;
     let since = now_ms().ok()?.checked_sub(status.last_success?)?;
     (pending > 0 && since > OFFLINE_LIMIT_MS).then(|| {

@@ -601,6 +601,11 @@ whoever runs the relay, and they can find the request in its log. Being offline
 is normal and is not reported, until a week passes without a successful sync
 while changes wait.
 
+When another device runs a newer version of Tracker, some of its changes may
+use a format this version does not know. They are kept, and every command
+prints `warning: N changes from a newer version of Tracker are kept but not
+applied; upgrade tracker`. Upgrading applies them.
+
 - **A change too large for the relay.** A change larger than the relay accepts
   (64 KiB by default) is not sent. Tracker's field limits keep new changes
   under it, but a task created by an older version, with very long notes, can

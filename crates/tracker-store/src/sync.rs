@@ -592,6 +592,31 @@ impl Store {
         Ok(())
     }
 
+    /// How many stored ops this version keeps but cannot fold, because a newer
+    /// version wrote them.
+    pub fn unsupported_op_count(&self) -> Result<u64, Error> {
+        let mut statement = self
+            .connection()
+            .prepare("SELECT kind, kind_ver, COUNT(*) FROM ops GROUP BY kind, kind_ver")?;
+        let groups = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut count = 0;
+        for group in groups {
+            let (kind, version, n) = group?;
+            let supported = u16::try_from(version)
+                .is_ok_and(|version| tracker_core::is_supported(&kind.into(), version));
+            if !supported {
+                count += u64::try_from(n).map_err(|_| Error::ValueOutOfRange("count"))?;
+            }
+        }
+        Ok(count)
+    }
+
     /// Counts of local ops waiting to upload, held ops and rejected records.
     pub fn sync_counts(&self) -> Result<(u64, u64, u64), Error> {
         let count = |sql: &str| -> Result<u64, Error> {

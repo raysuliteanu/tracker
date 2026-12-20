@@ -1130,3 +1130,37 @@ fn daemon_start_returns_only_once_the_daemon_answers() {
     assert_eq!(status["running"], true);
     assert!(status["version"].is_string(), "{status}");
 }
+
+// TRK-186: ops from a newer version are kept and skipped; say so, as the
+// architecture promises (§5.2), until an upgrade applies them.
+#[test]
+fn changes_from_a_newer_version_warn_until_upgrade() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+    let quiet = tracker(home.path(), &url, &["list"], None);
+    assert!(String::from_utf8_lossy(&quiet.stderr).is_empty());
+
+    let store = tracker_store::Store::open(home.path().join("tracker.sqlite3")).expect("store");
+    let device = tracker_core::DeviceId::from_bytes([7; 16]);
+    let newer = tracker_core::Op {
+        id: tracker_core::OpId::from_bytes([7; 16]),
+        device,
+        actor: tracker_core::ActorId::from_bytes([7; 16]),
+        hlc: tracker_core::Hlc::new(1, 0, device),
+        project: tracker_core::ProjectId::from_bytes([7; 16]),
+        kind: tracker_core::OpKind::TaskSet,
+        kind_ver: 999,
+        body: Vec::new(),
+    };
+    store
+        .append_op(&newer, tracker_store::Origin::Remote, 1)
+        .expect("append");
+
+    let stderr =
+        String::from_utf8_lossy(&tracker(home.path(), &url, &["list"], None).stderr).into_owned();
+    assert!(
+        stderr.contains("warning: 1 change from a newer version of Tracker is kept but not applied; upgrade tracker"),
+        "{stderr}"
+    );
+}

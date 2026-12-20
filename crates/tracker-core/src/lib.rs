@@ -34,7 +34,7 @@ pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, TaskId};
 pub use inbox::{INBOX_NAME, default_project, ensure_inbox};
 pub use moving::{MovedTasks, move_tasks, moved_task_id, moved_to};
 pub use naming::{TaskNames, assign_missing_names, normalize_key, set_project_key};
-pub use op::{Op, OpKind, encode_body};
+pub use op::{Op, OpKind, encode_body, is_supported};
 pub use payload::{
     Dependency, LabelChange, ProjectCreate, ProjectSet, RecurrenceChange, TaskCreate, TaskLabel,
     TaskSet,

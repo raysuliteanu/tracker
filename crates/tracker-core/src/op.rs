@@ -92,15 +92,21 @@ where
     Ok(encoded)
 }
 
+/// Whether this version folds ops of this kind and version; it keeps and
+/// skips the others until an upgrade (architecture §5.2).
+pub fn is_supported(kind: &OpKind, kind_ver: u16) -> bool {
+    match (kind, kind_ver) {
+        (OpKind::Unknown(_), _) => false,
+        (_, 1) => true,
+        (kind, 2) => *kind != OpKind::DepAdd,
+        (OpKind::TaskSet, 3) => true,
+        _ => false,
+    }
+}
+
 impl Op {
     pub fn is_supported(&self) -> bool {
-        match (&self.kind, self.kind_ver) {
-            (OpKind::Unknown(_), _) => false,
-            (_, 1) => true,
-            (kind, 2) => *kind != OpKind::DepAdd,
-            (OpKind::TaskSet, 3) => true,
-            _ => false,
-        }
+        is_supported(&self.kind, self.kind_ver)
     }
 
     /// Whether the body decodes for a supported kind and version. The fold skips
