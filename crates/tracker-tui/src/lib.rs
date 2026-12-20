@@ -3,9 +3,12 @@
 //! `tracker-tui`. It has no rules of its own; every change goes through the
 //! same library calls as the CLI.
 
+mod actions;
 mod app;
 mod detail;
+mod input;
 mod keys;
+mod modal;
 mod theme;
 mod ui;
 

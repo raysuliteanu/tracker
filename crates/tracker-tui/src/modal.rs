@@ -1,0 +1,40 @@
+//! Pop-ups over the columns: prompts, confirmations and pickers. Each one
+//! collects input first; the store is written only once the user confirms,
+//! so no write lock is held while they type.
+
+use tracker_core::{ProjectId, TaskId};
+
+use crate::input::Input;
+
+pub enum Modal {
+    /// One line of text; `purpose` says what Enter does with it.
+    Prompt {
+        title: String,
+        input: Input,
+        purpose: Purpose,
+    },
+    /// A `y`/`n` question before something hard to undo.
+    Confirm { prompt: String, action: Confirmed },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    QuickAdd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirmed {
+    Cancel(TaskId),
+    #[allow(dead_code)]
+    Archive(ProjectId),
+}
+
+impl Modal {
+    pub fn prompt(title: impl Into<String>, purpose: Purpose) -> Self {
+        Self::Prompt {
+            title: title.into(),
+            input: Input::default(),
+            purpose,
+        }
+    }
+}

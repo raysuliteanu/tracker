@@ -3,7 +3,9 @@
 
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use tracker_app::{Context, projects::ProjectSummary};
-use tracker_core::{Factor, ProjectId, RankFilter, TaskId, View, open_blockers, rank};
+use tracker_core::{Factor, ProjectId, RankFilter, TaskId, TaskStatus, View, open_blockers, rank};
+
+use crate::modal::Modal;
 
 /// The three columns, left to right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +89,7 @@ pub struct App {
     pub zoomed: bool,
     pub help: bool,
     pub message: Option<Message>,
+    pub modal: Option<Modal>,
     /// The store's `data_version` when last read; another process's write
     /// changes it.
     data_version: i64,
@@ -121,6 +124,7 @@ impl App {
             zoomed: false,
             help: false,
             message: None,
+            modal: None,
             data_version: 0,
             quit: false,
         };
@@ -241,6 +245,10 @@ impl App {
             self.quit = true;
             return Ok(());
         }
+        if self.modal.is_some() {
+            self.handle_modal(key);
+            return Ok(());
+        }
         if self.help {
             if matches!(key.code, KeyCode::Esc | KeyCode::Char('?' | 'q')) {
                 self.help = false;
@@ -250,6 +258,22 @@ impl App {
         self.message = None;
         match key.code {
             KeyCode::Char('q') => self.quit = true,
+            KeyCode::Char('a') => self.quick_add(),
+            KeyCode::Char('s') if self.focus != Focus::Projects => {
+                self.set_status(TaskStatus::Active);
+            }
+            KeyCode::Char('d') if self.focus != Focus::Projects => {
+                self.set_status(TaskStatus::Done);
+            }
+            KeyCode::Char('w') if self.focus != Focus::Projects => {
+                self.set_status(TaskStatus::Waiting);
+            }
+            KeyCode::Char('c') if self.focus != Focus::Projects => {
+                self.set_status(TaskStatus::Cancelled);
+            }
+            KeyCode::Char('o') if self.focus != Focus::Projects => {
+                self.set_status(TaskStatus::Pending);
+            }
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('+') => self.zoomed = !self.zoomed,
             KeyCode::Char('l') | KeyCode::Tab | KeyCode::Right => {
@@ -399,6 +423,106 @@ mod tests {
         .expect("add task");
         assert!(app.refresh_if_changed().expect("poll"));
         assert_eq!(app.rows.len(), 1);
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for c in text.chars() {
+            press(app, KeyCode::Char(c));
+        }
+    }
+
+    /// PRD §13: keystrokes to capture and finish, from the Next view.
+    #[test]
+    fn capture_and_finish_takes_three_keystrokes_plus_the_title() {
+        let (_dir, mut app) = app();
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('2'));
+        assert!(matches!(app.scope, Scope::Project(_)));
+
+        let title = "Buy milk";
+        press(&mut app, KeyCode::Char('a'));
+        type_text(&mut app, title);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('d'));
+
+        let view = app.context.view().expect("view");
+        let task = view
+            .tasks
+            .values()
+            .find(|task| task.title == title)
+            .expect("captured");
+        assert_eq!(task.status, TaskStatus::Done);
+        assert_eq!(app.message, Some(Message::Info("done INBOX-1".to_owned())));
+    }
+
+    #[test]
+    fn quick_add_under_all_projects_goes_to_the_inbox() {
+        let (_dir, mut app) = app();
+        assert_eq!(app.scope, Scope::AllProjects);
+        press(&mut app, KeyCode::Char('a'));
+        type_text(&mut app, "Somewhere");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.message, Some(Message::Info("added INBOX-1".to_owned())));
+    }
+
+    #[test]
+    fn cancel_asks_first_and_errors_show_in_the_status_bar() {
+        let (_dir, mut app) = app();
+        add(&mut app, "Inbox", "Task");
+        press(&mut app, KeyCode::Char('c'));
+        assert!(app.modal.is_some());
+        press(&mut app, KeyCode::Char('n'));
+        assert!(app.modal.is_none());
+        assert_eq!(
+            app.view.tasks.values().next().expect("task").status,
+            TaskStatus::Pending
+        );
+
+        press(&mut app, KeyCode::Char('c'));
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(
+            app.message,
+            Some(Message::Info("cancelled INBOX-1".to_owned()))
+        );
+
+        // Next leaves out cancelled tasks; All shows it, and it cannot start.
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('s'));
+        assert!(
+            matches!(app.message, Some(Message::Error(_))),
+            "{:?}",
+            app.message
+        );
+        assert!(!app.should_quit());
+    }
+
+    #[test]
+    fn finishing_a_blocked_task_warns() {
+        let (_dir, mut app) = app();
+        add(&mut app, "Inbox", "Blocker");
+        tracker_app::tasks::add_task(
+            &mut app.context,
+            tracker_app::tasks::NewTask {
+                project: Some("Inbox".to_owned()),
+                title: "Blocked".to_owned(),
+                deps: vec!["INBOX-1".to_owned()],
+                ..Default::default()
+            },
+        )
+        .expect("add");
+        app.reload().expect("reload");
+        let blocked = app.context.task("INBOX-2").expect("task");
+        app.select_task(Some(blocked));
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(
+            app.message,
+            Some(Message::Warning(
+                "done INBOX-2; completed blocked task; open blockers: Blocker".to_owned()
+            ))
+        );
     }
 
     #[test]

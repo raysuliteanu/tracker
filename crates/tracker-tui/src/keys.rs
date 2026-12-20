@@ -19,7 +19,16 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
         Focus::Projects => {
             keys.insert(0, ("j k", "choose a project or view"));
         }
-        Focus::Tasks | Focus::Detail => {}
+        Focus::Tasks | Focus::Detail => {
+            keys.splice(
+                0..0,
+                [
+                    ("a", "add a task (title only)"),
+                    ("s d w", "start / done / wait"),
+                    ("c o", "cancel / reopen"),
+                ],
+            );
+        }
     }
     keys
 }
@@ -27,7 +36,7 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
 pub fn hints(focus: Focus) -> String {
     let specific = match focus {
         Focus::Projects => "j/k choose",
-        Focus::Tasks => "j/k move  ⏎ detail",
+        Focus::Tasks => "a add  s start  d done  w wait  c cancel  o reopen",
         Focus::Detail => "j/k scroll",
     };
     format!("{specific}  h/l column  + zoom  ? help  q quit")

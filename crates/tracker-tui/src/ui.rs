@@ -13,6 +13,7 @@ use tracker_core::TaskStatus;
 use crate::{
     App, MIN_HEIGHT, MIN_WIDTH,
     app::{Entry, Focus, ListView, Message, Scope},
+    modal::Modal,
     theme::Theme,
 };
 
@@ -40,6 +41,41 @@ pub fn render(frame: &mut Frame, app: &App) {
     render_status(frame, app, &theme, status);
     if app.help {
         render_help(frame, app, &theme, main);
+    }
+    if let Some(modal) = &app.modal {
+        render_modal(frame, modal, &theme, main);
+    }
+}
+
+fn render_modal(frame: &mut Frame, modal: &Modal, theme: &Theme, area: Rect) {
+    match modal {
+        Modal::Prompt { title, input, .. } => {
+            let popup = centered(area, 70, 3);
+            frame.render_widget(Clear, popup);
+            frame.render_widget(
+                Paragraph::new(input.text.clone()).block(
+                    Block::bordered()
+                        .title(format!(" {title} (Enter to save, Esc to cancel) "))
+                        .border_style(theme.border(true)),
+                ),
+                popup,
+            );
+            let before = input.text.chars().take(input.cursor).count();
+            let x = popup.x + 1 + u16::try_from(before).unwrap_or(u16::MAX);
+            frame.set_cursor_position((x.min(popup.right().saturating_sub(2)), popup.y + 1));
+        }
+        Modal::Confirm { prompt, .. } => {
+            let text = format!("{prompt} (y/n)");
+            let width = u16::try_from(text.chars().count()).unwrap_or(u16::MAX) + 4;
+            let popup = centered(area, width, 3);
+            frame.render_widget(Clear, popup);
+            frame.render_widget(
+                Paragraph::new(text)
+                    .alignment(Alignment::Center)
+                    .block(Block::bordered().border_style(theme.warning())),
+                popup,
+            );
+        }
     }
 }
 
