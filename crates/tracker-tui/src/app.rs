@@ -294,6 +294,8 @@ impl App {
             KeyCode::Char('D') if self.focus != Focus::Projects => self.dependencies(),
             KeyCode::Char('m') => self.move_picker(),
             KeyCode::Char('x') => self.action_menu(),
+            KeyCode::Char('J') if self.focus != Focus::Projects => self.reorder(false),
+            KeyCode::Char('K') if self.focus != Focus::Projects => self.reorder(true),
             KeyCode::Char(key @ ('n' | 'r' | 'K' | 'X' | 'R' | '.'))
                 if self.focus == Focus::Projects =>
             {
@@ -964,6 +966,52 @@ mod tests {
         mouse(&mut app, MouseEventKind::ScrollDown, 80, 10);
         assert_eq!(app.focus, Focus::Detail);
         assert_eq!(app.detail_scroll, 1);
+    }
+
+    #[test]
+    fn j_and_k_reorder_tasks_in_explicit_ranking() {
+        let (_dir, mut app) = app();
+        for title in ["One", "Two", "Three"] {
+            add(&mut app, "Inbox", title);
+        }
+        press(&mut app, KeyCode::Char('K'));
+        assert!(
+            matches!(app.message, Some(Message::Error(_))),
+            "computed ranking"
+        );
+
+        tracker_app::projects::change_project(
+            &mut app.context,
+            tracker_app::projects::ProjectChange::Ranking {
+                project: "Inbox".to_owned(),
+                mode: tracker_core::RankingMode::Explicit,
+            },
+        )
+        .expect("explicit");
+        app.reload().expect("reload");
+        let titles = |app: &App| -> Vec<String> {
+            app.rows
+                .iter()
+                .map(|row| app.view.tasks[&row.task].title.clone())
+                .collect()
+        };
+        // The selection followed its task to wherever explicit order put it.
+        press(&mut app, KeyCode::Char('g'));
+        let first = titles(&app);
+        press(&mut app, KeyCode::Char('K'));
+        assert!(
+            matches!(&app.message, Some(Message::Info(text)) if text.ends_with("already first"))
+        );
+        press(&mut app, KeyCode::Char('J'));
+        let moved = titles(&app);
+        assert_eq!(
+            moved,
+            [first[1].clone(), first[0].clone(), first[2].clone()]
+        );
+        assert_eq!(app.row, 1, "the moved task stays selected");
+        press(&mut app, KeyCode::Char('J'));
+        press(&mut app, KeyCode::Char('K'));
+        assert_eq!(titles(&app), moved);
     }
 
     #[test]

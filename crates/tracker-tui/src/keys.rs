@@ -40,6 +40,7 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
                     ("e", "edit the task"),
                     ("D", "dependencies: a add, x remove"),
                     ("m", "move to another project"),
+                    ("J K", "move down / up (explicit ranking)"),
                     ("s d w", "start / done / wait"),
                     ("c o", "cancel / reopen"),
                 ],

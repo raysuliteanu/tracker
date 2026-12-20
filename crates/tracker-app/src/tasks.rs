@@ -409,3 +409,163 @@ pub fn dependency_line(display_ids: &DisplayIds, dependency: &DependencyLink) ->
         dependency.blocker.status
     )
 }
+
+/// Moves `task` one place up or down in its project's explicit order, as
+/// `tracker edit --position` would, in one transaction. Only the moved task's
+/// position changes, unless some tasks have none yet: then every open task
+/// in the project is numbered in its current order first. Returns whether the
+/// task moved (it may already be first or last).
+pub fn reorder(context: &mut Context, task: TaskId, up: bool) -> anyhow::Result<bool> {
+    context.write(|writer| {
+        let view = writer.view();
+        let current = view
+            .tasks
+            .get(&task)
+            .ok_or_else(|| AppError::not_found("task was not found"))?;
+        let project = view
+            .projects
+            .get(&current.project)
+            .ok_or_else(|| AppError::not_found("project was not found"))?;
+        if project.ranking != tracker_core::RankingMode::Explicit {
+            return Err(AppError::conflict(format!(
+                "{} uses computed ranking; set it to explicit to order tasks by hand",
+                project.name
+            ))
+            .into());
+        }
+        let mut order = explicit_order(view, current.project);
+        let Some(index) = order.iter().position(|(id, _)| *id == task) else {
+            return Err(AppError::conflict("only open tasks have a place in the order").into());
+        };
+        let target = if up {
+            index.checked_sub(1)
+        } else {
+            Some(index + 1).filter(|next| *next < order.len())
+        };
+        let Some(target) = target else {
+            return Ok(false);
+        };
+        let moved = order.remove(index);
+        order.insert(target, moved);
+        let before = target.checked_sub(1).map(|i| order[i].1.clone());
+        let after = order.get(target + 1).map(|(_, position)| position.clone());
+        // Unpositioned tasks sort last, so if both neighbours have positions,
+        // so does every task before them.
+        let positioned = [&before, &after]
+            .iter()
+            .all(|neighbour| neighbour.as_ref().is_none_or(Option::is_some));
+        let changes = positioned
+            .then(|| position_between(before.flatten().as_deref(), after.flatten().as_deref()))
+            .flatten()
+            .map_or_else(|| renumber(&order), |position| vec![(task, position)]);
+        for (id, position) in changes {
+            let meta = writer.next_meta()?;
+            let patch = TaskPatch {
+                explicit_position: Some(Some(position)),
+                ..TaskPatch::default()
+            };
+            let op = set_task_fields(writer.view(), id, patch, meta)?;
+            writer.append(&op)?;
+        }
+        Ok(true)
+    })
+}
+
+/// A project's open tasks in explicit order, as ranking sorts them.
+fn explicit_order(view: &tracker_core::View, project: ProjectId) -> Vec<(TaskId, Option<String>)> {
+    let mut tasks: Vec<_> = view
+        .tasks
+        .values()
+        .filter(|task| {
+            task.project == project
+                && matches!(task.status, TaskStatus::Pending | TaskStatus::Active)
+        })
+        .collect();
+    tasks.sort_by(|left, right| {
+        match (&left.explicit_position, &right.explicit_position) {
+            (Some(left), Some(right)) => left.cmp(right),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+        .then_with(|| left.id.cmp(&right.id))
+    });
+    tasks
+        .into_iter()
+        .map(|task| (task.id, task.explicit_position.clone()))
+        .collect()
+}
+
+/// Fresh positions for every task, in order.
+fn renumber(order: &[(TaskId, Option<String>)]) -> Vec<(TaskId, String)> {
+    order
+        .iter()
+        .enumerate()
+        .map(|(index, (id, _))| (*id, format!("{:04}", index + 1)))
+        .collect()
+}
+
+const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// A position that sorts as text strictly between `lo` and `hi` (either end
+/// open), from digits and lowercase letters; `None` if the neighbours use
+/// other characters or leave no room.
+fn position_between(lo: Option<&str>, hi: Option<&str>) -> Option<String> {
+    let digits = |text: &str| -> Option<Vec<u32>> {
+        text.bytes()
+            .map(|byte| DIGITS.iter().position(|d| *d == byte).map(|i| i as u32))
+            .collect()
+    };
+    let lo_digits = lo.map_or(Some(Vec::new()), digits)?;
+    let hi_digits = match hi {
+        Some(hi) => digits(hi)?,
+        None => vec![36],
+    };
+    let width = lo_digits.len().max(hi_digits.len()) + 1;
+    let pad = |mut value: Vec<u32>| {
+        value.resize(width, 0);
+        value
+    };
+    let (lo_digits, hi_digits) = (pad(lo_digits), pad(hi_digits));
+    // (lo + hi) / 2 in base 36, most significant digit first.
+    let mut sum = vec![0_u32; width];
+    let mut carry = 0;
+    for i in (0..width).rev() {
+        let total = lo_digits[i] + hi_digits[i] + carry;
+        sum[i] = total % 36;
+        carry = total / 36;
+    }
+    let mut remainder = carry;
+    let mut middle = String::with_capacity(width);
+    for digit in sum {
+        let value = remainder * 36 + digit;
+        middle.push(char::from(DIGITS[(value / 2) as usize]));
+        remainder = value % 2;
+    }
+    let middle = middle.trim_end_matches('0').to_owned();
+    let above = lo.is_none_or(|lo| middle.as_str() > lo);
+    let below = hi.is_none_or(|hi| middle.as_str() < hi);
+    (!middle.is_empty() && above && below).then_some(middle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::position_between;
+
+    #[test]
+    fn positions_fall_strictly_between_their_neighbours() {
+        for (lo, hi) in [
+            (None, None),
+            (Some("a"), Some("b")),
+            (Some("a"), Some("a1")),
+            (Some("m"), None),
+            (None, Some("1")),
+            (Some("0001"), Some("0002")),
+        ] {
+            let middle = position_between(lo, hi).expect("room");
+            assert!(lo.is_none_or(|lo| middle.as_str() > lo), "{lo:?} {middle}");
+            assert!(hi.is_none_or(|hi| middle.as_str() < hi), "{hi:?} {middle}");
+        }
+        assert_eq!(position_between(Some("A"), None), None, "not our digits");
+    }
+}

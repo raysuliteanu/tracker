@@ -403,6 +403,24 @@ impl App {
         });
     }
 
+    /// `J`/`K`: move the task down or up in its project's explicit order.
+    pub(crate) fn reorder(&mut self, up: bool) {
+        let Some(task) = self.selected_task() else {
+            return;
+        };
+        self.act(|app| {
+            let moved = tasks::reorder(&mut app.context, task, up)?;
+            let name = app.context.display_task(task)?;
+            Ok(Message::Info(match (moved, up) {
+                (true, true) => format!("moved {name} up"),
+                (true, false) => format!("moved {name} down"),
+                (false, true) => format!("{name} is already first"),
+                (false, false) => format!("{name} is already last"),
+            }))
+        });
+        self.select_task(Some(task));
+    }
+
     pub(crate) fn set_status(&mut self, status: TaskStatus) {
         let Some(task) = self.selected_task() else {
             return;
