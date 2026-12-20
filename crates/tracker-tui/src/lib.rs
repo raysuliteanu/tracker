@@ -20,6 +20,9 @@ pub use app::App;
 pub const MIN_WIDTH: u16 = 100;
 pub const MIN_HEIGHT: u16 = 24;
 
+/// How long to wait for input before checking the store for outside changes.
+const POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Runs the TUI until the user quits. Refuses to start without a terminal,
 /// since scripts should use the CLI (AC-22).
 pub fn run() -> anyhow::Result<()> {
@@ -35,7 +38,12 @@ pub fn run() -> anyhow::Result<()> {
     let result = (|| -> anyhow::Result<()> {
         while !app.should_quit() {
             terminal.draw(|frame| ui::render(frame, &app))?;
-            app.handle(event::read()?)?;
+            if event::poll(POLL)? {
+                app.handle(event::read()?)?;
+            } else if let Err(error) = app.refresh_if_changed() {
+                // Shown rather than fatal, so a busy store does not end the TUI.
+                app.message = Some(app::Message::Error(format!("{error:#}")));
+            }
         }
         Ok(())
     })();

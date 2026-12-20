@@ -87,6 +87,9 @@ pub struct App {
     pub zoomed: bool,
     pub help: bool,
     pub message: Option<Message>,
+    /// The store's `data_version` when last read; another process's write
+    /// changes it.
+    data_version: i64,
     quit: bool,
 }
 
@@ -118,6 +121,7 @@ impl App {
             zoomed: false,
             help: false,
             message: None,
+            data_version: 0,
             quit: false,
         };
         app.reload()?;
@@ -136,6 +140,7 @@ impl App {
     /// Reads the store again, keeping the selected task and project where
     /// they still exist.
     pub fn reload(&mut self) -> anyhow::Result<()> {
+        self.data_version = self.context.store.data_version()?;
         let selected = self.selected_task();
         self.view = self.context.view()?;
         self.projects = tracker_app::projects::project_summaries(&self.context, false)?;
@@ -200,6 +205,16 @@ impl App {
             }
         };
         Ok(())
+    }
+
+    /// Reloads if another process (the CLI, sync) changed the store since
+    /// the last read. Returns whether it did.
+    pub fn refresh_if_changed(&mut self) -> anyhow::Result<bool> {
+        if self.context.store.data_version()? == self.data_version {
+            return Ok(false);
+        }
+        self.reload()?;
+        Ok(true)
     }
 
     pub fn selected_task(&self) -> Option<TaskId> {
@@ -362,6 +377,28 @@ mod tests {
         assert_eq!(app.list_view, ListView::All);
         assert_eq!(app.rows.len(), 2);
         assert!(app.rows.iter().any(|row| row.task == first));
+    }
+
+    #[test]
+    fn a_write_from_another_process_appears_on_the_next_poll() {
+        let (dir, mut app) = app();
+        assert!(
+            !app.refresh_if_changed().expect("poll"),
+            "nothing changed yet"
+        );
+        let store = tracker_store::Store::open(dir.path().join("tracker.db")).expect("store");
+        let mut other = Context::with_store(store);
+        tracker_app::tasks::add_task(
+            &mut other,
+            tracker_app::tasks::NewTask {
+                project: Some("Inbox".to_owned()),
+                title: "From the CLI".to_owned(),
+                ..Default::default()
+            },
+        )
+        .expect("add task");
+        assert!(app.refresh_if_changed().expect("poll"));
+        assert_eq!(app.rows.len(), 1);
     }
 
     #[test]
