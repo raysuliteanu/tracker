@@ -92,16 +92,18 @@ function M.view(task)
 end
 
 ---@param task string|nil
-function M.start(task)
+---@param after fun()|nil called once tracker succeeds
+function M.start(task, after)
   with_task(task, function(name)
-    run_and_notify({ "start", name })
+    run_and_notify({ "start", name }, after)
   end)
 end
 
 ---@param task string|nil
-function M.done(task)
+---@param after fun()|nil called once tracker succeeds
+function M.done(task, after)
   with_task(task, function(name)
-    run_and_notify({ "done", name })
+    run_and_notify({ "done", name }, after)
   end)
 end
 
@@ -126,15 +128,18 @@ local function pick_from(args, title)
     if not r.ok then
       return notify_error(r.error)
     end
+    if #r.data.result.data == 0 then
+      return vim.notify("no tasks", vim.log.levels.INFO, { title = "Tracker" })
+    end
     require("tracker.picker").pick(title, r.data.result.data, {
       view = function(item)
         M.view(item.name)
       end,
-      start = function(item)
-        M.start(item.name)
+      start = function(item, after)
+        M.start(item.name, after)
       end,
-      done = function(item)
-        M.done(item.name)
+      done = function(item, after)
+        M.done(item.name, after)
       end,
     }, function(done)
       cli.run(args, { json = true }, function(again)

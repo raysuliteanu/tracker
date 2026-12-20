@@ -1,0 +1,118 @@
+--- Task lists in a picker: snacks.nvim's when it is installed, with a preview
+--- and keys to start and finish tasks; otherwise vim.ui.select.
+local M = {}
+
+--- A task as `tracker next` shows it: name, title, and open blockers.
+local function text(task)
+  local line = task.name .. " " .. task.title
+  if task.blocked_by and #task.blocked_by > 0 then
+    local titles = vim.tbl_map(function(blocker)
+      return blocker.title
+    end, task.blocked_by)
+    line = line .. " [blocked by: " .. table.concat(titles, ", ") .. "]"
+  end
+  return line
+end
+
+local function split(output)
+  return vim.split(output:gsub("\n+$", ""), "\n", { plain = true })
+end
+
+local function snacks_pick(snacks, title, tasks, actions, refresh)
+  local keys = require("tracker").options.picker_keys
+  local function to_items(list)
+    return vim.tbl_map(function(task)
+      return { text = text(task), task = task }
+    end, list)
+  end
+  local current = to_items(tasks)
+  local previews = {}
+
+  -- Plain letters act in the list's normal mode; <A-…> keys also while typing.
+  local list_keys, input_keys = {}, {}
+  for _, action in ipairs({ "start", "done" }) do
+    for _, key in ipairs(keys[action] or {}) do
+      list_keys[key] = action
+      if key:match("^<") then
+        input_keys[key] = { action, mode = { "n", "i" } }
+      end
+    end
+  end
+
+  local function act(action)
+    return function(picker, item)
+      if not item then
+        return
+      end
+      actions[action](item.task, function()
+        previews = {}
+        refresh(function(again)
+          current = to_items(again)
+          picker:find()
+        end)
+      end)
+    end
+  end
+
+  snacks.picker.pick({
+    title = string.format(
+      "%s   %s start  %s done",
+      title,
+      table.concat(keys.start or {}, "/"),
+      table.concat(keys.done or {}, "/")
+    ),
+    finder = function()
+      return current
+    end,
+    format = function(item)
+      return { { item.text } }
+    end,
+    preview = function(ctx)
+      local name = ctx.item.task.name
+      if previews[name] then
+        ctx.preview:set_lines(previews[name])
+        return
+      end
+      ctx.preview:set_lines({ "…" })
+      require("tracker.cli").run({ "view", name }, {}, function(r)
+        previews[name] = r.ok and split(r.stdout) or { r.error }
+        -- Only if the picker still shows this task.
+        local ok, shown = pcall(function()
+          return ctx.picker:current()
+        end)
+        if ok and shown and shown.task and shown.task.name == name then
+          ctx.preview:set_lines(previews[name])
+        end
+      end)
+    end,
+    confirm = function(picker, item)
+      picker:close()
+      if item then
+        actions.view(item.task)
+      end
+    end,
+    actions = { start = act("start"), done = act("done") },
+    win = { input = { keys = input_keys }, list = { keys = list_keys } },
+  })
+end
+
+--- Shows `tasks` in a picker titled `title`. `actions.view(task)`,
+--- `actions.start(task, after)` and `actions.done(task, after)` act on a task;
+--- `refresh(done)` fetches the list again and passes it to `done`.
+---@param title string
+---@param tasks table[]
+---@param actions { view: fun(task: table), start: fun(task: table, after: fun()), done: fun(task: table, after: fun()) }
+---@param refresh fun(done: fun(tasks: table[]))
+function M.pick(title, tasks, actions, refresh)
+  local has_snacks, snacks = pcall(require, "snacks")
+  if has_snacks and type(snacks) == "table" and snacks.picker and snacks.picker.pick then
+    return snacks_pick(snacks, title, tasks, actions, refresh)
+  end
+  vim.ui.select(tasks, { prompt = title, format_item = text }, function(task)
+    if task then
+      actions.view(task)
+    end
+  end)
+end
+
+return M
