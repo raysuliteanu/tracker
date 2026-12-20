@@ -258,7 +258,7 @@ Ranking is a pure function in `tracker-core`: `rank(view, now: Date, filter) -> 
   | Priority | high > medium > low > none |
   | Active over pending | fixed bonus |
   | Blocked | large penalty, enough to rank below all unblocked tasks |
-  | Age | tie-break only: oldest `created` first |
+  | Age | tie-break only: oldest `created` first, then lowest task number |
 
 - **Explicit mode:** the project's tasks sorted by position. Cross-project merge maps position `i` of `n` to a score in the computed range, where position 1 is the top (PRD §7.3). The mapping is one function and is documented.
 - **Explanation:** the same function returns `Vec<Factor { name, value, contribution }>`. `--explain` renders it. There is no separate "explain" code path, so the explanation cannot disagree with the order.

@@ -83,6 +83,8 @@ pub fn rank<'a>(view: &'a View, today: Date, filter: &RankFilter) -> Vec<RankedT
             .score
             .cmp(&left.score)
             .then_with(|| left.task.created.cmp(&right.task.created))
+            // Same millisecond: numbers count up in creation order (TRK-189).
+            .then_with(|| left.task.number.cmp(&right.task.number))
             .then_with(|| left.task.id.cmp(&right.task.id))
     });
     ranked

@@ -326,3 +326,46 @@ fn project_and_label_filters_narrow_without_rescoring() {
             .all(|task| task.task.labels.contains("work"))
     );
 }
+
+// TRK-189: tasks with the same score and created time ranked by their random
+// IDs. Names count up in creation order, so INBOX-1 now comes before INBOX-2.
+#[test]
+fn equal_tasks_created_in_the_same_millisecond_rank_by_number() {
+    let mut view = view(&fixture());
+    let mut template = view
+        .tasks
+        .values()
+        .next()
+        .cloned()
+        .expect("fixture has tasks");
+    template.status = TaskStatus::Pending;
+    template.due = None;
+    template.priority = None;
+    template.labels = BTreeSet::new();
+    template.explicit_position = None;
+    template.created = 1;
+    view.projects
+        .get_mut(&template.project)
+        .expect("task's project")
+        .ranking = RankingMode::Computed;
+    view.tasks.clear();
+    // The lower number has the higher ID, so ID order alone gets it wrong.
+    for (byte, number) in [(9_u8, 1_u32), (1, 2)] {
+        let id = TaskId::from_bytes([byte; 16]);
+        view.tasks.insert(
+            id,
+            Task {
+                id,
+                number: Some(number),
+                ..template.clone()
+            },
+        );
+    }
+
+    let today = parse_due_date(&fixture().today).expect("fixture today should be valid");
+    let numbers: Vec<_> = rank(&view, today, &RankFilter::default())
+        .iter()
+        .map(|ranked| ranked.task.number)
+        .collect();
+    assert_eq!(numbers, [Some(1), Some(2)]);
+}
