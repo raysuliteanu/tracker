@@ -17,7 +17,7 @@ There is no usage telemetry. Evidence comes from the local operation log. Run:
 just dogfood-status
 ```
 
-This reports task-affecting operations in `contextus` by local calendar day, recent activity, and open bugs. It provides evidence for ongoing validation, not a fixed-duration completion gate.
+This reports task-affecting operations in every project by local calendar day (pass `--project NAME` to `scripts/dogfood-status.py` for one project), recent activity, and open bugs. It provides evidence for ongoing validation, not a fixed-duration completion gate.
 
 To check rebuild consistency, compare state exports immediately before and after a rebuild:
 

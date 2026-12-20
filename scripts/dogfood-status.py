@@ -15,19 +15,23 @@ def export(format_name):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--project", default="texeron")
+    # A day counts when Tracker was used in any project (TRK-182).
+    parser.add_argument("--project", help="Count only this project's activity")
     parser.add_argument("--start", required=True, help="First dogfood day, YYYY-MM-DD")
     parser.add_argument("--days", type=int, default=7)
     args = parser.parse_args()
 
     state = export("state")
     log = export("log")
-    project = next(
-        (project for project in state["projects"] if project["name"] == args.project),
-        None,
-    )
-    if project is None:
-        raise SystemExit(f"project {args.project!r} was not found")
+    project_id = None
+    if args.project is not None:
+        project = next(
+            (project for project in state["projects"] if project["name"] == args.project),
+            None,
+        )
+        if project is None:
+            raise SystemExit(f"project {args.project!r} was not found")
+        project_id = project["id"]
 
     start = datetime.strptime(args.start, "%Y-%m-%d").date()
     expected = {start + timedelta(days=index) for index in range(args.days)}
@@ -38,14 +42,14 @@ def main():
         .astimezone()
         .date()
         for op in log["ops"]
-        if op["project"] == project["id"] and op["kind"] in task_kinds
+        if op["kind"] in task_kinds and project_id in (None, op["project"])
     }
     observed = active_dates & expected
     missing = sorted(expected - active_dates)
     today = datetime.now().date()
     activity_passed = today >= end and not missing
 
-    print(f"project: {args.project}")
+    print(f"project: {args.project or 'all'}")
     print(f"dogfood days: {len(observed)}/{args.days}")
     print(f"required completion date: {end}")
     print(f"activity criterion: {'met' if activity_passed else 'pending'}")

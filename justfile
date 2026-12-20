@@ -142,7 +142,7 @@ dogfood-reset:
 
 # Summarize daily dogfood activity and open bugs from the local operation log.
 dogfood-status:
-    python3 scripts/dogfood-status.py --project texeron --start 2026-12-13 --days 7
+    python3 scripts/dogfood-status.py --start 2026-12-13 --days 7
 
 # Run tracker sync now on both devices first.
 # Compare this device's state with HOST's over ssh, to check sync converged (TRK-56).
