@@ -297,8 +297,8 @@ TRK-58 is the parent. At approval the work was split into four phases:
 - **D, documentation and exit check** (TRK-171), then module doc comments
   across the workspace (TRK-175), added by the owner as a v2 release
   criterion.
-- **E, release** (TRK-119): cargo-release and publishing to crates.io, which
-  the owner moved into v2 on 2026-12-19.
+- Publishing to crates.io (TRK-119) was briefly part of v2, then taken out
+  the same day; v2 ships as GitHub release binaries.
 
 ## Left to the builder
 
