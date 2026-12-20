@@ -26,6 +26,13 @@ allow = ["CC0-1.0"]
 crate = "hex-conservative"
 allow = ["CC0-1.0"]
 
+# Zlib is a short permissive licence. ratatui's layout solver (kasuari, via
+# hashbrown) needs foldhash, and the architecture chose ratatui for the TUI
+# (TRK-159). Scoped to this crate until the owner approves Zlib in general.
+[[licenses.exceptions]]
+crate = "foldhash"
+allow = ["Zlib"]
+
 # Mozilla's root certificate list. rustls-platform-verifier uses it only on
 # wasm32, which tracker-sync is never built for; native builds use the
 # operating system's certificate authorities.

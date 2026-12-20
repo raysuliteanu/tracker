@@ -74,6 +74,18 @@ without-sync:
         exit 1
     fi
 
+# The CLI without the `tui` feature: lints, tests, and no ratatui or
+# crossterm (ADR 0012).
+without-tui:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo clippy -p tracker-cli --all-targets --no-default-features --features sync -- -D warnings
+    cargo nextest run -p tracker-cli --no-default-features --features sync --no-tests=pass
+    if cargo tree -p tracker-cli --no-default-features --features sync -e normal | grep -E "tracker-tui|ratatui|crossterm"; then
+        echo "the CLI without tui depends on the crates above" >&2
+        exit 1
+    fi
+
 wasm-check:
     cargo check --target wasm32-unknown-unknown -p tracker-core -p tracker-crypto
 
@@ -141,4 +153,4 @@ docker-test:
 coverage:
     cargo llvm-cov --locked --fail-under-lines 90
 
-ci: fmt-check lint test deny crate-deps wasm-check without-sync
+ci: fmt-check lint test deny crate-deps wasm-check without-sync without-tui

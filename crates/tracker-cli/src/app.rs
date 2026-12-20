@@ -24,6 +24,14 @@ use crate::{
     tasks::{self, project_filter},
 };
 
+/// Runs the terminal UI, as `tracker tui` and the `tracker-tui` binary do.
+#[cfg(feature = "tui")]
+pub fn run_tui() -> anyhow::Result<()> {
+    #[cfg(feature = "sync")]
+    tracker_app::set_after_write(crate::daemon::nudge);
+    tracker_tui::run()
+}
+
 pub fn run(cli: Cli) -> anyhow::Result<()> {
     #[cfg(feature = "sync")]
     tracker_app::set_after_write(crate::daemon::nudge);
@@ -84,6 +92,8 @@ fn run_command(cli: Cli) -> anyhow::Result<()> {
         // Read-only, unlike the other project commands.
         Some(Command::Project(ProjectCommand::List { all })) => list_projects(all, json),
         Some(Command::Project(command)) => project(command, json),
+        #[cfg(feature = "tui")]
+        Some(Command::Tui) => run_tui(),
         Some(Command::Admin(AdminCommand::Rebuild)) => {
             let mut store = tracker_store::Store::open_default().context("open Tracker store")?;
             if let Some(warning) = tracker_app::import::skipped_warning(&store.all_ops()?) {

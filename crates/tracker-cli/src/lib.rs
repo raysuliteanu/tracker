@@ -26,6 +26,8 @@ mod pager;
 mod sync;
 
 pub use app::run;
+#[cfg(feature = "tui")]
+pub use app::run_tui;
 pub use cli::Cli;
 #[cfg(feature = "sync")]
 pub use sync::warning as sync_warning;

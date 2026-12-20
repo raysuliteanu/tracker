@@ -78,6 +78,9 @@ pub enum Command {
     },
     /// Import a state or log export into an empty store.
     Import { path: PathBuf },
+    /// Open the terminal UI.
+    #[cfg(feature = "tui")]
+    Tui,
 }
 
 #[derive(Debug, Args)]

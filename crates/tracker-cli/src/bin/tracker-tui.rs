@@ -1,0 +1,20 @@
+//! `tracker-tui`: the same as `tracker tui`, for people who would rather not
+//! type the subcommand (ADR 0012).
+
+use tracker_cli::error::AppError;
+
+fn main() {
+    let version = match env!("GIT_SHA") {
+        "unknown" => env!("CARGO_PKG_VERSION").to_owned(),
+        sha => format!("{} ({sha})", env!("CARGO_PKG_VERSION")),
+    };
+    // Only --help and --version; clap rejects anything else with exit code 2.
+    clap::Command::new("tracker-tui")
+        .about("Open Tracker's terminal UI, the same as `tracker tui`")
+        .version(&*version.leak())
+        .get_matches();
+    if let Err(error) = tracker_cli::run_tui() {
+        eprintln!("error: {error:#}");
+        std::process::exit(AppError::exit_code(&error));
+    }
+}

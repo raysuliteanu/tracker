@@ -11,6 +11,12 @@ repository.workspace = true
 name = "tracker"
 path = "src/main.rs"
 
+# Same as `tracker tui` (ADR 0012).
+[[bin]]
+name = "tracker-tui"
+path = "src/bin/tracker-tui.rs"
+required-features = ["tui"]
+
 [lints]
 workspace = true
 
@@ -30,14 +36,17 @@ tracker-app = { version = "0.1.0", path = "../tracker-app" }
 tracker-core = { version = "0.1.0", path = "../tracker-core" }
 tracker-store = { version = "0.1.0", path = "../tracker-store" }
 tracker-sync = { version = "0.1.0", path = "../tracker-sync", optional = true }
+tracker-tui = { version = "0.1.0", path = "../tracker-tui", optional = true }
 uuid = { version = "1.29.3", features = ["v4", "v7"] }
 zeroize = { version = "1", optional = true }
 
 [features]
 # Sync, the daemon and their commands. Without it the binary is local-only
 # and has no crypto or network code. A future `sharing` feature implies it.
-default = ["sync"]
+default = ["sync", "tui"]
 sync = ["dep:tracker-sync", "dep:rpassword", "dep:zeroize"]
+# The terminal UI: `tracker tui` and the `tracker-tui` binary.
+tui = ["dep:tracker-tui"]
 
 [dev-dependencies]
 assert_cmd = "2.2.2"

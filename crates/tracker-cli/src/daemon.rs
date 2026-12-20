@@ -155,7 +155,7 @@ fn spawn_run(home: &Path) -> anyhow::Result<std::process::Child> {
         .mode(0o600)
         .open(home.join("daemon.log"))
         .context("open the daemon log")?;
-    Command::new(std::env::current_exe().context("find the tracker binary")?)
+    Command::new(tracker_binary()?)
         .args(["daemon", "run"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -164,6 +164,19 @@ fn spawn_run(home: &Path) -> anyhow::Result<std::process::Child> {
         .process_group(0)
         .spawn()
         .context("start the daemon")
+}
+
+/// The `tracker` binary, which runs the daemon. From `tracker-tui`, that is
+/// the `tracker` installed beside it.
+fn tracker_binary() -> anyhow::Result<PathBuf> {
+    let current = std::env::current_exe().context("find the tracker binary")?;
+    if current
+        .file_stem()
+        .is_some_and(|name| name == "tracker-tui")
+    {
+        return Ok(current.with_file_name("tracker"));
+    }
+    Ok(current)
 }
 
 /// Runs the sync loop until stopped. It ends by itself if sync is disabled,
