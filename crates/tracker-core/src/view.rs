@@ -1,3 +1,6 @@
+//! The view the fold builds: projects, tasks and dependencies, with each
+//! field's register so a later op can be compared against it.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;

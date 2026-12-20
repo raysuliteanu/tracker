@@ -1,3 +1,6 @@
+//! The operating system's random number generator, for `tracker-crypto`,
+//! which takes its randomness from the caller.
+
 use tracker_crypto::{EntropyError, SecureRandom};
 
 /// The operating system's random source. Use it for every key, nonce and ID.

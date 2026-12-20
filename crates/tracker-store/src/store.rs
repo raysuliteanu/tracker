@@ -1,3 +1,6 @@
+//! Opening the SQLite store: WAL, the busy timeout, migrations, and
+//! `data_version` so front ends can notice another connection's writes.
+
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},

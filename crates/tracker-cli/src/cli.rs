@@ -1,3 +1,5 @@
+//! The command line, defined with clap: every command, its options and help.
+
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -362,6 +364,8 @@ pub struct SyncRepairArgs {
 #[derive(Debug, Args)]
 pub struct SyncEnableArgs {
     /// The relay's HTTPS origin, such as https://relay.example.
+    // The comment is also `--help` text, where a link would show its brackets.
+    #[allow(rustdoc::bare_urls)]
     #[arg(long)]
     pub relay: String,
     /// Join an existing account instead of creating one.

@@ -1,3 +1,7 @@
+//! Sync errors: an unreachable or misbehaving relay, a rejected request,
+//! enrollment and secret problems, a relay behind this device (fixed by
+//! `tracker sync repair`), and failures of the local store or lock.
+
 use thiserror::Error;
 use tracker_crypto::EntropyError;
 use tracker_proto::ErrorCode;

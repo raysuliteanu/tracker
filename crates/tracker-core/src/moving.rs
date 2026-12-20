@@ -1,3 +1,7 @@
+//! Moving tasks between projects by copy and close (ADR 0006): each moved
+//! task gets a new ID in the target project, and the original records where it
+//! went.
+
 use std::collections::BTreeMap;
 
 use crate::commands::{get_project, get_task, named_operation, operation};

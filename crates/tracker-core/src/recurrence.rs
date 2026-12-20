@@ -1,3 +1,6 @@
+//! Recurring tasks: rules such as weekly on Monday, the next due date after
+//! one is done, and occurrence IDs every device derives alike (§6.4).
+
 use std::collections::BTreeSet;
 
 use jiff::{

@@ -1,3 +1,7 @@
+//! The sync engine: pushes the outbox and pulls each stream through the relay,
+//! encrypting, signing and verifying envelopes, applying pulled ops through the
+//! same fold, and repairing a relay that lost data.
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},

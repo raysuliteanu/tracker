@@ -1,3 +1,6 @@
+//! The view tables derived from the log: applying an op to them, loading
+//! them into a `View`, and rebuilding them from the whole log.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;

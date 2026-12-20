@@ -1,3 +1,6 @@
+//! The bodies of each op kind: what a project or task create, set, label or
+//! dependency op carries.
+
 use std::collections::BTreeSet;
 
 use jiff::civil::Date;

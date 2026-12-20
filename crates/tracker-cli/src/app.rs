@@ -1,3 +1,7 @@
+//! Running each command: parse its arguments, call `tracker-app`, and print
+//! the result as text or JSON. Rules live in `tracker-app` and `tracker-core`,
+//! not here.
+
 use std::io::Write as _;
 
 use anyhow::Context as _;

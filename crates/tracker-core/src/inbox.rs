@@ -1,3 +1,6 @@
+//! The Inbox: the project created on first use, where tasks go when no
+//! project is named.
+
 use crate::{AccountId, Error, Op, OpMeta, ProjectId, View, add_project};
 
 pub const INBOX_NAME: &str = "Inbox";

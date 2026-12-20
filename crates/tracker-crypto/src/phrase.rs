@@ -1,3 +1,6 @@
+//! The recovery phrase: `tracker-v1` and 24 words encoding the 256-bit
+//! account secret every key derives from.
+
 use std::fmt;
 
 use bip39::{Language, Mnemonic};

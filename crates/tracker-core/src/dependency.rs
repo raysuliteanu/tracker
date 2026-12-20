@@ -1,3 +1,6 @@
+//! Dependencies between tasks: which tasks block one, and the ops that add or
+//! remove a blocker, refusing cycles and links across projects (§6.3).
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::payload::ObservedRemove;

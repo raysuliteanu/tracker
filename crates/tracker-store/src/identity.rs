@@ -1,3 +1,6 @@
+//! This store's identity: the account and device it writes ops as, and
+//! whether it has accepted ops stamped later than the local clock.
+
 use rusqlite::Connection;
 use tracker_core::{AccountId, DeviceId, Hlc};
 use uuid::Uuid;

@@ -1,3 +1,6 @@
+//! How tasks are shown and found: by name such as `TRK-12`, or by the
+//! shortest unambiguous ID prefix until they have one.
+
 use std::collections::BTreeMap;
 
 use tracker_core::{TaskId, TaskNames, View};

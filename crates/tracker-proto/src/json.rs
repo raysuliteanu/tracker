@@ -1,3 +1,5 @@
+//! Strict JSON decoding of wire messages, with errors that say what was wrong.
+
 use std::{collections::HashSet, fmt};
 
 use serde::{

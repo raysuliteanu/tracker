@@ -1,3 +1,6 @@
+//! Sort orders for task lists (`--sort`): by name, creation, due date,
+//! priority or title.
+
 use std::cmp::Ordering;
 
 use crate::{Task, View};

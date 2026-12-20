@@ -1,3 +1,5 @@
+//! Filtered task queries for `tracker list`, and whether a task is blocked.
+
 use jiff::civil::Date;
 use tracker_core::{Priority, ProjectId, Task, TaskId, TaskStatus};
 

@@ -1,3 +1,6 @@
+//! File locks that keep one sync at a time per store, and one daemon, with its
+//! PID for `tracker daemon stop`.
+
 use std::{
     fs::{File, OpenOptions},
     os::unix::fs::OpenOptionsExt,

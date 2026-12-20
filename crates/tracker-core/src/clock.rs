@@ -1,3 +1,6 @@
+//! The hybrid logical clock (architecture §6.1): timestamps that order ops by
+//! wall time, a counter and the device, and absorb a remote clock that is ahead.
+
 use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};

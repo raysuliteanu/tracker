@@ -1,3 +1,7 @@
+//! Commands that build ops: each checks the current view and returns the op
+//! or ops to append, or a typed rejection. Nothing here writes; the caller
+//! appends the ops in one transaction.
+
 use std::collections::BTreeSet;
 
 use jiff::civil::Date;

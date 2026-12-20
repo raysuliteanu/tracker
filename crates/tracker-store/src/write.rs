@@ -1,3 +1,6 @@
+//! Write transactions: one lock on the store while a command checks the view,
+//! appends its ops and updates the views, committed all at once or not at all.
+
 use std::collections::BTreeSet;
 
 use rusqlite::{Transaction, TransactionBehavior};

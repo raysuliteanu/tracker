@@ -1,3 +1,6 @@
+//! Identifier newtypes (projects, tasks, ops, devices, accounts, actors), so
+//! one kind of UUID cannot be passed where another is meant.
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

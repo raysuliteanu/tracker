@@ -1,3 +1,6 @@
+//! The HTTP transport the engine talks to the relay through, as a trait so
+//! tests can stand in for the network.
+
 use thiserror::Error;
 use tracker_proto::SessionToken;
 

@@ -1,3 +1,7 @@
+//! The fold (§5.2, §6): applies ops in clock order to build the view, with
+//! per-field last-writer-wins registers and add-wins sets. Every view, local or
+//! synced, comes from this one function, so all devices converge.
+
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use serde::de::DeserializeOwned;

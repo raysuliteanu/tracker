@@ -1,3 +1,7 @@
+//! Operations: the immutable, versioned records every change is made of, and
+//! their CBOR bodies. Unknown kinds and versions decode, so older builds skip
+//! what they do not understand.
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 
 use crate::payload::ObservedRemove;

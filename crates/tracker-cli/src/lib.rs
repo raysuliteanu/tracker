@@ -1,3 +1,8 @@
+//! The `tracker` command line and the binaries built from it: `tracker` and,
+//! with the `tui` feature, `tracker-tui`. Commands parse their arguments and
+//! print; what they do lives in `tracker-app` (ADR 0012). With the `sync`
+//! feature it also holds the sync commands and the daemon process.
+
 /// `println!` that returns the write error, so a reader that closed the pipe
 /// ends the command quietly instead of panicking (see `main`).
 macro_rules! outln {

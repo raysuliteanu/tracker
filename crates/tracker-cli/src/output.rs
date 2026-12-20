@@ -1,3 +1,6 @@
+//! The versioned JSON output (`--json`), whose types also generate
+//! `docs/json-schema.json`.
+
 use std::collections::BTreeMap;
 
 use schemars::{JsonSchema, schema_for};

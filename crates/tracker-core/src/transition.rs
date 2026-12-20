@@ -1,3 +1,6 @@
+//! Status transitions (PRD §6.2) as a pure function: the new state, with its
+//! start and completion times, or a rejection naming the current status.
+
 use crate::{Error, TaskStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

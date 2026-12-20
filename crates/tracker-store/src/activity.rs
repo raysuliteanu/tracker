@@ -1,3 +1,6 @@
+//! The activity log (§5.4): a readable history of what each op changed on a
+//! project or task, derived from the log.
+
 use std::collections::BTreeMap;
 
 use tracker_core::{FieldValue, Op, OpId, ProjectField, ProjectId, TaskField};

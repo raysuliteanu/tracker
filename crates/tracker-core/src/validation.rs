@@ -1,3 +1,6 @@
+//! Field limits (PRD §6.1): titles, notes, labels and project names, and
+//! parsing priorities and statuses from text.
+
 use std::str::FromStr;
 
 use crate::{Error, Priority, TaskStatus};

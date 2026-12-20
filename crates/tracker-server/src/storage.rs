@@ -1,3 +1,7 @@
+//! The relay's storage interface: accounts, devices, challenges, sessions and
+//! streams of envelopes, as a trait with SQLite and Postgres implementations.
+//! It stores ciphertext and routing metadata only.
+
 use std::{collections::HashMap, future::Future};
 
 use thiserror::Error;

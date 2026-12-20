@@ -1,3 +1,7 @@
+//! Where the database, config and secrets live on each platform (the XDG
+//! directories on Linux), and the `TRACKER_HOME` and `data_dir` overrides
+//! (ADR 0010).
+
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},

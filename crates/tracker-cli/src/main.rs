@@ -1,3 +1,6 @@
+//! The `tracker` binary: logging, running the command, and turning errors into
+//! messages and exit codes.
+
 use clap::Parser as _;
 use tracing::level_filters::LevelFilter;
 use tracker_cli::{Cli, error::AppError};

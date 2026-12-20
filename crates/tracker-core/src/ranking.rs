@@ -1,3 +1,7 @@
+//! The next list (§7): scores open tasks by due date, priority, activity and
+//! blockers, or by explicit position, and keeps the factors so a front end can
+//! explain the order (ADR 0001).
+
 use std::collections::BTreeMap;
 
 use jiff::civil::Date;

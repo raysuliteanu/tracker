@@ -86,6 +86,10 @@ without-tui:
         exit 1
     fi
 
+# The API docs build without warnings (broken links, bare URLs).
+doc:
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+
 wasm-check:
     cargo check --target wasm32-unknown-unknown -p tracker-core -p tracker-crypto
 
@@ -153,4 +157,4 @@ docker-test:
 coverage:
     cargo llvm-cov --locked --fail-under-lines 90
 
-ci: fmt-check lint test deny crate-deps wasm-check without-sync without-tui
+ci: fmt-check lint test deny crate-deps doc wasm-check without-sync without-tui

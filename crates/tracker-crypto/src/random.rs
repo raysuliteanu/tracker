@@ -1,3 +1,6 @@
+//! Randomness supplied by the caller, so this crate does no I/O and builds for
+//! WebAssembly.
+
 use thiserror::Error;
 
 /// The random source failed, so no key, nonce or identifier can be made.

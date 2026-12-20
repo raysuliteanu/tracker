@@ -1,3 +1,5 @@
+//! Relay storage in SQLite, for a self-hosted relay on one machine.
+
 use std::{
     collections::HashMap,
     path::Path,

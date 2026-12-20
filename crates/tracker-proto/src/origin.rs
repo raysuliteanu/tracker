@@ -1,3 +1,6 @@
+//! A relay's canonical HTTPS origin, which both sides sign over and so must
+//! spell identically.
+
 use std::{net::Ipv6Addr, str::FromStr};
 
 use thiserror::Error;

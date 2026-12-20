@@ -1,3 +1,6 @@
+//! Fixed and variable-length byte values on the wire, as canonical unpadded
+//! base64url: keys, signatures, nonces and ciphertext.
+
 use std::borrow::Cow;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};

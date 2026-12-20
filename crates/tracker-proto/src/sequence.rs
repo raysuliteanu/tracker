@@ -1,3 +1,6 @@
+//! Stream sequence numbers: the position the relay gives each entry, as
+//! decimal text on the wire.
+
 use std::{borrow::Cow, fmt, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};

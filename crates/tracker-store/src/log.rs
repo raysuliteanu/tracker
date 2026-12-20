@@ -1,3 +1,6 @@
+//! The op log, the store's source of truth: appending ops with where they came
+//! from, reading them back, and importing a whole log into an empty store.
+
 use rusqlite::{Connection, Params, Statement};
 use tracker_core::{ActorId, DeviceId, Hlc, Op, OpId, OpKind, ProjectId};
 use uuid::Uuid;

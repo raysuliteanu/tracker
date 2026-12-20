@@ -1,3 +1,5 @@
+//! Relay storage in Postgres, for a hosted relay.
+
 use std::collections::HashMap;
 
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};

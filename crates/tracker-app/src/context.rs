@@ -1,3 +1,9 @@
+//! The write path every front end shares: a `Context` over the store, whose
+//! `write` runs one command's checks and ops in a single transaction under
+//! the local identity and clock, names new tasks, and calls the after-write
+//! hook the binary registers to wake the sync daemon. Also resolves project
+//! and task names as people type them.
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;

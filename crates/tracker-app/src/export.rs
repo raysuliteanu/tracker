@@ -1,3 +1,8 @@
+//! The export formats `tracker export` writes and `tracker import` reads: the
+//! state (projects, tasks, dependencies) or the full op log. `tracker-cli`'s
+//! build script also compiles this file to generate the export JSON schema,
+//! so it depends only on crates the build script has.
+
 use serde::{Deserialize, Serialize};
 use tracker_core::{Op, Project, Task, TaskId, View};
 use tracker_store::StoredOp;

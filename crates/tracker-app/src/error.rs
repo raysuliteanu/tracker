@@ -1,3 +1,7 @@
+//! Errors about what the user asked for (usage, not found, conflict, sync),
+//! their CLI exit codes, and rewriting core errors to name tasks and projects
+//! instead of IDs.
+
 use thiserror::Error;
 
 #[derive(Debug, Error)]

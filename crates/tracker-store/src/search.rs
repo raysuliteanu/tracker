@@ -1,3 +1,5 @@
+//! Full-text search over task titles and notes, for `tracker find`.
+
 use std::collections::BTreeMap;
 
 use tracker_core::{ProjectId, Task, TaskId};

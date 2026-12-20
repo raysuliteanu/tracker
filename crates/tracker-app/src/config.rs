@@ -1,3 +1,7 @@
+//! The config file (`config.toml`) and the per-directory `.tracker.toml`: the
+//! default project, the date format and the sync poll interval, loaded and
+//! checked for every front end.
+
 use std::collections::BTreeMap;
 
 use anyhow::Context as _;

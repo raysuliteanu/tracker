@@ -1,3 +1,6 @@
+//! Task names such as `TRK-12` (ADR 0007): project keys, the numbers tasks
+//! get within a project, and resolving a typed name back to a task.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::commands::{get_project, named_operation};
