@@ -261,7 +261,7 @@ mod tests {
     fn app() -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().expect("temporary directory");
         let store = tracker_store::Store::open(dir.path().join("tracker.db")).expect("store");
-        let app = App::new(tracker_app::Context::with_store(store)).expect("app");
+        let app = App::new(tracker_app::Context::with_store(store), None).expect("app");
         (dir, app)
     }
 
@@ -290,5 +290,25 @@ mod tests {
         assert!(text.contains("All projects"), "{text}");
         assert!(text.contains("Inbox"), "{text}");
         assert!(text.contains("No tasks here."), "{text}");
+    }
+
+    #[test]
+    fn task_list_snapshot() {
+        let (_dir, mut app) = app();
+        for title in ["Write the TUI", "Review the design"] {
+            tracker_app::tasks::add_task(
+                &mut app.context,
+                tracker_app::tasks::NewTask {
+                    project: Some("Inbox".to_owned()),
+                    title: title.to_owned(),
+                    ..Default::default()
+                },
+            )
+            .expect("add");
+        }
+        app.reload().expect("reload");
+        // Zoomed, so no timestamps from the detail column.
+        app.zoomed = true;
+        insta::assert_snapshot!(draw(&app, 100, 24));
     }
 }

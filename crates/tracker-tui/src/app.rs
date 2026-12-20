@@ -91,12 +91,17 @@ pub struct App {
 }
 
 impl App {
-    /// Opens the store the CLI would use.
+    /// Opens the store the CLI would use, on the project the CLI would use
+    /// here (`.tracker.toml`, then `default_project`), else on All projects,
+    /// as `tracker next` covers every project then.
     pub fn open() -> anyhow::Result<Self> {
-        Self::new(Context::open()?)
+        let mut context = Context::open()?;
+        context.ensure_inbox()?;
+        let project = tracker_app::tasks::project_filter(&context, None, false)?;
+        Self::new(context, project)
     }
 
-    pub fn new(mut context: Context) -> anyhow::Result<Self> {
+    pub fn new(mut context: Context, project: Option<ProjectId>) -> anyhow::Result<Self> {
         let view = context.ensure_inbox()?;
         let mut app = Self {
             context,
@@ -104,7 +109,7 @@ impl App {
             projects: Vec::new(),
             entries: Vec::new(),
             entry: 0,
-            scope: Scope::AllProjects,
+            scope: project.map_or(Scope::AllProjects, Scope::Project),
             list_view: ListView::Next,
             rows: Vec::new(),
             row: 0,
@@ -116,6 +121,11 @@ impl App {
             quit: false,
         };
         app.reload()?;
+        app.entry = app
+            .entries
+            .iter()
+            .position(|entry| *entry == Entry::Scope(app.scope))
+            .unwrap_or(0);
         Ok(app)
     }
 
@@ -308,8 +318,61 @@ mod tests {
     pub fn app() -> (tempfile::TempDir, App) {
         let dir = tempfile::tempdir().expect("temporary directory");
         let store = tracker_store::Store::open(dir.path().join("tracker.db")).expect("store");
-        let app = App::new(Context::with_store(store)).expect("app");
+        let app = App::new(Context::with_store(store), None).expect("app");
         (dir, app)
+    }
+
+    fn add(app: &mut App, project: &str, title: &str) {
+        tracker_app::tasks::add_task(
+            &mut app.context,
+            tracker_app::tasks::NewTask {
+                project: Some(project.to_owned()),
+                title: title.to_owned(),
+                ..Default::default()
+            },
+        )
+        .expect("add task");
+        app.reload().expect("reload");
+    }
+
+    #[test]
+    fn it_opens_on_the_configured_project_with_its_entry_selected() {
+        let (dir, app) = app();
+        let inbox = app.projects[0].project.id;
+        let store = tracker_store::Store::open(dir.path().join("tracker.db")).expect("store");
+        let app = App::new(Context::with_store(store), Some(inbox)).expect("app");
+        assert_eq!(app.scope, Scope::Project(inbox));
+        assert_eq!(app.entries[app.entry], Entry::Scope(Scope::Project(inbox)));
+    }
+
+    #[test]
+    fn next_lists_open_tasks_and_all_lists_done_ones_too() {
+        let (_dir, mut app) = app();
+        add(&mut app, "Inbox", "First");
+        add(&mut app, "Inbox", "Second");
+        let first = app.rows[0].task;
+        tracker_app::tasks::set_status(&mut app.context, "INBOX-1", tracker_core::TaskStatus::Done)
+            .expect("done");
+        app.reload().expect("reload");
+        assert_eq!(app.rows.len(), 1, "Next leaves out done tasks");
+        assert!(!app.rows[0].factors.is_empty(), "Next explains its order");
+
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.list_view, ListView::All);
+        assert_eq!(app.rows.len(), 2);
+        assert!(app.rows.iter().any(|row| row.task == first));
+    }
+
+    #[test]
+    fn reload_keeps_the_selected_task() {
+        let (_dir, mut app) = app();
+        add(&mut app, "Inbox", "First");
+        add(&mut app, "Inbox", "Second");
+        press(&mut app, KeyCode::Char('j'));
+        let selected = app.selected_task();
+        add(&mut app, "Inbox", "Third");
+        assert_eq!(app.selected_task(), selected);
     }
 
     pub fn press(app: &mut App, code: KeyCode) {
