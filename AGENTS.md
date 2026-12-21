@@ -85,6 +85,11 @@ continues after its milestone tasks: the owner closed M0-7.6 and M1-2.4 on
 2026-12-20. Close other dogfood tasks only when the owner says so, not because
 time has passed.
 
+## Releasing
+
+Never run `scripts/release --release` unless the user asks for a release. Without
+`--release` the script is a dry run, which is always safe.
+
 ## After every push
 
 1. Use `gh run list --branch <branch> --commit <sha>` to find the GitHub
