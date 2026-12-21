@@ -100,6 +100,13 @@ Never run `scripts/release --release` unless the user asks for a release. Withou
    run `just ci`. Push the fix and watch the new run. Repeat until CI passes;
    if blocked, report the failure and link to the run.
 
+## Vocabulary
+
+Use the terms in [`docs/glossary.md`](docs/glossary.md) in code, documents,
+commit messages and task titles, and avoid the words it lists under "Not". For
+example: "relay", not "server"; "share code" is not "invite code". When a change
+introduces a concept, add its term to the glossary in the same change.
+
 ## Design documents
 
 Put designs, specs and plans directly in `docs/`, like the other documents there,

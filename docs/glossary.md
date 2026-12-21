@@ -1,0 +1,330 @@
+# Glossary and bibliography
+
+The words Tracker uses, each with one meaning. It serves three readers: people
+learning the project, reviewers checking a claim against its source, and coding
+agents, which should use these terms in code, documents, commit messages and
+task titles.
+
+- **Project terms** say what a word means here and where it is specified.
+  "In code" names a type or table when there is one.
+- **Technical terms** say what the thing is and why Tracker uses it, and link
+  to the primary source.
+- "Not" lists words to avoid for that meaning.
+- Entries marked *(sharing)* belong to milestone M4. Their specification is
+  proposed and not yet built.
+
+The [bibliography](#bibliography) collects the sources.
+
+## Project terms
+
+**Account.** One person's sync identity on a relay, created from a recovery
+phrase. Identified by the sync account ID. A store that never enables sync has
+a local account ID only. Not: user, login. See
+[ADR 0004](adr/0004-sync-identities.md).
+
+**Account card** *(sharing)*. A person's public encryption key and person ID,
+signed by one of their devices and held by the relay. An owner verifies it
+against a share code before inviting. See
+[encryption specification](sync-encryption.md#account-encryption-key-and-card).
+
+**Activity log.** The history of a project: a query over its ops and the
+superseded values in `field_meta`, not a separate table. See
+[architecture §5.4](architecture.md#54-activity-log).
+
+**Actor.** The person an op is attributed to; a field of every op. With sync it
+is the account's person ID. In code: `ActorId` in `tracker-core`.
+
+**Assign.** To set the person responsible for a task. The stored field and the
+JSON field are `assignee`; commands say `assign`, `unassign` and `--for`, and
+output says "Assigned to". Not: owner (a project has an owner; a task does
+not).
+
+**Blocked.** A task with at least one dependency that is pending, active or
+waiting. It is derived, not a status. See [PRD §6.2](prd.md#62-statuses-and-transitions).
+
+**Core.** The crate `tracker-core`: task rules with no I/O and no clock. Every
+front end and the sync client call it.
+
+**Cursor.** The sequence number of the last entry a device has committed from a
+stream. In code: table `sync_streams`.
+
+**Daemon.** The per-user background process, `tracker daemon`, that syncs.
+Local commands never need it. See [architecture §8.5](architecture.md#85-automatic-sync-the-daemon).
+
+**Dependency.** "Task A waits for task B", within one project. B is A's
+**blocker**. In code: op kinds `dep.add` and `dep.remove`.
+
+**Device.** One installation of Tracker with its own store and, with sync, its
+own signing key. In code: `DeviceId`; table `device`.
+
+**Device certificate.** The account key's signature over a device's ID and
+public key. It proves that the device belongs to the account. See
+[encryption specification](sync-encryption.md#recovery-and-key-hierarchy).
+
+**Enroll / join.** To enroll is to register a device with an account. The first
+device **creates** the account; a later one **joins** it with the recovery
+phrase. Not: log in, sign up.
+
+**Envelope.** The unit a device uploads: one encrypted op, or one keyring
+record, with its stream, opaque ID, key epoch, signing device and signature. In
+code: `Envelope` in `tracker-proto`. See
+[encryption specification](sync-encryption.md#envelope-and-record-types).
+
+**Fold.** The pure function that turns a set of ops into the view. The same
+ops in any order give the same view. In code: `fold.rs` in `tracker-core`.
+
+**Inbox.** The project a task goes to when none is named. An account has
+exactly one. See [ADR 0005](adr/0005-account-identity-and-inbox.md).
+
+**Invitation** *(sharing)*. The sealed message in which an owner gives an
+invitee a project's keys. Not: invite code.
+
+**Invite code.** A single-use code that a relay may require to **create an
+account**. It has nothing to do with sharing a project. See
+[self-hosting](self-hosting.md#invite-codes).
+
+**Key epoch.** The number of a project's content key, from 1. A new epoch means
+a new key; old epochs stay readable. In code: `key_epoch` in `Envelope`.
+
+**Keyring.** An account's encrypted stream of records that its devices share:
+project keys, the person and Inbox, and with sharing the account's encryption
+key seed and the projects shared with it. In code: `KeyringRecord` in
+`tracker-crypto`; table `sync_keyring`.
+
+**Mailbox** *(sharing)*. A per-account queue on the relay where owners leave
+invitations.
+
+**Member** *(sharing)*. A person on a project's roster other than its owner.
+User-facing text that says "members" includes the owner.
+
+**Next list.** The default view: the tasks I can act on now, ranked, with the
+reasons available. See [PRD §7](prd.md#7-the-next-list). In code: `rank` in
+`tracker-core`.
+
+**Op (operation).** An immutable record of one change, such as "set the title
+of task X". The log of ops is the source of truth. In code: `Op`, `OpKind` in
+`tracker-core`; table `ops`. Not: event, command, transaction.
+
+**Opaque op ID.** The ID an op has on the relay: a keyed hash of its real ID,
+so the relay cannot read the creation time. See
+[ADR 0004](adr/0004-sync-identities.md).
+
+**Outbox.** The ops a device has not yet had acknowledged by the relay. In
+code: table `outbox`.
+
+**Owner.** The person who owns a project. One per project. With sharing, the
+only person who can invite, and the account whose stream holds the project.
+
+**Person.** A human, identified in ops by a person ID, one per account. Several
+devices, one person. In code: `AccountId` in `tracker-core` (the name predates
+the split from the sync account ID). Not: user.
+
+**Project.** A group of tasks, and the unit of ownership, encryption and
+sharing. Each task belongs to exactly one.
+
+**Project key.** The short name of a project, such as `TRK`, used in task
+names. Not a cryptographic key; that is a project's **content key**. See
+[ADR 0007](adr/0007-task-names.md).
+
+**Quarantine.** Where a device keeps an op whose clock is more than 24 hours
+ahead, until time catches up or the user accepts it. In code: table
+`sync_quarantine`.
+
+**Recovery phrase.** The 24 words, prefixed `tracker-v1`, that carry an
+account's root secret. Shown once. Not: password, seed phrase.
+
+**Rejected record.** An authentic record that a device cannot apply. It is
+kept and reported, and sync continues. In code: table `sync_rejected`. See
+[encryption specification](sync-encryption.md#records-that-cannot-be-applied).
+
+**Relay.** The server that stores and forwards envelopes: the `tracker-server`
+binary, hosted or self-hosted. It never holds keys. Not: server, sync server,
+backend, in prose.
+
+**Repair.** `tracker sync repair`: restore a relay's data from a device's local
+history, or move to another relay. See
+[wire protocol](sync-wire-protocol.md#relay-restore-and-repair).
+
+**Roster** *(sharing)*. The owner-signed list of a project's member accounts,
+held by the relay in clear. The authority on membership. See
+[ADR 0016](adr/0016-owner-signed-roster-and-envelope-authorship.md).
+
+**Share code** *(sharing)*. A person's sync account ID, encoded for copying,
+starting `tracker-share-1-`. Public. The invitee gives it to the owner. Not:
+invite code, invitation. See
+[ADR 0015](adr/0015-share-codes-identify-people.md).
+
+**Store.** A device's local SQLite database. In code: `Store` in
+`tracker-store`. Not: database, in user-facing text.
+
+**Stream.** An ordered, append-only sequence of envelopes on the relay: one per
+project, and one keyring per account. In code: `StreamId`; table
+`sync_streams`.
+
+**Sync account ID.** The SHA-256 of an account's public key; how the relay
+names an account. Different from the person ID inside ops. In code:
+`SyncAccountId` in `tracker-proto`.
+
+**Task name.** A project key and a number, such as `TRK-12`. A task's identity
+is its ID; the name is what people type. See [ADR 0007](adr/0007-task-names.md).
+
+**View.** The tables of projects and tasks derived from the log. They can be
+dropped and rebuilt. In code: `View` in `tracker-core`; tables `projects`,
+`tasks`, `task_labels`, `task_deps`, `field_meta`.
+
+## Technical terms
+
+**AEAD (authenticated encryption with associated data).** Encryption that also
+detects any change to the ciphertext, and to extra data that is authenticated
+but not encrypted. Tracker's envelope header is such data, so an envelope
+cannot be moved to another stream or account. Source:
+[RFC 5116](https://www.rfc-editor.org/rfc/rfc5116).
+
+**Base32, base64url.** Ways to write bytes as text. Wire fields use unpadded
+base64url; share codes use base32, which has no easily confused letter case.
+Source: [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648).
+
+**BIP-39.** A published list of 2048 words and a checksum for writing random
+bytes as words. Tracker uses the encoding for the recovery phrase and not its
+wallet key derivation. Source:
+[BIP-39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki).
+
+**CBOR.** A compact binary data format, like JSON in shape. Ops are stored and
+encrypted as CBOR. Source: [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949).
+
+**Compare-and-append.** A write that succeeds only if the stream's head is
+still the one the writer saw (`if_head`). It keeps two devices from forking the
+keyring or a roster. See [wire protocol](sync-wire-protocol.md#streams-and-sequences).
+
+**CRDT (conflict-free replicated data type).** A data structure that replicas
+can change independently and that always merges to the same result. Tracker's
+fold is one, built from registers and sets. Source:
+[Shapiro et al., 2011](https://inria.hal.science/inria-00555588).
+
+**Domain separation.** Starting every signed or hashed input with a distinct
+label, such as `tracker/v1/envelope-sig`, so a value made for one purpose is
+never valid for another.
+
+**Ed25519.** A digital signature scheme with 32-byte keys. Devices sign
+envelopes with it and accounts sign device certificates. Not post-quantum.
+Source: [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032).
+
+**End-to-end encryption.** Only the endpoints, here a person's devices and the
+members they chose, hold the keys. The relay in between stores ciphertext.
+
+**Forward secrecy.** The property that stealing a long-term key later does not
+expose earlier messages. Tracker does not have it: the keyring key and the
+account encryption key are long-lived.
+
+**Fractional index.** A sort key that can always be placed between two others,
+so a reorder changes one task. Used for explicit ranking. Source:
+[Figma, 2017](https://www.figma.com/blog/realtime-editing-of-ordered-sequences/).
+
+**HKDF.** A standard way to derive several independent keys from one secret,
+each under its own label. Every key that comes from the recovery phrase is
+derived with it. Source: [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869).
+
+**HMAC.** A keyed hash. It produces the opaque op ID, which is stable for those
+who hold the key and meaningless to the relay. Source:
+[RFC 2104](https://www.rfc-editor.org/rfc/rfc2104).
+
+**Hybrid KEM.** Two key encapsulation mechanisms, one classical and one
+post-quantum, combined so that the result is secure if either is. Required by
+PRD S-8 for exchanges between people.
+
+**Hybrid logical clock (HLC).** A timestamp that follows wall time but never
+goes backward and also counts, so ops have one total order on every device.
+In code: `Hlc` in `tracker-core`. Source:
+[Kulkarni et al., 2014](https://cse.buffalo.edu/tech-reports/2014-04.pdf).
+
+**KEM (key encapsulation mechanism).** Public-key cryptography for one job:
+from a recipient's public key, produce a fresh shared secret and a ciphertext
+that only the recipient can turn back into that secret.
+
+**Known-answer test.** A test that feeds a published input to an algorithm and
+compares the output with the published result. The byte frames have such
+vectors in `crates/tracker-proto/vectors/frames.json`.
+
+**Last-writer-wins register.** A value where, of two concurrent writes, the one
+with the later clock is kept. Each task field is one. Tracker keeps the losing
+value in the activity log.
+
+**Local-first.** Software that keeps the working copy of the data on the
+user's device, works offline, and treats the network as optional. Source:
+[Kleppmann et al., 2019](https://www.inkandswitch.com/local-first/).
+
+**ML-KEM.** The post-quantum KEM standardised by NIST in 2024, formerly
+Kyber. Tracker uses the 768 parameter set inside X-Wing. Source:
+[FIPS 203](https://csrc.nist.gov/pubs/fips/203/final).
+
+**MLS (Messaging Layer Security).** A standard protocol for group keys.
+Considered for sharing and not used. Source:
+[RFC 9420](https://www.rfc-editor.org/rfc/rfc9420); see
+[ADR 0016](adr/0016-owner-signed-roster-and-envelope-authorship.md).
+
+**Nonce.** A value used once per encryption. Tracker draws 24 random bytes for
+each, which is safe for devices that cannot share a counter.
+
+**Post-quantum.** Believed secure against an attacker with a large quantum
+computer. It matters now because encrypted data can be recorded today and
+decrypted later.
+
+**SHA-256, SHA-3.** Cryptographic hash functions. SHA-256 makes account IDs and
+the roster's hash chain; SHA-3 is used inside X-Wing.
+
+**UUIDv7.** A 128-bit ID that starts with a timestamp. Op IDs use it; task and
+project IDs are fully random, so that short prefixes differ. Source:
+[RFC 9562](https://www.rfc-editor.org/rfc/rfc9562).
+
+**WAL (write-ahead log).** The SQLite mode that lets the CLI, the TUI and the
+daemon use one store at once. Source: [SQLite](https://www.sqlite.org/wal.html).
+
+**X25519.** Elliptic-curve key agreement; the classical half of X-Wing.
+Source: [RFC 7748](https://www.rfc-editor.org/rfc/rfc7748).
+
+**XChaCha20-Poly1305.** The AEAD Tracker uses. Its 192-bit nonce can be chosen
+at random without a realistic chance of repeating. Sources:
+[RFC 8439](https://www.rfc-editor.org/rfc/rfc8439) for ChaCha20-Poly1305 and the
+[XChaCha draft](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-xchacha-03).
+
+**X-Wing.** A published way to combine X25519 and ML-KEM-768 into one hybrid
+KEM, with a security proof and test vectors. Tracker uses it to deliver project
+keys in an invitation. It is an Internet-Draft, not yet a standard. Sources:
+[the draft](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/),
+[the paper](https://eprint.iacr.org/2024/039); see
+[ADR 0017](adr/0017-one-hybrid-encryption-key-per-account.md).
+
+## Bibliography
+
+Standards and drafts:
+
+- [RFC 2104](https://www.rfc-editor.org/rfc/rfc2104), HMAC.
+- [RFC 4648](https://www.rfc-editor.org/rfc/rfc4648), base16, base32 and base64 encodings.
+- [RFC 5116](https://www.rfc-editor.org/rfc/rfc5116), an interface for authenticated encryption.
+- [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869), HKDF.
+- [RFC 7748](https://www.rfc-editor.org/rfc/rfc7748), X25519.
+- [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032), Ed25519.
+- [RFC 8439](https://www.rfc-editor.org/rfc/rfc8439), ChaCha20 and Poly1305.
+- [RFC 8949](https://www.rfc-editor.org/rfc/rfc8949), CBOR.
+- [RFC 9420](https://www.rfc-editor.org/rfc/rfc9420), Messaging Layer Security.
+- [RFC 9562](https://www.rfc-editor.org/rfc/rfc9562), UUIDs, including version 7.
+- [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final), ML-KEM.
+- [draft-irtf-cfrg-xchacha-03](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-xchacha-03), XChaCha20-Poly1305 (expired draft).
+- [draft-connolly-cfrg-xwing-kem](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/), X-Wing.
+- [BIP-39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki), mnemonic encoding.
+
+Papers and essays:
+
+- Barbosa et al., [X-Wing: The Hybrid KEM You've Been Looking For](https://eprint.iacr.org/2024/039), 2024.
+- Kleppmann et al., [Local-first software](https://www.inkandswitch.com/local-first/), 2019.
+- Kulkarni et al., [Logical Physical Clocks and Consistent Snapshots in Globally Distributed Databases](https://cse.buffalo.edu/tech-reports/2014-04.pdf), 2014.
+- Shapiro et al., [A comprehensive study of Convergent and Commutative Replicated Data Types](https://inria.hal.science/inria-00555588), 2011.
+- Wallace, [Realtime editing of ordered sequences](https://www.figma.com/blog/realtime-editing-of-ordered-sequences/), 2017.
+
+Reviews of the libraries Tracker uses are cited, with their limits, in the
+[encryption specification](sync-encryption.md#primitives-and-review-evidence).
+
+Projects studied:
+
+- [Atuin](https://atuin.sh): opt-in encrypted sync and its daemon. See the [source review](atuin-sync-encryption-review.md).
+- [Taskwarrior](https://taskwarrior.org): the benchmark for personal task sync. See the [comparison](taskwarrior-sync-comparison.md).
