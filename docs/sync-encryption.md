@@ -7,6 +7,10 @@ security review or authorization to release sync. See the
 [Atuin source review](atuin-sync-encryption-review.md) for implementation
 lessons on enrollment, recovery, and secret storage.
 
+[Sharing](#sharing) is a **proposed** amendment (2026-12-21, TRK-202), not yet
+accepted. It adds to personal sync and changes one existing rule, marked where
+it appears.
+
 ## Threat model
 
 The relay, its operator and backups, and attackers on the network must not be
@@ -186,8 +190,14 @@ Classify each received project record:
 | Class | Examples | Action |
 | --- | --- | --- |
 | Not authentic | Invalid certificate or signature, wrong stream or account, sequence gap | Stop the stream, keep the cursor, report a relay fault |
-| Authentic, not applicable | AEAD failure under the confirmed key for that epoch, trailing or undecodable CBOR, invalid body for a supported kind and version, op ID or project mismatch, `device` different from the HLC device | Store the envelope as rejected, advance the cursor, report it in `sync status` |
+| Authentic, not applicable | AEAD failure under the confirmed key for that epoch, trailing or undecodable CBOR, invalid body for a supported kind and version, op ID or project mismatch | Store the envelope as rejected, advance the cursor, report it in `sync status` |
 | Authentic, newer | Unknown op kind or kind version | Store the op, skip it in the fold, report that an upgrade may be needed |
+
+The envelope's `device` is the upload signer and need not be the device in the
+op's clock: a certified device may upload imported history, and `sync repair`
+uploads ops that other devices of the account created. An earlier version of
+this table rejected that case; the client never did (TRK-201). What binds an op
+to a person in a shared project is the [actor rule](#authorship).
 
 Rejection depends only on the record's content and confirmed keys, so every
 device rejects the same records. Keep rejected envelopes so that a later client
@@ -337,3 +347,272 @@ network failure, a mismatched identity, or an invalid keyring record. Unsynced
 local changes cannot be restored from the relay. Losing both the phrase and all
 usable device credentials means there is no server-side way to decrypt recovery
 data.
+
+## Sharing
+
+Status: **proposed 2026-12-21** (TRK-202), for the owner's acceptance. It
+specifies Phase 1 of the [sharing design](2026-12-21-sharing-design.md) under
+ADRs [0015](adr/0015-share-codes-identify-people.md),
+[0016](adr/0016-owner-signed-roster-and-envelope-authorship.md) and
+[0017](adr/0017-one-hybrid-encryption-key-per-account.md). The
+[wire protocol](sync-wire-protocol.md#sharing) has the objects and routes.
+Everything above stays in force for a project that is not shared. Notation is
+as above. Known-answer vectors for every frame in this section are added to
+[`frames.json`](../crates/tracker-proto/vectors/frames.json) with the code
+(TRK-206), and for the key encapsulation with TRK-204.
+
+### Threat model additions
+
+An **owner** shares a project with **members**. Members are trusted with that
+project's content and with nothing else of the owner's.
+
+| Threat | Result |
+| --- | --- |
+| The relay substitutes a key during an invitation | Detected: the account card must chain to the share code |
+| The relay adds an account to a roster, alters or reorders entries | Detected: owner signatures, indexes and the hash chain |
+| The relay withholds roster entries or invitations | Possible, as for any record: delay or denial, not disclosure |
+| A member writes an op in another person's name | Rejected by every honest client |
+| A member changes project settings or membership | Rejected by every honest client; the relay also refuses roster writes |
+| A member reads another project of the owner | Not possible: a member holds one project's content keys and op-ID key |
+| A member sets a clock ahead within the 24 h limit, or writes any task field | Accepted limit: roles are enforced by honest clients, and the relay cannot read ops |
+| A member's device or keyring key is compromised | That person's shared projects are readable, including recorded invitations. Phase 1 has no removal |
+| A stranger with a share code and an account on the relay sends a misleading invitation | Possible; discloses nothing. The invitation shows the sender's share code |
+| An attacker records relay data for a later quantum computer | Invitations use a hybrid key encapsulation. Signatures and TLS stay classical, as above |
+
+The relay additionally sees, for a shared project, the account IDs, account
+public keys and person IDs of its members, when each was added, and each
+account's public encryption key. Person IDs are random and appear nowhere else
+in clear. The relay sees no display name, project name or content.
+
+There is no forward secrecy: the account encryption key is long-lived, so
+whoever later obtains a person's keyring key can open that person's recorded
+invitations. The keyring key already has this property for the keyring.
+
+### Key encapsulation
+
+| Purpose | Selection and rationale | Review evidence and limits |
+| --- | --- | --- |
+| Key establishment between people | X-Wing: X25519 with ML-KEM-768 ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)), combined as [draft-connolly-cfrg-xwing-kem](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/) specifies (`x-wing` 0.1.1, RustCrypto, on `ml-kem` and `x25519-dalek`; pinned). A published combiner with a security proof and vectors, so nothing is composed here. Portable Rust, including WASM. | **No independent audit** of `x-wing` or `ml-kem`, by their own READMEs. The construction is an Internet-Draft on the independent stream, not an RFC; the crate implements revision 06, whose vectors equal revision 11's. Test with the draft's vectors and NIST's ML-KEM-768 vectors. The independent review must cover this row. |
+
+`alg` is one byte naming the algorithm: `01` is X-Wing as above. Reject any
+other value; never fall back. A later algorithm gets a new value and exists
+beside this one.
+
+Sizes for `01`: public key 1216 bytes, ciphertext 1120, shared secret 32, seed
+32. Use the default decapsulation key, which accepts a low-order X25519 share as
+the draft permits; the ML-KEM half still protects the secret. Reject a public
+key that the library rejects. Draw the 32-byte seed and the 64 bytes of
+encapsulation randomness from the caller's secure source, and wipe seeds,
+shared secrets and derived keys after use.
+
+### Account encryption key and card
+
+The first sharing command on any device of an account generates a random
+`kem_seed[32]` and appends it to the keyring as type `03` (below), with the
+normal append condition. `kem_public` is the X-Wing public key of that seed.
+A second type `03` record with the same bytes is harmless; one that differs is
+a keyring error.
+
+The device then publishes the **account card**:
+
+```
+card     = "tracker/v1/account-card" || sync_account_id[32] || person_id[16]
+           || alg[1] || kem_public_len_be[2] || kem_public || device_id[16]
+card_sig = Ed25519(device_seed, card)
+```
+
+`person_id` is the account's person ID from the type `02` record. To accept a
+card for an expected account ID, verify in this order, and stop at the first
+failure:
+
+1. `SHA256(account_key) == sync_account_id`, where `account_key` comes with the
+   card.
+2. The device certificate verifies under `account_key` for that account and
+   `device_id`.
+3. `card_sig` verifies under the certified device key.
+4. `alg` is supported and `kem_public` has its length and is accepted.
+
+A card is immutable in this version. A client that has verified a card for an
+account treats a different one as a relay fault.
+
+The **share code** is the text `tracker-share-1-` followed by the lowercase,
+unpadded [RFC 4648 base32](https://www.rfc-editor.org/rfc/rfc4648#section-6) of
+`sync_account_id[32] || check[2]`, in groups of five characters joined by `-`,
+where `check` is the first two bytes of
+`SHA256("tracker/v1/share-code" || sync_account_id)`. Accept upper case, and
+`-` or ASCII whitespace anywhere after the prefix. Reject an unknown prefix,
+a wrong length, a non-alphabet character, nonzero pad bits or a wrong check.
+The code is public. The check catches typing errors only.
+
+### Roster
+
+A shared project has a roster on the relay, addressed by the owning account and
+the project stream. Its entries are public signed frames with indexes from 1:
+
+```
+entry = "tracker/v1/roster-entry" || owner_account[32] || project_stream[32]
+        || index_be[8] || prev[32] || device[16] || record_len_be[2] || record
+sig   = Ed25519(device_seed, entry)
+prev  = SHA256(previous entry || previous sig), or 32 zero bytes at index 1
+```
+
+`record` is `type[1] || body`, at most 256 bytes:
+
+| Type | Body | Meaning and conditions |
+| --- | --- | --- |
+| `01` | `account_key[32] \|\| person_id[16]` | The owner. Exactly at index 1 and nowhere else. `SHA256(account_key) == owner_account`. |
+| `02` | `account_id[32] \|\| account_key[32] \|\| person_id[16] \|\| epoch_be[4]` | Add a member from this key epoch. `SHA256(account_key) == account_id`. Neither the account nor the person ID is already on the roster, the owner included. `epoch` is the project's latest epoch, at least 1 and not below any earlier entry's. |
+
+Before the first entry, an owner's device appends keyring type `07` for the
+project and waits for it to be confirmed, so the owner's other devices know to
+read the roster.
+
+A client accepts an entry only if all of these hold: the frame fields match the
+roster being read; the index is the next one; `prev` matches; `device` is a
+device certified by the owner's account key (the pinned key on the owner's
+devices; the key of record `01`, which a member checks against the invitation's
+sender, elsewhere); the signature verifies; and the record meets its conditions.
+A failure stops the project's stream and is reported as a relay fault. An
+**unknown record type also stops it**, with a report that an upgrade is needed:
+it is never skipped, because a later version uses a record to remove a member.
+
+A client stores the verified entries with their signatures. It rejects a head
+below the one it has verified, as for streams. The owner appends with the
+[compare-and-append condition](sync-wire-protocol.md#roster), persists the
+proposed entry before sending, and on a lost race refreshes and proposes again.
+
+An account's **membership** of a project is the range of key epochs from its
+`02` entry's epoch onward; the owner's starts at epoch 1. Removal, which ends a
+range, is not in this version.
+
+### Invitation
+
+The owner's device verifies the invitee's card, appends the roster entry, emits
+`member.invite`, and then seals the invitation:
+
+```
+(kem_ct, ss) = XWing.Encaps(kem_public)
+header     = sender_account[32] || recipient_account[32] || project_stream[32]
+             || invite_id[32] || alg[1] || device[16]
+prk        = HKDF-Extract(salt = "tracker/v1/invite", IKM = ss)
+invite_key = HKDF-Expand(prk, "tracker/v1/invite-aead" || header, 32)
+aad        = "tracker/v1/invite-aad" || header || kem_ct
+ciphertext = nonce[24] || XChaCha20Poly1305.Seal(invite_key, nonce, plaintext, aad)
+sig        = Ed25519(device_seed, "tracker/v1/invite-sig" || header
+                     || kem_ct_len_be[2] || kem_ct || ciphertext)
+```
+
+`invite_id` is 32 random bytes. The plaintext is:
+
+```
+01 || project_id[16] || project_op_id_key[32]
+   || epoch_count_be[2] || epoch_count * (epoch_be[4] || content_key[32])
+   || project_name_len_be[2] || project_name || owner_name_len_be[2] || owner_name
+```
+
+with every epoch from 1 to the latest, in order, names in UTF-8 of at most 200
+and 50 characters, and no trailing bytes. `01` is the plaintext version.
+
+Persist the sealed invitation before posting it. Posting it again is not a new
+encryption. Inviting a person who is already on the roster seals a new
+invitation with a new `invite_id` and adds no roster entry.
+
+The invitee's device accepts an invitation only if, in this order:
+
+1. Lengths and `alg` are valid, and `recipient_account` is its own account.
+2. The roster for `(sender_account, project_stream)` verifies, and lists its own
+   account with its own account key and person ID.
+3. The sender's device is certified by the owner key of that roster, and `sig`
+   verifies.
+4. Decapsulation and opening succeed and the plaintext is well formed.
+5. The last epoch is not below the epoch of its own roster entry.
+6. Neither `project_id` nor `project_stream` is already in its keyring or store,
+   as its own project or another shared one. This check precedes any keyring
+   write, because a second stream for a project is a keyring error that stops
+   all sync.
+
+It then appends keyring type `04`, then one type `05` per epoch in order, each
+confirmed before the next, and deletes the invitation from the mailbox once all
+are confirmed. An interrupted acceptance resumes from the invitation, which is
+still in the mailbox. Any failure of steps 1 to 5 is reported and the invitation
+is left in place; it never touches the keyring.
+
+### Keyring record types for sharing
+
+| Type | Body | Meaning |
+| --- | --- | --- |
+| `03` | `alg[1] \|\| kem_seed[32]` | The account's encryption key seed. One per account. |
+| `04` | `project_id[16] \|\| project_stream[32] \|\| owner_account[32] \|\| owner_account_key[32] \|\| project_op_id_key[32]` | A project shared with this account. One per project; the project and stream must not appear in any other `01` or `04` record. |
+| `05` | `project_id[16] \|\| project_epoch_be[4] \|\| content_key[32]` | A content key of a shared project. Needs its `04`. Epochs are consecutive from 1; one immutable key per epoch. |
+| `06` | `project_id[16] \|\| state[1]` | `01` left, `02` rejoined. Needs its `04`. The latest in keyring order decides; with none, the project is joined. |
+| `07` | `project_id[16]` | This account's own project has a roster. Needs its `01`. Repeats are harmless. |
+
+The rules for known and unknown types above apply. A 0.2 client skips all five
+as unknown and reports that an upgrade may be needed, so it never tries to sync
+a stream it cannot address. A device applies a shared project only when its
+`04` and every epoch up to the latest it has seen are confirmed, and syncs it
+only while its state is joined.
+
+### Authorship
+
+A project is **shared** on a device when its keyring has a `04` or `07` record
+for it. For a shared project, `sync_account_id` in the envelope header is the
+owning account, the op-ID key is the project's (from `04`, or derived by the
+owner), and the check of the signer in
+[Envelope and record types](#envelope-and-record-types) is replaced by these
+rules, applied in order before the fold:
+
+1. **Signer.** Find the roster account that has a certified device with the
+   envelope's `device` ID whose key verifies the envelope signature. Verify
+   that device's certificate under the account key in the roster. If there is
+   none, refresh the roster once and try again.
+2. **Epoch.** `key_epoch` lies within that account's membership.
+3. **Actor.** After decrypting: if the signer is a member, the op's actor is
+   that member's person ID. If the signer is the owner, the actor is not the
+   person ID of any member.
+4. **Kind.** If the signer is a member, the op is a task, label or dependency
+   op, or a `member.set` whose person is the signer's. The owner may write any
+   kind. `member.invite` and project ops are the owner's only.
+
+| Failure | Class |
+| --- | --- |
+| Rule 1 after a roster refresh; an invalid device certificate | Not authentic: stop the stream, keep the cursor, report a relay fault |
+| Rule 2, 3 or 4 | Authentic, not applicable: store the envelope as rejected, advance the cursor, report it |
+
+Each verdict depends only on the envelope, the confirmed keys and the roster,
+and a roster only grows in this version, so every device reaches the same one.
+For an op of an unknown kind or version, store the signer's account with the op
+and apply rule 4 when a later version understands the kind.
+
+When writing, a member's device uses its person ID as actor, seals at the latest
+confirmed epoch, and signs with its own device key.
+
+### Kept envelopes and repair
+
+The envelope signature is the only proof of who wrote an op in a shared
+project. A device therefore keeps, for every op of a shared project, the exact
+envelope it pulled or pushed. It uploads another account's op only as that
+envelope, unchanged. It never seals another account's op.
+
+A device of the owner may seal an op of its own account whose envelope it does
+not hold, which covers history uploaded before the project was shared. If a
+device holds neither a right to seal an op nor its envelope, the op cannot be
+uploaded; `sync repair` reports it and continues.
+
+`sync repair` for a shared project follows the
+[wire protocol](sync-wire-protocol.md#repair-with-shared-projects). It restores
+the roster from the stored signed entries, unchanged, so the hash chain that
+other members verified still holds.
+
+### Tests
+
+Add to the tests above: the X-Wing and ML-KEM-768 vectors; a card with each
+link of its chain broken; share codes with each kind of error; roster entries
+with a wrong index, `prev`, signer, duplicate account, duplicate person ID,
+decreasing epoch, a second `01`, and an unknown type; two owner devices racing
+to append; an invitation with each field altered, a wrong recipient, a sender
+who is not the roster's owner, a project ID already held, and an interrupted
+acceptance; a 0.2 keyring reader meeting types `03` to `07`; each authorship
+rule broken by a member's device; an unknown op kind from a member, evaluated
+after an upgrade; and repair of a shared project by the owner and by a member
+in either order.

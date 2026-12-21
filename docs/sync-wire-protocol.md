@@ -3,7 +3,9 @@
 Status: **accepted by the owner 2026-12-15**, as amended after the
 [architecture review](m2-architecture-review.md). See the [encryption specification](sync-encryption.md)
 for byte frames, keys and trust assumptions. V1 handles one person's devices;
-there is no sharing, email verification, server-side merge or telemetry.
+there is no email verification, server-side merge or telemetry.
+[Sharing](#sharing) is a **proposed** addition to v1 (2026-12-21, TRK-203), not
+yet accepted. Nothing in it changes the meaning of an existing route or object.
 
 ## Transport and types
 
@@ -275,3 +277,173 @@ push/pull, keyring compare-and-append, mixed and rejected batches,
 a relay restored below and then past a client's cursor, repair after entry and
 account loss, moving to a new relay, unknown response fields, and database dumps from a seeded
 scenario containing no task or project plaintext (AC-27).
+
+## Sharing
+
+Status: **proposed 2026-12-21** (TRK-203), for the owner's acceptance. It adds
+routes and objects to `/v1` for Phase 1 of the
+[sharing design](2026-12-21-sharing-design.md). The
+[encryption specification](sync-encryption.md#sharing) has the byte frames and
+the client's checks. A relay that does not support sharing answers these routes
+with `404 not_found`, and a client finds out first from `Info`.
+
+The relay verifies signatures over the public frames with the encoders in
+`tracker-proto`. It never holds an encryption private key, a shared secret or a
+content key, and gains no dependency beyond `tracker-proto`.
+
+### Objects
+
+`Info` gains `sharing` (boolean). A client treats an absent field as `false`,
+fails sharing commands with a message that the relay must be upgraded, and
+sends no sharing request.
+
+| Object | JSON fields |
+| --- | --- |
+| `AccountCard` | `account_id` (32), `account_key` (32), `person_id` (16), `alg` (integer), `kem_public` (1216 for `alg` 1), `device` (`Device`), `sig` (64) |
+| `RosterEntry` | `v`, `owner` (32), `stream` (32, the project stream), `index` (positive sequence), `prev` (32), `device` (16), `record` (1 to 256), `sig` (64) |
+| `RosterPush` | `entry` (`RosterEntry`), `if_head` |
+| `RosterPull` | `head`, `entries` (array of `RosterEntry`) |
+| `Invitation` | `v`, `id` (32), `from` (32), `to` (32), `stream` (32), `alg` (integer), `device` (16), `kem_ct` (1120 for `alg` 1), `ciphertext` (at least 40), `sig` (64) |
+| `Mailbox` | `invitations` (array of `Invitation`), `next_after` (32 or `null`) |
+| `DeviceRecord` | `device` (`Device`) |
+
+Both sides reject unknown fields in `AccountCard`, `RosterEntry` and
+`Invitation`, as for `Envelope`.
+
+### Access
+
+Two accounts are **co-members** when one roster lists both, counting the owner.
+In the table, "member" includes the owner.
+
+| Method and path | Request → success response | Authorization |
+| --- | --- | --- |
+| `PUT /v1/card` | `AccountCard` → `200 AccountCard` | Bearer of that account; `device` is the bearer's device |
+| `GET /v1/accounts/{account}/card` | → `200 AccountCard` | Any bearer |
+| `GET /v1/accounts/{account}/devices/{device}` | → `200 Device` | Bearer of the account or of a co-member |
+| `POST /v1/accounts/{account}/devices` | `DeviceRecord` → `200 Device` | Bearer of the account or of a co-member |
+| `GET /v1/accounts/{owner}/streams/{id}?after=N&after_op=ID&limit=N` | → `200 Pull`, as for the owner's own route | Bearer of a member of that project |
+| `POST /v1/accounts/{owner}/streams/{id}/ops` | `Push` → `200 PushResult` | Bearer of a member of that project |
+| `GET /v1/accounts/{owner}/streams/{id}/roster?after=N&limit=N` | → `200 RosterPull` | Bearer of a member of that project |
+| `POST /v1/accounts/{owner}/streams/{id}/roster` | `RosterPush` → `200 RosterEntry` | Bearer of `owner`; `entry.device` is the bearer's device |
+| `POST /v1/accounts/{account}/mailbox` | `Invitation` → `200 Invitation` | Bearer of `from`, which owns a roster for `stream` that lists `account` |
+| `GET /v1/mailbox?after=ID&limit=N` | → `200 Mailbox`, ordered by decoded `id` | Bearer; own mailbox |
+| `DELETE /v1/mailbox/{id}` | → `200 {}` | Bearer; own mailbox |
+
+`{id}` is always the project stream; a roster has no ID of its own. The
+existing `/v1/streams/{id}` routes remain and mean the bearer's own account.
+`GET /v1/streams` is unchanged and lists only the bearer's own streams.
+
+A resource that the bearer may not access is `404 not_found`, indistinguishable
+from one that does not exist. This includes a project the bearer is not a member
+of, its roster, and a device of an account that is not a co-member. The one
+exception is the card: any account on the relay may fetch the card of an account
+ID it already knows, because an invitation starts there. Account IDs are 256-bit
+values that cannot be guessed or listed.
+
+### Cards
+
+Verify the card's chain as the encryption specification orders: `account_key`
+is the stored key of the bearer's account, `device` is the bearer's enrolled
+device, and `sig` verifies. Store one card per account. Putting the same card
+again returns it; a different one is `409 identity_conflict`. An account with no
+card answers `404 not_found`.
+
+### Roster
+
+On `POST`, in one transaction: require `entry.owner` and `entry.stream` to equal
+the path; `index == head + 1`; `prev` to be the hash of the stored head entry,
+or zero at index 1; a valid signature by the bearer's enrolled device; a known
+record type that meets the conditions in the encryption specification, including
+no repeated account or person ID and a non-decreasing epoch; and `if_head` equal
+to the current head, else `409 head_changed`. An unknown record type is
+`400 unsupported_version`. Append the entry and update the membership the relay
+derives from it. An entry that is byte-identical to the stored one at its index
+returns it and changes nothing.
+
+A roster may be created before its project stream has an entry. A pull returns
+a contiguous prefix after `after`, as for streams. Entries are never deleted or
+replaced.
+
+### Shared project streams
+
+A project with a roster is shared. For a push to it, in place of "matching
+signer and bearer device":
+
+- the bearer's account is a member;
+- for each envelope, `device` names an enrolled device, of some member account,
+  whose key verifies the signature. The relay tries the enrolled devices with
+  that ID among the member accounts;
+- `key_epoch` is not below the epoch of that account's roster entry, or 1 for
+  the owner.
+
+So a member can return another member's envelope unchanged, which repair needs,
+and nobody can upload an envelope that no member's device signed. All other push
+rules hold, including idempotency by `(owner, stream, op_id)`.
+
+Stored bytes are charged to the owner's quota. The limit on new ops per time
+window is charged to the bearer's account. When the owner's quota is full, a
+member receives `403 quota_exceeded` and keeps the ops in its outbox.
+
+### Devices of other accounts
+
+A device certificate is signed by the account key, so it proves itself.
+`POST /v1/accounts/{account}/devices` registers a device from its record with no
+challenge: the account must exist, the certificate must verify under its stored
+key, and a device ID already bound to a different key is
+`409 identity_conflict`. This grants nothing, because a session still needs a
+proof by the device key. It exists so that repair can return envelopes signed by
+devices that a restored relay has forgotten.
+
+### Mailbox
+
+On `POST`: `to` equals the path account; `from` is the bearer's account and
+`device` its device; `from` owns a roster for `stream` that lists `to`; the
+signature verifies; sizes are within limits. The relay keeps at most one
+invitation for each `(from, stream, to)`: a new one replaces the old. Posting
+the same `id` again returns the stored invitation. Invitations count against the
+sender's stored bytes. `DELETE` of an unknown `id` succeeds.
+
+### Repair with shared projects
+
+`tracker sync repair` proceeds stream by stream. A stream that cannot be
+repaired is reported and skipped, and the others continue; the command exits
+non-zero if any was skipped. After the steps for the device's own account:
+
+1. **Owner.** For each own shared project, pull the roster from 0. Append the
+   stored entries that the relay lacks, unchanged and in order, after
+   registering any of the account's own devices that signed them and that the
+   relay has forgotten. A stored entry that conflicts with the relay's stops
+   that project.
+2. **Owner and members.** For each shared project whose roster and owning
+   account exist on the relay: register the devices of co-members whose
+   envelopes the device holds and that the relay has forgotten; pull the stream
+   from 0; push every kept envelope that the relay did not return, and, on the
+   owner's devices only, seal and push the account's own ops that have no kept
+   envelope.
+3. **Member whose project is missing.** If the owning account or the roster is
+   not on the relay, report that the project waits for its owner's repair, and
+   skip it. A member's account that the relay has lost is created again by that
+   member's own repair; until then others skip its envelopes and report them.
+
+Every step is idempotent, so the people involved can run repair in any order
+and again. `tracker sync repair --relay` is refused, before any request, while
+the store holds a shared project; the message names the projects.
+
+### Logs and limits
+
+Bound the size of a card, a roster record and an invitation before parsing.
+Limit card fetches and mailbox posts per account. A refusal is logged with
+shortened IDs, and no log line names both an owner and a member
+([relay issues](relay-issues.md)).
+
+### Tests
+
+Add to the acceptance tests: every route above called by the owner, a member, a
+non-member and without a bearer; card replacement; roster races, a wrong index,
+`prev`, signer or record, and a replayed entry; a push to a shared stream by a
+non-member, with an unenrolled signer, below the member's epoch, and of another
+member's envelope; quota charging to owner and bearer; device registration from
+a valid, an invalid and a conflicting record; mailbox posts by a stranger,
+replacement and deletion; repair in each order after losing an account, a
+roster and stream entries; and the database dump of a shared scenario
+containing no task, project or display-name plaintext (AC-27).

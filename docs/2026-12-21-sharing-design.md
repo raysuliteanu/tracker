@@ -100,17 +100,17 @@ The owner chose A on 2026-12-21.
 tracker config set name "Dana"
 tracker share id
 #   Your share code (public; send it to the person inviting you):
-#   tracker-share-1 4k2m9 ... x7q
+#   tracker-share-1-4k2m9-...-x7q
 
 # Ray:
-tracker share invite youtube "tracker-share-1 4k2m9 ... x7q"
+tracker share invite youtube tracker-share-1-4k2m9-...-x7q
 #   Invited 4k2m… to YouTube channel (YT).
 #   They will be able to read the whole project, including its history.
 #   An invitation cannot be withdrawn in this version.
 
 # Dana:
 tracker share invites
-#   1  YouTube channel   from Ray (tracker-share-1 9d0c… ) 
+#   1  YouTube channel   from Ray (tracker-share-1-9d0c…)
 tracker share accept 1
 #   Joined YouTube channel as YT. 143 tasks.
 
@@ -144,14 +144,14 @@ Each account that shares or is shared with has one hybrid encryption keypair: X2
 - The device then publishes the **account card** to the relay: the encryption public key, the person ID, the device ID, and a signature by that device. Anyone verifying a card checks three things in order: the account public key hashes to the account ID they were given; the device certificate is signed by that account key; the card is signed by that device. The relay therefore cannot substitute a key for a share code.
 - No recovery phrase is needed, because any enrolled device already acts for its owner (the M2 trust model). A compromised device could publish a card first. That is inside the existing limit: such a device already reads everything.
 - A card is immutable in Phase 1. A different card for the same account is refused by the relay and treated as a relay fault by clients.
-- The share code is `tracker-share-1` followed by the account ID and a short checksum in a typing-friendly base32, in groups. The version leaves room for a code that also carries a relay address in Phase 3.
+- The share code is `tracker-share-1-` followed by the account ID and a short checksum in base32, in groups joined by `-` so that it is one word in a shell. The version leaves room for a code that also carries a relay address in Phase 3.
 - The display name is not in the card, since the relay would see it. It travels inside the project (§6.7) and inside invitations.
 
 The static key gives no forward secrecy: someone who later obtains a person's keyring key and has recorded the relay's data can open old invitations. The keyring key already has that property for everything else.
 
 ### 6.4 Membership: the roster
 
-A shared project has a **roster stream** on the relay, with an ID derived from the project stream ID. It is created by the owner's first invitation. A project without one is not shared and behaves exactly as today.
+A shared project has a **roster** on the relay, addressed by the owning account and the project stream. It is created by the owner's first invitation. A project without one is not shared and behaves exactly as today.
 
 - Entries are public signed frames, not ciphertext, so that the relay can use them. Their encoders live in `tracker-proto` with known-answer vectors, like the existing frames.
 - Each entry carries: the owner account ID, the project stream ID, its index, the hash of the previous entry, a record, the signing device ID and a signature. The first entry names the owner's account key and person ID.
@@ -160,7 +160,7 @@ A shared project has a **roster stream** on the relay, with an ID derived from t
 - Clients verify every entry against the owner's account key, the index sequence and the hash chain, and keep the verified roster locally. The relay cannot add a member or reorder entries. It can withhold the newest entries, which is the existing limit that a relay can withhold records.
 - Person IDs must be unique in a roster, and the owner's client refuses to add a card whose person ID is already there. Otherwise a member could claim the owner's person ID and sign changes that display as the owner's. One consequence: a member who starts over with a new account after a leaked phrase keeps their person ID through the import, so they cannot be invited again until Phase 2 can remove the old account.
 - The relay derives its access rule from the roster: the accounts on it may read the project stream and the roster, write to the project stream, and fetch the device records of the other accounts on it. A stream outside a caller's access stays indistinguishable from one that does not exist.
-- The owner's other devices find the roster through the stream list. An envelope signed by an unknown device triggers a roster refresh before it is treated as a relay fault.
+- The owner's other devices learn that a project is shared from a keyring record that the inviting device writes first, so the keyring stays the authority on what a device syncs. An envelope signed by an unknown device triggers a roster refresh before it is treated as a relay fault.
 
 Routes gain a way to name the owning account of a stream, since the relay currently looks streams up under the caller's own account. The envelope header already carries the owning account's ID, as the encryption specification anticipated.
 
