@@ -56,9 +56,10 @@ audit:
     cargo audit
     cargo deny check advisories
 
-# The CLI without the `sync` feature: lints, tests, leaves the generated JSON
-# schema unchanged, and has no sync, crypto or network crates.
-without-sync:
+# Checks lints and tests, that the JSON schemas are unchanged, and that no
+# sync, crypto, network or TUI crates are linked.
+# Build the CLI with no optional features: no `sync`, no `tui`.
+without-features:
     #!/usr/bin/env bash
     set -euo pipefail
     # Building regenerates the schemas; both builds must write the same ones.
@@ -69,20 +70,8 @@ without-sync:
     cargo nextest run -p tracker-cli --no-default-features --no-tests=pass
     cmp docs/json-schema.json target/schemas/json-schema.json
     cmp docs/export-schema.json target/schemas/export-schema.json
-    if cargo tree -p tracker-cli --no-default-features -e normal | grep -E "tracker-(sync|crypto|proto)|ureq|rustls|ring "; then
-        echo "the CLI without sync depends on the crates above" >&2
-        exit 1
-    fi
-
-# The CLI without the `tui` feature: lints, tests, and no ratatui or
-# crossterm (ADR 0012).
-without-tui:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cargo clippy -p tracker-cli --all-targets --no-default-features --features sync -- -D warnings
-    cargo nextest run -p tracker-cli --no-default-features --features sync --no-tests=pass
-    if cargo tree -p tracker-cli --no-default-features --features sync -e normal | grep -E "tracker-tui|ratatui|crossterm"; then
-        echo "the CLI without tui depends on the crates above" >&2
+    if cargo tree -p tracker-cli --no-default-features -e normal | grep -E "tracker-(sync|crypto|proto|tui)|ureq|rustls|ring |ratatui|crossterm"; then
+        echo "the CLI without optional features depends on the crates above" >&2
         exit 1
     fi
 
@@ -169,4 +158,4 @@ docker-test:
 coverage:
     cargo llvm-cov --locked --fail-under-lines 90
 
-ci: fmt-check lint test deny crate-deps doc wasm-check without-sync without-tui
+ci: fmt-check lint test deny crate-deps doc wasm-check without-features

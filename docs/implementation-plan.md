@@ -408,7 +408,7 @@ Checked 2026-12-19 against the tests named below, which run in `just ci` and Git
 - [x] A crash at any point in push, pull or enrollment loses no data and needs no manual repair: `a_push_whose_response_is_lost_is_retried_without_duplicates`, `a_lost_pull_response_loses_nothing_and_duplicates_nothing`, `a_failed_commit_stores_none_of_the_page`, `an_interrupted_enrollment_resumes_with_the_same_device_key`, `an_interrupted_repair_can_be_run_again`.
 - [x] Local commands never wait on the network, with and without the daemon: `a_command_never_waits_on_the_network` and `a_command_never_waits_on_the_network_with_the_daemon_running` (added 2026-12-19, which closed a gap: the first ran only with the daemon off).
 - [x] `tracker-crypto` and `tracker-core` compile for `wasm32-unknown-unknown` (`just wasm-check`, in `just ci`).
-- [x] A build without the `sync` feature omits `sync`/`daemon` commands and sync/network/crypto crates, and passes local tests (`just without-sync`, in `just ci`).
+- [x] A build without the `sync` feature omits `sync`/`daemon` commands and sync/network/crypto crates, and passes local tests (`just without-features`, in `just ci`).
 - [ ] **Release gate (open):** independent security review (M2-G.6), deferred by the owner. v1 is **not released** to other users until this is resolved.
 
 Also open, outside this list: M2-G.5's second-person run of the self-hosting guide (TRK-57). M2-E.4's reboot check (TRK-44) passed on Linux on 2026-12-18 and on macOS on 2026-12-19.

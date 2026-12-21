@@ -21,11 +21,25 @@ cargo install cargo-deny cargo-nextest cargo-audit
 just ci
 ```
 
-`just ci` runs formatting, Clippy with warnings denied, `nextest`, `cargo deny`, the crate dependency rules, the WebAssembly compatibility check for `tracker-core` and `tracker-crypto`, builds of the CLI without the `sync` feature and without the `tui` feature, and the API docs with warnings denied. Every module starts with a `//!` comment saying what it is for. Its `cargo deny` checks licences, banned crates and sources. The RustSec advisory checks, `cargo audit` and `cargo deny check advisories`, run daily in the Audit workflow (`.github/workflows/audit.yml`), not on pushes; run them locally with `just audit`. For local line coverage (`just coverage`), install `rustup component add llvm-tools` and `cargo-llvm-cov >= 0.9.3` (earlier releases miss test binaries produced under Cargo 1.100's `build-dir` layout).
+`just ci` runs formatting, Clippy with warnings denied, `nextest`, `cargo deny`, the crate dependency rules, the WebAssembly compatibility check for `tracker-core` and `tracker-crypto`, a build of the CLI with no optional features (`just without-features`: no `sync`, no `tui`), and the API docs with warnings denied. Every module starts with a `//!` comment saying what it is for. Its `cargo deny` checks licences, banned crates and sources. The RustSec advisory checks, `cargo audit` and `cargo deny check advisories`, run daily in the Audit workflow (`.github/workflows/audit.yml`), not on pushes; run them locally with `just audit`. For local line coverage (`just coverage`), install `rustup component add llvm-tools` and `cargo-llvm-cov >= 0.9.3` (earlier releases miss test binaries produced under Cargo 1.100's `build-dir` layout).
 
 `just fuzz` runs each fuzz target in `fuzz/` for 30 seconds; it needs the pinned nightly toolchain and the `cargo-fuzz` that `mise install` provides.
 
 The server's storage tests need Postgres. `just test-postgres` runs them against a throwaway Postgres in Docker; elsewhere they are skipped, except in CI, where `TRACKER_TEST_POSTGRES_URL` must be set.
+
+### `just` shell completions
+
+`mise install` installs `just`, but not its shell completions. To enable them for this checkout, create `mise.local.toml` in the repository root:
+
+```toml
+[settings]
+experimental = true
+
+[completions]
+just = { run = "just --completions {shell}", shells = ["bash", "zsh", "fish", "powershell"] }
+```
+
+This requires mise 2026.12.9 or newer and [mise activation](https://mise.jdx.dev/shell-setup.html) in your shell. It enables all of mise's experimental features for this project, not just completions. The completion is registered while the project's `just` is active; no completion file is installed in your home directory. `mise.local.toml` is not ignored by this repository, so keep it out of commits. See the [mise completion documentation](https://mise.jdx.dev/dev-tools/packslip-resources.html#completions-for-tools-from-other-backends) for details.
 
 ## Releasing
 
