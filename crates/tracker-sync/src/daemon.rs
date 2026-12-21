@@ -12,9 +12,18 @@ use std::{
 };
 
 use tracker_crypto::SecureRandom;
+use tracker_proto::ErrorCode;
 use tracker_store::Store;
 
-use crate::{OsRandom, PullReport, PushReport, SecretStore, SyncEngine, SyncError, Transport};
+use crate::{
+    OsRandom, PullReport, PushReport, SecretStore, SyncEngine, SyncError, Transport,
+    engine::DeviceSession,
+};
+
+/// How long the daemon waits when a rate-limited answer does not say, and
+/// the longest it waits whatever the relay says.
+const RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
+const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60 * 60);
 
 /// The result of one sync: keyring, then push, then pull.
 #[derive(Debug, Default)]
@@ -33,8 +42,23 @@ pub fn sync_once<T: Transport + ?Sized>(
     random: &mut impl SecureRandom,
     now: u64,
 ) -> Result<SyncOutcome, SyncError> {
+    let result = sync(store, transport, secrets, random, now, &mut None);
+    record(store, &result, now)?;
+    result
+}
+
+/// Syncs, continuing `session` and leaving the one to continue next time.
+fn sync<T: Transport + ?Sized>(
+    store: &mut Store,
+    transport: &T,
+    secrets: &dyn SecretStore,
+    random: &mut impl SecureRandom,
+    now: u64,
+    session: &mut Option<DeviceSession>,
+) -> Result<SyncOutcome, SyncError> {
+    let mut engine = SyncEngine::open(store, transport, secrets)?;
+    engine.resume_session(*session);
     let result = (|| {
-        let mut engine = SyncEngine::open(store, transport, secrets)?;
         let adoption = engine.sync_keyring(random)?;
         let push = engine.push(random)?;
         let pull = engine.pull(now)?;
@@ -44,8 +68,18 @@ pub fn sync_once<T: Transport + ?Sized>(
             pull,
         })
     })();
+    *session = engine.session();
+    result
+}
+
+/// Records a sync's result for `tracker sync status`.
+fn record(
+    store: &mut Store,
+    result: &Result<SyncOutcome, SyncError>,
+    now: u64,
+) -> Result<(), SyncError> {
     // Being offline, or another sync running, is normal and not a failure.
-    match &result {
+    match result {
         Ok(outcome) => match outcome.pull.faults.first() {
             None => {
                 store.record_sync_success(now)?;
@@ -62,7 +96,23 @@ pub fn sync_once<T: Transport + ?Sized>(
         Err(SyncError::Offline(_) | SyncError::Busy | SyncError::NotEnrolled) => {}
         Err(error) => store.record_sync_failure(&error.to_string())?,
     }
-    result
+    Ok(())
+}
+
+/// How long to wait before the next request, if the relay limited this one.
+fn rate_limit_wait(result: &Result<SyncOutcome, SyncError>) -> Option<Duration> {
+    match result {
+        Err(SyncError::Rejected {
+            code: ErrorCode::RateLimited,
+            retry_after,
+            ..
+        }) => Some(
+            retry_after
+                .map_or(RATE_LIMIT_WAIT, Duration::from_secs)
+                .min(MAX_RATE_LIMIT_WAIT),
+        ),
+        _ => None,
+    }
 }
 
 /// Why some changes stay unsent, or `None` if none are too large.
@@ -101,7 +151,9 @@ impl DaemonSettings {
 
 /// Syncs at start, after another process changes the store, and every poll
 /// interval, until `stop` is set. Every sync's result goes to `report`; being
-/// offline or failing does not stop the loop. It ends without error if the
+/// offline or failing does not stop the loop. After a rate-limited sync it
+/// waits as long as the relay asks, and records a failure only if the retry is
+/// limited too. It ends without error if the
 /// store is no longer enrolled.
 pub fn run_daemon<T: Transport + ?Sized>(
     store: &mut Store,
@@ -129,6 +181,10 @@ pub fn run_daemon_with_wake<T: Transport + ?Sized>(
     let mut seen = None;
     let mut next_poll = Instant::now();
     let mut woken = false;
+    // Kept across syncs: signing in each time would soon reach the relay's
+    // limit on challenges (TRK-196).
+    let mut session = None;
+    let mut limited_until: Option<Instant> = None;
     while !stop.load(Ordering::SeqCst) {
         // A store deleted under it, as a test's temporary one, ends the daemon.
         if !store.path().exists() {
@@ -137,10 +193,22 @@ pub fn run_daemon_with_wake<T: Transport + ?Sized>(
         // Only other connections change data_version, so the daemon's own
         // pulls do not wake it.
         let version = store.data_version()?;
-        if woken || seen != Some(version) || Instant::now() >= next_poll {
+        let due = match limited_until {
+            Some(until) => Instant::now() >= until,
+            None => woken || seen != Some(version) || Instant::now() >= next_poll,
+        };
+        if due {
             woken = false;
+            // This sync covers every change whose wake has already arrived.
+            while wake.try_recv().is_ok() {}
             seen = Some(version);
-            let result = sync_once(store, transport, secrets, &mut OsRandom, now_ms());
+            let now = now_ms();
+            let result = sync(store, transport, secrets, &mut OsRandom, now, &mut session);
+            let wait = rate_limit_wait(&result);
+            if wait.is_none() || limited_until.is_some() {
+                record(store, &result, now)?;
+            }
+            limited_until = wait.map(|wait| Instant::now() + wait);
             match &result {
                 Err(SyncError::NotEnrolled) => return Ok(()),
                 Err(SyncError::SecretsMissing) => return result.map(|_| ()),
@@ -148,11 +216,16 @@ pub fn run_daemon_with_wake<T: Transport + ?Sized>(
             }
             next_poll = Instant::now() + settings.poll;
         }
-        match wake.recv_timeout(settings.check) {
+        let check = limited_until.map_or(settings.check, |until| {
+            settings
+                .check
+                .min(until.saturating_duration_since(Instant::now()))
+        });
+        match wake.recv_timeout(check) {
             Ok(()) => woken = true,
             Err(RecvTimeoutError::Timeout) => {}
             // Nothing can wake it; just wait for the next check.
-            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(settings.check),
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(check),
         }
     }
     Ok(())

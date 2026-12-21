@@ -392,3 +392,181 @@ fn changes_too_large_for_the_relay_are_reported_while_the_rest_syncs() {
         );
     }
 }
+
+/// Runs a daemon that syncs once at start and then once per wake (its poll
+/// and change check never run), and wakes it `wakes` times, each only after
+/// the sync before it. Returns every sync's error.
+fn wake_one_by_one(
+    transport: &impl Transport,
+    home: &std::path::Path,
+    wakes: usize,
+) -> Vec<Option<String>> {
+    let (wake, woken) = std::sync::mpsc::channel();
+    let stop = AtomicBool::new(false);
+    let mut results = Vec::new();
+    tracker_sync::run_daemon_with_wake(
+        &mut store(home),
+        transport,
+        &secrets(home),
+        &DaemonSettings {
+            poll: Duration::from_secs(3600),
+            check: Duration::from_secs(3600),
+        },
+        &stop,
+        &woken,
+        |result| {
+            results.push(result.as_ref().err().map(ToString::to_string));
+            if results.len() > wakes {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            wake.send(()).expect("wake");
+        },
+    )
+    .expect("daemon");
+    results
+}
+
+#[test]
+fn a_burst_of_changes_stays_within_the_relays_rate_limits() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let (_first_home, _first) = first(&relay, &phrase);
+    let home = joined(&relay, &phrase);
+    let transport = support::Counting {
+        inner: relay.rate_limited(),
+        path: "/v1/challenges",
+        count: std::sync::atomic::AtomicUsize::new(0),
+    };
+
+    // More than the 20 challenges a minute that the relay allows an address.
+    let results = wake_one_by_one(&transport, home.path(), 24);
+
+    assert_eq!(results, vec![None; 25]);
+    assert_eq!(
+        transport.count.into_inner(),
+        1,
+        "the daemon signs in once and keeps its session"
+    );
+}
+
+#[test]
+fn the_daemon_signs_in_again_when_its_session_ends() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let (_first_home, _first) = first(&relay, &phrase);
+    let home = joined(&relay, &phrase);
+    let transport = support::Counting {
+        inner: support::ExpiresOnce {
+            inner: relay,
+            expired: AtomicBool::new(false),
+        },
+        path: "/v1/challenges",
+        count: std::sync::atomic::AtomicUsize::new(0),
+    };
+
+    let results = wake_one_by_one(&transport, home.path(), 2);
+
+    assert_eq!(results, vec![None; 3]);
+    assert_eq!(transport.count.into_inner(), 2);
+}
+
+#[test]
+fn wakes_that_arrive_during_a_sync_share_the_next_one() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let (_first_home, _first) = first(&relay, &phrase);
+    let home = joined(&relay, &phrase);
+    let (wake, woken) = std::sync::mpsc::channel();
+    let stop = AtomicBool::new(false);
+    let mut syncs = 0;
+    // The change check stops the daemon if nothing else wakes it.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_secs(1));
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        tracker_sync::run_daemon_with_wake(
+            &mut store(home.path()),
+            &relay,
+            &secrets(home.path()),
+            &DaemonSettings {
+                poll: Duration::from_secs(3600),
+                check: Duration::from_millis(20),
+            },
+            &stop,
+            &woken,
+            |result| {
+                assert!(result.is_ok(), "{result:?}");
+                syncs += 1;
+                if syncs == 1 {
+                    for _ in 0..10 {
+                        wake.send(()).expect("wake");
+                    }
+                }
+            },
+        )
+        .expect("daemon");
+    });
+    assert_eq!(syncs, 2);
+}
+
+/// Runs a daemon against a relay that limits its first `limited` requests,
+/// until a sync succeeds. Returns each sync's recorded error, and the time
+/// it all took.
+fn sync_through_rate_limit(limited: usize) -> (Vec<Option<String>>, Duration) {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let (_first_home, _first) = first(&relay, &phrase);
+    let home = joined(&relay, &phrase);
+    let transport = support::RateLimited {
+        inner: relay,
+        limited: std::sync::atomic::AtomicUsize::new(limited),
+        retry_after: Some(1),
+    };
+    let observer = store(home.path());
+    let stop = AtomicBool::new(false);
+    let mut recorded = Vec::new();
+    let began = Instant::now();
+    run_daemon(
+        &mut store(home.path()),
+        &transport,
+        &secrets(home.path()),
+        // Without a wait, the short poll would retry at once.
+        &DaemonSettings {
+            poll: Duration::from_millis(10),
+            check: Duration::from_millis(5),
+        },
+        &stop,
+        |result| {
+            recorded.push(observer.sync_status().expect("status").last_error);
+            if result.is_ok() {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        },
+    )
+    .expect("daemon");
+    (recorded, began.elapsed())
+}
+
+#[test]
+fn the_daemon_waits_out_a_rate_limit_without_reporting_a_failure() {
+    let (recorded, took) = sync_through_rate_limit(1);
+
+    assert_eq!(recorded, [None, None], "one retry, and no warning");
+    assert!(took >= Duration::from_secs(1), "{took:?}");
+}
+
+#[test]
+fn a_rate_limit_that_outlasts_the_wait_is_reported() {
+    let (recorded, _) = sync_through_rate_limit(2);
+
+    assert_eq!(recorded.len(), 3);
+    assert_eq!(recorded[0], None);
+    assert!(
+        recorded[1]
+            .as_deref()
+            .is_some_and(|error| error.contains("429")),
+        "{recorded:?}"
+    );
+    assert_eq!(recorded[2], None, "a success clears it");
+}

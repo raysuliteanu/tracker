@@ -71,6 +71,13 @@ pub const SKEW_LIMIT_MS: u64 = 24 * 60 * 60 * 1000;
 const KEYRING_ATTEMPTS: usize = 8;
 const PAGE: u32 = 256;
 
+/// A signed-in session, and the device it belongs to.
+#[derive(Clone, Copy)]
+pub(crate) struct DeviceSession {
+    device_key: [u8; 32],
+    token: SessionToken,
+}
+
 /// Syncs one enrolled store. Only one engine runs per store at a time.
 pub struct SyncEngine<'a, T: ?Sized> {
     store: &'a mut Store,
@@ -136,6 +143,23 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             devices: RefCell::new(devices),
             session: RefCell::new(None),
             _lock: lock,
+        })
+    }
+
+    /// Continues a session from an earlier engine, if it is this device's.
+    /// If the session has ended, the engine signs in again.
+    pub(crate) fn resume_session(&self, session: Option<DeviceSession>) {
+        *self.session.borrow_mut() = session
+            .filter(|session| session.device_key == self.enrollment.device_key)
+            .map(|session| session.token);
+    }
+
+    /// The current session, for a later engine to continue.
+    pub(crate) fn session(&self) -> Option<DeviceSession> {
+        let token = *self.session.borrow();
+        token.map(|token| DeviceSession {
+            device_key: self.enrollment.device_key,
+            token,
         })
     }
 

@@ -63,6 +63,16 @@ impl InProcess {
         }
     }
 
+    /// The same relay, seeing every request come from one address, so its
+    /// rate limits apply.
+    pub fn rate_limited(mut self) -> Self {
+        let address = std::net::SocketAddr::from(([192, 0, 2, 1], 40_000));
+        self.router = self
+            .router
+            .layer(axum::extract::connect_info::MockConnectInfo(address));
+        self
+    }
+
     /// What the relay stores for a stream, read directly.
     pub fn entries(&self, account: [u8; 32], stream: [u8; 32]) -> Vec<tracker_proto::Entry> {
         use tracker_server::Storage as _;
@@ -146,6 +156,44 @@ impl<T: Transport> Transport for Failing<T> {
                 let _ = self.inner.send(request);
             }
             return Err(TransportError::Offline("connection dropped".to_owned()));
+        }
+        self.inner.send(request)
+    }
+}
+
+/// Counts the requests whose path starts with `path`.
+pub struct Counting<T> {
+    pub inner: T,
+    pub path: &'static str,
+    pub count: AtomicUsize,
+}
+
+impl<T: Transport> Transport for Counting<T> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        if request.path.starts_with(self.path) {
+            self.count.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.send(request)
+    }
+}
+
+/// Answers `limited` requests with 429 and `Retry-After: retry_after`.
+pub struct RateLimited<T> {
+    pub inner: T,
+    pub limited: AtomicUsize,
+    pub retry_after: Option<u64>,
+}
+
+impl<T: Transport> Transport for RateLimited<T> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        if self.limited.load(Ordering::SeqCst) > 0 {
+            self.limited.fetch_sub(1, Ordering::SeqCst);
+            return Ok(Response {
+                status: 429,
+                body: br#"{"code":"rate_limited"}"#.to_vec(),
+                retry_after: self.retry_after,
+                request_id: None,
+            });
         }
         self.inner.send(request)
     }
