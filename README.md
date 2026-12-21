@@ -78,6 +78,10 @@ number, such as `INBOX-1`.
 - [User guide](USER_GUIDE.md): tasks, projects, dependencies, recurring
   tasks, configuration, syncing your devices, scripting, and the terminal UI.
 - [Architecture](ARCHITECTURE.md): how Tracker is built, with diagrams.
+- [Security](SECURITY.md): what is protected and from whom, for users and for
+  reviewers, and how to report a vulnerability.
+- [Glossary](docs/glossary.md): the project's terms and the standards behind
+  them.
 - [Self-hosting a sync relay](docs/self-hosting.md).
 - [JSON schemas](docs/json-schema.md) for scripts.
 - [Neovim plugin](editors/nvim/README.md): Tracker from your editor.
