@@ -137,3 +137,21 @@ fn state_imports_only_into_an_empty_store() {
         Some(AppError::Conflict(_))
     ));
 }
+
+// TRK-212: the next list's "me" is the account that new ops are written as.
+#[test]
+fn me_is_the_account_that_writes_ops() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let store = Store::open(dir.path().join("tracker.db")).expect("open store");
+    let mut context = Context::with_store(store);
+    assert_eq!(context.me().expect("read identity"), None);
+
+    let actor = context
+        .write(|writer| Ok(writer.next_meta()?.actor))
+        .expect("write");
+    let me = context
+        .me()
+        .expect("read identity")
+        .expect("identity after a write");
+    assert_eq!(me.into_uuid(), actor.into_uuid());
+}

@@ -1,0 +1,60 @@
+{
+  "today": "2026-12-13",
+  "me": 1,
+  "projects": [
+    { "id": 200, "name": "Computed", "ranking": "computed", "archived": false },
+    { "id": 201, "name": "Explicit", "ranking": "explicit", "archived": false }
+  ],
+  "tasks": [
+    { "id": 1, "project": 200, "title": "Mine", "status": "pending", "due": null, "priority": "high", "labels": [], "created": 10, "assignee": 1 },
+    { "id": 2, "project": 200, "title": "Theirs overdue", "status": "pending", "due": "2026-12-12", "priority": "high", "labels": [], "created": 11, "assignee": 2 },
+    { "id": 3, "project": 200, "title": "Unassigned blocked", "status": "pending", "due": null, "priority": "medium", "labels": [], "created": 12 },
+    { "id": 4, "project": 200, "title": "Theirs blocker", "status": "pending", "due": null, "priority": "low", "labels": [], "created": 13, "assignee": 2 },
+    { "id": 10, "project": 201, "title": "Explicit theirs", "status": "pending", "due": null, "priority": null, "labels": [], "created": 30, "position": "a0", "assignee": 2 },
+    { "id": 11, "project": 201, "title": "Explicit mine", "status": "pending", "due": null, "priority": null, "labels": [], "created": 31, "position": "a1", "assignee": 1 },
+    { "id": 12, "project": 201, "title": "Explicit unassigned", "status": "pending", "due": null, "priority": null, "labels": [], "created": 32, "position": "a2" }
+  ],
+  "dependencies": [{ "task": 3, "blocker": 4 }],
+  "expected": [
+    { "id": 11, "score": 2000 },
+    { "id": 1, "score": 300 },
+    { "id": 12, "score": 0 },
+    { "id": 3, "score": -9800 }
+  ],
+  "cases": [
+    {
+      "assignees": "everyone",
+      "expected": [
+        { "id": 10, "score": 2000 },
+        { "id": 2, "score": 1301 },
+        { "id": 11, "score": 1000 },
+        { "id": 1, "score": 300 },
+        { "id": 4, "score": 100 },
+        { "id": 12, "score": 0 },
+        { "id": 3, "score": -9800 }
+      ]
+    },
+    {
+      "assignees": { "person": 2 },
+      "expected": [
+        { "id": 10, "score": 2000 },
+        { "id": 2, "score": 1301 },
+        { "id": 4, "score": 100 }
+      ]
+    },
+    {
+      "assignees": { "person": 1 },
+      "expected": [
+        { "id": 11, "score": 2000 },
+        { "id": 1, "score": 300 }
+      ]
+    },
+    {
+      "assignees": { "me": null },
+      "expected": [
+        { "id": 12, "score": 2000 },
+        { "id": 3, "score": -9800 }
+      ]
+    }
+  ]
+}

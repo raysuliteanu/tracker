@@ -5,7 +5,9 @@ use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use tracker_app::{Context, projects::ProjectSummary};
-use tracker_core::{Factor, ProjectId, RankFilter, TaskId, TaskStatus, View, open_blockers, rank};
+use tracker_core::{
+    Assignees, Factor, ProjectId, RankFilter, TaskId, TaskStatus, View, open_blockers, rank,
+};
 
 use crate::modal::Modal;
 
@@ -282,6 +284,7 @@ impl App {
                     &RankFilter {
                         project,
                         label: filters.label.clone(),
+                        assignees: Assignees::Me(self.context.me()?),
                     },
                 )
                 .into_iter()

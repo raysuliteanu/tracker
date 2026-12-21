@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 use tracker_core::{
-    AccountId, DependencyRegister, DeviceId, FactorName, Hlc, OpId, Project, ProjectId, RankFilter,
-    RankingMode, Stamp, Task, TaskId, TaskStatus, View, parse_due_date, rank,
+    AccountId, Assignees, DependencyRegister, DeviceId, FactorName, Hlc, OpId, Project, ProjectId,
+    RankFilter, RankingMode, Stamp, Task, TaskId, TaskStatus, View, parse_due_date, rank,
 };
 
 #[derive(Deserialize)]
@@ -13,6 +13,33 @@ struct Fixture {
     today: String,
     projects: Vec<FixtureProject>,
     tasks: Vec<FixtureTask>,
+    #[serde(default)]
+    dependencies: Vec<FixtureDependency>,
+    /// The person `expected` is ranked for; absent, `RankFilter::default()`.
+    #[serde(default)]
+    me: Option<u8>,
+    expected: Vec<Expected>,
+    #[serde(default)]
+    cases: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+struct FixtureDependency {
+    task: u8,
+    blocker: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FixtureAssignees {
+    Me(Option<u8>),
+    Everyone,
+    Person(u8),
+}
+
+#[derive(Deserialize)]
+struct Case {
+    assignees: FixtureAssignees,
     expected: Vec<Expected>,
 }
 
@@ -35,6 +62,8 @@ struct FixtureTask {
     labels: Vec<String>,
     created: u64,
     position: Option<String>,
+    #[serde(default)]
+    assignee: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -104,7 +133,7 @@ fn view(fixture: &Fixture) -> View {
                         priority.parse().expect("fixture priority should be valid")
                     }),
                     labels: BTreeSet::from_iter(task.labels.iter().cloned()),
-                    assignee: None,
+                    assignee: task.assignee.map(person),
                     created: task.created,
                     started: None,
                     completed: None,
@@ -115,11 +144,48 @@ fn view(fixture: &Fixture) -> View {
             )
         })
         .collect();
-    View {
+    let mut view = View {
         projects,
         tasks,
         ..View::default()
+    };
+    for dependency in &fixture.dependencies {
+        add_dependency(&mut view, dependency.task, dependency.blocker);
     }
+    view
+}
+
+fn person(id: u8) -> AccountId {
+    AccountId::from_bytes([id; 16])
+}
+
+fn assignees(fixture: &FixtureAssignees) -> Assignees {
+    match fixture {
+        FixtureAssignees::Me(me) => Assignees::Me(me.map(person)),
+        FixtureAssignees::Everyone => Assignees::Everyone,
+        FixtureAssignees::Person(id) => Assignees::Person(person(*id)),
+    }
+}
+
+fn scores(view: &View, today: jiff::civil::Date, assignees: Assignees) -> Vec<(u8, i32)> {
+    rank(
+        view,
+        today,
+        &RankFilter {
+            assignees,
+            ..RankFilter::default()
+        },
+    )
+    .into_iter()
+    .map(|ranked| (ranked.task.id.as_bytes()[0], ranked.score))
+    .collect()
+}
+
+fn expected(expected: &[Expected]) -> Vec<(u8, i32)> {
+    expected
+        .iter()
+        .map(|expected| (expected.id, expected.score))
+        .collect()
 }
 
 fn add_dependency(view: &mut View, task: u8, blocker: u8) {
@@ -188,7 +254,7 @@ fn explicit_project_merges_onto_the_shared_scale() {
         today,
         &RankFilter {
             project: Some(ProjectId::from_bytes([201; 16])),
-            label: None,
+            ..RankFilter::default()
         },
     );
     assert_eq!(filtered.len(), 3);
@@ -315,6 +381,7 @@ fn project_and_label_filters_narrow_without_rescoring() {
         &RankFilter {
             project: Some(ProjectId::from_bytes([200; 16])),
             label: Some("work".to_owned()),
+            ..RankFilter::default()
         },
     );
 
@@ -368,4 +435,89 @@ fn equal_tasks_created_in_the_same_millisecond_rank_by_number() {
         .map(|ranked| ranked.task.number)
         .collect();
     assert_eq!(numbers, [Some(1), Some(2)]);
+}
+
+fn assignee_fixture() -> Fixture {
+    serde_json::from_slice(include_bytes!("fixtures/ranking-assignee.json"))
+        .expect("ranking fixture should be valid JSON")
+}
+
+// PRD §7.1: my next list holds unassigned tasks and mine; `--everyone` holds
+// all of them, and a person filter only that person's.
+#[test]
+fn assignment_decides_who_sees_a_task() {
+    let fixture = assignee_fixture();
+    let view = view(&fixture);
+    let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
+    let me = Assignees::Me(fixture.me.map(person));
+
+    assert_eq!(scores(&view, today, me), expected(&fixture.expected));
+    assert_eq!(fixture.cases.len(), 4);
+    for case in &fixture.cases {
+        assert_eq!(
+            scores(&view, today, assignees(&case.assignees)),
+            expected(&case.expected)
+        );
+    }
+}
+
+// Explicit positions are counted among the tasks I can see, so someone else
+// adding or reordering their own tasks does not move mine.
+#[test]
+fn other_peoples_tasks_do_not_change_my_scores() {
+    let fixture = assignee_fixture();
+    let mut view = view(&fixture);
+    let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
+    let me = Assignees::Me(fixture.me.map(person));
+    let before = scores(&view, today, me);
+
+    let theirs = Some(person(2));
+    view.tasks.retain(|_, task| task.assignee != theirs);
+    let blocker = TaskId::from_bytes([4; 16]);
+    let mut extra = view.tasks[&TaskId::from_bytes([12; 16])].clone();
+    extra.id = TaskId::from_bytes([13; 16]);
+    extra.assignee = theirs;
+    extra.explicit_position = Some("a".to_owned());
+    view.tasks.insert(extra.id, extra);
+    // Keep the blocker, which still blocks my task while hidden from me.
+    let mut kept = view.tasks[&TaskId::from_bytes([1; 16])].clone();
+    kept.id = blocker;
+    kept.assignee = theirs;
+    view.tasks.insert(blocker, kept);
+
+    assert_eq!(scores(&view, today, me), before);
+}
+
+#[test]
+fn a_hidden_blocker_still_blocks_and_names_its_assignee() {
+    let fixture = assignee_fixture();
+    let view = view(&fixture);
+    let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
+    let ranked = rank(
+        &view,
+        today,
+        &RankFilter {
+            assignees: Assignees::Me(fixture.me.map(person)),
+            ..RankFilter::default()
+        },
+    );
+
+    let blocked = ranked.last().expect("blocked task should remain listed");
+    assert_eq!(blocked.task.id.as_bytes()[0], 3);
+    assert_eq!(blocked.open_blockers.len(), 1);
+    assert_eq!(blocked.open_blockers[0].title, "Theirs blocker");
+    assert_eq!(blocked.open_blockers[0].assignee, Some(person(2)));
+}
+
+#[test]
+fn the_default_filter_shows_only_unassigned_tasks() {
+    let fixture = assignee_fixture();
+    let view = view(&fixture);
+    let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
+
+    assert_eq!(RankFilter::default().assignees, Assignees::Me(None));
+    assert_eq!(
+        scores(&view, today, RankFilter::default().assignees),
+        vec![(12, 2_000), (3, -9_800)]
+    );
 }

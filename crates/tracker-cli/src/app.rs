@@ -7,7 +7,7 @@ use std::io::Write as _;
 use anyhow::Context as _;
 use clap::CommandFactory as _;
 use tracker_core::{
-    ProjectId, RankFilter, RankingMode, TaskId, TaskNames, TaskPatch, TaskStatus,
+    Assignees, ProjectId, RankFilter, RankingMode, TaskId, TaskNames, TaskPatch, TaskStatus,
     list_dependencies, moved_to, open_blockers, rank,
 };
 
@@ -370,6 +370,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
         &RankFilter {
             project,
             label: args.label,
+            assignees: Assignees::Me(context.me()?),
         },
     );
     if json {

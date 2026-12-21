@@ -47,6 +47,16 @@ impl Context {
         self.store.load_summary().context("load Tracker view")
     }
 
+    /// The person this store writes ops as: its local account, or the person
+    /// it adopted at enrollment. `None` until the store's first write.
+    pub fn me(&self) -> anyhow::Result<Option<AccountId>> {
+        Ok(self
+            .store
+            .local_identity()
+            .context("load local identity")?
+            .map(|(account, _)| account))
+    }
+
     /// Runs one command's checks and changes under a single write lock. Nothing
     /// is stored if `change` fails. Names older projects and tasks first.
     pub fn write<T>(

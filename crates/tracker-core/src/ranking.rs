@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::{Priority, ProjectId, RankingMode, Task, TaskId, TaskStatus, View, open_blockers};
+use crate::{
+    AccountId, Priority, ProjectId, RankingMode, Task, TaskId, TaskStatus, View, open_blockers,
+};
 
 const OVERDUE_BASE: i32 = 1_000;
 const DUE_TODAY: i32 = 1_000;
@@ -21,6 +23,39 @@ const EXPLICIT_MAX_SCORE: i32 = 2_000;
 pub struct RankFilter {
     pub project: Option<ProjectId>,
     pub label: Option<String>,
+    pub assignees: Assignees,
+}
+
+/// Whose tasks are eligible (PRD §7.1). A task that is not eligible is left
+/// out, not scored lower, and explicit positions are counted only among the
+/// eligible tasks, so other people's tasks never move mine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Assignees {
+    /// Unassigned tasks and those assigned to this person, the current one.
+    /// `None` is a store with no identity yet, for which only unassigned
+    /// tasks qualify.
+    Me(Option<AccountId>),
+    /// Every task, whoever it is assigned to.
+    Everyone,
+    /// Only the tasks assigned to this person.
+    Person(AccountId),
+}
+
+impl Default for Assignees {
+    // The safe default never shows another person's task.
+    fn default() -> Self {
+        Self::Me(None)
+    }
+}
+
+impl Assignees {
+    fn includes(self, task: &Task) -> bool {
+        match self {
+            Self::Me(me) => task.assignee.is_none() || task.assignee == me,
+            Self::Everyone => true,
+            Self::Person(person) => task.assignee == Some(person),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,11 +85,11 @@ pub struct RankedTask<'a> {
 }
 
 pub fn rank<'a>(view: &'a View, today: Date, filter: &RankFilter) -> Vec<RankedTask<'a>> {
-    let explicit = explicit_positions(view);
+    let explicit = explicit_positions(view, filter.assignees);
     let mut ranked: Vec<_> = view
         .tasks
         .values()
-        .filter(|task| eligible(task))
+        .filter(|task| eligible(task, filter.assignees))
         .filter(|task| filter.project.is_none_or(|project| project == task.project))
         .filter(|task| {
             filter
@@ -90,11 +125,11 @@ pub fn rank<'a>(view: &'a View, today: Date, filter: &RankFilter) -> Vec<RankedT
     ranked
 }
 
-fn eligible(task: &Task) -> bool {
-    matches!(task.status, TaskStatus::Pending | TaskStatus::Active)
+fn eligible(task: &Task, assignees: Assignees) -> bool {
+    matches!(task.status, TaskStatus::Pending | TaskStatus::Active) && assignees.includes(task)
 }
 
-fn explicit_positions(view: &View) -> BTreeMap<TaskId, (usize, usize)> {
+fn explicit_positions(view: &View, assignees: Assignees) -> BTreeMap<TaskId, (usize, usize)> {
     let mut result = BTreeMap::new();
     for project in view.projects.values() {
         if project.archived || project.ranking != RankingMode::Explicit {
@@ -103,7 +138,7 @@ fn explicit_positions(view: &View) -> BTreeMap<TaskId, (usize, usize)> {
         let mut tasks: Vec<_> = view
             .tasks
             .values()
-            .filter(|task| task.project == project.id && eligible(task))
+            .filter(|task| task.project == project.id && eligible(task, assignees))
             .collect();
         tasks.sort_by(|left, right| {
             match (&left.explicit_position, &right.explicit_position) {

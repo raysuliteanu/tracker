@@ -39,7 +39,7 @@ pub use payload::{
     Dependency, LabelChange, ProjectCreate, ProjectSet, RecurrenceChange, TaskCreate, TaskLabel,
     TaskSet,
 };
-pub use ranking::{Factor, FactorName, RankFilter, RankedTask, rank};
+pub use ranking::{Assignees, Factor, FactorName, RankFilter, RankedTask, rank};
 pub use recurrence::{RecurrenceRule, Weekday, next_due_date, occurrence_id, validate_recurrence};
 pub use sorting::{TaskSort, sort_tasks};
 pub use transition::{TaskState, transition};
