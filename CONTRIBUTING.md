@@ -72,5 +72,38 @@ warm-up, excluding setup, and reports the median and maximum. At 2,000 tasks,
 median `next` / `add` times were **6.5 / 60.6 ms** in Linux arm64 Docker and
 **10.8 / 79.3 ms** on native arm64 macOS (both below 100 ms).
 
-Once sync is available, the [M2 plan](docs/implementation-plan.md#phase-g--multi-device-verification-and-dogfooding)
-describes where a multi-container test can fit.
+### System tests
+
+`just system-test` runs the CLI and the relay built from the working copy as
+they are used: the relay from `Dockerfile.server` behind Caddy with its own
+certificate authority, so devices use real HTTPS, and one container per device
+with its own store, all in Docker Compose (`tests/system/compose.yaml`). The
+driver, `tests/system/run.py`, plays scenarios through `docker compose exec`
+with the public CLI only (`--json`, `--phrase-stdin`, exit codes), compares the
+devices with `scripts/compare-state.py`, and removes the containers, network
+and volumes afterwards. Each scenario starts from a fresh stack. It needs
+Docker and Python 3, and it is not part of `just ci`; the System test workflow
+runs it on GitHub.
+
+- `just system-test --list` lists the scenarios; `just system-test merge offline`
+  runs only those.
+- `just system-test --keep merge` leaves the stack up after the scenario, for
+  `docker compose -f tests/system/compose.yaml exec alice-1 tracker sync status`
+  and `... logs relay`; take it down with `docker compose -f tests/system/compose.yaml down -v`.
+- `--no-build` skips rebuilding the images.
+
+To add a device, copy a device service in `tests/system/compose.yaml` with its
+own volume; a second person is more devices, such as `bob-1`, that a scenario
+enrolls in another account. To add a scenario, write a function decorated with
+`@scenario("name")` in `run.py`, and start each check with `step(...)` so that
+a failure names the scenario and the step. When a check fails because of a bug
+in Tracker, record the bug and wrap the check in `known_bug(...)`, which fails
+once the bug is fixed so that the check is made strict again.
+
+On an arm64 Mac with Docker Desktop, building the images from scratch (with
+the base images present) took about 70 seconds, and a full run with the images
+built about 100 seconds; the `daemon` and `offline` scenarios take most of it,
+waiting for the daemon's 15-second poll. The device image repeats
+`Dockerfile.server`'s build step, so the relay and the CLI share one compile of
+their common dependencies. [`docs/m2-runbook.md`](docs/m2-runbook.md) keeps
+the checks that still need real machines or a person.

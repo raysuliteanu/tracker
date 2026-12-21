@@ -152,6 +152,12 @@ docker-test:
     docker build -f Dockerfile.test -t tracker-test:local .
     docker run --rm --network none -e TRACKER_SCALE_TASKS tracker-test:local
 
+# Run the system tests: the real CLI and relay syncing in Docker (tests/system).
+# Not part of `ci`. Name scenarios to run only those; --list shows them, and
+# --keep leaves the last stack up for debugging.
+system-test *args:
+    python3 tests/system/run.py {{args}}
+
 # Run line-coverage check manually (requires cargo-llvm-cov >= 0.9.3 and llvm-tools).
 coverage:
     cargo llvm-cov --locked --fail-under-lines 90

@@ -1,0 +1,27 @@
+name: System test
+
+# Runs `just system-test`: the relay and the CLI built from this commit, in
+# Docker, syncing through Caddy (tests/system). It is separate from CI, which
+# needs no Docker, and nothing depends on it.
+on:
+  push:
+    paths-ignore:
+      - "**/*.md"
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  system-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.59.0
+      - run: just system-test

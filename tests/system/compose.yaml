@@ -1,0 +1,74 @@
+# The system test stack: the relay from Dockerfile.server behind Caddy with
+# its internal certificate authority, as docs/self-hosting.md "Without a
+# public domain" describes, and one container per device. tests/system/run.py
+# drives it through `docker compose exec`; nothing is published on the host.
+#
+# To add a device, copy a device service and give it its own volume. Devices
+# belong to a person only through the scenarios that enroll them, so a new
+# person is new devices under another name, such as bob-1 and bob-2.
+name: tracker-system-test
+
+x-device: &device
+  image: tracker-system-device
+  build:
+    context: ../..
+    dockerfile: tests/system/Dockerfile.device
+  # Reaps the daemons that tracker commands start in the background.
+  init: true
+  networks: [relay]
+
+services:
+  relay:
+    image: tracker-system-relay
+    build:
+      context: ../..
+      dockerfile: Dockerfile.server
+    environment:
+      TRACKER_SERVER_ORIGIN: https://relay.internal
+      TRACKER_SERVER_INVITE_REQUIRED: "1"
+      TRACKER_SERVER_LOG: info
+      TRACKER_SERVER_TRUSTED_PROXIES: 172.30.99.2
+    volumes:
+      - relay-data:/data
+      # Copies of /data, taken while the relay is stopped, for the restore scenario.
+      - relay-snapshots:/snapshots
+    networks:
+      relay:
+        ipv4_address: 172.30.99.3
+
+  caddy:
+    image: caddy:2
+    command: caddy reverse-proxy --from relay.internal --to relay:8080 --internal-certs
+    volumes:
+      - caddy-data:/data
+    networks:
+      relay:
+        ipv4_address: 172.30.99.2
+        aliases: [relay.internal]
+
+  alice-1:
+    <<: *device
+    volumes: [alice-1:/home/tracker/data]
+  alice-2:
+    <<: *device
+    volumes: [alice-2:/home/tracker/data]
+  alice-3:
+    <<: *device
+    volumes: [alice-3:/home/tracker/data]
+
+networks:
+  relay:
+    ipam:
+      config:
+        # Not the production compose file's 172.30.0.0/24.
+        - subnet: 172.30.99.0/24
+          # Devices take addresses from here, so none takes Caddy's or the relay's.
+          ip_range: 172.30.99.128/25
+
+volumes:
+  relay-data:
+  relay-snapshots:
+  caddy-data:
+  alice-1:
+  alice-2:
+  alice-3:

@@ -1,0 +1,27 @@
+# A device for the system tests: the tracker CLI from this workspace, on
+# Debian with the CA store that the relay's root is added to, and faketime
+# for the clock scenario. See tests/system/run.py.
+
+# The first steps repeat Dockerfile.server's build stage exactly, so Docker
+# reuses that layer and the CLI builds on the dependencies the relay compiled.
+FROM rust:1.100.1-trixie AS build
+WORKDIR /workspace
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates/ crates/
+RUN cargo build --release --locked -p tracker-server
+# The CLI's build script writes the JSON schemas into docs/.
+RUN mkdir -p docs && cargo build --release --locked -p tracker-cli
+
+FROM debian:trixie-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates faketime \
+    && rm -rf /var/lib/apt/lists/*
+RUN useradd --uid 10001 --create-home tracker \
+    && install -d -o tracker -g tracker -m 700 /home/tracker/data
+COPY --from=build /workspace/target/release/tracker /usr/local/bin/tracker
+USER tracker
+WORKDIR /home/tracker
+# A named volume mounted here takes the directory's owner and mode, which the
+# file secret store checks.
+ENV TRACKER_HOME=/home/tracker/data
+CMD ["sleep", "infinity"]

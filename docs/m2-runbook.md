@@ -1,23 +1,44 @@
 # M2 manual validation runbook
 
-One pass through this runbook covers the M2 checks that need real machines and
-a person:
+`just system-test` now automates the checks this runbook used to make by hand
+on two machines (AC-25 and AC-26), and more: it runs the relay behind Caddy with its own
+certificate authority and several devices in Docker containers, with the CLI
+and relay built from the working copy (`tests/system/run.py`; see
+[CONTRIBUTING.md](../CONTRIBUTING.md#system-tests)). Its scenarios cover:
+
+| Scenario | What it checks |
+| --- | --- |
+| `enroll-join` | Enrolling with an invite, joining with `--phrase-stdin`, and the history from before sync arriving (AC-26) |
+| `merge` | Offline edits to different fields of a task merging, with the relay stopped (AC-25); a same-field conflict keeping the losing value in the log |
+| `daemon` | The daemon syncing with no `sync now` (AC-28), and `sync status` |
+| `offline` | A device off the network working with no sync warning, `sync now` exiting with 5, and catching up when it returns |
+| `relay-restore` | The relay restored from an older copy of its volume: sync naming the repair, and `tracker sync repair` restoring every change (AC-36) |
+| `clock-ahead` | Changes from a device whose clock is days ahead held until `tracker sync accept` |
+| `devices-inbox` | `sync devices` on three devices (AC-39); a used Inbox renamed on join (AC-35) |
+
+What remains needs real machines or a person. Parts 1 to 3 set up the relay
+and two machines for it, and one pass through this runbook covers:
 
 | Task | Covered by |
 | --- | --- |
-| TRK-54 M2-G.2 Real-device test (AC-25, AC-26) | Parts 1 to 4 |
-| TRK-44 M2-E.4 `daemon install` survives a reboot | Part 5 |
-| TRK-56 M2-G.4 Dogfood sync across devices | Part 6, then ongoing |
+| TRK-54 M2-G.2 Real-device test (AC-25, AC-26) | `just system-test`; passed by hand on 2026-12-18 |
+| TRK-44 M2-E.4 `daemon install` survives a reboot | Part 4: launchd on macOS, systemd on a real Linux login |
+| TRK-56 M2-G.4 Dogfood sync across devices | Part 5, then ongoing |
 | TRK-57 M2-G.5 A second person follows the self-hosting guide | Part 1, if that person does it |
 | TRK-113 M2-G.6 Independent security review | Not covered: it needs a reviewer |
+
+The containers keep their keys in the file secret store, so Part 3 is also
+where the macOS default and the operating system's credential stores
+(`--secret-store os`: the Keychain, or the Secret Service on a desktop login)
+meet a real relay.
 
 You need a macOS machine (your usual one, with your real store), a Linux
 machine, and a host for the relay with Docker. The relay host can be the Linux
 machine. A public domain is not needed: Part 1 uses a private name and Caddy's
-own certificate authority, which the guide also describes. Allow about an hour, plus a night for the
-reboot check if you prefer.
+own certificate authority, which the guide also describes. Allow about half an
+hour, plus a night for the reboot check if you prefer.
 
-Write down anything confusing, slow or wrong as you go; Part 7 turns it into
+Write down anything confusing, slow or wrong as you go; Part 6 turns it into
 tasks.
 
 ## Part 1: Run the relay
@@ -53,7 +74,7 @@ curl https://relay.internal/v1/info    # JSON with the relay's limits
 
 With a public domain instead, leave out `TRACKER_CADDY_ARGS` and the `/etc/hosts`
 and certificate steps, and use your domain wherever this runbook says
-`relay.internal`. The daemon in Part 5 reaches the relay by this name after a
+`relay.internal`. The daemon in Part 4 reaches the relay by this name after a
 reboot, so the name and the trusted certificate must still be in place then.
 
 ## Part 2: Install the same build on both machines
@@ -105,56 +126,7 @@ op read "op://Private/Tracker/recovery phrase" \
 tracker sync devices       # two devices, this one marked
 ```
 
-## Part 4: Check AC-26 and AC-25
-
-**AC-26, history from before sync.** On Linux:
-
-```sh
-tracker list --all-projects | wc -l   # the same count as on the Mac before sync
-tracker list --all-projects --status done | head
-```
-
-The Mac's tasks, including done ones, are on Linux.
-
-**AC-25, offline edits to different fields merge.** Make a throwaway task on the
-Mac and get it to Linux:
-
-```sh
-tracker add "runbook merge check"      # Mac; note its name, such as INBOX-42
-tracker sync now                       # Mac
-tracker sync now                       # Linux
-```
-
-Take the relay away, on the relay host:
-
-```sh
-docker compose stop caddy
-```
-
-Edit different fields of the task on each machine while the relay is gone:
-
-```sh
-tracker edit INBOX-42 --title "runbook merge check, renamed on the Mac"   # Mac
-tracker edit INBOX-42 --priority high --notes "edited on Linux"           # Linux
-```
-
-Each command still succeeds; `tracker sync status` shows `pending: 1`. Bring
-the relay back and sync both, twice, so each sees the other's change:
-
-```sh
-docker compose start caddy             # relay host
-tracker sync now                       # Mac, then Linux, then Mac again
-tracker view INBOX-42                  # on both
-```
-
-Both show the new title, priority high and the notes. Then
-`tracker done INBOX-42`.
-
-With Caddy stopped, connections are refused, which Tracker treats as being
-offline: commands print no warning and `tracker sync now` exits with code 5.
-If a `warning: sync ...` line does appear, note what it said.
-
-## Part 5: The daemon after a reboot (TRK-44)
+## Part 4: The daemon after a reboot (TRK-44)
 
 On each machine:
 
@@ -175,7 +147,7 @@ tracker daemon status      # running, on both
 Check that it syncs on its own: add a task on the Mac, wait a few seconds, and
 run `tracker list --all-projects` on Linux. If it is not there, see Troubleshooting.
 
-## Part 6: Keep using it (TRK-56)
+## Part 5: Keep using it (TRK-56)
 
 From now on, use Tracker on both machines as usual, including stretches with
 one of them offline for a day or more. Things to watch for:
@@ -185,7 +157,7 @@ one of them offline for a day or more. Things to watch for:
 - `warning: sync` lines that do not go away after `tracker sync now`;
 - anything slow, especially a command that waits on the network.
 
-## Part 7: Record the results
+## Part 6: Record the results
 
 For each problem, add a task (`--label bug`, plus `m2` if it blocks M2):
 
@@ -197,8 +169,7 @@ tracker add "Bug: <what happened>" --project tracker --label bug \
 Then mark what passed:
 
 ```sh
-tracker done TRK-54        # Parts 1 to 4 passed
-tracker done TRK-44        # Part 5 passed on both machines
+tracker done TRK-44        # Part 4 passed on both machines
 tracker done TRK-57        # a second person got the relay running from the guide
 ```
 
