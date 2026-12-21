@@ -110,7 +110,7 @@ fuzz seconds="30":
         cargo +nightly-2026-11-15 fuzz run --target "$host" "$target" "corpus/$target" "seeds/$target" -- -max_total_time={{seconds}}
     done
 
-# Back up the log, then start dogfood with an empty Inbox and texeron project.
+# Back up the log, then empty the store; the next command creates a new Inbox.
 dogfood-reset:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -126,8 +126,6 @@ dogfood-reset:
     tracker export --format log > "$backup"
     echo "backup: $backup"
     rm -f "$home/tracker.sqlite3" "$home/tracker.sqlite3-wal" "$home/tracker.sqlite3-shm"
-    tracker project add texeron
-    tracker config set default_project texeron
 
 # Summarize daily dogfood activity and open bugs from the local operation log.
 dogfood-status:
