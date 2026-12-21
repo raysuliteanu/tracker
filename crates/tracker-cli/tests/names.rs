@@ -71,7 +71,10 @@ fn tasks_are_named_by_project_key_and_number() {
     let id = details["id"].as_str().expect("full ID");
     assert_eq!(json(home, &["view", &id[..8]])["name"], "YT-3");
     let text = success(home, &["view", "YT-3"]);
-    assert!(text.contains(&format!("Name: YT-3\nID: {}", &id[..4])));
+    assert!(text.contains(&format!(
+        "Name:               YT-3\nID:                 {}",
+        &id[..4]
+    )));
 
     assert_eq!(run(home, &["view", "YT-99"]).status.code(), Some(3));
 }

@@ -56,9 +56,9 @@ fn relative_dates_are_resolved_and_shown_in_the_configured_format() {
     );
     assert!(success(home, &["list"]).contains("due=24-12-2026"));
     let view = success(home, &["view", "INBOX-2"]);
-    assert!(view.contains("Due: 24-12-2026"), "{view}");
+    assert!(view.contains("Due:                24-12-2026"), "{view}");
     let created =
-        regex_lite::Regex::new(r"Created: \d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2}").expect("regex");
+        regex_lite::Regex::new(r"Created: +\d{2}-\d{2}-\d{4} \d{2}:\d{2}:\d{2}").expect("regex");
     assert!(
         created.is_match(&view),
         "timestamps use the format too: {view}"

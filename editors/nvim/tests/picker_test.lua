@@ -54,7 +54,7 @@ return {
     h.wait(function()
       return #views == 1
     end, "nothing was viewed")
-    h.ok(views[1].text:find("Name: INBOX-1", 1, true), views[1].text)
+    h.ok(views[1].text:find("\nName: +INBOX%-1"), views[1].text)
     package.loaded["tracker.float"] = nil
   end,
 

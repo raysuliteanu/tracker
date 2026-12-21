@@ -33,8 +33,8 @@ fn view_and_warnings_show_local_time_with_its_offset() {
     for (zone, offset) in [("Asia/Kolkata", "+05:30"), ("UTC", "+00:00")] {
         let view =
             String::from_utf8(run(home.path(), zone, &["view", "INBOX-1"]).stdout).expect("UTF-8");
-        for label in ["Created: ", "Started: "] {
-            let value = line(&view, label).trim_start_matches(label);
+        for label in ["Created:", "Started:"] {
+            let value = line(&view, label).trim_start_matches(label).trim_start();
             assert!(pattern(offset).is_match(value), "{zone} {label}{value}");
         }
         let warning =

@@ -89,7 +89,7 @@ return {
     h.wait(function()
       return #shown == 1
     end)
-    h.ok(shown[1].text:find("Name: INBOX-1", 1, true), shown[1].text)
+    h.ok(shown[1].text:find("\nName: +INBOX%-1"), shown[1].text)
     tracker().config()
     h.wait(function()
       return #shown == 2

@@ -557,30 +557,40 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
         .get(&task.project)
         .context("task project should exist")?;
     let display_ids = crate::ids::DisplayIds::new(&view);
+    // Values line up after the longest label, "Occurrence created: ".
+    const FIELD_WIDTH: usize = 20;
     outln!("{}", task.title)?;
     if let Some(name) = display_ids.names.name(task.id) {
-        outln!("Name: {name}")?;
+        outln!("{:<FIELD_WIDTH$}{name}", "Name:")?;
     }
-    outln!("ID: {}", display_ids.prefix(task.id))?;
-    outln!("Project: {}", project.name)?;
-    outln!("Status: {}", task.status)?;
+    outln!("{:<FIELD_WIDTH$}{}", "ID:", display_ids.prefix(task.id))?;
+    outln!("{:<FIELD_WIDTH$}{}", "Project:", project.name)?;
+    outln!("{:<FIELD_WIDTH$}{}", "Status:", task.status)?;
     for copy in moved_to(&view, task.id) {
         let project = view
             .projects
             .get(&copy.project)
             .context("copy's project should exist")?;
-        outln!("Moved to: {} ({})", display_ids.get(copy.id), project.name)?;
+        outln!(
+            "{:<FIELD_WIDTH$}{} ({})",
+            "Moved to:",
+            display_ids.get(copy.id),
+            project.name
+        )?;
     }
     outln!(
-        "Due: {}",
+        "{:<FIELD_WIDTH$}{}",
+        "Due:",
         task.due.map_or_else(|| "none".to_owned(), format_date)
     )?;
     outln!(
-        "Priority: {}",
+        "{:<FIELD_WIDTH$}{}",
+        "Priority:",
         task.priority.map_or("none", tracker_core::Priority::as_str)
     )?;
     outln!(
-        "Labels: {}",
+        "{:<FIELD_WIDTH$}{}",
+        "Labels:",
         if task.labels.is_empty() {
             "none".to_owned()
         } else {
@@ -588,54 +598,55 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
         }
     )?;
     outln!(
-        "Assignee: {}",
+        "{:<FIELD_WIDTH$}{}",
+        "Assignee:",
         task.assignee
             .map_or_else(|| "none".to_owned(), |id| id.to_string())
     )?;
     outln!(
-        "Position: {}",
+        "{:<FIELD_WIDTH$}{}",
+        "Position:",
         task.explicit_position.as_deref().unwrap_or("none")
     )?;
     outln!(
-        "Recurrence: {}",
+        "{:<FIELD_WIDTH$}{}",
+        "Recurrence:",
         task.recurrence
             .as_ref()
             .map_or_else(|| "none".to_owned(), tasks::describe_recurrence)
     )?;
-    outln!("Created: {}", format_timestamp(task.created)?)?;
     outln!(
-        "Started: {}",
+        "{:<FIELD_WIDTH$}{}",
+        "Created:",
+        format_timestamp(task.created)?
+    )?;
+    outln!(
+        "{:<FIELD_WIDTH$}{}",
+        "Started:",
         task.started
             .map(format_timestamp)
             .transpose()?
             .unwrap_or_else(|| "none".to_owned())
     )?;
     outln!(
-        "Completed: {}",
+        "{:<FIELD_WIDTH$}{}",
+        "Completed:",
         task.completed
             .map(format_timestamp)
             .transpose()?
             .unwrap_or_else(|| "none".to_owned())
     )?;
     outln!(
-        "Occurrence created: {}",
+        "{:<FIELD_WIDTH$}{}",
+        "Occurrence created:",
         task.occurrence_created.map_or_else(
             || "none".to_owned(),
             |occurrence| display_ids.get(occurrence)
         )
     )?;
-    if let Some(notes) = &task.notes {
-        outln!("Notes:")?;
-        for line in notes.lines() {
-            outln!("  {line}")?;
-        }
-    } else {
-        outln!("Notes: none")?;
-    }
-
     let dependencies = list_dependencies(&view, task.id);
     if dependencies.is_empty() {
-        outln!("Dependencies: none")?;
+        outln!("{:<FIELD_WIDTH$}none", "Dependencies:")?;
     } else {
         outln!("Dependencies:")?;
         for dependency in dependencies {
@@ -644,12 +655,20 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
     }
     let blockers = open_blockers(&view, task.id);
     if blockers.is_empty() {
-        outln!("Blocked by: none")?;
+        outln!("{:<FIELD_WIDTH$}none", "Blocked by:")?;
     } else {
         outln!("Blocked by:")?;
         for blocker in blockers {
             outln!("  {} {}", display_ids.get(blocker.id), blocker.title)?;
         }
+    }
+    if let Some(notes) = &task.notes {
+        outln!("Notes:")?;
+        for line in notes.lines() {
+            outln!("  {line}")?;
+        }
+    } else {
+        outln!("{:<FIELD_WIDTH$}none", "Notes:")?;
     }
     Ok(())
 }

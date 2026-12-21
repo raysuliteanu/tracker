@@ -138,8 +138,8 @@ fn view_shows_full_task_details() {
 
     insta::with_settings!({
         filters => vec![
-            (r"(?m)^ID: [0-9a-f]{4,32}$", "ID: [id]"),
-            (r"(?m)^(Created|Started|Completed): [0-9]{4}-.*$", "$1: [timestamp]"),
+            (r"(?m)^(ID: +)[0-9a-f]{4,32}$", "${1}[id]"),
+            (r"(?m)^((?:Created|Started|Completed): +)[0-9]{4}-.*$", "${1}[timestamp]"),
         ]
     }, {
         insta::assert_snapshot!("view", success(temp.path(), &["view", &id]));

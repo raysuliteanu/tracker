@@ -3,24 +3,24 @@ source: crates/tracker-cli/tests/views.rs
 expression: "success(temp.path(), &[\"view\", &id])"
 ---
 Detailed task
-Name: WOR-2
-ID: [id]
-Project: Work
-Status: active
-Due: 2026-12-31
-Priority: high
-Labels: work
-Assignee: none
-Position: none
-Recurrence: weekly (monday, wednesday)
-Created: [timestamp]
-Started: [timestamp]
-Completed: none
+Name:               WOR-2
+ID:                 [id]
+Project:            Work
+Status:             active
+Due:                2026-12-31
+Priority:           high
+Labels:             work
+Assignee:           none
+Position:           none
+Recurrence:         weekly (monday, wednesday)
+Created:            [timestamp]
+Started:            [timestamp]
+Completed:          none
 Occurrence created: none
-Notes:
-  first line
-  second line
 Dependencies:
   WOR-1 Open blocker [pending]
 Blocked by:
   WOR-1 Open blocker
+Notes:
+  first line
+  second line

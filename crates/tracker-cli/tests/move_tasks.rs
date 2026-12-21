@@ -52,7 +52,7 @@ fn move_prints_the_new_id_and_links_the_original_to_it() {
     assert_eq!(original["status"], "cancelled");
     assert_eq!(original["moved_to"], serde_json::json!([copy]));
     let text = run(home.path(), &["view", &task]).stdout;
-    assert!(String::from_utf8_lossy(&text).contains("Moved to: WOR-1 (Work)"));
+    assert!(String::from_utf8_lossy(&text).contains("Moved to:           WOR-1 (Work)"));
 }
 
 #[test]
