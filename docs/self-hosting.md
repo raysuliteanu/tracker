@@ -7,8 +7,8 @@ see. Clients only talk to it over HTTPS.
 
 ## Run it with Docker Compose
 
-`compose.yaml` runs the relay behind [Caddy](https://caddyserver.com/), which
-gets a certificate for your domain. Point the domain's DNS at the host, open
+In a checkout of the repository, `compose.yaml` builds the relay and runs it
+behind [Caddy](https://caddyserver.com/), which gets a certificate for your domain. Point the domain's DNS at the host, open
 ports 80 and 443, and run:
 
 ```sh
@@ -32,6 +32,10 @@ POSTGRES_PASSWORD=... \
 TRACKER_SERVER_DATABASE=postgresql://relay:...@172.30.0.4:5432/relay \
 TRACKER_DOMAIN=relay.example.org docker compose --profile postgres up -d
 ```
+
+To run it without Docker, use the `tracker-server` archive of a
+[release](https://github.com/raysuliteanu/tracker/releases), with the
+[settings](#settings) below and your own HTTPS proxy in front.
 
 ## Without a public domain
 

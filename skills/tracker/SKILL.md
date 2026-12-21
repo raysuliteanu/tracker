@@ -72,6 +72,7 @@ tracker sync disable
 tracker sync devices
 tracker daemon start|stop|status|restart|install
 tracker completions bash|zsh|fish
+tracker version
 ```
 
 The first command creates an Inbox project and uses it as the fallback default. Set `tracker config set default_project <name-or-uuid>` to capture subsequent `add` commands in another project without `--project`; `next`, `list`, `find` and `labels` then show only that project unless given `--project` or `--all-projects`. A `.tracker.toml` (`project = "<name>"`) in the working directory or above replaces `default_project` for commands run there; `tracker config path` names it, and bare `tracker project` prints the project in effect. `--project` wins over both, so pass `--project` explicitly when the default may differ from the project you mean. `sync_poll` (a duration such as `30s`, `5m` or `2h`, from `15s` to `1d`; default `5m`) sets how often the sync daemon polls. `tui_theme` (`auto`, `dark`, `light`) and `tui_colors` (`role=colour` pairs) only affect the terminal UI. `sync enable` prints a new account's recovery phrase once; never store or log it. To join without a terminal, pipe the phrase to `--phrase-stdin`. A `warning: sync ...` line on stderr means sync needs attention; `tracker sync status` explains it, and the command itself still succeeded. `warning: N changes from a newer version of Tracker are kept but not applied` means another device runs a newer Tracker; those changes take effect after an upgrade. With sync enabled, writes start the background daemon automatically; set `TRACKER_DAEMON=off` to prevent that. Projects default to computed ranking. Archived projects are hidden from active views. Anywhere a project is expected, use its name, its key, or its full UUID; `tracker project list` shows them. `project add` prints the key; `--json` also returns the UUID, which you need only if a name is ambiguous. Without `--key`, Tracker derives one from the name.
@@ -103,7 +104,7 @@ Every data command accepts `--json` and emits an object with `schema_version: 1`
 
 Moving a task cancels the original and creates a copy with a **new ID**. Use the returned ID afterwards. Read stderr for dependencies that were dropped.
 
-The generated command schema is `/Users/raysuliteanu/src/tracker/docs/json-schema.json`. Export documents use the separate `/Users/raysuliteanu/src/tracker/docs/export-schema.json`.
+The generated command schema is `docs/json-schema.json` in the [Tracker repository](https://github.com/raysuliteanu/tracker). Export documents use the separate `docs/export-schema.json`.
 
 Human-readable `list`, `next`, `find` and `dep list` output goes through a pager only when stdout is a terminal; agents reading piped output or `--json` are unaffected. Use `--no-pager` if a terminal is attached but paging is unwanted.
 

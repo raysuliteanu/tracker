@@ -49,8 +49,10 @@ before a stable release.
 Each [release](https://github.com/raysuliteanu/tracker/releases) has prebuilt
 binaries for macOS and Linux, on arm64 and x86_64. Download the `tracker-cli`
 archive for your machine, check it against its `.sha256` file, and put the
-`tracker` binary on your `PATH`. Or let
-[cargo-binstall](https://github.com/cargo-bins/cargo-binstall) do the same:
+`tracker` and `tracker-tui` binaries on your `PATH`. The binaries are not
+notarized by Apple: if macOS blocks them after a download in a browser, run
+`xattr -d com.apple.quarantine tracker tracker-tui` on them once. Or let
+[cargo-binstall](https://github.com/cargo-bins/cargo-binstall) install them:
 
 ```sh
 cargo binstall --git https://github.com/raysuliteanu/tracker tracker-cli
@@ -66,9 +68,10 @@ Install Rust with `rustup`, then, in a checkout of the repository:
 cargo install --path crates/tracker-cli
 ```
 
-The binary goes to Cargo's binary directory, normally `~/.cargo/bin`. A build
-with `--no-default-features` leaves out sync: it has no `sync` or `daemon`
-commands and no network or encryption code.
+The binaries go to Cargo's binary directory, normally `~/.cargo/bin`. A build
+with `--no-default-features` leaves out sync and the terminal UI: it has no
+`sync`, `daemon` or `tui` commands, no `tracker-tui`, and no network or
+encryption code. Add `--features tui` or `--features sync` to keep one of them.
 
 ### Shell completions
 
@@ -177,6 +180,10 @@ Tracker limits what it accepts, so every task stays small enough to sync:
 | Label | 1 to 50 characters on one line, without commas or leading or trailing spaces; at most 20 per task |
 | Project name | 1 to 100 characters, on one line |
 
+A value over a limit fails with exit code 2 and changes nothing. Values stored
+before these limits existed, or received from another device, are kept, and
+any label can still be removed.
+
 ### Dates
 
 `--due` on `add`, `edit` and `list` takes:
@@ -194,10 +201,6 @@ stored as a plain date: a task added with `--due 3d` stays due on that day.
 `add` and `edit` print the date they stored, such as
 `added INBOX-3 (due 2026-12-22)`. Dates are shown in the `date_format`
 setting everywhere except `--json` output, which is always ISO.
-
-A value over a limit fails with exit code 2 and changes nothing. Values stored
-before these limits existed, or received from another device, are kept, and
-any label can still be removed.
 
 ### Status
 
@@ -732,7 +735,7 @@ including recurrence links and dropped dependencies. A **log** export holds
 every change ever made, so importing it rebuilds the store exactly, history
 included. Both formats are documented by JSON schemas
 ([JSON schemas](docs/json-schema.md)). `import` refuses a store that already has
-data; point `TRACKER_HOME` at a new directory to import into a separate store.
+data, though repeating the same import changes nothing; point `TRACKER_HOME` at a new directory to import into a separate store.
 
 `import` and `admin rebuild` warn about changes that were kept but skipped,
 because their kind, version or contents are not usable by this version.

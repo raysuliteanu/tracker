@@ -28,7 +28,7 @@ formats may still change.
 | | M1: dependencies and recurrence | Complete | Blockers, cycle handling, recurring tasks, moving tasks between projects |
 | | M2: personal sync | Complete | End-to-end encrypted sync between your devices through a self-hostable relay, a background daemon, recovery and repair |
 | | M2: release checks | Pending | The independent security review, required before release to others; a second person following the self-hosting guide |
-| v2 | M3: terminal UI | In progress | `tracker tui` and `tracker-tui`: every task-management workflow in a three-column terminal UI |
+| v2 | M3: terminal UI | Complete | `tracker tui` and `tracker-tui`: every task-management workflow in a three-column terminal UI |
 | v3 | M4: web UI | Pending | Not started |
 | v4 | M5: sharing | Pending | Not started; designed for from v1 |
 
