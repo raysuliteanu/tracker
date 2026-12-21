@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use tracker_core::{
-    AccountId, ActorId, Dependency, DeviceId, Hlc, LabelChange, Op, OpId, OpKind, Priority,
-    ProjectCreate, ProjectId, ProjectSet, RecurrenceChange, RecurrenceRule, TaskCreate, TaskId,
-    TaskLabel, TaskSet, TaskStatus, Weekday, encode_body, fold,
+    AccountId, ActorId, Dependency, DeviceId, Hlc, LabelChange, MemberInvite, MemberSet, Op, OpId,
+    OpKind, Priority, ProjectCreate, ProjectId, ProjectSet, RecurrenceChange, RecurrenceRule,
+    SyncAccountId, TaskCreate, TaskId, TaskLabel, TaskSet, TaskStatus, Weekday, encode_body, fold,
 };
 
 use tracker_core::{OpMeta, add_dependency, remove_dependency, set_label};
@@ -24,9 +24,21 @@ enum ChangeKind {
     Status(TaskStatus),
     ExplicitPosition(Option<String>),
     Label(String, LabelChange),
-    Dependency { reverse: bool, add: bool },
+    Dependency {
+        reverse: bool,
+        add: bool,
+    },
     Recurrence(Option<RecurrenceRule>),
     OccurrenceCreated(bool),
+    MemberSet {
+        other: bool,
+        name: Option<String>,
+        left: Option<bool>,
+    },
+    MemberInvite {
+        other: bool,
+        account: u8,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +103,14 @@ fn change_strategy() -> impl Strategy<Value = Change> {
             .prop_map(|(reverse, add)| { ChangeKind::Dependency { reverse, add } }),
         prop::option::of(recurrence_strategy()).prop_map(ChangeKind::Recurrence),
         any::<bool>().prop_map(ChangeKind::OccurrenceCreated),
+        (
+            any::<bool>(),
+            prop::option::of("[A-Za-z]{1,8}"),
+            prop::option::of(any::<bool>())
+        )
+            .prop_map(|(other, name, left)| ChangeKind::MemberSet { other, name, left }),
+        (any::<bool>(), any::<u8>())
+            .prop_map(|(other, account)| ChangeKind::MemberInvite { other, account }),
     ];
 
     (2u64..1_000, 0u32..4, any::<bool>(), kind).prop_map(|(wall_ms, counter, device, kind)| {
@@ -446,8 +466,14 @@ fn apply_for_ops(ops: &[Op], change: &Change, index: usize) -> Op {
     change_op(index, change)
 }
 
+fn person(other: bool) -> AccountId {
+    AccountId::from_bytes(if other { [21; 16] } else { [20; 16] })
+}
+
 fn change_op(index: usize, change: &Change) -> Op {
     let kind = match change.kind {
+        ChangeKind::MemberSet { .. } => OpKind::MemberSet,
+        ChangeKind::MemberInvite { .. } => OpKind::MemberInvite,
         ChangeKind::Label(_, _) => OpKind::TaskLabel,
         ChangeKind::Dependency { add, .. } => {
             if add {
@@ -467,6 +493,15 @@ fn change_op(index: usize, change: &Change) -> Op {
         ChangeKind::Dependency { reverse, .. } => encode_body(&Dependency {
             task: if *reverse { OTHER_TASK } else { TASK },
             blocker: if *reverse { TASK } else { OTHER_TASK },
+        }),
+        ChangeKind::MemberSet { other, name, left } => encode_body(&MemberSet {
+            person: person(*other),
+            name: name.clone(),
+            left: *left,
+        }),
+        ChangeKind::MemberInvite { other, account } => encode_body(&MemberInvite {
+            person: person(*other),
+            account: SyncAccountId::from_bytes([*account; 32]),
         }),
         change => {
             let mut set = TaskSet::new(TASK);
@@ -489,8 +524,11 @@ fn change_op(index: usize, change: &Change) -> Op {
                         set.occurrence_created = Some(OTHER_TASK);
                     }
                 }
-                ChangeKind::Label(_, _) | ChangeKind::Dependency { .. } => {
-                    unreachable!("labels and dependencies have separate payloads")
+                ChangeKind::Label(_, _)
+                | ChangeKind::Dependency { .. }
+                | ChangeKind::MemberSet { .. }
+                | ChangeKind::MemberInvite { .. } => {
+                    unreachable!("labels, dependencies and members have separate payloads")
                 }
             }
             encode_body(&set)

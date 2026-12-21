@@ -7,9 +7,10 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use serde::de::DeserializeOwned;
 
 use crate::{
-    Dependency, Error, FieldMeta, FieldValue, LabelChange, LabelRegister, Op, OpId, OpKind,
-    Project, ProjectCreate, ProjectField, ProjectId, ProjectSet, RankingMode, Stamp, Task,
-    TaskCreate, TaskField, TaskId, TaskLabel, TaskSet, TaskStatus, VersionedValue, View,
+    AccountId, Dependency, Error, FieldMeta, FieldValue, Invitation, LabelChange, LabelRegister,
+    MemberInvite, MemberSet, Op, OpId, OpKind, Person, PersonField, Project, ProjectCreate,
+    ProjectField, ProjectId, ProjectSet, RankingMode, Stamp, Task, TaskCreate, TaskField, TaskId,
+    TaskLabel, TaskSet, TaskStatus, VersionedValue, View,
 };
 use crate::{dependency::dependency_cycle, payload::ObservedRemove};
 
@@ -44,6 +45,8 @@ pub fn apply(view: &mut View, op: &Op) -> Result<(), Error> {
         OpKind::TaskLabel => apply_task_label(view, op),
         OpKind::DepAdd => apply_dependency(view, op, true),
         OpKind::DepRemove => apply_dependency(view, op, false),
+        OpKind::MemberSet => apply_member_set(view, op),
+        OpKind::MemberInvite => apply_member_invite(view, op),
         OpKind::Unknown(_) => Ok(()),
     };
     match applied {
@@ -119,7 +122,9 @@ pub fn would_lose(view: &View, op: &Op) -> Result<bool, Error> {
     let lost = |meta: &crate::FieldMeta| {
         meta.winner.stamp.op != op.id && meta.superseded.iter().any(|value| value.stamp.op == op.id)
     };
-    Ok(after.task_meta.values().any(lost) || after.project_meta.values().any(lost))
+    Ok(after.task_meta.values().any(lost)
+        || after.project_meta.values().any(lost)
+        || after.person_meta.values().any(lost))
 }
 
 pub fn affected_entities(op: &Op) -> BTreeSet<Entity> {
@@ -127,7 +132,10 @@ pub fn affected_entities(op: &Op) -> BTreeSet<Entity> {
         return BTreeSet::new();
     }
     let entities = match op.kind {
-        OpKind::ProjectCreate | OpKind::ProjectSet => Ok(vec![Entity::Project(op.project)]),
+        // People are part of their project's state: the fold needs the project.
+        OpKind::ProjectCreate | OpKind::ProjectSet | OpKind::MemberSet | OpKind::MemberInvite => {
+            Ok(vec![Entity::Project(op.project)])
+        }
         OpKind::TaskCreate => {
             decode_body::<TaskCreate>(op).map(|body| vec![Entity::Task(body.task)])
         }
@@ -560,6 +568,99 @@ fn apply_task_set(view: &mut View, op: &Op) -> Result<(), Error> {
     Ok(())
 }
 
+/// Who may write a member op is the sync engine's rule (sharing design §6.6),
+/// so the fold applies any it is given.
+fn apply_member_set(view: &mut View, op: &Op) -> Result<(), Error> {
+    let body: MemberSet = decode_body(op)?;
+    let Some(person) = person_mut(view, op.project, body.person) else {
+        return Ok(());
+    };
+    let stamp = stamp(op);
+    person.accepted = Some(
+        person
+            .accepted
+            .map_or(stamp, |accepted| accepted.min(stamp)),
+    );
+    if let Some(name) = body.name {
+        update_person_field(
+            view,
+            op.project,
+            body.person,
+            PersonField::Name,
+            stamp,
+            FieldValue::Text(name),
+        );
+    }
+    if let Some(left) = body.left {
+        update_person_field(
+            view,
+            op.project,
+            body.person,
+            PersonField::Left,
+            stamp,
+            FieldValue::Bool(left),
+        );
+    }
+    Ok(())
+}
+
+fn apply_member_invite(view: &mut View, op: &Op) -> Result<(), Error> {
+    let body: MemberInvite = decode_body(op)?;
+    let Some(person) = person_mut(view, op.project, body.person) else {
+        return Ok(());
+    };
+    let invitation = Invitation {
+        account: body.account,
+        stamp: stamp(op),
+    };
+    // The first invitation is the one recorded; repeating one changes nothing.
+    if person
+        .invited
+        .is_none_or(|invited| invitation.stamp < invited.stamp)
+    {
+        person.invited = Some(invitation);
+    }
+    Ok(())
+}
+
+/// Like `project.set`, a member op needs its project.
+fn person_mut(view: &mut View, project: ProjectId, id: AccountId) -> Option<&mut Person> {
+    if !view.projects.contains_key(&project) {
+        return None;
+    }
+    Some(view.people.entry((project, id)).or_insert(Person {
+        project,
+        id,
+        name: None,
+        left: false,
+        invited: None,
+        accepted: None,
+    }))
+}
+
+fn update_person_field(
+    view: &mut View,
+    project: ProjectId,
+    id: AccountId,
+    field: PersonField,
+    stamp: Stamp,
+    value: FieldValue,
+) {
+    if update_register(
+        &mut view.person_meta,
+        (project, id, field),
+        stamp,
+        value.clone(),
+    ) && let Some(person) = view.people.get_mut(&(project, id))
+    {
+        match (field, value) {
+            (PersonField::Name, FieldValue::Text(name)) => person.name = Some(name),
+            (PersonField::Left, FieldValue::Bool(left)) => person.left = left,
+            _ => {}
+        }
+    }
+}
+
 enum MembershipChange {
     Add(Stamp),
     InitialAdd(Stamp),
@@ -779,9 +880,10 @@ mod tests {
     use std::collections::BTreeSet;
 
     use crate::{
-        AccountId, ActorId, Dependency, DeviceId, FieldValue, Hlc, LabelChange, Op, OpId, OpKind,
-        Priority, ProjectCreate, ProjectId, ProjectSet, RankingMode, Stamp, TaskCreate, TaskField,
-        TaskId, TaskLabel, TaskSet, TaskStatus, encode_body,
+        AccountId, ActorId, Dependency, DeviceId, FieldValue, Hlc, Invitation, LabelChange,
+        MemberInvite, MemberSet, Op, OpId, OpKind, PersonField, Priority, ProjectCreate, ProjectId,
+        ProjectSet, RankingMode, Stamp, SyncAccountId, TaskCreate, TaskField, TaskId, TaskLabel,
+        TaskSet, TaskStatus, encode_body,
     };
 
     use super::fold;
@@ -1306,6 +1408,8 @@ mod tests {
             OpKind::TaskLabel,
             OpKind::DepAdd,
             OpKind::DepRemove,
+            OpKind::MemberSet,
+            OpKind::MemberInvite,
         ] {
             let mut ops = base_ops();
             let mut bad = op(12, 3, kind.clone(), &());
@@ -1342,6 +1446,10 @@ mod tests {
             kind_ver: 2,
             body: vec![0xff],
             ..op(13, 4, OpKind::TaskSet, &TaskSet::new(TASK))
+        });
+        ops.push(Op {
+            kind_ver: 2,
+            ..member_set(14, 5, Some("Future"), None)
         });
 
         assert_eq!(fold(&ops).expect("fold should succeed"), expected);
@@ -1412,5 +1520,203 @@ mod tests {
         assert_eq!(task.due, Some(due));
         assert_eq!(task.assignee, Some(new_owner));
         assert_eq!(task.created, 99);
+    }
+
+    const DANA: AccountId = AccountId::from_bytes([20; 16]);
+    const DANA_ACCOUNT: SyncAccountId = SyncAccountId::from_bytes([21; 32]);
+
+    fn member_set(id: u8, wall_ms: u64, name: Option<&str>, left: Option<bool>) -> Op {
+        op(
+            id,
+            wall_ms,
+            OpKind::MemberSet,
+            &MemberSet {
+                person: DANA,
+                name: name.map(str::to_owned),
+                left,
+            },
+        )
+    }
+
+    fn member_invite(id: u8, wall_ms: u64, account: SyncAccountId) -> Op {
+        op(
+            id,
+            wall_ms,
+            OpKind::MemberInvite,
+            &MemberInvite {
+                person: DANA,
+                account,
+            },
+        )
+    }
+
+    #[test]
+    fn member_bodies_round_trip_and_leave_absent_fields_out() {
+        let set = MemberSet {
+            person: DANA,
+            name: Some("Dana".to_owned()),
+            left: None,
+        };
+        let encoded = encode_body(&set).expect("member.set should encode");
+        let map: ciborium::Value =
+            ciborium::de::from_reader(encoded.as_slice()).expect("body is CBOR");
+        let keys: Vec<_> = map
+            .as_map()
+            .expect("body is a map")
+            .iter()
+            .filter_map(|(key, _)| key.as_text())
+            .collect();
+        assert_eq!(keys, ["person", "name"]);
+        let decoded: MemberSet =
+            ciborium::de::from_reader(encoded.as_slice()).expect("member.set should decode");
+        assert_eq!(decoded, set);
+
+        let invite = MemberInvite {
+            person: DANA,
+            account: DANA_ACCOUNT,
+        };
+        let encoded = encode_body(&invite).expect("member.invite should encode");
+        let map: ciborium::Value =
+            ciborium::de::from_reader(encoded.as_slice()).expect("body is CBOR");
+        let account = map
+            .as_map()
+            .expect("body is a map")
+            .iter()
+            .find(|(key, _)| key.as_text() == Some("account"))
+            .map(|(_, value)| value.clone());
+        assert_eq!(
+            account,
+            Some(ciborium::Value::Bytes(vec![21; 32])),
+            "the account is a CBOR byte string"
+        );
+        let decoded: MemberInvite =
+            ciborium::de::from_reader(encoded.as_slice()).expect("member.invite should decode");
+        assert_eq!(decoded, invite);
+    }
+
+    #[test]
+    fn member_kinds_are_known_at_version_1_only() {
+        for (kind, text) in [
+            (OpKind::MemberSet, "member.set"),
+            (OpKind::MemberInvite, "member.invite"),
+        ] {
+            assert_eq!(kind.as_str(), text);
+            assert_eq!(OpKind::from(text.to_owned()), kind);
+            assert!(crate::is_supported(&kind, 1));
+            assert!(!crate::is_supported(&kind, 2), "{kind:?}");
+            assert!(!crate::is_supported(&kind, 3), "{kind:?}");
+        }
+        assert!(member_set(12, 3, Some("Dana"), None).has_valid_body());
+        assert!(member_invite(13, 3, DANA_ACCOUNT).has_valid_body());
+    }
+
+    #[test]
+    fn people_record_invitation_acceptance_name_and_left() {
+        let mut ops = base_ops();
+        ops.push(member_invite(12, 3, DANA_ACCOUNT));
+        let invited = fold(&ops).expect("fold should succeed");
+        let person = &invited.people[&(PROJECT, DANA)];
+        assert_eq!(person.name, None);
+        assert!(!person.left);
+        assert_eq!(person.accepted, None);
+        assert_eq!(
+            person.invited,
+            Some(Invitation {
+                account: DANA_ACCOUNT,
+                stamp: stamp_of(&ops[2]),
+            })
+        );
+
+        ops.push(member_set(13, 4, Some("Dana"), None));
+        ops.push(member_invite(14, 5, SyncAccountId::from_bytes([22; 32])));
+        ops.push(member_set(15, 6, None, Some(true)));
+        let view = fold(&ops).expect("fold should succeed");
+        let person = &view.people[&(PROJECT, DANA)];
+        assert_eq!(person.name.as_deref(), Some("Dana"), "absent name is kept");
+        assert!(person.left);
+        assert_eq!(person.accepted, Some(stamp_of(&ops[3])));
+        assert_eq!(
+            person.invited.as_ref().map(|invite| invite.account),
+            Some(DANA_ACCOUNT),
+            "a later invitation does not replace the first"
+        );
+
+        ops.push(member_set(16, 7, None, Some(false)));
+        let view = fold(&ops).expect("fold should succeed");
+        assert!(!view.people[&(PROJECT, DANA)].left);
+    }
+
+    fn stamp_of(op: &Op) -> Stamp {
+        Stamp {
+            hlc: op.hlc,
+            op: op.id,
+        }
+    }
+
+    #[test]
+    fn concurrent_names_resolve_by_clock_and_keep_the_loser_as_superseded() {
+        let mut ops = base_ops();
+        let remote = DeviceId::from_bytes([0x91; 16]);
+        let mut later = member_set(12, 5, Some("Dana B"), None);
+        later.device = remote;
+        later.hlc = Hlc::new(5, 0, remote);
+        ops.push(later);
+        ops.push(member_set(13, 5, Some("Dana A"), None));
+
+        let view = fold(&ops).expect("fold should succeed");
+        assert_eq!(
+            view.people[&(PROJECT, DANA)].name.as_deref(),
+            Some("Dana B"),
+            "the higher device wins a tie on wall time"
+        );
+        let meta = &view.person_meta[&(PROJECT, DANA, PersonField::Name)];
+        assert_eq!(meta.winner.value, FieldValue::Text("Dana B".to_owned()));
+        assert_eq!(
+            meta.superseded
+                .iter()
+                .map(|version| &version.value)
+                .collect::<Vec<_>>(),
+            [&FieldValue::Text("Dana A".to_owned())]
+        );
+        assert_eq!(
+            view.people[&(PROJECT, DANA)].accepted,
+            Some(stamp_of(&ops[3])),
+            "acceptance is the earliest member.set"
+        );
+
+        ops.reverse();
+        assert_eq!(fold(&ops).expect("fold should succeed"), view);
+    }
+
+    #[test]
+    fn people_are_per_project_and_need_the_project() {
+        let mut ops = base_ops();
+        let mut foreign = member_set(12, 3, Some("Elsewhere"), None);
+        foreign.project = OTHER_PROJECT;
+        ops.push(foreign);
+        let mut early = member_invite(13, 0, DANA_ACCOUNT);
+        early.hlc = Hlc::new(0, 0, early.device);
+        ops.push(early);
+        let view = fold(&ops).expect("fold should succeed");
+        assert!(
+            view.people.is_empty(),
+            "no project, or not yet created: {:?}",
+            view.people
+        );
+    }
+
+    #[test]
+    fn member_ops_link_to_their_project() {
+        let set = member_set(12, 3, Some("Dana"), None);
+        assert_eq!(
+            super::affected_entities(&set),
+            BTreeSet::from([super::Entity::Project(PROJECT)])
+        );
+        let mut view = fold(&base_ops()).expect("fold should succeed");
+        super::apply(&mut view, &member_set(13, 5, Some("New"), None)).expect("apply");
+        assert!(
+            super::would_lose(&view, &member_set(12, 3, Some("Old"), None))
+                .expect("would_lose should succeed")
+        );
     }
 }

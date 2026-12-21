@@ -6,8 +6,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwn
 
 use crate::payload::ObservedRemove;
 use crate::{
-    ActorId, Dependency, DeviceId, Error, Hlc, OpId, ProjectCreate, ProjectId, ProjectSet,
-    TaskCreate, TaskLabel, TaskSet,
+    ActorId, Dependency, DeviceId, Error, Hlc, MemberInvite, MemberSet, OpId, ProjectCreate,
+    ProjectId, ProjectSet, TaskCreate, TaskLabel, TaskSet,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -19,6 +19,8 @@ pub enum OpKind {
     TaskLabel,
     DepAdd,
     DepRemove,
+    MemberSet,
+    MemberInvite,
     Unknown(String),
 }
 
@@ -32,6 +34,8 @@ impl OpKind {
             Self::TaskLabel => "task.label",
             Self::DepAdd => "dep.add",
             Self::DepRemove => "dep.remove",
+            Self::MemberSet => "member.set",
+            Self::MemberInvite => "member.invite",
             Self::Unknown(kind) => kind,
         }
     }
@@ -47,6 +51,8 @@ impl From<String> for OpKind {
             "task.label" => Self::TaskLabel,
             "dep.add" => Self::DepAdd,
             "dep.remove" => Self::DepRemove,
+            "member.set" => Self::MemberSet,
+            "member.invite" => Self::MemberInvite,
             _ => Self::Unknown(kind),
         }
     }
@@ -97,6 +103,7 @@ where
 pub fn is_supported(kind: &OpKind, kind_ver: u16) -> bool {
     match (kind, kind_ver) {
         (OpKind::Unknown(_), _) => false,
+        (OpKind::MemberSet | OpKind::MemberInvite, version) => version == 1,
         (_, 1) => true,
         (kind, 2) => *kind != OpKind::DepAdd,
         (OpKind::TaskSet, 3) => true,
@@ -121,6 +128,8 @@ impl Op {
             (OpKind::TaskLabel, 2) => self.body_is::<ObservedRemove<TaskLabel>>(),
             (OpKind::DepAdd | OpKind::DepRemove, 1) => self.body_is::<Dependency>(),
             (OpKind::DepRemove, 2) => self.body_is::<ObservedRemove<Dependency>>(),
+            (OpKind::MemberSet, 1) => self.body_is::<MemberSet>(),
+            (OpKind::MemberInvite, 1) => self.body_is::<MemberInvite>(),
             _ => false,
         }
     }

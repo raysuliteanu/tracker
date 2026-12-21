@@ -1,4 +1,4 @@
-//! Field limits (PRD §6.1): titles, notes, labels and project names, and
+//! Field limits (PRD §6.1): titles, notes, labels, project and display names, and
 //! parsing priorities and statuses from text.
 
 use std::str::FromStr;
@@ -31,6 +31,7 @@ const NOTES_MAX_BYTES: usize = 32 * 1024;
 const LABEL_MAX_CHARS: usize = 50;
 pub const LABELS_MAX_PER_TASK: usize = 20;
 const PROJECT_NAME_MAX_CHARS: usize = 100;
+const DISPLAY_NAME_MAX_CHARS: usize = 50;
 
 fn is_multiline(text: &str) -> bool {
     text.chars()
@@ -63,6 +64,28 @@ pub fn validate_label(label: &str) -> Result<(), Error> {
     }
     if label.trim() != label {
         return Err(invalid("label", "must not start or end with whitespace"));
+    }
+    Ok(())
+}
+
+/// A person's display name in a project (sharing design §6.7). Commands match
+/// people by name, so it is trimmed text on one line.
+pub fn validate_display_name(name: &str) -> Result<(), Error> {
+    let length = name.chars().count();
+    if length == 0 || length > DISPLAY_NAME_MAX_CHARS {
+        return Err(invalid(
+            "display name",
+            format!("must contain 1 to {DISPLAY_NAME_MAX_CHARS} characters"),
+        ));
+    }
+    if is_multiline(name) {
+        return Err(invalid("display name", "must be on one line"));
+    }
+    if name.trim() != name {
+        return Err(invalid(
+            "display name",
+            "must not start or end with whitespace",
+        ));
     }
     Ok(())
 }
@@ -133,7 +156,7 @@ impl FromStr for TaskStatus {
 mod tests {
     use jiff::civil::date;
 
-    use super::{validate_label, validate_title};
+    use super::{validate_display_name, validate_label, validate_title};
     use crate::parse_due_date;
 
     #[test]
@@ -194,6 +217,22 @@ mod tests {
             assert!(
                 validate_label(label).is_err(),
                 "label {label:?} should be invalid"
+            );
+        }
+    }
+
+    #[test]
+    fn display_names_are_short_and_on_one_line() {
+        for name in ["Dana", "Dana Q. Public", "☃", &"é".repeat(50)] {
+            assert!(
+                validate_display_name(name).is_ok(),
+                "name {name:?} should be valid"
+            );
+        }
+        for name in ["", " Dana", "Dana ", "Da\nna", "Da\rna", &"é".repeat(51)] {
+            assert!(
+                validate_display_name(name).is_err(),
+                "name {name:?} should be invalid"
             );
         }
     }

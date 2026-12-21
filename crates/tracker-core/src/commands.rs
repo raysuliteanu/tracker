@@ -10,11 +10,11 @@ use serde::Serialize;
 use crate::naming::{claim_key, derive_key, next_number};
 use crate::payload::ObservedRemove;
 use crate::{
-    AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, Op, OpId, OpKind, Priority,
-    ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceChange, RecurrenceRule,
-    TaskCreate, TaskId, TaskLabel, TaskSet, TaskState, TaskStatus, View, encode_body,
-    next_due_date, occurrence_id, transition, validate_label, validate_label_count, validate_notes,
-    validate_project_name, validate_title,
+    AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, MemberInvite, MemberSet, Op, OpId,
+    OpKind, Priority, ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceChange,
+    RecurrenceRule, SyncAccountId, TaskCreate, TaskId, TaskLabel, TaskSet, TaskState, TaskStatus,
+    View, encode_body, next_due_date, occurrence_id, transition, validate_display_name,
+    validate_label, validate_label_count, validate_notes, validate_project_name, validate_title,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -372,6 +372,71 @@ pub fn set_label(
     Ok(op)
 }
 
+/// Sets the actor's display name in a project. A device writes only its own
+/// person's name, since the actor is the person ID (ADR 0005).
+pub fn set_member_name(
+    view: &View,
+    project: ProjectId,
+    name: String,
+    meta: OpMeta,
+) -> Result<Op, Error> {
+    get_project(view, project)?;
+    validate_display_name(&name)?;
+    operation(
+        meta,
+        project,
+        OpKind::MemberSet,
+        &MemberSet {
+            person: actor_person(meta),
+            name: Some(name),
+            left: None,
+        },
+    )
+}
+
+/// Marks that the actor left a project, or clears that when they rejoin. It
+/// informs the other members and grants or removes no access.
+pub fn set_member_left(
+    view: &View,
+    project: ProjectId,
+    left: bool,
+    meta: OpMeta,
+) -> Result<Op, Error> {
+    get_project(view, project)?;
+    operation(
+        meta,
+        project,
+        OpKind::MemberSet,
+        &MemberSet {
+            person: actor_person(meta),
+            name: None,
+            left: Some(left),
+        },
+    )
+}
+
+/// Records that a person was invited as a sync account, for the activity
+/// log. The roster, not this op, gives them access.
+pub fn invite_member(
+    view: &View,
+    project: ProjectId,
+    person: AccountId,
+    account: SyncAccountId,
+    meta: OpMeta,
+) -> Result<Op, Error> {
+    get_project(view, project)?;
+    operation(
+        meta,
+        project,
+        OpKind::MemberInvite,
+        &MemberInvite { person, account },
+    )
+}
+
+fn actor_person(meta: OpMeta) -> AccountId {
+    AccountId::from(meta.actor.into_uuid())
+}
+
 pub(crate) fn get_project(view: &View, project: ProjectId) -> Result<&crate::Project, Error> {
     view.projects
         .get(&project)
@@ -427,14 +492,16 @@ mod tests {
     use serde::de::DeserializeOwned;
 
     use crate::{
-        AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, OpId, OpKind, Priority, Project,
-        ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceRule, Task, TaskCreate,
-        TaskId, TaskLabel, TaskSet, TaskStatus, View, fold, occurrence_id,
+        AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, MemberInvite, MemberSet, OpId,
+        OpKind, Priority, Project, ProjectCreate, ProjectId, ProjectSet, RankingMode,
+        RecurrenceRule, SyncAccountId, Task, TaskCreate, TaskId, TaskLabel, TaskSet, TaskStatus,
+        View, fold, occurrence_id,
     };
 
     use super::{
         AddTask, OpMeta, TaskPatch, add_project, add_task, archive_project, change_status,
-        complete_task, rename_project, set_label, set_ranking_mode, set_task_fields,
+        complete_task, invite_member, rename_project, set_label, set_member_left, set_member_name,
+        set_ranking_mode, set_task_fields,
     };
 
     const PROJECT: ProjectId = ProjectId::from_bytes([1; 16]);
@@ -1232,5 +1299,89 @@ mod tests {
         assert_eq!(label.task, TASK);
         assert_eq!(label.label, "two words");
         assert_eq!(label.change, LabelChange::Add);
+    }
+
+    #[test]
+    fn member_commands_write_my_person_and_validate_the_name() {
+        let me = AccountId::from_bytes([3; 16]);
+        let name = set_member_name(&view(), PROJECT, "Dana".to_owned(), meta())
+            .expect("name should be valid");
+        assert_eq!((name.kind.clone(), name.kind_ver), (OpKind::MemberSet, 1));
+        assert_eq!(name.project, PROJECT);
+        assert_eq!(
+            body::<MemberSet>(&name),
+            MemberSet {
+                person: me,
+                name: Some("Dana".to_owned()),
+                left: None,
+            }
+        );
+
+        for invalid in ["", " Dana", "two\nlines"] {
+            assert!(matches!(
+                set_member_name(&view(), PROJECT, invalid.to_owned(), meta()),
+                Err(Error::InvalidField { .. })
+            ));
+        }
+        assert!(matches!(
+            set_member_name(
+                &view(),
+                ProjectId::from_bytes([9; 16]),
+                "Dana".to_owned(),
+                meta()
+            ),
+            Err(Error::ProjectNotFound(_))
+        ));
+
+        for left in [true, false] {
+            let op = set_member_left(&view(), PROJECT, left, meta()).expect("left is valid");
+            assert_eq!(
+                body::<MemberSet>(&op),
+                MemberSet {
+                    person: me,
+                    name: None,
+                    left: Some(left),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn invite_command_records_the_person_and_account() {
+        let dana = AccountId::from_bytes([20; 16]);
+        let account = SyncAccountId::from_bytes([21; 32]);
+        let op = invite_member(&view(), PROJECT, dana, account, meta())
+            .expect("invitation should be valid");
+        assert_eq!((op.kind.clone(), op.kind_ver), (OpKind::MemberInvite, 1));
+        assert_eq!(
+            body::<MemberInvite>(&op),
+            MemberInvite {
+                person: dana,
+                account,
+            }
+        );
+        let view = fold(&[
+            crate::Op {
+                kind: OpKind::ProjectCreate,
+                body: crate::encode_body(&ProjectCreate {
+                    name: "Inbox".to_owned(),
+                    owner: AccountId::from_bytes([3; 16]),
+                    key: None,
+                })
+                .expect("project should encode"),
+                hlc: Hlc::new(1, 0, op.device),
+                id: OpId::from_bytes([1; 16]),
+                ..op.clone()
+            },
+            op,
+        ])
+        .expect("ops should fold");
+        assert_eq!(
+            view.people[&(PROJECT, dana)]
+                .invited
+                .as_ref()
+                .map(|invite| invite.account),
+            Some(account)
+        );
     }
 }

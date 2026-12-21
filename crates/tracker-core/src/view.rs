@@ -1,4 +1,4 @@
-//! The view the fold builds: projects, tasks and dependencies, with each
+//! The view the fold builds: projects, tasks, dependencies and people, with each
 //! field's register so a later op can be compared against it.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountId, Hlc, OpId, ProjectId, RecurrenceRule, TaskId};
+use crate::{AccountId, Hlc, OpId, ProjectId, RecurrenceRule, SyncAccountId, TaskId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -97,6 +97,26 @@ pub struct Task {
     pub number: Option<u32>,
 }
 
+/// What a project's ops say about one person (sharing design §6.7). Who may
+/// read or write the project is the roster's business, not this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    pub project: ProjectId,
+    pub id: AccountId,
+    pub name: Option<String>,
+    pub left: bool,
+    /// The earliest `member.invite` for this person.
+    pub invited: Option<Invitation>,
+    /// The earliest `member.set` for this person, which is when they accepted.
+    pub accepted: Option<Stamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invitation {
+    pub account: SyncAccountId,
+    pub stamp: Stamp,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Stamp {
     pub hlc: Hlc,
@@ -157,6 +177,13 @@ pub enum TaskField {
     Recurrence,
     OccurrenceCreated,
     Number,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersonField {
+    Name,
+    Left,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +256,8 @@ pub struct View {
     /// Project keys and task numbers that were replaced but still find the task.
     pub former_keys: BTreeMap<ProjectId, BTreeSet<String>>,
     pub former_numbers: BTreeMap<TaskId, BTreeSet<u32>>,
+    pub people: BTreeMap<(ProjectId, AccountId), Person>,
+    pub person_meta: BTreeMap<(ProjectId, AccountId, PersonField), FieldMeta>,
 }
 
 #[cfg(test)]

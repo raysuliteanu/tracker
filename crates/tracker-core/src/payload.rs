@@ -1,12 +1,14 @@
-//! The bodies of each op kind: what a project or task create, set, label or
-//! dependency op carries.
+//! The bodies of each op kind: what a project or task create, set, label,
+//! dependency or member op carries.
 
 use std::collections::BTreeSet;
 
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::{AccountId, OpId, Priority, RankingMode, RecurrenceRule, TaskId, TaskStatus};
+use crate::{
+    AccountId, OpId, Priority, RankingMode, RecurrenceRule, SyncAccountId, TaskId, TaskStatus,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectCreate {
@@ -200,6 +202,25 @@ pub struct TaskLabel {
 pub struct Dependency {
     pub task: TaskId,
     pub blocker: TaskId,
+}
+
+/// Changes what a project says about one person (sharing design §6.7). An
+/// absent field is unchanged; there is no clear.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberSet {
+    pub person: AccountId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<bool>,
+}
+
+/// Records that a person was invited to the project as a sync account. It
+/// grants nothing: access comes from the roster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberInvite {
+    pub person: AccountId,
+    pub account: SyncAccountId,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

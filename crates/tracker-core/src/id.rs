@@ -57,6 +57,23 @@ id_newtype!(DeviceId);
 id_newtype!(AccountId);
 id_newtype!(ActorId);
 
+/// A sync account on a relay: the SHA-256 of its account public key. Not the
+/// person ID that ops call [`AccountId`] (ADR 0004). Core keeps its own type so
+/// it need not depend on the wire crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SyncAccountId(#[serde(with = "serde_bytes")] [u8; 32]);
+
+impl SyncAccountId {
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Debug;
