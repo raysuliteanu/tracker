@@ -250,7 +250,7 @@ For any set of ops, any application order yields identical view tables. Tested w
 
 Ranking is a pure function in `tracker-core`: `rank(view, now: Date, filter) -> Vec<RankedTask>`. It reads no clock.
 
-- **Eligibility:** pending or active (PRD §7.1). Blocked is derived: any dependency in pending, active, or waiting. Cancelled and done dependencies do not block.
+- **Eligibility:** pending or active (PRD §7.1), and not assigned to another person unless the caller asks for everyone (`Assignees` in `RankFilter`). Blocked is derived: any dependency in pending, active, or waiting. Cancelled and done dependencies do not block.
 - **Computed score:** a sum of named factors, each a small integer or bounded value, so the explanation is the list itself:
 
   | Factor | Contribution (initial weights; tunable via tests, not user config in v1) |
@@ -261,7 +261,7 @@ Ranking is a pure function in `tracker-core`: `rank(view, now: Date, filter) -> 
   | Blocked | large penalty, enough to rank below all unblocked tasks |
   | Age | tie-break only: oldest `created` first, then lowest task number |
 
-- **Explicit mode:** the project's tasks sorted by position. Cross-project merge maps position `i` of `n` to a score in the computed range, where position 1 is the top (PRD §7.3). The mapping is one function and is documented.
+- **Explicit mode:** the project's tasks sorted by position. Cross-project merge maps position `i` of `n` to a score in the computed range, where position 1 is the top (PRD §7.3). Positions are counted over the tasks the viewer is eligible to see (sharing design §6.8), so another person's tasks in a shared project never move mine. The mapping is one function and is documented.
 - **Explanation:** the same function returns `Vec<Factor { name, value, contribution }>`. `--explain` renders it. There is no separate "explain" code path, so the explanation cannot disagree with the order.
 - **Time:** "today" is passed in by the caller using the local civil date. Due dates are plain dates, so there is no timezone handling in the core.
 - **Performance:** ranking runs over the open-task set in memory loaded by one query. At personal scale (thousands of open tasks) this is well under any interactive threshold. No incremental ranking structure is planned. The ranking is not stored.
