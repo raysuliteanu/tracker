@@ -15,3 +15,7 @@
 | [0011](0011-prebuilt-release-binaries.md) | Release prebuilt binaries with dist | accepted |
 | [0012](0012-shared-app-crate-and-hosted-tui.md) | Share an application crate and host the TUI in the tracker binary | accepted |
 | [0013](0013-task-set-clears.md) | Tell a cleared field from an unchanged one in task.set | proposed |
+| [0014](0014-sharing-before-web-ui.md) | Build sharing before the web UI | accepted |
+| [0015](0015-share-codes-identify-people.md) | Identify people by share code, not by email | accepted |
+| [0016](0016-owner-signed-roster-and-envelope-authorship.md) | Keep membership in an owner-signed roster and prove authorship with the envelope signature | accepted |
+| [0017](0017-one-hybrid-encryption-key-per-account.md) | Give each account one hybrid encryption key, using X-Wing | proposed |

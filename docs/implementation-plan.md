@@ -2,7 +2,7 @@
 
 **Status:** In use. M0, M1 and the M1 addition are done; dogfooding continues. The M2 specifications are accepted and M2 implementation has started.
 **Inputs:** [`architecture.md`](architecture.md) (references are `§n` below) and [`prd.md`](prd.md) (acceptance criteria are `AC-n`).
-**Scope:** task-level plan for v1, which the PRD defines as milestones M0, M1 and M2 (§15 of the PRD). M3 (TUI) and M4 (web UI) are outlined only. Sharing is out of scope.
+**Scope:** task-level plan for v1, which the PRD defines as milestones M0, M1 and M2 (§15 of the PRD). M3 (TUI), M4 (sharing) and M5 (web UI) are outlined only; sharing moved ahead of the web UI on 2026-12-21 ([ADR 0014](adr/0014-sharing-before-web-ui.md)).
 
 ---
 
@@ -38,7 +38,8 @@ Use the installed `tracker` for task tracking. A development build can upgrade t
 | **M1** | Dependencies and recurrence | AC-6, AC-16–18 | M0 |
 | **M2** | Personal sync | AC-24–32, AC-35, AC-36, AC-39, AC-40 | M0, M1 |
 | **M3** | TUI | PRD §12.2 | M2 (sync can still be unreleased) |
-| **M4** | Web UI | PRD §12.3, web investigation | M3 |
+| **M4** | Sharing, in three phases | PRD §10, [sharing design](2026-12-21-sharing-design.md) | M2 |
+| **M5** | Web UI | PRD §12.3, web investigation | M3, M4 |
 
 M0, M1 and M2 together are v1. The founder's own daily use is the test for all three.
 
@@ -428,16 +429,20 @@ Also open, outside this list: M2-G.5's second-person run of the self-hosting gui
 - Release: v2 ships the TUI with module docs across the workspace (TRK-175), as release binaries on GitHub like v1 (ADR 0011). Publishing to crates.io (TRK-119) is not part of it.
 - Exit criteria: every task-management workflow from M0 and M1 is possible in the TUI (config, sync, daemon, admin and completions excluded; import only on first run). Changes appear in the CLI and TUI on refresh (PRD §12.2). The "keystrokes to capture and finish" measure is measurable (PRD §13).
 
-### M4 — Web UI (outlined)
+### M4 — Sharing (outlined)
 
-- Entry criteria: M3 shipped. The browser spike in the web investigation is done: OPFS durability, two-tab concurrency, and crypto in WASM.
-- Work: `tracker-web`. The core and crypto crates compiled to WASM, a browser store, enrollment as a device, and static assets served by the sync server.
+- Design: [`2026-12-21-sharing-design.md`](2026-12-21-sharing-design.md) (approved 2026-12-21), with ADRs [0014](adr/0014-sharing-before-web-ui.md) to [0017](adr/0017-one-hybrid-encryption-key-per-account.md). Tasks: `tracker list --project tracker --label m4`; TRK-60 is blocked by all Phase 1 tasks.
+- Entry criteria: M2 built. The hybrid KEM spike is done (design §11).
+- Work, Phase 1: the specifications first (encryption and wire protocol), then share codes and account cards, the owner-signed roster, invitations through a mailbox, authorship rules in the sync engine, people's names and assignment, the next-list rule, the `share`, `assign` and `unassign` commands, and system tests in containers. Behind a `sharing` Cargo feature that implies `sync`.
+- Later phases, each planned in Tracker when it starts: Phase 2, removing members and devices with key rotation; Phase 3, several relays per client, private projects, standing grants, owner transfer and the export window.
+- Release: Phase 1 ships as an alpha, like sync. The independent review (TRK-113) covers the sharing key model before general availability.
+- Exit criteria, Phase 1: the PRD's sharing acceptance criteria (AC-44 to AC-52) pass; the system tests pass in CI; the owner has shared the `tracker` project between two accounts.
+
+### M5 — Web UI (outlined)
+
+- Entry criteria: M3 and M4 Phase 1 shipped. The browser spike in the web investigation is done: OPFS durability, two-tab concurrency, and crypto in WASM.
+- Work: `tracker-web`. The core and crypto crates compiled to WASM, a browser store, enrollment as a device, and static assets served by the sync server. It includes the sharing features that exist by then.
 - Exit criteria: functional parity with the CLI (PRD §12.3). The checks listed in the web investigation pass. A review of app delivery and trust is complete.
-
-### Sharing (outlined, after M4)
-
-- Entry criteria: a security review of the sharing key model (PRD §15).
-- Work: membership and grant ops, hybrid key establishment to member devices, key rotation, invitations by email, the export window, and owner transfer, gated behind a `sharing` Cargo feature that implies `sync` so personal-sync builds can exclude sharing.
 
 ## 7. Risks and watch items
 

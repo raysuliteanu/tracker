@@ -38,8 +38,8 @@ If you are testing, please report what you find in the
 | | M2: personal sync | Complete | End-to-end encrypted sync between your devices through a self-hostable relay, a background daemon, recovery and repair |
 | | M2: release checks | Pending | The independent security review, required before general availability and possibly before a beta, but not for the alpha; a second person following the self-hosting guide |
 | v2 | M3: terminal UI | Complete | `tracker tui` and `tracker-tui`: every task-management workflow in a three-column terminal UI |
-| v3 | M4: web UI | Pending | Not started |
-| v4 | M5: sharing | Pending | Not started; designed for from v1 |
+| v3 | M4: sharing | Pending | [Designed](docs/2026-12-21-sharing-design.md), not started. Share a project with another person, in phases: invite and edit together, then removal, then several relays |
+| v4 | M5: web UI | Pending | Not started |
 
 Dogfooding continues alongside every milestone. The
 [implementation plan](docs/implementation-plan.md) has the task-level detail.

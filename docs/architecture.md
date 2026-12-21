@@ -1,10 +1,10 @@
 # Tracker — Architecture
 
-**Status:** Accepted baseline for M0 to M2, as built (reviewed against the code 2026-12-19), amended by the [ADRs](adr/README.md) and the M2 specifications. [ARCHITECTURE.md](../ARCHITECTURE.md) is a shorter overview with diagrams. Only two open items remain, both deferred by the owner (OPEN-16, OPEN-18). Open questions are marked **[OPEN-n]** and collected in §16.
+**Status:** Accepted baseline for M0 to M2, as built (reviewed against the code 2026-12-19), amended by the [ADRs](adr/README.md) and the M2 specifications. [ARCHITECTURE.md](../ARCHITECTURE.md) is a shorter overview with diagrams. Sharing (M4) is designed in the [sharing design](2026-12-21-sharing-design.md) and ADRs 0014 to 0017; the sections below say where it changes this baseline. One open item remains, deferred by the owner (OPEN-16). Open questions are marked **[OPEN-n]** and collected in §16.
 **Inputs:** [`prd.md`](prd.md), [`product-brief.md`](product-brief.md), [`web-ui-wasm-investigation.md`](web-ui-wasm-investigation.md), and the archived [`old/design-local-first.md`](old/design-local-first.md) (concepts only; the product brief says to start fresh).
 **Decision records:** Decisions up to M1 are recorded here. Later changes are recorded as ADRs (`adr` skill) that reference the affected section.
 **Language:** Rust. Section 3 records the stack. The [encryption specification](sync-encryption.md) selected the algorithms and libraries that §9 first listed as candidates.
-**Scope:** system structure, data and sync design, and the technical decisions needed to start M0 without blocking M1–M4 or sharing. Detailed crypto specs, the wire protocol, and the UI designs are separate documents (§15).
+**Scope:** system structure, data and sync design, and the technical decisions needed to start M0 without blocking M1–M5. Detailed crypto specs, the wire protocol, and the UI designs are separate documents (§15).
 
 ---
 
@@ -21,7 +21,7 @@ Architecture is shaped by these PRD requirements, in priority order:
 | D5 | Sharing (per-project keys, owners, members, standing grants) must fit later with no data-model rework | §10 |
 | D6 | Explainable, deterministic "next" ranking | §7, AC-9–AC-12 |
 | D7 | Stable, versioned JSON; non-interactive; documented exit codes | AC-21–AC-23 |
-| D8 | CLI, then TUI, then a browser peer, over one set of rules | §12, web-ui investigation |
+| D8 | CLI, then TUI, then sharing, then a browser peer, over one set of rules | §12, web-ui investigation |
 | D9 | Sync never blocks or slows local commands | S-12 |
 | D10 | Self-hostable server with the same protocol as the hosted one | §11 |
 
@@ -80,10 +80,10 @@ Architecture is shaped by these PRD requirements, in priority order:
                                  │ HTTPS: encrypted ops only
                       ┌──────────▼─────────┐
                       │   tracker-server   │  stores ciphertext + routing metadata
-                      │ (hosted/self-host) │  serves web UI assets (M4)
+                      │ (hosted/self-host) │  serves web UI assets (M5)
                       └──────────┬─────────┘
                                  │
-                      browser peer (M4): same core compiled to WASM,
+                      browser peer (M5): same core compiled to WASM,
                       its own store and keys, enrolled like any device
 ```
 
@@ -106,7 +106,7 @@ crates/
   tracker-cli/      Binaries `tracker` and `tracker-tui`. Commands, output
                     rendering, exit codes; hosts the TUI (`tui` feature).
   tracker-tui/      (M3) ratatui front end, a library.
-  tracker-web/      (M4) browser peer; deferred.
+  tracker-web/      (M5) browser peer; deferred.
 ```
 
 Dependency rules (enforced in CI by `scripts/check-crate-deps`):
@@ -171,7 +171,8 @@ Op kinds (initial set):
 | `task.set` | One or more fields: title, notes, status, due, priority, assignee, recurrence, explicit position. Each field is an independent register (§6.2). |
 | `task.label` | Add or remove a label (set semantics, §6.3). |
 | `dep.add` / `dep.remove` | Dependency edge. |
-| `member.*`, `grant.*`, `key.*` | Reserved for sharing. Not emitted in v1. |
+| `member.set`, `member.invite` | Sharing (M4): a person's display name in a project, and the record that the owner invited someone. They carry no authority; membership is the roster (§9.5). |
+| `grant.*`, `key.*` | Reserved for later sharing phases. Not emitted. |
 
 Rules:
 
@@ -274,6 +275,7 @@ Golden fixtures for ranking are shared by the native and WASM builds (§12).
 Sync is replication of encrypted ops. The server is an append-only relay of opaque envelopes grouped into **streams**. It checks authorization and envelope signatures, but does not merge, validate, or interpret the encrypted ops.
 
 - **One stream per project**, plus one **keyring stream** per account (holds wrapped project keys; §9). Per-project streams are what make sharing a matter of key distribution instead of a data migration.
+- A shared project also has a **roster stream**: public entries signed by the owner's devices that list the member accounts. The relay grants those accounts access to the project stream; clients verify the roster themselves ([ADR 0016](adr/0016-owner-signed-roster-and-envelope-authorship.md)). Each account also has a **mailbox** where an owner leaves a sealed invitation.
 - The server assigns each envelope in a stream a monotonic **sequence number**. Clients keep one cursor per stream.
 - **Push:** the client uploads outbox envelopes. The server appends and returns assigned sequence numbers. Uploads are idempotent by opaque envelope op ID ([ADR 0004](adr/0004-sync-identities.md)).
 - **Pull:** the client asks for envelopes after its cursor, in order, and applies them via the fold. It also names the last entry it holds, so a relay restored from a backup is detected ([repair](sync-wire-protocol.md#relay-restore-and-repair)).
@@ -303,7 +305,7 @@ A device holds a keypair enrolled to the account. Requests are signed (or use a 
 
 **Hosted-service access control (decided).** The hosted service launches as an invited alpha/beta. Creating an account requires an **invite code**, usually delivered by email; the server enforces an allowlist or code redemption, plus per-IP rate limits and per-account storage and op-rate quotas. Self-hosted servers can disable invite codes. Invite codes gate hosted account creation only; they do not change the key model.
 
-**Email.** The PRD (S-1, §11) says enabling sync requires no email. The owner now leans toward requiring a verified email for hosted accounts, because sharing is by email invitation. This conflicts with the PRD and needs a product decision ([OPEN-18]). Architecturally either works: the relay account is identified by its phrase-derived ID, and email is an optional server-visible attribute bound to it, so requiring it later adds a verification step without changing keys, streams, or ops. Trade-off: required email makes account recovery of the *login* easier and supports invites, but gives the server a link between a person and their encrypted data, a privacy cost the PRD currently avoids. Email does not by itself make atproto easier; atproto would replace or complement email as an identity (DID/handle) at the sharing phase (PRD §10.3), and the design keeps `ActorId` and `AccountId` abstract so that is possible.
+**Email.** Resolved 2026-12-21: no email is required. Sharing identifies people by share code ([ADR 0015](adr/0015-share-codes-identify-people.md)), so S-1 stands. The earlier discussion is kept for the record. The PRD (S-1, §11) says enabling sync requires no email. The owner leaned toward requiring a verified email for hosted accounts, because sharing was to be by email invitation. Architecturally either works: the relay account is identified by its phrase-derived ID, and email is an optional server-visible attribute bound to it, so requiring it later adds a verification step without changing keys, streams, or ops. Trade-off: required email makes account recovery of the *login* easier and supports invites, but gives the server a link between a person and their encrypted data, a privacy cost the PRD currently avoids. Email does not by itself make atproto easier; atproto would replace or complement email as an identity (DID/handle) at the sharing phase (PRD §10.3), and the design keeps `ActorId` and `AccountId` abstract so that is possible.
 
 ### 8.4 Enrollment
 
@@ -342,10 +344,10 @@ HTTPS, JSON envelopes with encrypted CBOR ops (§5.2), versioned in the path (`/
 ### 8.7 Server
 
 - Stores envelopes and account/device/stream metadata. No decryption keys, no plaintext, no content-aware code (crate rule, §4.1).
-- Same binary and protocol serve hosted and self-hosted. "Self-hosted" means the user runs the sync server and the web server (which serves the M4 web UI) themselves; local devices always use SQLite regardless.
+- Same binary and protocol serve hosted and self-hosted. "Self-hosted" means the user runs the sync server and the web server (which serves the M5 web UI) themselves; local devices always use SQLite regardless.
 - **Hosted:** Postgres. The service is expected to run on a platform such as Fly.io, so the server is stateless apart from the database and can scale horizontally. Per-stream sequence numbers are assigned in the database, not in process memory. Scale is unknown and depends on adoption, so no scale-specific design is made now.
 - **Self-host:** the server's storage need is small (append-only envelopes with a per-stream sequence, plus account and device records), so it sits behind a storage trait. Self-hosters can choose SQLite (a single binary with no database to run) or Postgres. The cost is two backends to test, against a small storage surface.
-- Serves the web UI static assets in M4 (web-ui investigation, Option A).
+- Serves the web UI static assets in M5 (web-ui investigation, Option A).
 - Telemetry: the client sends anonymous aggregated counters only after opt-in, to an endpoint distinct from sync, with no task content. Event list is defined with the telemetry spec.
 
 ## 9. Security and cryptography
@@ -366,12 +368,14 @@ Recovery phrase (high-entropy, e.g. 256-bit, human-encoded)
                 ├─► Op-ID key                 (→ one key per project stream)
                 └─► (reserved) key-wrapping keys
 
-Per device:    device signing keypair (hybrid KEM deferred to sharing)
+Per device:    device signing keypair
+Per account:   hybrid encryption keypair for sharing (X-Wing); its random
+               seed is a keyring record, not derived from the phrase (ADR 0017)
 Per project:   random 256-bit content key, one per key epoch
 ```
 
 - **Why the phrase is symmetric:** a 256-bit secret from the phrase makes enrollment of the user's own devices post-quantum-safe by construction, with no public-key exchange. The hybrid KEM is needed where the secret cannot be shared in advance: sharing with other people (later), and optionally device-to-device enrollment without typing the phrase.
-- **Project content keys** are random, stored wrapped under the keyring key (owner's devices) and, in the sharing phase, wrapped to each member device using the hybrid KEM.
+- **Project content keys** are random, stored wrapped under the keyring key (owner's devices). For sharing they are sealed to each member's account encryption key with the hybrid KEM, and the member's device writes them into that member's own keyring ([ADR 0017](adr/0017-one-hybrid-encryption-key-per-account.md)).
 - **Rotation:** removing a member creates a new key epoch. New ops use the new epoch; old ops stay readable with old epoch keys. A removed member keeps what they received (PRD §10.2).
 
 ### 9.3 Primitives
@@ -385,7 +389,7 @@ Selected in the [encryption specification](sync-encryption.md#primitives-and-rev
 | KDF, hashing, opaque IDs | HKDF-SHA-256, HMAC-SHA-256, SHA-256 (`hkdf`, `hmac`, `sha2`) |
 | Phrase encoding | BIP-39 English, 24 words, as entropy (`bip39`), prefixed `tracker-v1` |
 | Randomness | OS CSPRNG (`getrandom`), including its `wasm32` support via browser `crypto.getRandomValues` |
-| KEM (hybrid) | Deferred to sharing: X25519 + ML-KEM-768 with a standard combiner, library to be chosen then |
+| KEM (hybrid), sharing only | X-Wing: X25519 + ML-KEM-768 (`x-wing`, RustCrypto), pinned. No independent audit yet, and X-Wing is an Internet-Draft; see the [sharing design](2026-12-21-sharing-design.md#11-hybrid-kem-crates) |
 
 Rules: no custom constructions; versioned key and envelope formats; constant-time comparisons through the libraries; secrets wrapped in `zeroize`-aware types.
 
@@ -401,15 +405,17 @@ SQLite itself has no built-in encryption (the official encryption extension is a
 
 Mitigation: all database opens go through one function in `tracker-store`, so adding a SQLCipher feature flag and a keyed open later does not touch callers. The plain-SQLite choice is revisited before M2 if the review recommends it.
 
-### 9.5 Sharing fit (not built in v1)
+### 9.5 Sharing (M4)
 
-The v1 design carries what sharing needs:
+The v1 design carried what sharing needs: per-project streams and keys, `key_epoch` on every envelope, per-stream op-ID keys, and an owner and actor on projects and ops. The [sharing design](2026-12-21-sharing-design.md) builds on it in three phases. Phase 1 in outline:
 
-- Per-project streams and keys, with `key_epoch` on every envelope.
-- Owner and actor on projects and ops; membership as per-project ops (reserved kinds).
-- Standing grants: a per-owner record in the keyring stream. On project creation, the client wraps the new key to each grantee's device keys (the "key shared at creation" rule).
-- Private projects of a member are stored in that member's account and server. Streams never cross servers.
-- Authorization is enforced by clients on the fold (ignore ops from non-members) and by the server only at stream-write level (a signed device may append to streams it is a member of). Peer-enforced roles are advisory against a malicious member; the server cannot read content to enforce more. This is inherent (old design-local-first §9) and is recorded as an accepted limit.
+- **Identity.** A person is named by a share code, their sync account ID. Their account card, signed by one of their devices, publishes one hybrid encryption key per account (ADRs [0015](adr/0015-share-codes-identify-people.md), [0017](adr/0017-one-hybrid-encryption-key-per-account.md)).
+- **Membership.** An owner-signed, hash-chained roster stream per shared project, appended with the keyring's compare-and-append rule. The relay derives access from it and cannot alter it ([ADR 0016](adr/0016-owner-signed-roster-and-envelope-authorship.md)).
+- **Key delivery.** The owner seals the project's keys to the invitee's encryption key and posts them to the invitee's mailbox. On acceptance the invitee's device records them in its own keyring, which carries them to that person's other devices.
+- **Authorship.** The envelope signature is the proof. The sync engine applies an op from a shared project only if its signer is a certified device of a roster account, within that account's membership epochs, with that account's person as actor and an op kind the account may write. Devices keep the envelopes of shared projects and never sign another person's op.
+- **Limits.** Roles are enforced by honest clients; the relay enforces only access, since it cannot read ops. A member can set a clock ahead within the skew limit. Phase 1 has no removal. Both people must use the same relay; streams never cross relays.
+
+Later phases add removal with key rotation, then several relays per client, private projects, standing grants, owner transfer and the export window.
 
 ### 9.6 Review gate
 
@@ -445,7 +451,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 ## 12. TUI and web readiness
 
 - **TUI (M3):** `tracker-tui`, a ratatui front end hosted by the `tracker` binary as `tracker tui` and the `tracker-tui` binary ([ADR 0012](adr/0012-shared-app-crate-and-hosted-tui.md), [design](2026-12-19-tui-design.md)). Every change goes through `tracker-app`, the same calls the CLI makes, so there are no new rules. Refresh polls `data_version` every 500 ms while idle. Forms collect input before a transaction starts, so the write lock is never held while the user types.
-- **Browser peer (M4):** follows the web investigation, Option A. `tracker-core` and `tracker-crypto` compile to WASM; the browser has its own store (SQLite-WASM on OPFS is the leading candidate), keys, and enrollment. It syncs only through the sync server. The web investigation's checks apply (offline durability, two-tab concurrency, interop, delivery trust).
+- **Browser peer (M5):** follows the web investigation, Option A. `tracker-core` and `tracker-crypto` compile to WASM; the browser has its own store (SQLite-WASM on OPFS is the leading candidate), keys, and enrollment. It syncs only through the sync server. The web investigation's checks apply (offline durability, two-tab concurrency, interop, delivery trust).
 - **Constraints that apply from M0:**
   - No `std::fs`, `std::time::SystemTime`, `std::env`, threads, or native-only crates in core or crypto.
   - `just wasm-check` (part of `just ci`) builds `tracker-core` and `tracker-crypto` for `wasm32-unknown-unknown`.
@@ -476,7 +482,8 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 | Network silence | Test with sync disabled that no socket opens | AC-24, AC-31 |
 | Crypto | Known-answer tests; negative tests (tamper, replay, wrong key, wrong epoch); fuzz of envelope parsing | PRD §14.1 |
 | AC-27 | Test that dumps the server's whole DB after a scenario and asserts no seeded plaintext (titles, notes, labels, project names) appears | AC-27 |
-| WASM | `cargo check --target wasm32-unknown-unknown` for core/crypto; browser tests at M4 | §12 |
+| WASM | `cargo check --target wasm32-unknown-unknown` for core/crypto; browser tests at M5 | §12 |
+| Sharing | Hostile-member cases for each authorship rule; roster tampering; invitation negative tests; system tests in containers with several devices and people | §9.5, sharing design §8 |
 | CI | `just ci`: `fmt --check`, `clippy -D warnings`, `nextest`, `deny` (bans, licences, sources), the crate dependency rules, the WebAssembly check, and the build without `sync`. The advisory checks (`cargo audit`, `cargo deny check advisories`) run daily. GitHub Actions also runs coverage and fuzzing. | |
 
 ## 15. Milestone mapping
@@ -487,8 +494,8 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 | **M1** | `dep.*` and recurrence ops, cycle rule (§6.3), deterministic next-occurrence IDs (§6.4), their proptests. |
 | **M2** | `tracker-crypto`, `tracker-proto`, `tracker-sync`, `tracker-server`, enrollment, sync worker/daemon, sync commands. **Gated by** the crypto spec and the independent review. |
 | **M3** | `tracker-app`, `tracker-tui` (ADR 0012). |
-| **M4** | `tracker-web`: WASM build, browser store, hosted assets, delivery-trust review. |
-| **Later** | Sharing: membership ops, grants, hybrid-KEM key distribution, rotation, owner transfer, export window. |
+| **M4** | Sharing (§9.5): share codes and account cards, roster streams, mailboxes, hybrid-KEM key delivery, authorship rules, people and assignment. Later phases: rotation and removal; several relays, grants, private projects, owner transfer, export window. |
+| **M5** | `tracker-web`: WASM build, browser store, hosted assets, delivery-trust review. |
 
 Companion documents: [encryption specification](sync-encryption.md), [sync wire protocol](sync-wire-protocol.md), the [user guide](../USER_GUIDE.md) (commands and exit codes), and the [JSON schemas](json-schema.md). Telemetry spec remains to be written.
 
@@ -514,10 +521,10 @@ Companion documents: [encryption specification](sync-encryption.md), [sync wire 
 | OPEN-9 | Invite-code gated hosted alpha/beta, plus rate limits and quotas. | §8.3 |
 | OPEN-11 | Exit codes as proposed (0, 1, 2, 3, 4, 5). | §10 |
 | OPEN-14 | Compaction deferred; ops designed to allow it later. | §13 |
+| OPEN-18 | Hosted accounts do not require an email. Sharing uses share codes ([ADR 0015](adr/0015-share-codes-identify-people.md)). | §8.3 |
 
 ### 16.2 Open
 
 | ID | Question | Where | Leaning |
 | --- | --- | --- | --- |
 | **[OPEN-16]** | Independent review definition (carried from PRD §14.1): who, scope, passing criteria. | §9.6 | **Deferred by owner** until there is traction; not needed to start M0 or build M2 |
-| **[OPEN-18]** | Should hosted accounts require a verified email? Conflicts with PRD S-1 and §11 (no email to enable sync). Invite codes cover launch gating either way. | §8.3 | **Deferred by owner** until hosted-service work; owner leans toward requiring it, which needs a PRD change. Not needed for M0–M2 client work |

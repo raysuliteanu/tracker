@@ -19,7 +19,7 @@
 | C. Desktop webview (e.g. Tauri) | Native Rust and filesystem access with a web-style UI | Another desktop package, not a web app users can open from a browser |
 | D. Browser app implemented in TypeScript without the Rust core | Conventional web build and debugging | A second implementation of task and merge rules to keep in sync; still needs a reviewed browser crypto implementation |
 
-For A, start the M4 evaluation with a conventional web UI calling a small Rust/WASM API. A full-Rust UI (e.g. Leptos or Dioxus) is also viable to evaluate. Neither the UI framework nor its language changes what the core needs to expose.
+For A, start the M5 evaluation (the web UI was M4 until 2026-12-21) with a conventional web UI calling a small Rust/WASM API. A full-Rust UI (e.g. Leptos or Dioxus) is also viable to evaluate. Neither the UI framework nor its language changes what the core needs to expose.
 
 ## What matters to the architecture now
 

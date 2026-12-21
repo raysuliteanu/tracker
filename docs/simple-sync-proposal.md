@@ -26,7 +26,7 @@ change how it is set up. Sharing with other people comes later
   needs no certificates, reverse proxy or Docker. Setting up the relay on
   another machine is one guided command. A setup that starts as one person in
   a home lab can grow into one shared with others without starting over.
-- **Non-goals:** designing sharing itself, which is M5 (plan §6); a hosted
+- **Non-goals:** designing sharing itself, which is M4 (plan §6); a hosted
   service; Windows (it follows M2).
 - **Anti-goals:** anything that weakens what the relay or the internet can see
   for relays reached over the public internet; prompts in ordinary commands
@@ -206,7 +206,7 @@ rather than starting over. What this proposal should keep possible:
 1. **Same relay, more people.** The relay already supports invite codes;
    turning them on and handing one to a person is a `tracker relay` or
    `tracker setup` step. Who may read which project is the sharing design
-   (M5).
+   (M4).
 2. **Reaching the relay.** People outside the home network need to reach it.
    Two ways that keep the relay private: share the relay machine with their
    tailnet (Tailscale's machine sharing), so plain HTTP stays enough; or move
@@ -229,7 +229,7 @@ rather than starting over. What this proposal should keep possible:
 3. Prebuilt `tracker-server` releases, then `tracker relay install` over SSH
    (Part 5), which makes the standalone relay (Part 3, A) the easy path.
 4. Moving relays and inviting people as guided steps (Part 6), before or with
-   sharing (M5).
+   sharing (M4).
 5. Pairing (Part 4, second way), with the sharing design, since both change
    who can certify a device.
 

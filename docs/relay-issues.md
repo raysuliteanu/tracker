@@ -114,8 +114,8 @@ The relay sees little or nothing of these; the operator needs the user's
 | Plain HTTP on private networks (TRK-117) | Origin mismatches between `http://` and `https://`; HTTP over an unsafe network | Startup line shows the scheme; a warning when it is plain HTTP |
 | `tracker relay install` over SSH (simple-sync proposal) | Install, service and upgrade failures on the relay host | Local to the operator |
 | Remote logs, `tracker relay log` (TRK-139) | Admin token leaks or guessing; the log endpoint as an attack surface | The admin token is a secret; the endpoint only shows what the logs hold |
-| Web UI served by the relay (M4) | Asset delivery, browser clients, cross-origin errors | Browsers send more identifying headers |
-| Sharing (M5) | Membership and authorization failures across accounts; key distribution | Logs could reveal who shares with whom; record the decision, not the relationship |
+| Web UI served by the relay (M5) | Asset delivery, browser clients, cross-origin errors | Browsers send more identifying headers |
+| Sharing (M4) | Membership and authorization failures across accounts; key distribution | Logs could reveal who shares with whom; record the decision, not the relationship |
 | Email for invites (OPEN-18) | Delivery failures | Email addresses are personal data and must not be in logs |
 
 ## What this means for logging

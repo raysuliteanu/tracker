@@ -82,7 +82,7 @@ These rules matter most:
   crates that understand tasks or hold keys, so it cannot read your data even
   by mistake.
 - **`tracker-core` and `tracker-crypto` do no I/O** and build for
-  `wasm32-unknown-unknown`, so the planned web client can share the same task
+  `wasm32-unknown-unknown`, so the web client planned for after sharing can share the same task
   rules and cryptography.
 - **`tracker-cli` never reaches the network itself.** Sync code lives in
   `tracker-sync` behind the `sync` Cargo feature; a build without it has no

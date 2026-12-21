@@ -10,7 +10,7 @@ All product questions from the brief are decided. The remaining open items are n
 
 ## 1. Summary
 
-Tracker is a local-first task manager for one person that is easier to start with than Taskwarrior and more capable than simple terminal todo tools. It answers "what should I do next?" by default. Its first release is personal and works fully offline, with optional end-to-end encrypted sync across the user's own devices. Sharing projects with collaborators is designed in the first release so it can ship later without reworking the data model.
+Tracker is a local-first task manager for one person that is easier to start with than Taskwarrior and more capable than simple terminal todo tools. It answers "what should I do next?" by default. Its first release is personal and works fully offline, with optional end-to-end encrypted sync across the user's own devices. Sharing projects with collaborators is designed in the first release so it can ship later without reworking the data model; it is the next milestone after the TUI (§10, §15).
 
 ## 2. Problem
 
@@ -38,7 +38,7 @@ Tracker is a local-first task manager for one person that is easier to start wit
 - A local HTTP API, SDK, or agent-specific integrations or MCP server.
 - Hosted backup. Users export and back up locally.
 - Mobile apps.
-- Web UI in the first release. It follows the TUI.
+- Web UI in the first release. It follows the TUI and sharing.
 
 ## 5. Users and scenarios
 
@@ -133,6 +133,8 @@ The next list is the default view. It shows the tasks the user can act on now, i
 ### 7.1 Eligibility
 
 A task is eligible for the next list when its status is pending or active. Done, cancelled, and waiting tasks are excluded. Blocked tasks are included, marked blocked, and ranked below unblocked tasks.
+
+In a shared project (§10), a task assigned to another person is not eligible for my next list. Unassigned tasks are eligible for every member. `--everyone` includes all of them.
 
 ### 7.2 Ranking modes (per project)
 
@@ -254,9 +256,9 @@ Personal sync is in the first release. Sharing is not.
 - AC-39: `tracker sync devices` lists the account's enrolled devices and marks the current one. It supports `--json`.
 - AC-40: A device can join with `--phrase-stdin` and no terminal.
 
-## 10. Sharing (designed in v1, shipped later)
+## 10. Sharing (designed in v1, shipped in M4)
 
-The first release does not ship sharing. The data model and key structure must support it without rework. This section records the decided behavior so the v1 design doesn't contradict it.
+The first release does not ship sharing. The data model and key structure must support it without rework. This section records the decided behavior so the v1 design doesn't contradict it. Sharing is built in three phases as milestone M4; §10.4 has the phases and the acceptance criteria of the first, and the [sharing design](2026-12-21-sharing-design.md) has the rest.
 
 ### 10.1 Required in v1 (so sharing fits later)
 
@@ -283,12 +285,30 @@ The first release does not ship sharing. The data model and key structure must s
 - A member's private project is stored on the member's own server or locally, never on the owner's server.
 - When an owner deletes their account, ownership of each shared project transfers to a designated member. Members keep their copies.
 - When a member loses access to the owner's server, they have a 30-day window to export their data. After the window, the owner's server deletes its copy only. The member's local copies and devices remain. The window length defaults to 30 days, and the owner can adjust it within 14–60 days.
-- Invitations identify the invitee by email, and each device holds a keypair. The invitee must accept the invitation on an enrolled device.
+- Invitations identify the invitee by their share code, a public code derived from their account key that they send to the owner ([ADR 0015](adr/0015-share-codes-identify-people.md)). No email is collected. The invitee must accept the invitation on an enrolled device.
 - Sharing activity (invite, accept, remove, rotate) is recorded in the project's activity log.
 
 ### 10.3 Identity and atproto
 
-Email plus device keys is the v1 identity model for sharing. atproto was evaluated: its DIDs and handles fit identity and key recovery, but its repositories are public by default and its private-data layer is not yet standardized. It is revisited at the sharing phase. Task content never goes into public repositories.
+Share codes plus device keys are the identity model for sharing; email lookup may be added later as a convenience. atproto was evaluated: its DIDs and handles fit identity and key recovery, but its repositories are public by default and its private-data layer is not yet standardized. It is revisited at the sharing phase. Task content never goes into public repositories.
+
+### 10.4 Phases and Phase 1 acceptance criteria
+
+| Phase | Content |
+| --- | --- |
+| 1 | Invite a person to a project by share code; both read and edit; assign tasks; every change is attributed to a person and checked. Both people use the same relay. An invitation cannot be withdrawn and a member cannot be removed. |
+| 2 | Remove a member, withdraw an invitation, remove a device, with key rotation. |
+| 3 | Several relays per client, private projects, standing grants, owner transfer, the export window, and the rest of §10.2. |
+
+- AC-44: `tracker share id` prints the person's share code. It requires sync to be enabled and a display name to be set, and says what to run otherwise.
+- AC-45: `tracker share invite <project> <code>` invites the person with that code, warns that they will read the whole project and that the invitation cannot be withdrawn, and fails without changing anything if the code names no account on the relay.
+- AC-46: `tracker share invites`, `accept` and `decline` list and answer invitations. After accepting, the project and its whole history are on every device of the invitee without further action.
+- AC-47: Changes that the owner and a member make offline to different fields of the same task are both present on all devices of both after sync.
+- AC-48: A server operator inspecting stored data cannot read task content, project names or people's display names of a shared project. A person who is not a member cannot fetch the project or learn that it exists.
+- AC-49: A change that a member's device signs but that names another person as its author, or that changes project settings or membership, is not applied on any device, and `tracker sync status` reports it.
+- AC-50: `tracker assign <task> <person>`, `tracker unassign <task>` and `--for <person>` on `add`, `list` and `next` work with a display name, `me`, or a share code prefix. Assigning to a person who is not a member fails. An ambiguous name fails with the conflict code.
+- AC-51: `tracker next` omits tasks assigned to another person, and `--everyone` includes them. With no shared project, the next list is unchanged.
+- AC-52: `tracker share members <project>` lists the members, marking the owner, people who have not accepted, and people who left. `tracker share leave` and `rejoin` stop and resume syncing a project on all of the person's devices. All `share` commands support `--json` and never prompt.
 
 ## 11. Privacy, data, and the server
 
@@ -298,7 +318,8 @@ Email plus device keys is the v1 identity model for sharing. atproto was evaluat
 | Encrypted blobs | Yes | Required for sync. |
 | Account and device identifiers | Yes | Needed for routing. |
 | Sizes and timestamps of sync operations | Yes | Coarse metadata. |
-| Project membership (sharing phase) | Yes | Needed for access control. |
+| Project membership (sharing) | Yes | The account IDs of a shared project's members, needed for access control. Not their names. |
+| Email addresses | Not collected | Sharing uses share codes (§10). |
 | Usage telemetry | Only if opted in | Anonymous and aggregated. Never includes task content. |
 
 - The server is available as a hosted service and as a self-hostable server. Both expose the same data model and protocol.
@@ -325,7 +346,7 @@ Email plus device keys is the v1 identity model for sharing. atproto was evaluat
 
 ### 12.3 Web UI (later)
 
-- Full parity with the CLI and TUI, shipped after the TUI.
+- Full parity with the CLI and TUI, shipped after the TUI and sharing.
 - Not part of the first release. Its requirements are recorded here so the data model does not make it harder later.
 
 ### 12.4 Automation API
@@ -364,11 +385,10 @@ Milestones:
 - **M1 — Dependencies and recurrence:** AC-16 to AC-18, added while dogfooding. Moving tasks (AC-37, AC-38) follows as an addition before M2 sync.
 - **M2 — Personal sync (first release):** sync across devices (AC-24 to AC-32, AC-35, AC-36, AC-39, AC-40). Gate: the independent encryption security review (§14) is complete. Platforms: macOS and Linux; Windows follows.
 - **M3 — TUI:** §12.2. Ships after the CLI is stable.
-- **M4 — Full web UI:** §12.3. Ships after the TUI.
+- **M4 — Sharing:** §10, in three phases, each of which may be its own release. Phase 1 is AC-44 to AC-52. Alpha releases need no review; the independent review (§14) must cover the sharing key model before general availability.
+- **M5 — Full web UI:** §12.3. Ships after the TUI and sharing.
 
-M0 through M2 together are the first release. Each milestone is gated by its acceptance criteria.
-
-**Later:** sharing, following §10. Its release gate is a security review of the sharing key model. Sharing is not a v1 gate.
+M0 through M2 together are the first release. Each milestone is gated by its acceptance criteria. Sharing is not a v1 gate. The owner moved sharing ahead of the web UI on 2026-12-21 ([ADR 0014](adr/0014-sharing-before-web-ui.md)).
 
 ## 16. Traceability to the brief
 
