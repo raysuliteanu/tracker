@@ -111,7 +111,7 @@ tracker share invite youtube tracker-share-1-4k2m9-...-x7q
 # Dana:
 tracker share invites
 #   1  YouTube channel   from Ray (tracker-share-1-9d0c…)
-tracker share accept 1
+tracker share accept 1 --from tracker-share-1-9d0c…
 #   Joined YouTube channel as YT. 143 tasks.
 
 # Either:
@@ -129,7 +129,7 @@ tracker share rejoin youtube
 - `share id` enables nothing by itself beyond publishing the account card. It fails with a usage error if sync is not enabled or no name is set, and says what to run.
 - `share invite` checks that the code names an account on this relay, and otherwise says that the person must sync with this relay first.
 - `share invite` prints the two warnings above. With `--json` they are fields.
-- `share accept` shows the inviter's share code so that the invitee can compare it with the code of the person they expect. `--from <code>` makes the comparison a condition.
+- `share accept` needs the inviter's share code: `tracker share accept 1 --from <code>`. Without it the command refuses, unless the inviter already owns a project this person has joined or `--unverified` is given. Otherwise the relay, which sees that an owner added someone, could send its own invitation in the owner's name and read what the invitee writes. So two people who share exchange codes both ways.
 - `share decline <n>` deletes the invitation from the mailbox. The owner still sees it as pending.
 - Running `share invite` again for a person already on the roster sends the invitation again and adds no roster entry. This covers a declined or lost invitation.
 - `share leave` stops syncing the project on all of the person's devices and archives it locally (§6.7). It revokes nothing: the person stays on the roster until Phase 2. `tracker share rejoin <project>` undoes it and needs no new invitation.
@@ -193,7 +193,7 @@ Today the sync engine checks that an envelope's signer is a certified device of 
 
 1. **Signer.** The signing device must be certified by an account on the verified roster. The device ID alone does not identify the account, so the signer is the roster account whose certified device with that ID verifies the signature.
 2. **Epoch.** The envelope's key epoch must lie within that account's membership: from the epoch recorded when it was added, until the epoch of its removal (Phase 2). The owner's membership starts at epoch 1. This depends only on the envelope and the roster, not on arrival order or clocks, so every device decides the same way.
-3. **Actor.** For a member's envelope, the op's actor must be that member's person ID. For the owner's envelope, the actor may be anything except another member's person ID: the owner's history holds actors from before their devices adopted one person ID, and from imports, and the owner vouches for what they upload (ADR 0004).
+3. **Actor.** For a member's envelope, the op's actor must be that member's person ID. For the owner's envelope, any actor is allowed: the owner's history holds actors from before their devices adopted one person ID, and from imports, and the owner vouches for what they upload (ADR 0004). Every device stores who signed each op, and the activity log names the signer when it is not the actor ("Dana, uploaded by Ray"), so the owner cannot pass a change off as a member's unseen. An earlier draft refused an owner's op that named a member; the specification review showed that devices would then disagree as the roster grew.
 4. **Kind.** A member's envelope may carry task, label and dependency ops, and a `member.set` op for their own person (§6.7). Project ops, `member.invite`, and a `member.set` for someone else, are refused.
 
 An envelope that fails rule 1 is "not authentic" and stops the stream after a roster refresh. One that fails rules 2 to 4 is "authentic, not applicable": it is stored as rejected, the cursor advances, and `sync status` reports it. These are the existing classes in the encryption specification, and every device reaches the same verdict.

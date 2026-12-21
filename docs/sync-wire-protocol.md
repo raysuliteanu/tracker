@@ -5,7 +5,8 @@ Status: **accepted by the owner 2026-12-15**, as amended after the
 for byte frames, keys and trust assumptions. V1 handles one person's devices;
 there is no email verification, server-side merge or telemetry.
 [Sharing](#sharing) is a **proposed** addition to v1 (2026-12-21, TRK-203), not
-yet accepted. Nothing in it changes the meaning of an existing route or object.
+yet accepted. It changes no object and no rule for a project that is not shared;
+for a shared project it replaces one push rule, on both routes that reach it.
 
 ## Transport and types
 
@@ -324,14 +325,16 @@ In the table, "member" includes the owner.
 | `GET /v1/accounts/{owner}/streams/{id}?after=N&after_op=ID&limit=N` | → `200 Pull`, as for the owner's own route | Bearer of a member of that project |
 | `POST /v1/accounts/{owner}/streams/{id}/ops` | `Push` → `200 PushResult` | Bearer of a member of that project |
 | `GET /v1/accounts/{owner}/streams/{id}/roster?after=N&limit=N` | → `200 RosterPull` | Bearer of a member of that project |
-| `POST /v1/accounts/{owner}/streams/{id}/roster` | `RosterPush` → `200 RosterEntry` | Bearer of `owner`; `entry.device` is the bearer's device |
+| `POST /v1/accounts/{owner}/streams/{id}/roster` | `RosterPush` → `200 RosterEntry` | Bearer of `owner`, or of an account that the roster lists or that the entry adds |
 | `POST /v1/accounts/{account}/mailbox` | `Invitation` → `200 Invitation` | Bearer of `from`, which owns a roster for `stream` that lists `account` |
 | `GET /v1/mailbox?after=ID&limit=N` | → `200 Mailbox`, ordered by decoded `id` | Bearer; own mailbox |
 | `DELETE /v1/mailbox/{id}` | → `200 {}` | Bearer; own mailbox |
 
 `{id}` is always the project stream; a roster has no ID of its own. The
 existing `/v1/streams/{id}` routes remain and mean the bearer's own account.
-`GET /v1/streams` is unchanged and lists only the bearer's own streams.
+`GET /v1/streams` is unchanged and lists only the bearer's own streams, so a
+member learns a shared stream's head from `Pull.head` and checks continuity with
+`after_op`.
 
 A resource that the bearer may not access is `404 not_found`, indistinguishable
 from one that does not exist. This includes a project the bearer is not a member
@@ -344,45 +347,66 @@ values that cannot be guessed or listed.
 
 Verify the card's chain as the encryption specification orders: `account_key`
 is the stored key of the bearer's account, `device` is the bearer's enrolled
-device, and `sig` verifies. Store one card per account. Putting the same card
-again returns it; a different one is `409 identity_conflict`. An account with no
+device, and `sig` verifies. Store one card per account. Putting the
+[same card](sync-encryption.md#account-encryption-key-and-card) again, from any
+device of the account, returns the stored one; a different one is
+`409 identity_conflict`. A card counts against the account's stored bytes. An account with no
 card answers `404 not_found`.
 
 ### Roster
 
-On `POST`, in one transaction: require `entry.owner` and `entry.stream` to equal
-the path; `index == head + 1`; `prev` to be the hash of the stored head entry,
-or zero at index 1; a valid signature by the bearer's enrolled device; a known
+On `POST`, in one transaction: if the entry is byte-identical to the stored one
+at its index, return it and change nothing. Otherwise require `entry.owner` and
+`entry.stream` to equal the path; the stream not to be the owner's keyring
+stream; `index == head + 1`; `prev` to be the hash of the stored head entry, or
+zero at index 1; a valid signature by an enrolled device of `owner`; a known
 record type that meets the conditions in the encryption specification, including
 no repeated account or person ID and a non-decreasing epoch; and `if_head` equal
 to the current head, else `409 head_changed`. An unknown record type is
-`400 unsupported_version`. Append the entry and update the membership the relay
-derives from it. An entry that is byte-identical to the stored one at its index
-returns it and changes nothing.
+`400 unsupported_version`. Append the entry and update the membership and the
+roster epoch that the relay derives from it.
+
+An entry proves itself, since an owner's device signed it and it names its place
+in the chain. So the bearer need not be the owner: any account that the roster
+lists, or that the entry adds, may append the next entry. This lets a member
+return entries that a restored relay has lost, and keeps an owner's device with
+a shorter stored copy from starting a different chain.
 
 A roster may be created before its project stream has an entry. A pull returns
 a contiguous prefix after `after`, as for streams. Entries are never deleted or
-replaced.
+replaced. Roster entries count against the owner's stored bytes.
 
 ### Shared project streams
 
-A project with a roster is shared. For a push to it, in place of "matching
-signer and bearer device":
+A project with a roster is shared. For a push to it, through either the owner's
+own route or the owner-addressed one, in place of "matching signer and bearer
+device":
 
 - the bearer's account is a member;
 - for each envelope, `device` names an enrolled device, of some member account,
   whose key verifies the signature. The relay tries the enrolled devices with
   that ID among the member accounts;
 - `key_epoch` is not below the epoch of that account's roster entry, or 1 for
-  the owner.
+  the owner, and not above the roster epoch, else `403 invalid_envelope`. If
+  several member accounts have such a device, the widest of their ranges
+  applies; clients decide the signer.
 
 So a member can return another member's envelope unchanged, which repair needs,
 and nobody can upload an envelope that no member's device signed. All other push
 rules hold, including idempotency by `(owner, stream, op_id)`.
 
-Stored bytes are charged to the owner's quota. The limit on new ops per time
-window is charged to the bearer's account. When the owner's quota is full, a
-member receives `403 quota_exceeded` and keeps the ops in its outbox.
+Stored bytes are charged to the owner's quota, and each shared project also has
+its own byte limit, configurable and below the account quota, so that a member
+cannot use up the owner's storage for other projects. The limit on new ops per
+time window is charged to the bearer's account. When either byte limit is
+reached, the pusher receives `403 quota_exceeded` and keeps the ops in its
+outbox.
+
+Idempotency is unchanged: the first envelope stored for an op ID stays. After a
+relay has lost data, a member could therefore upload a different op under the ID
+of another person's lost op before it is returned. Clients detect and report
+this ([displaced op](sync-encryption.md#kept-envelopes-and-repair)); it is an
+accepted limit of this version.
 
 ### Devices of other accounts
 
@@ -390,7 +414,10 @@ A device certificate is signed by the account key, so it proves itself.
 `POST /v1/accounts/{account}/devices` registers a device from its record with no
 challenge: the account must exist, the certificate must verify under its stored
 key, and a device ID already bound to a different key is
-`409 identity_conflict`. This grants nothing, because a session still needs a
+`409 identity_conflict`. So is a device key that is already enrolled under
+another account; this only narrows what a hostile member can set up, and clients
+do not rely on it. Each account has a limit on enrolled devices and on
+registrations per time window. This grants nothing, because a session still needs a
 proof by the device key. It exists so that repair can return envelopes signed by
 devices that a restored relay has forgotten.
 
@@ -399,8 +426,11 @@ devices that a restored relay has forgotten.
 On `POST`: `to` equals the path account; `from` is the bearer's account and
 `device` its device; `from` owns a roster for `stream` that lists `to`; the
 signature verifies; sizes are within limits. The relay keeps at most one
-invitation for each `(from, stream, to)`: a new one replaces the old. Posting
-the same `id` again returns the stored invitation. Invitations count against the
+invitation for each `(from, stream, to)`: a new one replaces the old. Identity is
+`(from, to, stream, id)`: posting the stored invitation again returns it, and an
+`id` that equals another sender's never matches. Posting an invitation that was
+replaced or deleted stores it again, so a client posts a persisted invitation
+only until it has seen the invitee's first `member.set`. Invitations count against the
 sender's stored bytes. `DELETE` of an unknown `id` succeeds.
 
 ### Repair with shared projects
@@ -409,30 +439,33 @@ sender's stored bytes. `DELETE` of an unknown `id` succeeds.
 repaired is reported and skipped, and the others continue; the command exits
 non-zero if any was skipped. After the steps for the device's own account:
 
-1. **Owner.** For each own shared project, pull the roster from 0. Append the
-   stored entries that the relay lacks, unchanged and in order, after
-   registering any of the account's own devices that signed them and that the
-   relay has forgotten. A stored entry that conflicts with the relay's stops
-   that project.
+1. **Owner and members.** For each shared project whose owning account exists
+   on the relay, pull the roster from 0. Append the verified entries that the
+   relay lacks, unchanged and in order, after registering the owner's devices
+   that signed them from their stored records. A verified entry that conflicts
+   with the relay's stops that project. Whoever holds the longest chain restores
+   it, so an owner's device with fewer entries cannot fork it.
 2. **Owner and members.** For each shared project whose roster and owning
    account exist on the relay: register the devices of co-members whose
    envelopes the device holds and that the relay has forgotten; pull the stream
    from 0; push every kept envelope that the relay did not return, and, on the
    owner's devices only, seal and push the account's own ops that have no kept
    envelope.
-3. **Member whose project is missing.** If the owning account or the roster is
-   not on the relay, report that the project waits for its owner's repair, and
+3. **Member whose project is missing.** If the owning account is not on the
+   relay, report that the project waits for its owner's repair, and
    skip it. A member's account that the relay has lost is created again by that
    member's own repair; until then others skip its envelopes and report them.
 
-Every step is idempotent, so the people involved can run repair in any order
-and again. `tracker sync repair --relay` is refused, before any request, while
+The owner's repair also publishes the account card again and posts pending
+invitations again. Every step is idempotent, so the people involved can run
+repair in any order and again. `tracker sync repair --relay` is refused, before any request, while
 the store holds a shared project; the message names the projects.
 
 ### Logs and limits
 
 Bound the size of a card, a roster record and an invitation before parsing.
-Limit card fetches and mailbox posts per account. A refusal is logged with
+Limit card fetches, mailbox posts, roster creations and device registrations per
+account, and the number of rosters and devices an account may have. A refusal is logged with
 shortened IDs, and no log line names both an owner and a member
 ([relay issues](relay-issues.md)).
 
@@ -440,9 +473,13 @@ shortened IDs, and no log line names both an owner and a member
 
 Add to the acceptance tests: every route above called by the owner, a member, a
 non-member and without a bearer; card replacement; roster races, a wrong index,
-`prev`, signer or record, and a replayed entry; a push to a shared stream by a
-non-member, with an unenrolled signer, below the member's epoch, and of another
-member's envelope; quota charging to owner and bearer; device registration from
+`prev`, signer or record, and a replayed entry; a roster entry appended by a member and by a non-member; a roster on
+the keyring stream; a push to a shared stream by a non-member, with an
+unenrolled signer, below the member's epoch, above the roster epoch, through the
+owner's own route, and of another member's envelope; a member reaching the
+project's byte limit; a device key registered under a second account and a
+registration flood; a mailbox `id` reused by another sender and a replaced
+invitation posted again; roster repair by the device with the shorter chain; quota charging to owner and bearer; device registration from
 a valid, an invalid and a conflicting record; mailbox posts by a stranger,
 replacement and deletion; repair in each order after losing an account, a
 roster and stream entries; and the database dump of a shared scenario
