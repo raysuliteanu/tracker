@@ -806,23 +806,25 @@ the same rules and messages: use whichever you prefer, even both at once. A
 change made by a command, another TUI or sync shows up within a second.
 
 ```text
-┌ [1] Projects ──────┐┌ [2] Next ──────────────────────┐┌ [3] INBOX-1 ─────────┐
+┌ [1] Projects ──────┐┌ [3] Next ──────────────────────┐┌ [4] INBOX-1 ─────────┐
 │▸ All projects 3    ││INBOX-1  Inbox  Write the report││Write the report      │
 │  Inbox 2           ││WOR-1    Work   Plan the release││Status: pending       │
 │  Work 1            ││                                ││Priority: high        │
-│─ views ─           ││                                ││Why here              │
-│▸ Next              ││                                ││  Priority: high (300)│
+└────────────────────┘│                                ││Why here              │
+┌ [2] Views ─────────┐│                                ││  Priority: high (300)│
+│▸ Next              ││                                ││                      │
 │  All               ││                                ││                      │
 └────────────────────┘└────────────────────────────────┘└──────────────────────┘
 a add  s start  d done  w wait  c cancel  o reopen  h/l column  + zoom  ? help
 ```
 
-- **Projects** (column 1): *All projects*, then each project with its open
-  tasks, then the views. Moving onto a project shows its tasks; onto a view,
-  that view. *Next* is `tracker next`; *All* is `tracker list`.
-- **Tasks** (column 2): the list. Under All projects it shows each task's
+- **Projects** (pane 1): *All projects*, then each project with its open
+  tasks. Moving onto a project shows its tasks.
+- **Views** (pane 2, below Projects): moving onto a view shows it. *Next* is
+  `tracker next`; *All* is `tracker list`.
+- **Tasks** (pane 3): the list. Under All projects it shows each task's
   project.
-- **Detail** (column 3): what `tracker view` shows, and in Next why the task
+- **Detail** (pane 4): what `tracker view` shows, and in Next why the task
   ranks where it does.
 
 It opens on the project `tracker add` would use in that directory (a
@@ -846,7 +848,7 @@ lists every action available there.
 
 | Key | Does |
 | --- | --- |
-| `h` `l`, `Tab` `Shift-Tab`, `1` `2` `3` | Change column |
+| `h` `l`, `Tab` `Shift-Tab`, `1` `2` `3` `4` | Change pane |
 | `j` `k`, `g` `G` | Move; top, bottom |
 | `Enter`, `Esc` | Drill in, back (`Esc` also closes a pop-up or a search) |
 | `a` | Add a task: type the title, `Enter` |

@@ -9,29 +9,40 @@ use tracker_core::{Factor, ProjectId, RankFilter, TaskId, TaskStatus, View, open
 
 use crate::modal::Modal;
 
-/// The three columns, left to right.
+/// The panes, in the order `Tab` visits them: projects with views below
+/// them, then the task list and the detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Projects,
+    Views,
     Tasks,
     Detail,
 }
 
 impl Focus {
-    fn index(self) -> usize {
+    const COUNT: usize = 4;
+
+    pub(crate) fn index(self) -> usize {
         match self {
             Self::Projects => 0,
-            Self::Tasks => 1,
-            Self::Detail => 2,
+            Self::Views => 1,
+            Self::Tasks => 2,
+            Self::Detail => 3,
         }
     }
 
     fn from_index(index: usize) -> Self {
-        match index % 3 {
+        match index % Self::COUNT {
             0 => Self::Projects,
-            1 => Self::Tasks,
+            1 => Self::Views,
+            2 => Self::Tasks,
             _ => Self::Detail,
         }
+    }
+
+    /// Whether task keys (start, edit, ...) act on the selected task here.
+    pub(crate) fn on_tasks(self) -> bool {
+        matches!(self, Self::Tasks | Self::Detail)
     }
 }
 
@@ -51,11 +62,16 @@ pub enum ListView {
     All,
 }
 
-/// A row of the projects column.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Entry {
-    Scope(Scope),
-    View(ListView),
+impl ListView {
+    /// The rows of the views pane, top to bottom.
+    pub const ALL: [Self; 2] = [Self::Next, Self::All];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Next => "Next",
+            Self::All => "All",
+        }
+    }
 }
 
 /// A row of the task list.
@@ -104,7 +120,8 @@ pub struct App {
     pub context: Context,
     pub view: View,
     pub projects: Vec<ProjectSummary>,
-    pub entries: Vec<Entry>,
+    /// The rows of the projects pane.
+    pub entries: Vec<Scope>,
     pub entry: usize,
     pub scope: Scope,
     pub list_view: ListView,
@@ -196,7 +213,7 @@ impl App {
         app.entry = app
             .entries
             .iter()
-            .position(|entry| *entry == Entry::Scope(app.scope))
+            .position(|entry| *entry == app.scope)
             .unwrap_or(0);
         Ok(app)
     }
@@ -218,13 +235,12 @@ impl App {
         {
             self.scope = Scope::AllProjects;
         }
-        self.entries = std::iter::once(Entry::Scope(Scope::AllProjects))
+        self.entries = std::iter::once(Scope::AllProjects)
             .chain(
                 self.projects
                     .iter()
-                    .map(|summary| Entry::Scope(Scope::Project(summary.project.id))),
+                    .map(|summary| Scope::Project(summary.project.id)),
             )
-            .chain([Entry::View(ListView::Next), Entry::View(ListView::All)])
             .collect();
         self.entry = self.entry.min(self.entries.len().saturating_sub(1));
         self.load_rows()?;
@@ -346,30 +362,30 @@ impl App {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('a') => self.quick_add(),
             KeyCode::Char('A') => self.add_form(),
-            KeyCode::Char('e') if self.focus != Focus::Projects => self.edit_form(),
-            KeyCode::Char('D') if self.focus != Focus::Projects => self.dependencies(),
+            KeyCode::Char('e') if self.focus.on_tasks() => self.edit_form(),
+            KeyCode::Char('D') if self.focus.on_tasks() => self.dependencies(),
             KeyCode::Char('m') => self.move_picker(),
             KeyCode::Char('x') => self.action_menu(),
-            KeyCode::Char('J') if self.focus != Focus::Projects => self.reorder(false),
-            KeyCode::Char('K') if self.focus != Focus::Projects => self.reorder(true),
+            KeyCode::Char('J') if self.focus.on_tasks() => self.reorder(false),
+            KeyCode::Char('K') if self.focus.on_tasks() => self.reorder(true),
             KeyCode::Char(key @ ('n' | 'r' | 'K' | 'X' | 'R' | '.'))
                 if self.focus == Focus::Projects =>
             {
                 self.project_key(key);
             }
-            KeyCode::Char('s') if self.focus != Focus::Projects => {
+            KeyCode::Char('s') if self.focus.on_tasks() => {
                 self.set_status(TaskStatus::Active);
             }
-            KeyCode::Char('d') if self.focus != Focus::Projects => {
+            KeyCode::Char('d') if self.focus.on_tasks() => {
                 self.set_status(TaskStatus::Done);
             }
-            KeyCode::Char('w') if self.focus != Focus::Projects => {
+            KeyCode::Char('w') if self.focus.on_tasks() => {
                 self.set_status(TaskStatus::Waiting);
             }
-            KeyCode::Char('c') if self.focus != Focus::Projects => {
+            KeyCode::Char('c') if self.focus.on_tasks() => {
                 self.set_status(TaskStatus::Cancelled);
             }
-            KeyCode::Char('o') if self.focus != Focus::Projects => {
+            KeyCode::Char('o') if self.focus.on_tasks() => {
                 self.set_status(TaskStatus::Pending);
             }
             KeyCode::Char('?') => self.help = true,
@@ -378,24 +394,25 @@ impl App {
                 self.focus = Focus::from_index(self.focus.index() + 1);
             }
             KeyCode::Char('h') | KeyCode::BackTab | KeyCode::Left => {
-                self.focus = Focus::from_index(self.focus.index() + 2);
+                self.focus = Focus::from_index(self.focus.index() + Focus::COUNT - 1);
             }
             KeyCode::Char('1') => self.focus = Focus::Projects,
-            KeyCode::Char('2') => self.focus = Focus::Tasks,
-            KeyCode::Char('3') => self.focus = Focus::Detail,
+            KeyCode::Char('2') => self.focus = Focus::Views,
+            KeyCode::Char('3') => self.focus = Focus::Tasks,
+            KeyCode::Char('4') => self.focus = Focus::Detail,
             KeyCode::Char('j') | KeyCode::Down => self.move_by(1)?,
             KeyCode::Char('k') | KeyCode::Up => self.move_by(-1)?,
             KeyCode::Char('g') | KeyCode::Home => self.move_to(0)?,
             KeyCode::Char('G') | KeyCode::End => self.move_to(usize::MAX)?,
             KeyCode::Enter => match self.focus {
-                Focus::Projects => self.focus = Focus::Tasks,
+                Focus::Projects | Focus::Views => self.focus = Focus::Tasks,
                 Focus::Tasks => self.focus = Focus::Detail,
                 Focus::Detail => {}
             },
             KeyCode::Char('/') => self.find_prompt(),
             KeyCode::Char('f') => self.filter_menu(),
             KeyCode::Esc => {
-                if self.search.is_some() && self.focus != Focus::Projects {
+                if self.search.is_some() && self.focus.on_tasks() {
                     self.search = None;
                     self.row = 0;
                     self.load_rows()?;
@@ -437,9 +454,14 @@ impl App {
                 };
                 match column {
                     Focus::Projects => {
-                        let offset = self.entry_line(self.entry).saturating_sub(height - 1);
-                        if let Some(entry) = self.line_entry(offset + line) {
-                            self.move_to(entry)?;
+                        let offset = self.entry.saturating_sub(height - 1);
+                        if offset + line < self.entries.len() {
+                            self.move_to(offset + line)?;
+                        }
+                    }
+                    Focus::Views => {
+                        if line < ListView::ALL.len() {
+                            self.move_to(line)?;
                         }
                     }
                     Focus::Tasks => {
@@ -464,35 +486,10 @@ impl App {
         Ok(())
     }
 
-    /// The projects column shows a "views" line before the first view.
-    fn first_view(&self) -> usize {
-        self.entries
-            .iter()
-            .position(|entry| matches!(entry, Entry::View(_)))
-            .unwrap_or(self.entries.len())
-    }
-
-    fn entry_line(&self, entry: usize) -> usize {
-        if entry >= self.first_view() {
-            entry + 1
-        } else {
-            entry
-        }
-    }
-
-    fn line_entry(&self, line: usize) -> Option<usize> {
-        let first_view = self.first_view();
-        let entry = match line.cmp(&first_view) {
-            std::cmp::Ordering::Less => line,
-            std::cmp::Ordering::Equal => return None,
-            std::cmp::Ordering::Greater => line - 1,
-        };
-        (entry < self.entries.len()).then_some(entry)
-    }
-
     fn move_by(&mut self, delta: isize) -> anyhow::Result<()> {
         let current = match self.focus {
             Focus::Projects => self.entry,
+            Focus::Views => self.view_index(),
             Focus::Tasks => self.row,
             Focus::Detail => usize::from(self.detail_scroll),
         };
@@ -505,6 +502,15 @@ impl App {
                 self.entry = index.min(self.entries.len().saturating_sub(1));
                 self.activate_entry()?;
             }
+            Focus::Views => {
+                let view = ListView::ALL[index.min(ListView::ALL.len() - 1)];
+                if view != self.list_view {
+                    self.list_view = view;
+                    self.row = 0;
+                    self.detail_scroll = 0;
+                    self.load_rows()?;
+                }
+            }
             Focus::Tasks => {
                 self.row = index.min(self.rows.len().saturating_sub(1));
                 self.detail_scroll = 0;
@@ -516,11 +522,18 @@ impl App {
         Ok(())
     }
 
-    /// Moving onto a project shows its tasks; onto a view, that view.
+    /// The views pane's selected row: the view the list shows.
+    pub(crate) fn view_index(&self) -> usize {
+        match self.list_view {
+            ListView::Next => 0,
+            ListView::All => 1,
+        }
+    }
+
+    /// Moving onto a project shows its tasks.
     fn activate_entry(&mut self) -> anyhow::Result<()> {
         match self.entries.get(self.entry) {
-            Some(Entry::Scope(scope)) if *scope != self.scope => self.scope = *scope,
-            Some(Entry::View(view)) if *view != self.list_view => self.list_view = *view,
+            Some(scope) if *scope != self.scope => self.scope = *scope,
             _ => return Ok(()),
         }
         self.row = 0;
@@ -562,7 +575,7 @@ mod tests {
         let store = tracker_store::Store::open(dir.path().join("tracker.db")).expect("store");
         let app = App::new(Context::with_store(store), Some(inbox)).expect("app");
         assert_eq!(app.scope, Scope::Project(inbox));
-        assert_eq!(app.entries[app.entry], Entry::Scope(Scope::Project(inbox)));
+        assert_eq!(app.entries[app.entry], Scope::Project(inbox));
     }
 
     #[test]
@@ -577,7 +590,7 @@ mod tests {
         assert_eq!(app.rows.len(), 1, "Next leaves out done tasks");
         assert!(!app.rows[0].factors.is_empty(), "Next explains its order");
 
-        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('2'));
         press(&mut app, KeyCode::Char('G'));
         assert_eq!(app.list_view, ListView::All);
         assert_eq!(app.rows.len(), 2);
@@ -618,7 +631,7 @@ mod tests {
         let (_dir, mut app) = app();
         press(&mut app, KeyCode::Char('1'));
         press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('3'));
         assert!(matches!(app.scope, Scope::Project(_)));
 
         let title = "Buy milk";
@@ -668,9 +681,9 @@ mod tests {
         );
 
         // Next leaves out cancelled tasks; All shows it, and it cannot start.
-        press(&mut app, KeyCode::Char('1'));
-        press(&mut app, KeyCode::Char('G'));
         press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Char('3'));
         press(&mut app, KeyCode::Char('s'));
         assert!(
             matches!(app.message, Some(Message::Error(_))),
@@ -1008,17 +1021,20 @@ mod tests {
         app.area = ratatui::layout::Rect::new(0, 0, 100, 24);
         let click = MouseEventKind::Down(MouseButton::Left);
 
-        // Projects: border, All projects, Inbox, the views line, Next, All.
+        // Projects: border, All projects, Inbox, then empty lines.
         mouse(&mut app, click, 5, 2);
         assert_eq!(app.focus, Focus::Projects);
         assert!(matches!(app.scope, Scope::Project(_)));
         mouse(&mut app, click, 5, 3);
         assert!(
             matches!(app.scope, Scope::Project(_)),
-            "the views line does nothing"
+            "an empty line does nothing"
         );
-        mouse(&mut app, click, 5, 5);
+        // Views, at the bottom of the left column: border, Next, All, border.
+        mouse(&mut app, click, 5, 21);
+        assert_eq!(app.focus, Focus::Views);
         assert_eq!(app.list_view, ListView::All);
+        assert!(matches!(app.scope, Scope::Project(_)), "the scope stays");
 
         mouse(&mut app, click, 40, 2);
         assert_eq!(app.focus, Focus::Tasks);
@@ -1105,9 +1121,9 @@ mod tests {
         )
         .expect("add");
         add(&mut app, "Inbox", "Plain");
-        press(&mut app, KeyCode::Char('1'));
-        press(&mut app, KeyCode::Char('G'));
         press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Char('3'));
         assert_eq!(app.rows.len(), 2);
 
         // Label: any, then the labels in use with their counts.
@@ -1174,27 +1190,57 @@ mod tests {
         assert_eq!(app.focus, Focus::Detail);
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.focus, Focus::Projects);
+        press(&mut app, KeyCode::Char('l'));
+        assert_eq!(app.focus, Focus::Views);
+        press(&mut app, KeyCode::Char('h'));
+        assert_eq!(app.focus, Focus::Projects);
         press(&mut app, KeyCode::Char('h'));
         assert_eq!(app.focus, Focus::Detail);
+        for (key, focus) in [
+            ('1', Focus::Projects),
+            ('2', Focus::Views),
+            ('3', Focus::Tasks),
+            ('4', Focus::Detail),
+        ] {
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(app.focus, focus, "{key}");
+        }
         press(&mut app, KeyCode::Char('1'));
-        assert_eq!(app.focus, Focus::Projects);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.focus, Focus::Tasks);
+        press(&mut app, KeyCode::Char('2'));
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.focus, Focus::Tasks);
     }
 
     #[test]
-    fn moving_in_the_projects_column_changes_scope_and_view() {
+    fn moving_in_projects_changes_scope_and_in_views_the_view() {
         let (_dir, mut app) = app();
+        add(&mut app, "Inbox", "First");
         press(&mut app, KeyCode::Char('1'));
-        // All projects, Inbox, Next, All.
-        assert_eq!(app.entries.len(), 4);
-        press(&mut app, KeyCode::Char('j'));
-        assert!(matches!(app.scope, Scope::Project(_)));
+        // All projects, Inbox.
+        assert_eq!(app.entries.len(), 2);
         press(&mut app, KeyCode::Char('G'));
-        assert_eq!(app.list_view, ListView::All);
-        assert!(matches!(app.scope, Scope::Project(_)), "the scope stays");
+        assert!(matches!(app.scope, Scope::Project(_)));
+        assert_eq!(app.list_view, ListView::Next, "projects hold no views");
         press(&mut app, KeyCode::Char('g'));
         assert_eq!(app.scope, Scope::AllProjects);
+
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.list_view, ListView::All);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.list_view, ListView::All, "All is the last view");
+        assert_eq!(app.scope, Scope::AllProjects, "the scope stays");
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.list_view, ListView::Next);
+
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(
+            app.view.tasks.values().next().map(|t| t.status),
+            Some(TaskStatus::Pending),
+            "task keys do nothing in Views"
+        );
     }
 
     #[test]

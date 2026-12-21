@@ -4,7 +4,7 @@ use crate::app::Focus;
 
 const MOVE: [(&str, &str); 11] = [
     ("h l / Tab", "previous / next column"),
-    ("1 2 3", "jump to a column"),
+    ("1 2 3 4", "jump to a column"),
     ("j k", "move down / up"),
     ("g G", "top / bottom"),
     ("Enter / Esc", "drill in / back"),
@@ -23,7 +23,7 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
             keys.splice(
                 0..0,
                 [
-                    ("j k", "choose a project or view"),
+                    ("j k", "choose a project"),
                     ("n", "new project"),
                     ("r K", "rename / change key"),
                     ("R", "ranking: computed or explicit"),
@@ -32,6 +32,9 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
                     ("m", "move every open task to another project"),
                 ],
             );
+        }
+        Focus::Views => {
+            keys.splice(0..0, [("j k", "choose a view: Next or All")]);
         }
         Focus::Tasks | Focus::Detail => {
             keys.splice(
@@ -55,6 +58,7 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
 pub fn hints(focus: Focus) -> String {
     let specific = match focus {
         Focus::Projects => "n new  r rename  K key  R ranking  X archive  . archived",
+        Focus::Views => "j/k view  f filters",
         Focus::Tasks => "a add  s start  d done  w wait  c cancel  o reopen",
         Focus::Detail => "j/k scroll",
     };

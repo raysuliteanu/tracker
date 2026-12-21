@@ -166,8 +166,9 @@ tracker-cli   the `tracker` binary, and a `tracker-tui` binary whose main
 │ All      45 ││ TRK-147 Neovim plugin…  ││ title, status, due, …   │
 │ tracker  42 ││ TRK-13  M1-2.4 Dogfood… ││ Why here: …             │
 │ Inbox     3 ││ …                       ││ Blocked by / Blocks     │
-│ ─ views ─   ││                         ││                         │
-│  Next       ││                         ││ Notes                   │
+└─────────────┘│                         ││                         │
+┌ Views ──────┐│                         ││ Notes                   │
+│  Next       ││                         ││                         │
 │  All        ││                         ││                         │
 └─────────────┘└─────────────────────────┘└─────────────────────────┘
  keys for the focused column · messages · errors
@@ -176,8 +177,10 @@ tracker-cli   the `tracker` binary, and a `tracker-tui` binary whose main
 - **Projects column:** first **All projects** (the owner's decision), the
   equivalent of `--all-projects`: Next there is the PRD's merged ranked list.
   Then open projects with open-task counts (archived ones
-  on a toggle), then the views: Next (ranked) and All (with the CLI's
-  filters and sorts).
+  on a toggle).
+- **Views pane,** below Projects and focused on its own, as lazygit stacks
+  its panes (TRK-191): Next (ranked) and All (with the CLI's filters and
+  sorts). The panes are numbered Projects 1, Views 2, list 3, detail 4.
 - **List column:** task name and title; under All projects, the project
   too. Blocked tasks are marked.
 - **Adding under All projects** puts the task where `tracker add` without
@@ -198,7 +201,7 @@ Following lazygit's conventions:
 | Key | Action |
 | --- | --- |
 | `h` `l` / `Tab` `Shift-Tab` | previous / next column |
-| `1` `2` `3` | jump to a column |
+| `1` `2` `3` `4` | jump to a pane |
 | `j` `k`, `g` `G` | move in a column; top, bottom |
 | `Enter` / `Esc` | drill in / back, close a pop-up |
 | `/` | find: search titles and notes in the current project, with `tracker find`'s matching; the list shows the results until `Esc` |

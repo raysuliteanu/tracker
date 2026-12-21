@@ -122,7 +122,7 @@ impl App {
                 source,
                 None,
             ),
-            (Focus::Projects, None) => return,
+            (Focus::Projects, None) | (Focus::Views, _) => return,
             _ => {
                 let Some(task) = self.selected_task().and_then(|t| self.view.tasks.get(&t)) else {
                     return;
@@ -225,7 +225,7 @@ impl App {
 
     fn selected_entry_project(&self) -> Option<ProjectId> {
         match self.entries.get(self.entry) {
-            Some(crate::app::Entry::Scope(Scope::Project(project))) => Some(*project),
+            Some(Scope::Project(project)) => Some(*project),
             _ => None,
         }
     }
@@ -249,6 +249,7 @@ impl App {
                 ('.', "Show or hide archived projects"),
                 ('m', "Move every open task to another project"),
             ],
+            Focus::Views => &[('f', "Filters and sort")],
             Focus::Tasks | Focus::Detail => &[
                 ('a', "Add a task (title only)"),
                 ('A', "Add a task with every field"),

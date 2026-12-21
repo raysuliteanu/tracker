@@ -12,7 +12,7 @@ use tracker_core::TaskStatus;
 
 use crate::{
     App, MIN_HEIGHT, MIN_WIDTH,
-    app::{Entry, Focus, ListView, Message, Scope},
+    app::{Focus, ListView, Message, Scope},
     form::{Field, Form},
     modal::Modal,
     theme::Theme,
@@ -135,20 +135,26 @@ fn render_modal(frame: &mut Frame, app: &App, modal: &Modal, theme: &Theme, area
     }
 }
 
-/// Where each shown column goes in `main`: all three, or the focused one
+/// Where each shown pane goes in `main`: all of them, or the focused one
 /// when zoomed. Mouse handling uses it to find what was clicked.
 pub fn columns(main: Rect, zoomed: bool, focus: Focus) -> Vec<(Focus, Rect)> {
     if zoomed {
         return vec![(focus, main)];
     }
-    let [projects, tasks, detail] = Layout::horizontal([
+    let [left, tasks, detail] = Layout::horizontal([
         Constraint::Length(24),
         Constraint::Percentage(42),
         Constraint::Fill(1),
     ])
     .areas(main);
+    let views_height = u16::try_from(ListView::ALL.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2);
+    let [projects, views] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(views_height)]).areas(left);
     vec![
         (Focus::Projects, projects),
+        (Focus::Views, views),
         (Focus::Tasks, tasks),
         (Focus::Detail, detail),
     ]
@@ -163,17 +169,14 @@ pub fn main_area(area: Rect) -> Rect {
 fn render_column(frame: &mut Frame, app: &App, theme: &Theme, column: Focus, area: Rect) {
     match column {
         Focus::Projects => render_projects(frame, app, theme, area),
+        Focus::Views => render_views(frame, app, theme, area),
         Focus::Tasks => render_tasks(frame, app, theme, area),
         Focus::Detail => render_detail(frame, app, theme, area),
     }
 }
 
 fn block<'a>(app: &App, theme: &Theme, column: Focus, title: String) -> Block<'a> {
-    let number = match column {
-        Focus::Projects => 1,
-        Focus::Tasks => 2,
-        Focus::Detail => 3,
-    };
+    let number = column.index() + 1;
     Block::bordered()
         .title(format!(" [{number}] {title} "))
         .border_style(theme.border(app.focus == column))
@@ -182,28 +185,14 @@ fn block<'a>(app: &App, theme: &Theme, column: Focus, title: String) -> Block<'a
 fn render_projects(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let open_total: u64 = app.projects.iter().map(|p| p.open_tasks).sum();
     let mut items = Vec::new();
-    let mut selected = None;
-    for (index, entry) in app.entries.iter().enumerate() {
-        if index == app.entry {
-            selected = Some(items.len());
-        }
-        if matches!(entry, Entry::View(ListView::Next))
-            && !matches!(app.entries.get(index.wrapping_sub(1)), Some(Entry::View(_)))
-        {
-            items.push(ListItem::new(Line::styled("─ views ─", theme.dim())));
-            if let Some(position) = selected.as_mut()
-                && *position == items.len() - 1
-            {
-                *position += 1;
-            }
-        }
+    for entry in &app.entries {
         let (label, count, active) = match entry {
-            Entry::Scope(Scope::AllProjects) => (
+            Scope::AllProjects => (
                 "All projects".to_owned(),
                 Some(open_total),
                 app.scope == Scope::AllProjects,
             ),
-            Entry::Scope(Scope::Project(id)) => {
+            Scope::Project(id) => {
                 let summary = app.projects.iter().find(|p| p.project.id == *id);
                 (
                     summary.map_or_else(String::new, |s| {
@@ -217,32 +206,41 @@ fn render_projects(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                     app.scope == Scope::Project(*id),
                 )
             }
-            Entry::View(view) => (
-                match view {
-                    ListView::Next => "Next".to_owned(),
-                    ListView::All => "All".to_owned(),
-                },
-                None,
-                app.list_view == *view,
-            ),
         };
-        let marker = if active { "▸ " } else { "  " };
         let count = count.map_or_else(String::new, |count| format!(" {count}"));
-        let style = if active {
-            theme.active()
-        } else {
-            Style::default()
-        };
-        items.push(ListItem::new(Line::from(vec![
-            Span::styled(format!("{marker}{label}"), style),
-            Span::styled(count, theme.dim()),
-        ])));
+        items.push(entry_item(theme, &label, &count, active));
     }
     let list = List::new(items)
         .block(block(app, theme, Focus::Projects, "Projects".to_owned()))
         .highlight_style(theme.selected(app.focus == Focus::Projects));
-    let mut state = ListState::default().with_selected(selected);
+    let mut state = ListState::default().with_selected(Some(app.entry));
     frame.render_stateful_widget(list, area, &mut state);
+}
+
+fn render_views(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    let items: Vec<_> = ListView::ALL
+        .iter()
+        .map(|view| entry_item(theme, view.label(), "", app.list_view == *view))
+        .collect();
+    let list = List::new(items)
+        .block(block(app, theme, Focus::Views, "Views".to_owned()))
+        .highlight_style(theme.selected(app.focus == Focus::Views));
+    let mut state = ListState::default().with_selected(Some(app.view_index()));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
+/// A row of the projects or views pane, marked when it is the one shown.
+fn entry_item<'a>(theme: &Theme, label: &str, count: &str, active: bool) -> ListItem<'a> {
+    let marker = if active { "▸ " } else { "  " };
+    let style = if active {
+        theme.active()
+    } else {
+        Style::default()
+    };
+    ListItem::new(Line::from(vec![
+        Span::styled(format!("{marker}{label}"), style),
+        Span::styled(count.to_owned(), theme.dim()),
+    ]))
 }
 
 fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
@@ -274,10 +272,7 @@ fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             Some(ListItem::new(Line::from(spans)))
         })
         .collect();
-    let view = match app.list_view {
-        ListView::Next => "Next",
-        ListView::All => "All",
-    };
+    let view = app.list_view.label();
     let summary = app.filters.summary();
     let title = match (&app.search, summary.is_empty()) {
         (Some(text), true) => format!("Find {text:?} (Esc to go back)"),
@@ -470,11 +465,14 @@ mod tests {
     }
 
     #[test]
-    fn three_columns_show_projects_tasks_and_detail() {
+    fn columns_show_projects_views_tasks_and_detail() {
         let (_dir, app) = app();
         let text = draw(&app, 100, 24);
         assert!(text.contains("[1] Projects"), "{text}");
-        assert!(text.contains("[2] Next"), "{text}");
+        assert!(text.contains("[2] Views"), "{text}");
+        assert!(text.contains("[3] Next"), "{text}");
+        assert!(text.contains("[4] Task"), "{text}");
+        assert!(!text.contains("─ views ─"), "{text}");
         assert!(text.contains("All projects"), "{text}");
         assert!(text.contains("Inbox"), "{text}");
         assert!(text.contains("No tasks here."), "{text}");
