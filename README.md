@@ -19,15 +19,24 @@ to others too:
 
 ## Project status
 
-Tracker is a work in progress and not yet released; interfaces and stored
-formats may still change.
+**Tracker is in limited alpha.** Its releases are for early testers, who help
+validate it, sync above all. This is not a general release: anyone else who uses
+it does so at their own risk, and nobody gets any guarantees. In particular:
+
+- Sync and its encryption have **not had an independent security review**. One
+  is planned before general availability, possibly before a beta.
+- Interfaces and stored formats may still change. Keep
+  [backups](USER_GUIDE.md#backups) of anything you care about.
+
+If you are testing, please report what you find in the
+[issues](https://github.com/raysuliteanu/tracker/issues).
 
 | Version | Milestone | Status | Notes |
 | --- | --- | --- | --- |
 | v1 | M0: dogfood CLI | Complete | Local projects and tasks, ranking, search, configuration, JSON output, completions, export and import, the agent skill |
 | | M1: dependencies and recurrence | Complete | Blockers, cycle handling, recurring tasks, moving tasks between projects |
 | | M2: personal sync | Complete | End-to-end encrypted sync between your devices through a self-hostable relay, a background daemon, recovery and repair |
-| | M2: release checks | Pending | The independent security review, required before release to others; a second person following the self-hosting guide |
+| | M2: release checks | Pending | The independent security review, required before general availability and possibly before a beta, but not for the alpha; a second person following the self-hosting guide |
 | v2 | M3: terminal UI | Complete | `tracker tui` and `tracker-tui`: every task-management workflow in a three-column terminal UI |
 | v3 | M4: web UI | Pending | Not started |
 | v4 | M5: sharing | Pending | Not started; designed for from v1 |

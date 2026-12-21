@@ -18,7 +18,7 @@
 - **Architecture:** if a task needs a decision that `architecture.md` does not cover, record it as an ADR, because the architecture is the accepted baseline. Existing decisions are in the [ADR index](adr/README.md).
 - **Deviations from the PRD, agreed by the owner:**
   1. Ranking and the next list (AC-9 to AC-12) are in M0. PRD §15 leaves them out, but the M0 gate is dogfooding, and the next list is the default view.
-  2. The independent security review that gates M2 release (PRD S-8, §14.1) is deferred. M2 is built and tested without it. It is **not released to other users** until the owner decides on the review.
+  2. The independent security review that gates M2 release (PRD S-8, §14.1) is deferred. M2 is built and tested without it. **Owner's decision, 2026-12-21:** the review is required before general availability (GA), and possibly before a beta, but not before a limited alpha. Alpha releases, from 0.2.0, are for early testers who help validate Tracker, sync above all. They are not a general release and carry no guarantees; the README says so. This replaces the PRD's rule that sync does not ship before the review, for the alpha only.
   3. AC-6 (completing a blocked task shows a warning) is verified in M1, because M0 has no dependencies.
 
 ### Picking up a task
@@ -196,9 +196,9 @@ Added 2026-12-15, after the M1 exit criteria were met. **Done 2026-12-15.** It d
 
 **Gate status:** the owner accepted the Phase A specifications on 2026-12-15, so
 implementation may start. Build and test do not require the
-independent security review, which is deferred. **Release to other users is
-blocked** until that gate is resolved. Once implemented, the owner may run
-sync between their own devices.
+independent security review, which is deferred. **General release is
+blocked** until that gate is resolved; limited alpha releases are not (owner's
+decision, 2026-12-21).
 
 ### Task dependencies
 
@@ -394,7 +394,7 @@ When the sync server and client exist, consider a Docker Compose scenario alongs
 | M2-G.3 | Recovery test: a device is wiped and re-enrolled from the phrase. A lost phrase with no device is confirmed unrecoverable (S-7). Also restore a relay from an old backup and repair it (AC-36). | Documented results. **Results 2026-12-18**, automated in `crates/tracker-sync/tests/recovery.rs` and `repair.rs`: a wiped device re-enrolled from the phrase gets every task and the same person ID; another phrase names an account that does not exist, so without the phrase and every device nothing is recoverable; after a relay is restored from an older SQLite backup, sync reports the loss, and repair on the devices returns every op, so a newly joined device has all of them. |
 | M2-G.4 | Dogfood with sync on two or more devices in parallel with later development, including long offline periods. | Ongoing validation, not a fixed-duration or release gate. No convergence failure and no silent data loss. |
 | M2-G.5 | Documentation: sync setup, self-hosting, recovery, and what the server can and cannot see. Include how to start over after a leaked phrase or stolen device, and how to pipe the phrase from a password manager. | A second person could follow the self-hosting guide (tested once). |
-| M2-G.6 | Independent security review of the encryption and wire specifications and their implementation: the release gate for M2 (PRD S-8, §14.1). Who reviews, the scope and the passing criteria are open ([OPEN-16](architecture.md)) and deferred by the owner until there is traction. A separate AI model alone is not sufficient (PRD §14.1). | The review is complete, its findings are fixed or accepted by the owner, and the M2 release gate below is checked. |
+| M2-G.6 | Independent security review of the encryption and wire specifications and their implementation: the gate for GA, and possibly for a beta, but not for the limited alpha (owner, 2026-12-21; PRD S-8, §14.1). Who reviews, the scope and the passing criteria are open ([OPEN-16](architecture.md)) and deferred by the owner until there is traction. A separate AI model alone is not sufficient (PRD §14.1). | The review is complete, its findings are fixed or accepted by the owner, and the GA gate below is checked. |
 
 ### M2 exit criteria
 
@@ -409,7 +409,7 @@ Checked 2026-12-19 against the tests named below, which run in `just ci` and Git
 - [x] Local commands never wait on the network, with and without the daemon: `a_command_never_waits_on_the_network` and `a_command_never_waits_on_the_network_with_the_daemon_running` (added 2026-12-19, which closed a gap: the first ran only with the daemon off).
 - [x] `tracker-crypto` and `tracker-core` compile for `wasm32-unknown-unknown` (`just wasm-check`, in `just ci`).
 - [x] A build without the `sync` feature omits `sync`/`daemon` commands and sync/network/crypto crates, and passes local tests (`just without-features`, in `just ci`).
-- [ ] **Release gate (open):** independent security review (M2-G.6), deferred by the owner. v1 is **not released** to other users until this is resolved.
+- [ ] **GA gate (open):** independent security review (M2-G.6), deferred by the owner. There is no general release until this is resolved; the owner decides whether a beta also waits for it. Limited alpha releases to early testers do not (decided 2026-12-21).
 
 Also open, outside this list: M2-G.5's second-person run of the self-hosting guide (TRK-57). M2-E.4's reboot check (TRK-44) passed on Linux on 2026-12-18 and on macOS on 2026-12-19.
 
