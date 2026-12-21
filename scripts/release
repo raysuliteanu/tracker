@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Release script for Tracker, adapted from the Dreidel project's.
 #
-# Usage: scripts/release [-n|--dry-run] [-y|--yes] [patch|minor|major]
+# Usage: scripts/release [--release] [-y|--yes] [patch|minor|major]
 #
-# Bumps the version of the two released crates (tracker-cli and
+# Without --release this is a dry run: it shows the versions and every step, and
+# changes nothing.
+#
+# With --release, it bumps the version of the two released crates (tracker-cli and
 # tracker-server), regenerates CHANGELOG.md with git-cliff, runs `just ci`, and
 # commits. It then pushes main and tags the pushed commit vX.Y.Z. The tag push
 # starts .github/workflows/release.yml (dist), which builds the binaries and
@@ -15,8 +18,6 @@
 # would push it unsigned. (Dreidel's cargo-release commits through git with
 # commit.gpgsign, so its commits are already signed and never rewritten.)
 #
-# Dry run (-n / --dry-run): shows the versions and every step, changes nothing.
-#
 # Confirmation: a real release asks once, before changing anything. Pass
 # -y / --yes to skip the question, for example without a terminal.
 #
@@ -25,7 +26,7 @@
 
 set -euo pipefail
 
-DRY_RUN=false
+DRY_RUN=true
 ASSUME_YES=false
 LEVEL="patch"
 # The crates whose binaries are released; dist requires their versions to
@@ -33,12 +34,12 @@ LEVEL="patch"
 CRATES=(crates/tracker-cli/Cargo.toml crates/tracker-server/Cargo.toml)
 
 usage() {
-    printf 'usage: scripts/release [-n|--dry-run] [-y|--yes] [patch|minor|major]\n' >&2
+    printf 'usage: scripts/release [--release] [-y|--yes] [patch|minor|major]\n' >&2
 }
 
 for arg in "$@"; do
     case "$arg" in
-        -n | --dry-run) DRY_RUN=true ;;
+        --release) DRY_RUN=false ;;
         -y | --yes) ASSUME_YES=true ;;
         patch | minor | major) LEVEL="$arg" ;;
         -h | --help)
@@ -122,12 +123,13 @@ if "$DRY_RUN"; then
     printf '  jj tag set %s -r main\n' "$TAG"
     printf '  jj git push --tag %s\n' "$TAG"
     printf '  # the tag push starts the release workflow, which creates the GitHub release\n'
+    printf '\nNothing changed. Pass --release to release.\n'
     exit 0
 fi
 
 if ! "$ASSUME_YES"; then
     if [[ ! -t 0 ]]; then
-        printf 'error: no terminal to confirm on; re-run with -y/--yes to release without asking\n' >&2
+        printf 'error: no terminal to confirm on; add -y/--yes to release without asking\n' >&2
         exit 1
     fi
     printf 'Release tracker %s -> %s (%s changelog entries): bump, changelog, just ci, commit, push main, tag %s, push the tag? [y/N] ' \
