@@ -1049,6 +1049,63 @@ fn a_new_phrase_is_in_the_json_before_the_relay_is_contacted() {
     );
 }
 
+/// About one code in 64 that `tracker-server add-invite` prints starts with
+/// "-"; it must work as `--invite CODE`, the documented form (TRK-233).
+const HYPHEN_INVITE: &str = "-Pj4-Pj4-Pj4-Pj4-Pj4-Pj4-Pj4-Pj4-Pj4-Pj4-Pg";
+
+#[test]
+fn sync_enable_takes_an_invite_code_that_starts_with_a_hyphen() {
+    let (_runtime, url) = relay_with(tracker_server::Config {
+        invite_required: true,
+        ..tracker_server::Config::new(ORIGIN.parse().expect("origin"))
+    });
+    let home = tempfile::tempdir().expect("home");
+    let args = [
+        "sync",
+        "enable",
+        "--relay",
+        ORIGIN,
+        "--invite",
+        HYPHEN_INVITE,
+        "--secret-store",
+        "file",
+    ];
+    let output = tracker(home.path(), &url, &args, None);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // The relay never issued this code, so it refuses it: the code got there.
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("relay request"), "{stderr}");
+    assert!(!stderr.contains("unexpected argument"), "{stderr}");
+
+    // A flag after --invite is still not taken as the code.
+    let output = tracker(
+        home.path(),
+        &url,
+        &["sync", "enable", "--relay", ORIGIN, "--invite", "--join"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--invite"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn sync_repair_takes_an_invite_code_that_starts_with_a_hyphen() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+    let repaired = success(
+        home.path(),
+        &url,
+        &["sync", "repair", "--invite", HYPHEN_INVITE],
+        None,
+    );
+    assert!(repaired.contains("repaired"), "{repaired}");
+}
+
 #[test]
 fn sync_now_names_tasks_too_large_for_the_relay() {
     let (_runtime, url) = relay_with(tracker_server::Config {

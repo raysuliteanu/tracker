@@ -220,9 +220,8 @@ class Stack:
         """Creates an account on `device` and returns its recovery phrase."""
         step(f"{device.name} creates an account")
         invite = self.invite()
-        # --invite=CODE, because a code can start with "-" (see enroll-join).
         result = device.json(
-            "sync", "enable", "--relay", RELAY, f"--invite={invite}", "--secret-store", "file",
+            "sync", "enable", "--relay", RELAY, "--invite", invite, "--secret-store", "file",
             secrets=(invite,), quiet_stdout=True,
         )
         phrase = result.get("phrase") or ""
@@ -306,10 +305,12 @@ def enroll_and_join(stack):
     a1, a2, a3 = stack.device("alice-1"), stack.device("alice-2"), stack.device("alice-3")
     step("an invite code that starts with '-' is accepted as `--invite CODE`")
     # About one code in 64 that `tracker-server add-invite` prints starts with "-".
+    # The relay never issued this code, so it refuses it; the refusal names a
+    # relay request, which shows that the code reached the relay (TRK-233).
     process = a3.tracker("sync", "enable", "--relay", RELAY, "--invite", "-" + "A" * 42,
                          "--secret-store", "file", expect=None, quiet_stdout=True)
-    known_bug("`--invite CODE` with a code that starts with '-' fails: unexpected argument",
-              "unexpected argument" not in process.stderr, f"alice-3: {process.stderr}")
+    check(process.returncode != 0 and "relay request" in process.stderr,
+          f"alice-3: the code did not reach the relay: {process.stderr.strip()}")
     step("alice-1 has tasks before sync, one of them done and one in another project")
     a1.add("written before sync")
     done = a1.add("finished before sync")

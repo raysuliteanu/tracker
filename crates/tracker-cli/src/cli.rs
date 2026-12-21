@@ -378,7 +378,8 @@ pub struct SyncRepairArgs {
     #[arg(long)]
     pub relay: Option<String>,
     /// An invite code, if the relay requires one to create the account again.
-    #[arg(long)]
+    // A base64url code can start with "-" (TRK-233).
+    #[arg(long, allow_hyphen_values = true)]
     pub invite: Option<String>,
 }
 
@@ -402,7 +403,8 @@ pub struct SyncEnableArgs {
     #[arg(long)]
     pub phrase_stdin: bool,
     /// An invite code, if the relay requires one for new accounts.
-    #[arg(long, conflicts_with = "join")]
+    // A base64url code can start with "-" (TRK-233).
+    #[arg(long, conflicts_with = "join", allow_hyphen_values = true)]
     pub invite: Option<String>,
     /// Where to keep this device's keys: os (Keychain or Secret Service) or
     /// file. The default is file on macOS and os elsewhere.
