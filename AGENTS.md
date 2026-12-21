@@ -95,6 +95,13 @@ time has passed.
    run `just ci`. Push the fix and watch the new run. Repeat until CI passes;
    if blocked, report the failure and link to the run.
 
+## Design documents
+
+Put designs, specs and plans directly in `docs/`, like the other documents there,
+for example `docs/2026-12-19-tui-design.md`. Do not use `docs/superpowers/` or other
+subdirectories, even when a skill such as superpowers' brainstorming or
+writing-plans suggests one.
+
 ## Architecture decision records
 
 Update the ADR index at `docs/adr/README.md` in the same change that adds an

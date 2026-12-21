@@ -444,7 +444,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 
 ## 12. TUI and web readiness
 
-- **TUI (M3):** `tracker-tui`, a ratatui front end hosted by the `tracker` binary as `tracker tui` and the `tracker-tui` binary ([ADR 0012](adr/0012-shared-app-crate-and-hosted-tui.md), [design](superpowers/specs/2026-12-19-tui-design.md)). Every change goes through `tracker-app`, the same calls the CLI makes, so there are no new rules. Refresh polls `data_version` every 500 ms while idle. Forms collect input before a transaction starts, so the write lock is never held while the user types.
+- **TUI (M3):** `tracker-tui`, a ratatui front end hosted by the `tracker` binary as `tracker tui` and the `tracker-tui` binary ([ADR 0012](adr/0012-shared-app-crate-and-hosted-tui.md), [design](2026-12-19-tui-design.md)). Every change goes through `tracker-app`, the same calls the CLI makes, so there are no new rules. Refresh polls `data_version` every 500 ms while idle. Forms collect input before a transaction starts, so the write lock is never held while the user types.
 - **Browser peer (M4):** follows the web investigation, Option A. `tracker-core` and `tracker-crypto` compile to WASM; the browser has its own store (SQLite-WASM on OPFS is the leading candidate), keys, and enrollment. It syncs only through the sync server. The web investigation's checks apply (offline durability, two-tab concurrency, interop, delivery trust).
 - **Constraints that apply from M0:**
   - No `std::fs`, `std::time::SystemTime`, `std::env`, threads, or native-only crates in core or crypto.

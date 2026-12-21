@@ -422,7 +422,7 @@ Also open, outside this list: M2-G.5's second-person run of the self-hosting gui
 
 ### M3 — TUI
 
-- Design: [`superpowers/specs/2026-12-19-tui-design.md`](superpowers/specs/2026-12-19-tui-design.md) (approved 2026-12-19). Tasks: `tracker list --project tracker --label m3`; TRK-58 is blocked by all of them.
+- Design: [`2026-12-19-tui-design.md`](2026-12-19-tui-design.md) (approved 2026-12-19). Tasks: `tracker list --project tracker --label m3`; TRK-58 is blocked by all of them.
 - Entry criteria: the CLI is stable. The store and core APIs support the queries the TUI needs.
 - Work: move the CLI's application layer into a shared `tracker-app` crate, then a `tracker-tui` crate with `ratatui`, run as `tracker tui` or `tracker-tui`. Three columns: projects (with All projects) and views, the task list, task detail. It writes through the same library and refreshes on store change.
 - Release: v2 ships the TUI with module docs across the workspace (TRK-175), as release binaries on GitHub like v1 (ADR 0011). Publishing to crates.io (TRK-119) is not part of it.

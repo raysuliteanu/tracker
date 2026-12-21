@@ -8,7 +8,7 @@
 
 **Tech Stack:** Lua for Neovim 0.10+ (`vim.system`, `vim.json`, `vim.health`, `vim.ui`), snacks.nvim (optional), `just`, GitHub Actions.
 
-**Spec:** `docs/superpowers/specs/2026-12-19-neovim-plugin-design.md`
+**Spec:** `docs/2026-12-19-neovim-plugin-design.md`
 
 ## Global Constraints
 

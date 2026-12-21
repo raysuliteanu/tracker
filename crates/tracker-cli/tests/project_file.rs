@@ -1,5 +1,5 @@
 //! `.tracker.toml` names the project for commands run in its directory or
-//! below (TRK-149, docs/superpowers/specs/2026-12-19-project-per-directory-design.md).
+//! below (TRK-149, docs/2026-12-19-project-per-directory-design.md).
 #![allow(clippy::expect_used)]
 
 use std::path::{Path, PathBuf};

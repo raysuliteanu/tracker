@@ -9,7 +9,7 @@
 
 M3 adds a TUI that must do what the CLI does for task management, with the
 same rules, messages and formats
-([design](../superpowers/specs/2026-12-19-tui-design.md)). The CLI's
+([design](../2026-12-19-tui-design.md)). The CLI's
 application layer is private to `tracker-cli`: the write path (local
 identity, clock, naming, daemon wake), name and project lookup, date,
 priority and recurrence parsing, and the config front ends need. A second
