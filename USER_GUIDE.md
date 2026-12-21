@@ -624,7 +624,12 @@ applied; upgrade tracker`. Upgrading applies them.
   changes would override is refused with exit code 4.
 - **The relay lost data.** If the relay is restored from an older backup and
   lacks records this device has, sync stops for those projects and tells you to
-  run `tracker sync repair`. It never repairs on its own.
+  run `tracker sync repair`. If the relay lost the device itself, as when the
+  device joined after the backup was taken, sync says the relay refused this
+  device's sign-in and also names the repair. It never repairs on its own. The
+  relay refuses a device whose address for it, the origin, differs from the
+  relay's own setting in the same way; then repair is refused too, and whoever
+  runs the relay should check its origin.
 
 ### What the relay can and cannot see
 

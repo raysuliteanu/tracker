@@ -1154,15 +1154,33 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         let cached = *self.session.borrow();
         let token = match cached {
             Some(token) => token,
-            None => self.sign_in()?,
+            None => self.sign_in_enrolled()?,
         };
         match call(&token) {
             Err(SyncError::Rejected {
                 code: ErrorCode::InvalidToken,
                 ..
-            }) => call(&self.sign_in()?),
+            }) => call(&self.sign_in_enrolled()?),
             result => result,
         }
+    }
+
+    /// Signs in as the enrolled device. Its proof is built from a fresh
+    /// challenge and the stored keys, so a refusal most likely means the
+    /// relay lost this device or account. `ensure_registered` calls
+    /// `sign_in` directly, since it handles that case itself.
+    fn sign_in_enrolled(&self) -> Result<SessionToken, SyncError> {
+        self.sign_in().map_err(|error| match error {
+            SyncError::Rejected {
+                code: ErrorCode::InvalidProof,
+                request_id,
+                ..
+            } => SyncError::SignInRefused {
+                origin: self.origin.as_str().to_owned(),
+                request_id,
+            },
+            error => error,
+        })
     }
 
     fn sign_in(&self) -> Result<SessionToken, SyncError> {

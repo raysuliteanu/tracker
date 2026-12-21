@@ -458,14 +458,12 @@ def relay_restore(stack):
     for device in (a1, a2):
         process = device.sync_now(expect=5)
         status = device.status()
-        names_repair = "sync repair" in f"{process.stderr} {status['last_error']}"
+        # The relay no longer knows alice-2 at all, and refuses its sign-in
+        # (TRK-234); both places must name the repair.
+        names_repair = all("tracker sync repair" in text
+                           for text in (process.stderr, status["last_error"] or ""))
         detail = f"{device.name}: stderr: {process.stderr.strip()}; last_error: {status['last_error']}"
-        if device is a2:
-            # The relay no longer knows alice-2 at all, and refuses its proof.
-            known_bug("a device that the restored relay lost gets 401 InvalidProof, "
-                      "with no hint to run tracker sync repair", names_repair, detail)
-        else:
-            check(names_repair, detail)
+        check(names_repair, detail)
     step("tracker sync repair on each device")
     for device in (a1, a2):
         device.tracker("sync", "repair")

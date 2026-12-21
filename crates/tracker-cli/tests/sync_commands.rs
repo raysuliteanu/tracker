@@ -1162,6 +1162,39 @@ fn a_relay_refusal_names_its_request_id() {
     assert!(id.is_match(&stderr), "{stderr}");
 }
 
+/// A relay that lost this device refuses its sign-in exactly as it refuses a
+/// bad proof; the enrolled device names the repair (TRK-234).
+#[test]
+fn a_device_the_relay_lost_is_told_to_run_repair() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+    // The same origin, now with nothing stored.
+    let (_restored, restored) = relay();
+
+    let output = tracker(home.path(), &restored, &["sync", "now"], None);
+    assert_eq!(output.status.code(), Some(5));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("run tracker sync repair"), "{stderr}");
+    let status: serde_json::Value = serde_json::from_str(&success(
+        home.path(),
+        &restored,
+        &["--json", "sync", "status"],
+        None,
+    ))
+    .expect("JSON");
+    let last_error = status["result"]["data"]["last_error"]
+        .as_str()
+        .expect("a failure");
+    assert!(
+        last_error.contains("run tracker sync repair"),
+        "{last_error}"
+    );
+
+    success(home.path(), &restored, &["sync", "repair"], None);
+    success(home.path(), &restored, &["sync", "now"], None);
+}
+
 #[test]
 fn daemon_start_returns_only_once_the_daemon_answers() {
     let (_runtime, url) = relay();

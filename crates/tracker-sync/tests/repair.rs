@@ -166,6 +166,99 @@ fn after_a_restore_from_backup_sync_reports_it_and_repair_returns_every_op() {
     assert_eq!(first.store.sync_status().expect("status").last_error, None);
 }
 
+/// The relay answers an unknown device as it answers a bad proof, so the
+/// enrolled device infers the loss and names the repair (TRK-234).
+#[test]
+fn a_device_the_restored_relay_lost_is_told_to_run_repair() {
+    let dir = tempfile::tempdir().expect("relay dir");
+    let (database, backup) = (
+        dir.path().join("relay.sqlite3"),
+        dir.path().join("backup.sqlite3"),
+    );
+    let phrase = phrase(1);
+    let _first = {
+        let relay = InProcess::at(&database);
+        Device::first(&relay, &phrase)
+    };
+    copy_database(&database, &backup);
+    let mut second = {
+        let relay = InProcess::at(&database);
+        Device::join(&relay, &phrase)
+    };
+    copy_database(&backup, &database);
+    let relay = InProcess::at(&database);
+
+    let error = second.sync(&relay).expect_err("the relay lost this device");
+    assert!(
+        matches!(error, SyncError::SignInRefused { .. }),
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(message.contains("run tracker sync repair"), "{message}");
+    assert!(message.contains("(relay request "), "{message}");
+    let recorded = second.store.sync_status().expect("status").last_error;
+    assert_eq!(recorded.as_deref(), Some(message.as_str()));
+
+    second.repair(&relay, None).expect("repair");
+    second.sync(&relay).expect("sync after repair");
+}
+
+#[test]
+fn a_device_whose_account_the_relay_lost_is_told_to_run_repair() {
+    let phrase = phrase(1);
+    let mut first = {
+        let relay = InProcess::new();
+        Device::first(&relay, &phrase)
+    };
+    let relay = InProcess::new();
+
+    let message = first
+        .sync(&relay)
+        .expect_err("the relay lost the account")
+        .to_string();
+    assert!(message.contains("run tracker sync repair"), "{message}");
+    assert!(
+        message.contains(support::ORIGIN),
+        "names the origin this device signs for: {message}"
+    );
+}
+
+/// Without an enrollment the client cannot tell a lost device from a bad
+/// proof, so enrolling against a relay for another origin is not called a
+/// loss.
+#[test]
+fn a_bad_proof_while_enrolling_is_not_called_data_loss() {
+    let relay = InProcess::with_config(Config::new(
+        "https://other.example".parse().expect("origin"),
+    ));
+    let phrase = phrase(1);
+    for join in [false, true] {
+        let home = tempfile::tempdir().expect("home");
+        let mut store = store(home.path());
+        let file = secrets(home.path());
+        let result = if join {
+            join_account(&mut store, &relay, &mut random(), enroll(&phrase, &file))
+        } else {
+            create_account(&mut store, &relay, &mut random(), enroll(&phrase, &file))
+        };
+        let error = result.expect_err("the proof names another origin");
+        assert!(
+            matches!(
+                error,
+                SyncError::Rejected {
+                    code: tracker_proto::ErrorCode::InvalidProof,
+                    ..
+                }
+            ),
+            "join {join}: {error:?}"
+        );
+        assert!(
+            !error.to_string().contains("repair"),
+            "join {join}: {error}"
+        );
+    }
+}
+
 #[test]
 fn repair_recreates_an_account_the_relay_lost_without_the_phrase() {
     let phrase = phrase(1);

@@ -28,6 +28,19 @@ pub enum SyncError {
         /// the relay's log.
         request_id: Option<String>,
     },
+    /// The relay refused a session proof from this enrolled device. It
+    /// answers alike for an unknown device or account and a bad proof, so
+    /// the device infers the likely cause: the relay lost it, as after a
+    /// restore. A relay configured for another origin than the one the
+    /// device signs for is refused the same way, and repair cannot fix it.
+    #[error(
+        "the relay refused this device's sign-in, most likely because it lost this device or its account, as after a restore from an older backup; run tracker sync repair. If repair is refused too, the relay may be set up for another origin than {origin}{}",
+        request_id.as_deref().map(|id| format!(" (relay request {id})")).unwrap_or_default()
+    )]
+    SignInRefused {
+        origin: String,
+        request_id: Option<String>,
+    },
     #[error("the relay's response breaks the protocol: {0}")]
     InvalidResponse(String),
     /// The relay returned account or keyring IDs other than the phrase's.
