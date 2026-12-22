@@ -660,6 +660,158 @@ fn the_alias_can_be_changed_and_survives_a_rebuild() {
     assert!(!activity.contains("YT-"), "{activity}");
 }
 
+/// How many ops a person's store holds.
+fn op_count(person: &Person) -> usize {
+    tracker_store::Store::open(person.home().join("tracker.sqlite3"))
+        .expect("store")
+        .all_ops()
+        .expect("ops")
+        .len()
+}
+
+/// The project commands that write `project.set`, on project `id`.
+fn project_settings(id: &str) -> [Vec<String>; 4] {
+    [
+        vec!["rename".into(), id.into(), "Renamed".into()],
+        vec!["ranking".into(), id.into(), "explicit".into()],
+        vec!["key".into(), id.into(), "NEWKEY".into()],
+        vec!["archive".into(), id.into()],
+    ]
+}
+
+fn project_command(command: &[String]) -> Vec<&str> {
+    std::iter::once("project")
+        .chain(command.iter().map(String::as_str))
+        .collect()
+}
+
+#[test]
+fn a_member_cannot_change_the_settings_of_a_project_shared_with_them() {
+    let (_runtime, url) = relay();
+    let (_ray, ray_code, dana, _) = invited(&url);
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+    let before = op_count(&dana);
+
+    for command in project_settings("YT") {
+        let args = project_command(&command);
+        let error = dana.fails(&args, 4);
+        assert!(error.contains("YouTube channel"), "{error}");
+        assert!(error.contains("shared with you by Ray"), "{error}");
+        assert!(error.contains("only its owner can"), "{error}");
+        assert_eq!(op_count(&dana), before, "{args:?} wrote nothing");
+    }
+    let error = dana.fails(&["project", "key", "YT", "NEWKEY"], 4);
+    assert!(error.contains("tracker share alias YT"), "{error}");
+    // The project is unchanged, and its tasks still work.
+    let projects = dana.ok(&["project", "list"]);
+    assert!(
+        projects
+            .lines()
+            .any(|line| line.starts_with("YT ") && line.contains("YouTube channel")),
+        "{projects}"
+    );
+    dana.ok(&["add", "Still allowed", "--project", "YT"]);
+}
+
+#[test]
+fn an_aliased_joined_project_points_to_share_alias_for_its_key() {
+    let (_runtime, url) = relay();
+    let (_ray, ray_code, dana) = colliding(&url, &["YT"]);
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+    let before = op_count(&dana);
+
+    let error = dana.fails(&["project", "key", "YC", "TUBE"], 4);
+
+    assert!(error.contains("tracker share alias YC"), "{error}");
+    assert_eq!(op_count(&dana), before);
+}
+
+#[test]
+fn owners_and_personal_projects_keep_every_project_command() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana, _) = invited(&url);
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+    ray.sync();
+    dana.ok(&["project", "add", "Dana's own", "--key", "DO"]);
+    let personal = Person::new(&url);
+    personal.ok(&["project", "add", "Alone", "--key", "AL"]);
+
+    for (person, id) in [(&ray, "YT"), (&dana, "DO"), (&personal, "AL")] {
+        // After the key changes, the old key still names the project.
+        for command in project_settings(id) {
+            let args = project_command(&command);
+            let before = op_count(person);
+            person.ok(&args);
+            assert!(op_count(person) > before, "{args:?} wrote an op");
+        }
+    }
+}
+
+#[test]
+fn a_change_the_relay_would_refuse_is_named_with_how_to_recover() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana, _) = invited(&url);
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+    dana.sync();
+    // No command writes such an op any more; an older version could, so
+    // write it to the store directly, as Dana.
+    {
+        let mut store =
+            tracker_store::Store::open(dana.home().join("tracker.sqlite3")).expect("store");
+        let project = *store
+            .shared_projects()
+            .expect("shared")
+            .first()
+            .map(|shared| &shared.project)
+            .expect("the joined project");
+        let mut transaction = store.begin_write().expect("write");
+        let (account, device) = transaction
+            .local_identity()
+            .expect("identity")
+            .expect("an identity");
+        let last = transaction.last_hlc().expect("hlc").expect("a clock");
+        let mut clock = tracker_core::HlcClock::resume(device, last);
+        let now = tracker_app::now_ms().expect("now");
+        let meta = tracker_core::OpMeta {
+            id: tracker_core::OpId::from(uuid::Uuid::now_v7()),
+            device,
+            actor: tracker_core::ActorId::from(account.into_uuid()),
+            hlc: clock.tick(now).expect("tick"),
+        };
+        let op = tracker_core::rename_project(
+            transaction.view(),
+            project,
+            "Dana's name for it".to_owned(),
+            meta,
+        )
+        .expect("rename");
+        transaction.append(&op, now).expect("append");
+        transaction.commit().expect("commit");
+    }
+
+    dana.sync();
+
+    let output = dana.run(&["list"]);
+    let warning = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(warning.lines().count(), 1, "{warning}");
+    assert!(warning.starts_with("warning: "), "{warning}");
+    assert!(warning.contains("1 change"), "{warning}");
+    assert!(warning.contains("only the project's owner"), "{warning}");
+    assert!(warning.contains("ask the owner"), "{warning}");
+    let status = dana.ok(&["sync", "status"]);
+    assert!(status.contains("only the project's owner"), "{status}");
+    let json = dana.json(&["sync", "status"]);
+    assert!(
+        json["result"]["data"]["last_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("ask the owner")),
+        "{json}"
+    );
+    // Everyone else still has the owner's name for it.
+    ray.sync();
+    assert!(ray.ok(&["project", "list"]).contains("YouTube channel"));
+}
+
 #[test]
 fn a_key_that_becomes_taken_after_accepting_gets_an_alias_at_the_next_sync() {
     let (_runtime, url) = relay();

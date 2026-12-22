@@ -218,12 +218,14 @@ fn render_projects(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 let summary = app.projects.iter().find(|p| p.project.id == *id);
                 (
                     summary.map_or_else(String::new, |s| {
-                        let label = app.project_label(*id);
+                        let mut label = app.project_label(*id);
                         if s.project.archived {
-                            format!("{label} [archived]")
-                        } else {
-                            label
+                            label.push_str(" [archived]");
                         }
+                        if app.left.contains(id) {
+                            label.push_str(" [left]");
+                        }
+                        label
                     }),
                     summary.map(|s| s.open_tasks),
                     app.scope == Scope::Project(*id),
@@ -699,5 +701,62 @@ mod tests {
         // Zoomed, so no timestamps from the detail column.
         app.zoomed = true;
         insta::assert_snapshot!(draw(&app, 100, 24));
+    }
+
+    /// Marks Work as shared with me, as the keyring would.
+    fn join_work(app: &mut App, left: bool) {
+        let work = app.context.project(Some("Work")).expect("project");
+        app.context
+            .store
+            .replace_shared_projects(&[tracker_store::SharedProject {
+                project: work,
+                stream: [1; 32],
+                owner: tracker_core::SyncAccountId::from_bytes([2; 32]),
+                owner_key: [3; 32],
+                role: tracker_store::SharedRole::Joined { left },
+            }])
+            .expect("join");
+        app.reload().expect("reload");
+    }
+
+    #[test]
+    fn project_settings_of_a_joined_project_are_explained_not_changed() {
+        let (_dir, mut app) = shared_app();
+        join_work(&mut app, false);
+        let ops = app.context.store.all_ops().expect("ops").len();
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('G'));
+
+        for key in ['r', 'K', 'X', 'R'] {
+            app.message = None;
+            press(&mut app, KeyCode::Char(key));
+            assert!(app.modal.is_none(), "{key}: no prompt");
+            let Some(crate::app::Message::Error(message)) = &app.message else {
+                panic!("{key}: {:?}", app.message);
+            };
+            assert!(message.contains("only its owner can"), "{key}: {message}");
+        }
+        assert_eq!(app.context.store.all_ops().expect("ops").len(), ops);
+        // The Inbox is mine: its settings still open.
+        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Char('r'));
+        assert!(app.modal.is_some());
+    }
+
+    #[test]
+    fn a_left_project_is_hidden_until_it_is_selected() {
+        let (_dir, mut app) = shared_app();
+        press(&mut app, KeyCode::Char('E'));
+        join_work(&mut app, true);
+
+        assert!(!draw_wide(&app).contains("WK-"), "Next leaves it out");
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('G'));
+        assert!(!draw_wide(&app).contains("WK-"), "All leaves it out");
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('G'));
+        let text = draw_wide(&app);
+        assert!(text.contains("Work [shared] [left]"), "{text}");
+        assert!(text.contains("WK-1"), "shown when selected: {text}");
     }
 }

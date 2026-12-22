@@ -30,6 +30,61 @@ pub fn left_projects(context: &Context) -> anyhow::Result<std::collections::BTre
         .collect())
 }
 
+/// A project setting that only the project's owner may change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    Name,
+    Key,
+    Archived,
+    Ranking,
+}
+
+/// What only the owner can do, to end "only its owner can". A member is
+/// pointed to the alias, which changes the key on this device only.
+fn owner_only(
+    view: &tracker_core::View,
+    aliases: &crate::ids::Aliases,
+    project: ProjectId,
+    setting: Setting,
+) -> String {
+    match setting {
+        Setting::Name => "rename it".to_owned(),
+        Setting::Archived => "archive it".to_owned(),
+        Setting::Ranking => "change its ranking mode".to_owned(),
+        Setting::Key => format!(
+            "change its key; to name its tasks by another key on this device only, use tracker share alias {} <key>",
+            view.projects
+                .get(&project)
+                .and_then(|found| crate::ids::shown_key(found, aliases))
+                .unwrap_or("<project>")
+        ),
+    }
+}
+
+/// Refuses a change of `setting` that `change_project` would refuse, so a
+/// front end can say so before asking for a new value.
+pub fn refuse_unless_owner(
+    context: &Context,
+    project: ProjectId,
+    setting: Setting,
+) -> anyhow::Result<()> {
+    let joined = context.store.shared_projects()?.iter().any(|shared| {
+        shared.project == project && matches!(shared.role, tracker_store::SharedRole::Joined { .. })
+    });
+    if !joined {
+        return Ok(());
+    }
+    let view = context.view()?;
+    let change = owner_only(&view, &context.aliases()?, project, setting);
+    Err(AppError::conflict(crate::context::not_owner(
+        &view,
+        &context.identity()?,
+        project,
+        &format!("only its owner can {change}"),
+    ))
+    .into())
+}
+
 pub fn mode_name(mode: RankingMode) -> &'static str {
     match mode {
         RankingMode::Computed => "computed",
@@ -65,6 +120,8 @@ pub fn change_project(
             }
             ProjectChange::Key { project, key } => {
                 let project = writer.project(Some(&project))?;
+                let change = owner_only(writer.view(), &writer.aliases()?, project, Setting::Key);
+                writer.refuse_unless_owner(project, &change)?;
                 let meta = writer.next_meta()?;
                 let op = set_project_key(writer.view(), project, &key, meta)?;
                 writer.append(&op)?;
@@ -74,6 +131,8 @@ pub fn change_project(
             }
             ProjectChange::Rename { project, name } => {
                 let project = writer.project(Some(&project))?;
+                let change = owner_only(writer.view(), &writer.aliases()?, project, Setting::Name);
+                writer.refuse_unless_owner(project, &change)?;
                 let meta = writer.next_meta()?;
                 let op = rename_project(writer.view(), project, name, meta)?;
                 writer.append(&op)?;
@@ -81,6 +140,13 @@ pub fn change_project(
             }
             ProjectChange::Archive { project } => {
                 let project = writer.project(Some(&project))?;
+                let change = owner_only(
+                    writer.view(),
+                    &writer.aliases()?,
+                    project,
+                    Setting::Archived,
+                );
+                writer.refuse_unless_owner(project, &change)?;
                 if writer.account_inbox()? == Some(project) {
                     return Err(AppError::conflict(
                         "the Inbox cannot be archived while sync is enabled",
@@ -94,6 +160,9 @@ pub fn change_project(
             }
             ProjectChange::Ranking { project, mode } => {
                 let project = writer.project(Some(&project))?;
+                let change =
+                    owner_only(writer.view(), &writer.aliases()?, project, Setting::Ranking);
+                writer.refuse_unless_owner(project, &change)?;
                 let meta = writer.next_meta()?;
                 let op = set_ranking_mode(writer.view(), project, mode, meta)?;
                 writer.append(&op)?;

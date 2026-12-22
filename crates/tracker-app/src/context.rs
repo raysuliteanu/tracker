@@ -4,14 +4,15 @@
 //! hook the binary registers to wake the sync daemon. Also resolves project
 //! and task names as people type them.
 
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use tracker_core::{
-    AccountId, ActorId, DeviceId, HlcClock, Op, OpMeta, ProjectId, TaskId, View,
-    assign_missing_names, default_project, ensure_inbox, would_lose,
+    AccountId, ActorId, DeviceId, HlcClock, Op, OpBody, OpKind, OpMeta, ProjectId, TaskId, View,
+    assign_missing_names, decode_op, default_project, ensure_inbox, would_lose,
 };
-use tracker_store::{Store, WriteTransaction};
+use tracker_store::{SharedRole, Store, WriteTransaction};
 use uuid::Uuid;
 
 use crate::ids::Aliases;
@@ -98,11 +99,18 @@ impl Context {
             || HlcClock::new(device),
             |last| HlcClock::resume(device, last),
         );
+        let shared = transaction
+            .shared_projects()
+            .context("load shared projects")?
+            .into_iter()
+            .map(|shared| (shared.project, shared.role))
+            .collect();
         let mut writer = Writer {
             transaction,
             account,
             device,
             clock,
+            shared,
         };
         let result = change(&mut writer).map_err(|error| match writer.aliases() {
             Ok(aliases) => crate::error::with_names(error, writer.view(), &aliases),
@@ -159,6 +167,8 @@ pub struct Writer<'a> {
     account: AccountId,
     device: DeviceId,
     clock: HlcClock,
+    /// How this account holds each shared project, from the keyring.
+    shared: BTreeMap<ProjectId, SharedRole>,
 }
 
 impl Writer<'_> {
@@ -187,6 +197,7 @@ impl Writer<'_> {
     }
 
     pub fn append(&mut self, op: &Op) -> anyhow::Result<()> {
+        self.refuse_unless_permitted(op)?;
         // Never store a change that the fold would discard (§6.1).
         if self.transaction.has_accepted_future()?
             && would_lose(&self.transaction.view_with_meta()?, op)?
@@ -213,9 +224,73 @@ impl Writer<'_> {
         }
         let view = self.view().clone();
         for op in assign_missing_names(&view, || self.next_meta())? {
+            // A key for someone else's project is theirs to choose.
+            if op.kind == OpKind::ProjectSet && self.is_joined(op.project) {
+                continue;
+            }
             self.append(&op)?;
         }
         Ok(())
+    }
+
+    /// Whether `project` is shared with this account by someone else.
+    pub fn is_joined(&self, project: ProjectId) -> bool {
+        matches!(self.shared.get(&project), Some(SharedRole::Joined { .. }))
+    }
+
+    /// Refuses a change only the owner of `project` may make, if it is
+    /// shared with this account: every other device would reject its op
+    /// (encryption specification, Authorship rule 4). `change` completes
+    /// "only its owner can", such as "rename it".
+    pub fn refuse_unless_owner(&self, project: ProjectId, change: &str) -> anyhow::Result<()> {
+        if !self.is_joined(project) {
+            return Ok(());
+        }
+        Err(crate::error::AppError::conflict(not_owner(
+            self.view(),
+            &crate::people::Me::new(self.account),
+            project,
+            &format!("only its owner can {change}"),
+        ))
+        .into())
+    }
+
+    /// Authorship rules 3 and 4 at write time: in a shared project, every
+    /// op is the account's own, a member writes no project or invitation
+    /// op, and a display name is set only by its own person. A refused op
+    /// would apply here and nowhere else.
+    fn refuse_unless_permitted(&self, op: &Op) -> anyhow::Result<()> {
+        let Some(role) = self.shared.get(&op.project) else {
+            return Ok(());
+        };
+        let joined = matches!(role, SharedRole::Joined { .. });
+        let refusal = match decode_op(op) {
+            _ if joined && op.actor.into_uuid() != self.account.into_uuid() => {
+                Some("each person writes only in their own name".to_owned())
+            }
+            Some(OpBody::ProjectCreate(_) | OpBody::ProjectSet(_)) if joined => {
+                Some("only its owner can change the project".to_owned())
+            }
+            Some(OpBody::MemberInvite(_)) if joined => Some("only its owner can invite".to_owned()),
+            Some(OpBody::MemberSet(member)) if member.person != self.account => {
+                Some("each person sets only their own display name".to_owned())
+            }
+            _ => None,
+        };
+        match refusal {
+            Some(refusal) => Err(crate::error::AppError::conflict(if joined {
+                not_owner(
+                    self.view(),
+                    &crate::people::Me::new(self.account),
+                    op.project,
+                    &refusal,
+                )
+            } else {
+                format!("{}: {refusal}", project_name(self.view(), op.project))
+            })
+            .into()),
+            None => Ok(()),
+        }
     }
 
     pub fn ensure_inbox(&mut self) -> anyhow::Result<()> {
@@ -261,6 +336,29 @@ impl Writer<'_> {
             value,
         )
     }
+}
+
+/// "Work is shared with you by Ray; <refusal>".
+pub(crate) fn not_owner(
+    view: &View,
+    me: &crate::people::Me,
+    project: ProjectId,
+    refusal: &str,
+) -> String {
+    let owner = view.projects.get(&project).map_or_else(
+        || "its owner".to_owned(),
+        |found| crate::people::person_name(view, me, project, found.owner),
+    );
+    format!(
+        "{} is shared with you by {owner}; {refusal}",
+        project_name(view, project)
+    )
+}
+
+fn project_name(view: &View, project: ProjectId) -> String {
+    view.projects
+        .get(&project)
+        .map_or_else(|| project.to_string(), |found| found.name.clone())
 }
 
 /// Finds a project by ID, name, key or local alias. With no value it is the

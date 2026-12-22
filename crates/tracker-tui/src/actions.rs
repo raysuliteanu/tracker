@@ -289,6 +289,18 @@ impl App {
         let Some(project) = self.selected_entry_project() else {
             return;
         };
+        let setting = match key {
+            'r' => projects::Setting::Name,
+            'K' => projects::Setting::Key,
+            'X' => projects::Setting::Archived,
+            'R' => projects::Setting::Ranking,
+            _ => return,
+        };
+        // Said before asking for a value that could not be used.
+        if let Err(error) = projects::refuse_unless_owner(&self.context, project, setting) {
+            self.message = Some(Message::Error(format!("{error:#}")));
+            return;
+        }
         let name = self.project_name(project);
         self.modal = Some(match key {
             'r' => Modal::Prompt {

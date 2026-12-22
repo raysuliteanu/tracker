@@ -417,35 +417,7 @@ impl Store {
     }
 
     pub fn shared_projects(&self) -> Result<Vec<SharedProject>, Error> {
-        let mut statement = self.connection().prepare(
-            "SELECT project, stream, owner, owner_key, role, has_left FROM sync_shared_projects
-             ORDER BY project",
-        )?;
-        let rows = statement.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-                row.get::<_, Vec<u8>>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, bool>(5)?,
-            ))
-        })?;
-        rows.map(|row| {
-            let (project, stream, owner, owner_key, role, left) = row?;
-            Ok(SharedProject {
-                project: ProjectId::from(Uuid::parse_str(&project)?),
-                stream: fixed(stream)?,
-                owner: SyncAccountId::from_bytes(fixed(owner)?),
-                owner_key: fixed(owner_key)?,
-                role: match role.as_str() {
-                    "own" => SharedRole::Own,
-                    "joined" => SharedRole::Joined { left },
-                    _ => return Err(Error::InvalidViewValue("shared project role")),
-                },
-            })
-        })
-        .collect()
+        shared_projects_from(self.connection())
     }
 
     /// The envelope kept for an op of a shared project.
@@ -1271,6 +1243,38 @@ CREATE TABLE project_aliases (
     )
 ) WITHOUT ROWID;
 "#;
+
+pub(crate) fn shared_projects_from(connection: &Connection) -> Result<Vec<SharedProject>, Error> {
+    let mut statement = connection.prepare(
+        "SELECT project, stream, owner, owner_key, role, has_left FROM sync_shared_projects
+         ORDER BY project",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get::<_, Vec<u8>>(2)?,
+            row.get::<_, Vec<u8>>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, bool>(5)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (project, stream, owner, owner_key, role, left) = row?;
+        Ok(SharedProject {
+            project: ProjectId::from(Uuid::parse_str(&project)?),
+            stream: fixed(stream)?,
+            owner: SyncAccountId::from_bytes(fixed(owner)?),
+            owner_key: fixed(owner_key)?,
+            role: match role.as_str() {
+                "own" => SharedRole::Own,
+                "joined" => SharedRole::Joined { left },
+                _ => return Err(Error::InvalidViewValue("shared project role")),
+            },
+        })
+    })
+    .collect()
+}
 
 pub(crate) fn project_aliases_from(
     connection: &rusqlite::Connection,

@@ -908,6 +908,12 @@ tracker add "Cut the trailer" --project youtube --for dana
 tracker next --everyone
 ```
 
+Only the owner can change the project itself: rename it, archive it, or change
+its ranking mode or key. In a project shared with you these commands fail with
+exit code 4, name the owner, and change nothing; the terminal UI says the same
+instead of asking for a new value. To name its tasks by another key on this
+device only, give it an alias with `tracker share alias` (above).
+
 `tracker share members youtube` lists the project's people: the owner, who has
 not accepted yet, and who left.
 
@@ -926,7 +932,9 @@ tracker share rejoin youtube
 
 `share leave` stops syncing the project on all of your devices. Its tasks stay
 in your store, left out of `next` and `list` unless you name the project with
-`--project`; `project list` marks it `[left]`. Changes you make to it wait
+`--project`; `project list` marks it `[left]`. In the terminal UI, *All
+projects* leaves them out too, and the project, marked `[left]`, shows them
+when you select it. Changes you make to it wait
 until you rejoin. Leaving revokes nothing: you stay among the project's people,
 and `share rejoin` needs no new invitation.
 
@@ -948,14 +956,17 @@ exit codes ([§12](#output-errors-and-exit-codes)):
 | --- | --- |
 | 2 | Sync is not enabled; no name is set; not a share code, or your own; `accept` without `--from` from an unknown sender |
 | 3 | No such project or invitation; no account with that share code on this relay |
-| 4 | Sharing the Inbox; inviting to a project someone else owns; an invitation from another code than `--from`, or one that cannot be accepted; leaving your own project |
+| 4 | Sharing the Inbox; inviting to, renaming, archiving, or changing the ranking mode or key of a project someone else owns; an invitation from another code than `--from`, or one that cannot be accepted; leaving your own project |
 | 5 | The relay cannot be reached, does not support sharing, or is at fault |
 
 Every command's warning line ([§9](#when-sync-needs-attention)) also says
 when an invitation waits for an answer, and when a project shared with you
 does not show your name yet; `tracker sync now` then says it, once a name is
 set. A problem with a project's people list on the relay, and records from a
-newer version of Tracker, show as `warning: sync is failing`.
+newer version of Tracker, show as `warning: sync is failing`. So does a change
+to a shared project that only its owner may make, such as one an older version
+of Tracker let you write: it is not sent, and shows on this device only. Ask
+the owner to make the change; their newer value then replaces yours here.
 
 ## 11. Your data
 

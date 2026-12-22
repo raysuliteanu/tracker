@@ -106,6 +106,10 @@ fn record(
                 if let Some(message) = too_large_message(&outcome.push) {
                     store.record_sync_failure(&message)?;
                 }
+                // They stay in the outbox, unsent, so they stay here too.
+                if let Some(message) = refused_message(&outcome.push) {
+                    store.record_sync_failure(&message)?;
+                }
                 // Likewise until an upgrade: commands read only the store.
                 #[cfg(feature = "sharing")]
                 if let Some(message) = skipped_message(&outcome.sharing) {
@@ -152,6 +156,24 @@ fn too_large_message(push: &PushReport) -> Option<String> {
          the relay's operator can raise TRACKER_SERVER_MAX_OP_BYTES",
         push.limit
     ))
+}
+
+/// Changes to shared projects this account may not make, or `None` if
+/// there are none. They apply on this device only; a newer value from the
+/// owner brings it back in line with everyone else.
+fn refused_message(push: &PushReport) -> Option<String> {
+    Some(match push.refused.len() {
+        0 => return None,
+        1 => "1 change to a shared project is not sent: only the project's owner may make it, \
+              so it shows on this device only; ask the owner to make the change, and their newer \
+              value replaces it here"
+            .to_owned(),
+        count => format!(
+            "{count} changes to shared projects are not sent: only the project's owner may make \
+             them, so they show on this device only; ask the owner to make the changes, and their \
+             newer values replace them here"
+        ),
+    })
 }
 
 /// Keyring records kept and not applied, or `None` if there are none.
@@ -306,5 +328,28 @@ mod tests {
         assert!(error.contains("newer version"), "{error}");
         record(&mut store, &Ok(SyncOutcome::default()), 2_000).expect("record");
         assert_eq!(store.sync_status().expect("status").last_error, None);
+    }
+
+    /// An op this account may not write stays unsent; the status says so,
+    /// and how to bring this device back in line with the others.
+    #[test]
+    fn refused_ops_stay_in_the_status_with_how_to_recover() {
+        let home = tempfile::tempdir().expect("home");
+        let mut store =
+            tracker_store::Store::open(home.path().join("tracker.sqlite3")).expect("store");
+        let mut outcome = SyncOutcome::default();
+        outcome.push.refused = vec![
+            tracker_core::OpId::from_bytes([1; 16]),
+            tracker_core::OpId::from_bytes([2; 16]),
+        ];
+
+        record(&mut store, &Ok(outcome), 1_000).expect("record");
+
+        let status = store.sync_status().expect("status");
+        assert_eq!(status.last_success, Some(1_000));
+        let error = status.last_error.expect("kept in the status");
+        assert!(error.starts_with("2 changes"), "{error}");
+        assert!(error.contains("only the project's owner"), "{error}");
+        assert!(error.contains("ask the owner"), "{error}");
     }
 }
