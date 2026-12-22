@@ -736,7 +736,8 @@ and [ARCHITECTURE.md](ARCHITECTURE.md#how-devices-sync-through-the-relay) shows 
 devices and the relay interact.
 
 A device, and anyone holding the phrase, can read everything synced to the
-account, including its history.
+account, including its history. Sharing a project adds what
+[§10](#what-other-people-can-see) describes.
 
 ### Recovery
 
@@ -959,6 +960,18 @@ projects* leaves them out too, and the project, marked `[left]`, shows them
 when you select it. Changes you make to it wait
 until you rejoin. Leaving revokes nothing: you stay among the project's people,
 and `share rejoin` needs no new invitation.
+
+### What other people can see
+
+The people of a shared project read everything in it, including its whole
+history from before they joined, everyone's names and share codes, and who made
+and who uploaded each change, and when. They see nothing of your other projects.
+Notes travel with their tasks, so a note captured from code, as the Neovim
+plugin does, shows its file path and permalink to them. The relay sees which
+accounts share each project, but no task, project name or person's name, and
+your alias for a project never leaves your device. [PRIVACY.md](PRIVACY.md#who-can-see-what)
+has the details, and [SECURITY.md](SECURITY.md#sharing-a-project-with-another-person)
+says what a member can and cannot do.
 
 ### Not possible in this version
 

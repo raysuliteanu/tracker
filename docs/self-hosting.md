@@ -1,7 +1,7 @@
 # Self-hosting a sync relay
 
 The relay stores and serves encrypted envelopes. It never has keys, so it
-cannot read tasks, notes, labels or project names; see the
+cannot read tasks, notes, labels, project names or people's names; see the
 [encryption specification](sync-encryption.md#threat-model) for what it can
 see. Clients only talk to it over HTTPS.
 
@@ -138,6 +138,58 @@ invitations against the sender's until the recipient deletes them. New changes
 count against the hourly limit of the account that pushes them, owner or
 member.
 Like the address limits, the hourly ones are counted in each relay process.
+
+## Sharing
+
+People who share a project must have accounts on the same relay. The relay
+serves sharing and says so in `/v1/info` (`"sharing": true`); there is no
+setting to turn it off. With invite codes required, each person needs an
+account, and so an invite code, before anyone can share with them.
+
+**Upgrade the relay first, then every device.** A relay from before sharing
+does not report it, and newer clients then refuse the sharing commands that
+need the relay, such as `tracker share id`, `invite` and `accept`, with a
+message that the relay must be upgraded; personal sync keeps working. Older clients keep working against a newer relay for projects that
+are not shared. An older device of someone who shares stops syncing the shared
+project until it is upgraded. The relay upgrades its database when it starts,
+and an older relay refuses a database that a newer one has upgraded, so keep a
+backup from before the upgrade if you may need to go back.
+
+**Storage.** The [limits](#settings) above apply. Everything stored for a
+shared project counts against its owner's quota, whoever pushed it, and
+`TRACKER_SERVER_MAX_PROJECT_BYTES` caps each shared project below that quota.
+When either is reached, whoever pushes gets a quota error and their changes
+wait on their device.
+
+**What you can see.** The relay stores each shared project's roster in clear,
+signed by its owner: the account ID, account public key and person ID of the
+owner and every member, and when each was added. It also stores each account's
+key bundle (its public encryption key and person ID), invitations waiting in
+mailboxes with their sender, recipient, project stream and size, and, for each
+change, the device that signed it. So your database shows which accounts share
+which project streams, and how much each of them writes there, and when. Accounts are random
+keys: nothing in the database ties one to a person, but network addresses in
+full-detail logs could. You cannot see task content, project names, people's
+names, or what an invitation holds. Log lines record sharing decisions with
+shortened IDs, and no line names both an owner and a member.
+
+**Backups and restores.** Restoring an older backup loses what came after it,
+and devices tell their people to run `tracker sync repair`. For a shared
+project, the owner should repair first. Until the owner has, a member's repair
+of that project reports that it waits for its owner, skips it and exits
+non-zero; running it again afterwards restores the rest. The owner's repair
+restores the roster from its signed entries, unchanged, and posts again the
+invitations that were not accepted, so an invitation someone declined can
+reach their other devices again. Each person's repair returns the changes they
+hold, including other people's, unchanged. `tracker sync repair --relay`
+refuses to move a store that holds a shared project to another relay. To move
+such a relay to another host, move its database and keep its
+`TRACKER_SERVER_ORIGIN`.
+
+**Postgres.** The sharing tables are created by the same automatic upgrade as
+the others. Several relay processes can share one database: quotas and the
+caps on rosters, devices and waiting invitations are kept in it, while the
+hourly sharing limits are counted in each process.
 
 ## Logs
 

@@ -1,6 +1,6 @@
 # Tracker — Architecture
 
-**Status:** Accepted baseline for M0 to M2, as built (reviewed against the code 2026-12-19), amended by the [ADRs](adr/README.md) and the M2 specifications. [ARCHITECTURE.md](../ARCHITECTURE.md) is a shorter overview with diagrams. Sharing (M4) is designed in the [sharing design](2026-12-21-sharing-design.md) and ADRs 0014 to 0017; the sections below say where it changes this baseline. One open item remains, deferred by the owner (OPEN-16). Open questions are marked **[OPEN-n]** and collected in §16.
+**Status:** Accepted baseline for M0 to M2, as built (reviewed against the code 2026-12-19), amended by the [ADRs](adr/README.md) and the M2 specifications. [ARCHITECTURE.md](../ARCHITECTURE.md) is a shorter overview with diagrams. Sharing Phase 1 is built in M4, as the [sharing design](2026-12-21-sharing-design.md) and ADRs 0014 to 0017 describe; the sections below say where it changes this baseline. One open item remains, deferred by the owner (OPEN-16). Open questions are marked **[OPEN-n]** and collected in §16.
 **Inputs:** [`prd.md`](prd.md), [`product-brief.md`](product-brief.md), [`web-ui-wasm-investigation.md`](web-ui-wasm-investigation.md), and the archived [`old/design-local-first.md`](old/design-local-first.md) (concepts only; the product brief says to start fresh).
 **Decision records:** Decisions up to M1 are recorded here. Later changes are recorded as ADRs (`adr` skill) that reference the affected section.
 **Language:** Rust. Section 3 records the stack. The [encryption specification](sync-encryption.md) selected the algorithms and libraries that §9 first listed as candidates.
@@ -374,7 +374,7 @@ Per account:   hybrid encryption keypair for sharing (X-Wing); its random
 Per project:   random 256-bit content key, one per key epoch
 ```
 
-- **Why the phrase is symmetric:** a 256-bit secret from the phrase makes enrollment of the user's own devices post-quantum-safe by construction, with no public-key exchange. The hybrid KEM is needed where the secret cannot be shared in advance: sharing with other people (later), and optionally device-to-device enrollment without typing the phrase.
+- **Why the phrase is symmetric:** a 256-bit secret from the phrase makes enrollment of the user's own devices post-quantum-safe by construction, with no public-key exchange. The hybrid KEM is needed where the secret cannot be shared in advance: sharing with other people (built in M4), and optionally device-to-device enrollment without typing the phrase.
 - **Project content keys** are random, stored wrapped under the keyring key (owner's devices). For sharing they are sealed to each member's account encryption key with the hybrid KEM, and the member's device writes them into that member's own keyring ([ADR 0017](adr/0017-one-hybrid-encryption-key-per-account.md)).
 - **Rotation:** removing a member creates a new key epoch. New ops use the new epoch; old ops stay readable with old epoch keys. A removed member keeps what they received (PRD §10.2).
 
@@ -407,7 +407,7 @@ Mitigation: all database opens go through one function in `tracker-store`, so ad
 
 ### 9.5 Sharing (M4)
 
-The v1 design carried what sharing needs: per-project streams and keys, `key_epoch` on every envelope, per-stream op-ID keys, and an owner and actor on projects and ops. The [sharing design](2026-12-21-sharing-design.md) builds on it in three phases. Phase 1 in outline:
+The v1 design carried what sharing needs: per-project streams and keys, `key_epoch` on every envelope, per-stream op-ID keys, and an owner and actor on projects and ops. The [sharing design](2026-12-21-sharing-design.md) builds on it in three phases. Phase 1 is built in M4; in outline:
 
 - **Identity.** A person is named by a share code, their sync account ID. Their key bundle, signed by one of their devices, publishes one hybrid encryption key per account (ADRs [0015](adr/0015-share-codes-identify-people.md), [0017](adr/0017-one-hybrid-encryption-key-per-account.md)).
 - **Membership.** An owner-signed, hash-chained roster stream per shared project, appended with the keyring's compare-and-append rule. The relay derives access from it and cannot alter it ([ADR 0016](adr/0016-owner-signed-roster-and-envelope-authorship.md)).
@@ -415,7 +415,7 @@ The v1 design carried what sharing needs: per-project streams and keys, `key_epo
 - **Authorship.** The envelope signature is the proof. The sync engine applies an op from a shared project only if its signer is a certified device of a roster account, within that account's membership epochs, with that account's person as actor and an op kind the account may write. Devices keep the envelopes of shared projects and never sign another person's op.
 - **Limits.** Roles are enforced by honest clients; the relay enforces only access, since it cannot read ops. A member can set a clock ahead within the skew limit. Phase 1 has no removal. Both people must use the same relay; streams never cross relays.
 
-Later phases add removal with key rotation, then several relays per client, private projects, standing grants, owner transfer and the export window.
+Still to come: Phase 2, removing members and devices with key rotation; Phase 3, several relays per client, private projects, standing grants, owner transfer and the export window.
 
 ### 9.6 Review gate
 
@@ -494,7 +494,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 | **M1** | `dep.*` and recurrence ops, cycle rule (§6.3), deterministic next-occurrence IDs (§6.4), their proptests. |
 | **M2** | `tracker-crypto`, `tracker-proto`, `tracker-sync`, `tracker-server`, enrollment, sync worker/daemon, sync commands. **Gated by** the crypto spec and the independent review. |
 | **M3** | `tracker-app`, `tracker-tui` (ADR 0012). |
-| **M4** | Sharing (§9.5): share codes and key bundles, roster streams, mailboxes, hybrid-KEM key delivery, authorship rules, people and assignment. Later phases: rotation and removal; several relays, grants, private projects, owner transfer, export window. |
+| **M4** | Sharing (§9.5). Phase 1, built: share codes and key bundles, roster streams, mailboxes, hybrid-KEM key delivery, authorship rules, people and assignment. Phase 2: removing members and devices with key rotation. Phase 3: several relays, grants, private projects, owner transfer, export window. |
 | **M5** | `tracker-web`: WASM build, browser store, hosted assets, delivery-trust review. |
 
 Companion documents: [encryption specification](sync-encryption.md), [sync wire protocol](sync-wire-protocol.md), the [user guide](../USER_GUIDE.md) (commands and exit codes), and the [JSON schemas](json-schema.md). Telemetry spec remains to be written.

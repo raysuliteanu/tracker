@@ -10,8 +10,8 @@ task titles.
 - **Technical terms** say what the thing is and why Tracker uses it, and link
   to the primary source.
 - "Not" lists words to avoid for that meaning.
-- Entries marked *(sharing)* belong to milestone M4. Their specification is
-  accepted and not yet built.
+- Entries marked *(sharing)* came with sharing, milestone M4. Phase 1 of
+  sharing is built; removing members (Phase 2) is not.
 
 The [bibliography](#bibliography) collects the sources.
 
@@ -21,6 +21,12 @@ The [bibliography](#bibliography) collects the sources.
 phrase. Identified by the sync account ID. A store that never enables sync has
 a local account ID only. Not: user, login. See
 [ADR 0004](adr/0004-sync-identities.md).
+
+**Account encryption key** *(sharing)*. An account's long-lived hybrid
+encryption key pair, X-Wing, derived on every device from a seed in the
+keyring (record type `03`). Its public half is in the key bundle; owners seal
+invitations to it. See
+[ADR 0017](adr/0017-one-hybrid-encryption-key-per-account.md).
 
 **Activity log.** The history of a project: a query over its ops and the
 superseded values in `field_meta`, not a separate table. See
@@ -119,7 +125,9 @@ invitations. In code: tables `sync_outgoing_invitations` and
 `sync_incoming_invitations`.
 
 **Member** *(sharing)*. A person on a project's roster other than its owner.
-User-facing text that says "members" includes the owner.
+User-facing text that says "members" includes the owner. An account's
+**membership** is the range of key epochs from its roster entry on; the
+owner's starts at epoch 1.
 
 **Mine view** *(sharing)*. The TUI view of every open task assigned to me,
 waiting ones included, in the order of `tracker list --for me`. It answers

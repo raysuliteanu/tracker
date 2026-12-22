@@ -2,7 +2,8 @@
 
 Tracker is an offline-first task manager for the terminal. It keeps your tasks
 on your own machine, tells you what to do next, and can sync between your own
-devices with end-to-end encryption.
+devices with end-to-end encryption. You can also share a project with another
+person; your other projects stay yours alone.
 
 I built it to fix my own frustrations with task tools, and I hope it is useful
 to others too:
@@ -23,8 +24,8 @@ to others too:
 validate it, sync above all. This is not a general release: anyone else who uses
 it does so at their own risk, and nobody gets any guarantees. In particular:
 
-- Sync and its encryption have **not had an independent security review**. One
-  is planned before general availability, possibly before a beta.
+- Sync, sharing and their encryption have **not had an independent security
+  review**. One is planned before general availability, possibly before a beta.
 - Interfaces and stored formats may still change. Keep
   [backups](USER_GUIDE.md#backups) of anything you care about.
 
@@ -38,7 +39,7 @@ If you are testing, please report what you find in the
 | | M2: personal sync | Complete | End-to-end encrypted sync between your devices through a self-hostable relay, a background daemon, recovery and repair |
 | | M2: release checks | Pending | The independent security review, required before general availability and possibly before a beta, but not for the alpha; a second person following the self-hosting guide |
 | v2 | M3: terminal UI | Complete | `tracker tui` and `tracker-tui`: every task-management workflow in a three-column terminal UI |
-| v3 | M4: sharing | Pending | [Designed](docs/2026-12-21-sharing-design.md), not started. Share a project with another person, in phases: invite and edit together, then removal, then several relays |
+| v3 | M4: sharing | In progress | Phase 1 is built and not yet released: invite a person to a project by their share code, edit it together, assign tasks, and every change checked for who wrote it ([user guide](USER_GUIDE.md#10-sharing-a-project), [security](SECURITY.md#sharing-a-project-with-another-person), [privacy](PRIVACY.md#people-you-share-a-project-with)). Its container system tests and dogfooding remain. Later phases: removing members and devices, with new keys; then several relays |
 | v4 | M5: web UI | Pending | Not started |
 
 Dogfooding continues alongside every milestone. The
@@ -76,7 +77,8 @@ number, such as `INBOX-1`.
 ## Learn more
 
 - [User guide](USER_GUIDE.md): tasks, projects, dependencies, recurring
-  tasks, configuration, syncing your devices, scripting, and the terminal UI.
+  tasks, configuration, syncing your devices, sharing a project, scripting,
+  and the terminal UI.
 - [Architecture](ARCHITECTURE.md): how Tracker is built, with diagrams.
 - [Security](SECURITY.md): what is protected and from whom, for users and for
   reviewers, and how to report a vulnerability.

@@ -18,9 +18,6 @@ covers the related question of what an attacker can do.
 - **Tracker collects nothing about you.** No email address, no name, no
   contacts, no analytics, no telemetry.
 
-Sharing is designed and not yet released. The sharing parts of this page
-describe the accepted design.
-
 ## What is on your device
 
 | Data | Where | Protected by |
@@ -60,10 +57,15 @@ The relay stores, for each account:
   that signed it, and which stream it belongs to. Each project is one stream,
   so the relay sees how many projects you have and how active each is, without
   their names;
-- with sharing: your public encryption key and person ID, and for each shared
-  project the account IDs of its members and when each was added. It also
-  holds invitations until they are fetched, encrypted, with the sender's and
-  the recipient's account IDs.
+- with sharing: your key bundle, which holds your public encryption key, your
+  person ID and the device that published it; and for each shared project its
+  roster, signed by the owner, with each member's account ID, account public
+  key and person ID, the key epoch from which they are a member, and when each
+  was added. Every change pushed to a shared project names the device that
+  signed it, so the relay sees which member pushed what, how much and when.
+  It also holds each invitation, encrypted, with the sender's and the
+  recipient's account IDs and the project's stream, until the recipient
+  accepts or declines it or the sender replaces it.
 
 The relay's database holds no network addresses. Its log has one line for each
 request, with the account and device IDs shortened and the client's address cut
@@ -83,23 +85,41 @@ Every member of a shared project can read:
   joined, and values that were later changed;
 - the display name each member chose;
 - who made each change and when, to the millisecond, from which follow your
-  working hours and time zone;
+  working hours and time zone; and who uploaded it, when that was someone
+  else, such as "Dana, uploaded by Ray";
 - which of your devices made each change, as an opaque device ID, and so
   roughly how many devices you use;
-- who was invited, when, and by whom.
+- who was invited, when, and by whom, who accepted, and who left;
+- each person's share code;
+- anything you put in a task's notes. The Neovim plugin's capture from a
+  selection writes the file's path in its repository, the lines, the commit,
+  a GitHub permalink when there is one (which names the repository), and the
+  selected code; it asks before adding such a task to a shared project.
 
 A member cannot read your other projects, your Inbox, or anything about them:
 they hold the keys of the shared project only.
 
 **Leaving does not take anything back.** Members keep what they received, and
-the history names each person for the life of the project.
+the history names each person for the life of the project. The other members
+see that you left.
+
+A project alias, the key a shared project has on your device when its owner's
+key is taken there, stays on your device and is never sent.
 
 ### Your share code
 
-A share code identifies your account and is the same for everyone you give it
-to. Two people who each have it can tell that they know the same account.
-Anyone who has it and uses the same relay can send you an invitation, which you
-can decline, and can fetch your public encryption key. They learn nothing else.
+A share code is your sync account ID, written for copying. It is public, the
+same for everyone you give it to, and it does not change; only starting over
+with a new account gives you a new one. Two people who each have it can tell
+that they know the same account.
+
+Anyone who has it and has an account on the same relay can fetch your key
+bundle, once a sharing command such as `tracker share id` has published it:
+your public encryption key, your
+person ID, and the ID and public key of the device that published it. They can
+also invite you to a project of their own, under any name, which you can
+decline. They learn nothing else: not your projects, your other devices or
+your name.
 
 ## What Tracker does not collect
 
@@ -119,6 +139,7 @@ can decline, and can fetch your public encryption key. They learn nothing else.
 | Everything on a device | Delete Tracker's data directory | Other devices and the relay keep their copies |
 | Your account from a relay | Not possible from Tracker yet. Ask the relay's operator, or delete the relay's database if it is yours | Ciphertext that nobody holds a key for is unreadable, but its metadata remains until deleted |
 | What you wrote in a shared project | Not possible | Other members hold copies |
+| Yourself from a shared project | Not possible in this version. `tracker share leave` stops syncing it on your devices | You stay among its people, and they keep everything you wrote |
 
 ## Changes to this page
 

@@ -429,8 +429,9 @@ Also open, outside this list: M2-G.5's second-person run of the self-hosting gui
 - Release: v2 ships the TUI with module docs across the workspace (TRK-175), as release binaries on GitHub like v1 (ADR 0011). Publishing to crates.io (TRK-119) is not part of it.
 - Exit criteria: every task-management workflow from M0 and M1 is possible in the TUI (config, sync, daemon, admin and completions excluded; import only on first run). Changes appear in the CLI and TUI on refresh (PRD §12.2). The "keystrokes to capture and finish" measure is measurable (PRD §13).
 
-### M4 — Sharing (outlined)
+### M4 — Sharing (Phase 1 built)
 
+- Status: Phase 1 is built and not yet released. What remains of it: the sharing system tests in containers (TRK-225), the documentation (TRK-226), and the owner's dogfooding (TRK-227); TRK-60 closes it. Phase 2 (removing members and devices, with key rotation) and Phase 3 (several relays and the rest) are not started.
 - Design: [`2026-12-21-sharing-design.md`](2026-12-21-sharing-design.md) (approved 2026-12-21), with ADRs [0014](adr/0014-sharing-before-web-ui.md) to [0017](adr/0017-one-hybrid-encryption-key-per-account.md). Tasks: `tracker list --project tracker --label m4`; TRK-60 is blocked by all Phase 1 tasks.
 - Entry criteria: M2 built. The hybrid KEM spike is done (design §11).
 - Work, Phase 1: the specifications first (encryption and wire protocol), then share codes and key bundles, the owner-signed roster, invitations through a mailbox, authorship rules in the sync engine, people's names and assignment, the next-list rule, the `share`, `assign` and `unassign` commands, and system tests in containers. Behind a `sharing` Cargo feature that implies `sync`.

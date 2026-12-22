@@ -1,10 +1,17 @@
-# M2 manual validation runbook
+# Manual validation runbook
 
-`just system-test` now automates the checks this runbook used to make by hand
-on two machines (AC-25 and AC-26), and more: it runs the relay behind Caddy with its own
-certificate authority and several devices in Docker containers, with the CLI
-and relay built from the working copy (`tests/system/run.py`; see
-[CONTRIBUTING.md](../CONTRIBUTING.md#system-tests)). Its scenarios cover:
+What still needs real machines or a person, for personal sync (M2) and sharing
+(M4). Everything else is automated.
+
+## What the tests cover instead
+
+`just system-test` automates the checks this runbook used to make by hand on
+two machines (AC-25 and AC-26), and more: it runs the relay behind Caddy with
+its own certificate authority and several devices in Docker containers, with
+the CLI and relay built from the working copy (`tests/system/run.py`; see
+[CONTRIBUTING.md](../CONTRIBUTING.md#system-tests)). The System test workflow
+runs it on every push that changes more than documentation. Its scenarios
+cover:
 
 | Scenario | What it checks |
 | --- | --- |
@@ -16,15 +23,24 @@ and relay built from the working copy (`tests/system/run.py`; see
 | `clock-ahead` | Changes from a device whose clock is days ahead held until `tracker sync accept` |
 | `devices-inbox` | `sync devices` on three devices (AC-39); a used Inbox renamed on join (AC-35) |
 
-What remains needs real machines or a person. Parts 1 to 3 set up the relay
-and two machines for it, and one pass through this runbook covers:
+Sharing has no container scenario yet; TRK-225 adds two people with two
+devices each, a non-member and an older client, with relay restores. Until
+then, sharing is tested in process against the relay's own code: invitation and
+acceptance, authorship, leave and rejoin, and repair in each order
+(`crates/tracker-sync/tests/`, `crates/tracker-server/tests/`), and the
+`share` commands end to end (`crates/tracker-cli/tests/share.rs`).
+
+## What still needs a person
+
+Parts 1 to 3 set up the relay and two machines for it; the later parts use
+them.
 
 | Task | Covered by |
 | --- | --- |
-| TRK-54 M2-G.2 Real-device test (AC-25, AC-26) | `just system-test`; passed by hand on 2026-12-18 |
-| TRK-44 M2-E.4 `daemon install` survives a reboot | Part 4: launchd on macOS, systemd on a real Linux login |
+| TRK-44 M2-E.4 `daemon install` survives a reboot | Part 4: launchd on macOS, systemd on a real Linux login. Passed; repeat when the daemon or its install changes |
 | TRK-56 M2-G.4 Dogfood sync across devices | Part 5, then ongoing |
 | TRK-57 M2-G.5 A second person follows the self-hosting guide | Part 1, if that person does it |
+| TRK-227 M4-G.4 Share the `tracker` project between two accounts | Part 6, then ongoing |
 | TRK-113 M2-G.6 Independent security review | Not covered: it needs a reviewer |
 
 The containers keep their keys in the file secret store, so Part 3 is also
@@ -38,7 +54,7 @@ machine. A public domain is not needed: Part 1 uses a private name and Caddy's
 own certificate authority, which the guide also describes. Allow about half an
 hour, plus a night for the reboot check if you prefer.
 
-Write down anything confusing, slow or wrong as you go; Part 6 turns it into
+Write down anything confusing, slow or wrong as you go; Part 7 turns it into
 tasks.
 
 ## Part 1: Run the relay
@@ -157,9 +173,45 @@ one of them offline for a day or more. Things to watch for:
 - `warning: sync` lines that do not go away after `tracker sync now`;
 - anything slow, especially a command that waits on the network.
 
-## Part 6: Record the results
+## Part 6: Share a project between two accounts (TRK-227)
 
-For each problem, add a task (`--label bug`, plus `m2` if it blocks M2):
+This needs a second account. Best is a second person with their own devices,
+following the user guide's [sharing chapter](../USER_GUIDE.md#10-sharing-a-project)
+without this runbook; note where they get stuck. Otherwise use a second store
+on the Linux machine, with a second invite code from Part 1:
+
+```sh
+export TRACKER_HOME=~/tracker-second     # this shell only
+tracker sync enable --relay https://relay.internal --invite <second code>
+tracker config set name "Second"
+tracker share id                         # copy the share code
+```
+
+On the Mac, with the first account:
+
+```sh
+tracker config set name "<your name>"
+tracker share id                         # your own code, for the other side
+tracker share invite tracker <second account's code>
+```
+
+With the second account:
+
+```sh
+tracker share invites
+tracker share accept 1 --from <the first account's code>
+tracker share members tracker            # both people, the owner marked
+```
+
+Then use it from both accounts: assign tasks to each other, edit the same task
+on both sides while one is offline, and check `tracker activity` names the
+right person. Watch for the same problems as in Part 5, and for any change
+that one side never sees.
+
+## Part 7: Record the results
+
+For each problem, add a task (`--label bug`, plus `m2` or `m4` if it blocks
+that milestone):
 
 ```sh
 tracker add "Bug: <what happened>" --project tracker --label bug \
@@ -169,11 +221,11 @@ tracker add "Bug: <what happened>" --project tracker --label bug \
 Then mark what passed:
 
 ```sh
-tracker done TRK-44        # Part 4 passed on both machines
 tracker done TRK-57        # a second person got the relay running from the guide
 ```
 
-Keep TRK-56 open: dogfooding is ongoing.
+Keep TRK-56 and TRK-227 open: dogfooding is ongoing, and only the owner closes
+them.
 
 ## Troubleshooting
 

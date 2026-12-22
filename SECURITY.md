@@ -12,8 +12,8 @@ is specified, implemented and tested.
 - Terms are defined in the [glossary](docs/glossary.md), which also links to
   the standards behind them.
 
-**Status.** Tracker is in limited alpha. Its sync has **not had an independent
-security review**. One is required before general availability. Until
+**Status.** Tracker is in limited alpha. Its sync and sharing have **not had an
+independent security review**. One is required before general availability. Until
 then, treat the claims below as the design's intent, checked by the tests
 listed, and not as an audited guarantee.
 
@@ -94,13 +94,66 @@ a device.
   and can repair it, but they cannot prove that a relay is showing everything.
 - **Future quantum computers, for signatures and HTTPS.** Your content is
   encrypted with keys that come from the phrase, with no public-key exchange, so
-  recorded data stays safe. Signatures and the HTTPS connection are classical.
+  recorded data stays safe. The one public-key exchange, which gives a shared
+  project's keys to a member, is hybrid post-quantum. Signatures and the HTTPS
+  connection are classical.
 
 ### Sharing a project with another person
 
-Not built yet. It is the next milestone, and its
-[design](docs/2026-12-21-sharing-design.md) keeps the same stance: the relay
-learns who the members of a project are, and nothing about its content.
+You can share one of your projects with another person
+([user guide](USER_GUIDE.md#10-sharing-a-project)). You are its **owner**; the
+people you invite are its **members**. [PRIVACY.md](PRIVACY.md#people-you-share-a-project-with)
+lists what each of them can see.
+
+**What a member can read.** Everything in that project, including its whole
+history from before they joined, and the names and share codes of its people.
+Nothing else of yours: a member holds the keys of that one project, not of
+your other projects or your Inbox.
+
+**What a member can do.** Add and edit tasks, labels and dependencies, assign
+tasks, and set their own name. They cannot rename, archive or re-key the
+project, change its ranking mode, invite anyone, or write a change in another
+person's name. Every device checks who signed each change and refuses one that
+breaks these rules, so a member with a modified Tracker gains nothing. Within
+their rights a member can still write any task field, and a member's clock can
+be up to a day ahead and win conflicts until then. Share a project only with
+people you trust with it.
+
+**Who wrote what.** The activity log names the person who made each change.
+The owner may upload a change that names a member as its author, for example
+from imported history. It is shown as uploaded by the owner, such as "Dana,
+uploaded by Ray", so the owner cannot pass a change off as a member's unseen.
+
+**What the relay sees.** Still no content: no task, no project name, and no
+person's name. For a shared project it also sees which accounts are its
+members, their public keys, and when each was added. It cannot add a member,
+read a project by swapping keys during an invitation, or change a member's
+work without every device noticing. It can still delay or withhold data.
+
+**Check who invited you.** A share code is public. Anyone with an account on
+the same relay who has your code, and the relay itself, can send you an
+invitation under any project or person name: the names an invitation shows
+are claims, not facts. Get the inviter's own share code from them over a
+channel you trust, such as a call, and accept with
+`tracker share accept <n> --from <their code>`. Tracker then refuses an
+invitation from anyone else. Without that check, whatever you write in the
+project goes to whoever sent it.
+
+**Removing someone is not possible yet.** In this version an invitation cannot
+be withdrawn, a member cannot be removed, and a project's keys cannot be
+changed. A member keeps what they have received and can read every later
+change. If you no longer trust a member, move the open tasks to a new project
+that you do not share (`tracker move --all-from <project> --project <new>`) and
+archive the old one. The member keeps the old project and its history, sees
+those tasks cancelled, and sees nothing of the new project.
+
+**Upgrade every device first,** yours and the other person's, and the relay
+before them. An older version of Tracker stops syncing a shared project until
+it is upgraded.
+
+Invitations carry the project's keys encrypted with a hybrid of a classical and
+a post-quantum algorithm, so recorded invitations stay safe from a future
+quantum computer. Signatures and HTTPS remain classical, as for sync.
 
 ---
 
@@ -133,7 +186,7 @@ a client from before its first sync).
 | Property | Specified | Enforced in | Tested in |
 | --- | --- | --- | --- |
 | No network use unless sync is enabled | PRD AC-24, AC-31 | `tracker-cli` (the `sync` feature; no network code in `tracker-app`, `tracker-store`, `tracker-core`) | `crates/tracker-cli/tests/sync_commands.rs` (a disabled store contacts nothing), `without_sync.rs` (the build without the feature) |
-| The relay stores no content plaintext | PRD AC-27; [envelope](docs/sync-encryption.md#envelope-and-record-types) | `tracker-sync` seals before upload | `crates/tracker-sync/tests/relay_blindness.rs` dumps the relay database after a seeded scenario |
+| The relay stores no content plaintext | PRD AC-27; [envelope](docs/sync-encryption.md#envelope-and-record-types) | `tracker-sync` seals before upload | `crates/tracker-sync/tests/relay_blindness.rs` dumps the relay database after a seeded scenario; for sharing, see [below](#sharing) |
 | The relay cannot read content even by mistake | [Architecture §4.1](docs/architecture.md#41-crates) | `tracker-server` depends only on `tracker-proto`; `scripts/check-crate-deps` fails CI otherwise | CI (`just ci`) |
 | An envelope cannot be altered, or moved to another account, stream, op ID, epoch or device | [Envelope](docs/sync-encryption.md#envelope-and-record-types) | AEAD associated data and the signature cover the header: `tracker-proto/src/frame.rs`, `tracker-crypto/src/aead.rs` | `crates/tracker-crypto/tests/aead.rs`, `envelopes.rs`; `crates/tracker-proto/tests/frames.rs` with `vectors/frames.json` |
 | Only a device certified by the account key can add records | [Key hierarchy](docs/sync-encryption.md#recovery-and-key-hierarchy) | Relay: `tracker-server/src/api.rs` on push. Client, independently: `verify_envelope` and `device_key` in `tracker-sync/src/engine.rs` | `crates/tracker-server/tests/streams.rs`, `registration.rs`; `crates/tracker-sync/tests/enrollment.rs` (forged certificates), `pull.rs` and `keyring.rs` (tampered entries) |
@@ -176,6 +229,7 @@ flowchart TD
 | Phrase, `E`, root, account seed | In memory during `sync enable` only; then wiped | Nowhere on the device; with the user |
 | Device seed, keyring key, op-ID key | While the device is enrolled | The OS credential store on Linux; an owner-only file by default on macOS ([ADR 0008](docs/adr/0008-macos-secret-file-default.md)) |
 | Project content keys | Forever; one per epoch | Encrypted in the keyring stream and the local `sync_keyring` table |
+| Account encryption seed, and the keys of projects shared with the account (sharing) | Forever | The same; see [Sharing](#keys-added-by-sharing) |
 | Session token | 15 minutes | Memory; the relay stores only its digest |
 
 The exact derivations, with a test vector, are in the
@@ -265,6 +319,7 @@ own checks gains nothing.
 | --- | --- | --- |
 | Authenticated encryption | XChaCha20-Poly1305 | `chacha20poly1305` (RustCrypto) |
 | Signatures | Ed25519, strict verification | `ed25519-dalek` 3 |
+| Key encapsulation between people (sharing) | X-Wing: X25519 with ML-KEM-768, draft revision 06 | `x-wing` 0.1.1 on `ml-kem` and `x25519-dalek` (RustCrypto, dalek) |
 | Key derivation, IDs | HKDF-SHA-256, HMAC-SHA-256, SHA-256 | `hkdf`, `hmac`, `sha2` |
 | Phrase encoding | BIP-39 English, as an encoding only | `bip39` |
 | Randomness, wiping | OS generator; explicit zeroing | `getrandom`, `zeroize` |
@@ -297,20 +352,228 @@ Stated in the specifications, collected here:
   visible to the relay. There is no padding.
 - **The local store is plaintext SQLite**, and secrets on macOS are in an
   owner-only file by default.
-- **Signatures and TLS are classical.** Only content confidentiality rests on
-  the pre-shared 256-bit secret.
+- **Signatures and TLS are classical.** Content confidentiality rests on the
+  pre-shared 256-bit secret, and for sharing on the hybrid key encapsulation.
 - **Every device of an account can write anything.** There are no roles within
   an account.
 
-### Sharing (designed, not built)
+Sharing adds its own [limits](#known-limits-of-sharing).
 
-The [sharing design](docs/2026-12-21-sharing-design.md) and the accepted
-[specification sections](docs/sync-encryption.md#sharing) add people to this
-model: share codes, an owner-signed roster, invitations sealed with a hybrid
-post-quantum key encapsulation (X-Wing), and authorship rules that the client
-checks for every op. ADRs [0015](docs/adr/0015-share-codes-identify-people.md)
-to [0017](docs/adr/0017-one-hybrid-encryption-key-per-account.md) record the
-decisions. This page will cover it when it is built.
+### Sharing
+
+Sharing adds people to this model: an owner shares one project with members on
+the same relay. The normative text is the "Sharing" section of each
+specification ([encryption](docs/sync-encryption.md#sharing),
+[wire protocol](docs/sync-wire-protocol.md#sharing)); the
+[sharing design](docs/2026-12-21-sharing-design.md) explains the choices, and
+ADRs [0015](docs/adr/0015-share-codes-identify-people.md),
+[0016](docs/adr/0016-owner-signed-roster-and-envelope-authorship.md) and
+[0017](docs/adr/0017-one-hybrid-encryption-key-per-account.md) record them.
+Everything above still holds for a project that is not shared. The sharing
+code is behind the `sharing` Cargo feature of `tracker-cli`, which is on by
+default and implies `sync`.
+
+In short: a person is named by a **share code**, which is their sync account
+ID. Their **key bundle**, signed by one of their devices, publishes one hybrid
+encryption key. Membership is an owner-signed, hash-chained **roster** that the
+relay stores in clear and derives access from. The owner gives a member the
+project's keys in an **invitation**, sealed to that key and left in the
+member's **mailbox** on the relay. The **envelope signature** that every op
+already carries is the proof of who wrote it, and every device checks it
+against the roster.
+
+#### Trust boundaries added by sharing
+
+| Party | Trusted for | Not trusted for |
+| --- | --- | --- |
+| The owner and the owner's devices | The project: its settings, its membership, and every op they upload, which may name any actor | Ops that look as if a member wrote them: the signer is shown |
+| A member and their devices | The project's content: reading all of it and writing task, label and dependency ops in their own name | The owner's other projects; project settings; membership; other people's names and ops |
+| Someone with a person's share code, on the same relay | Nothing | Who they say they are in an invitation |
+| The relay | Availability, as before, and access control as a first line | Membership, key bundles, invitations, authorship: clients verify each |
+
+The specification's [threat model additions](docs/sync-encryption.md#threat-model-additions)
+list each threat and its result.
+
+#### Sharing properties, and where to check them
+
+| Property | Specified | Enforced in | Tested in |
+| --- | --- | --- | --- |
+| The relay cannot substitute a key for a share code | [Key bundle](docs/sync-encryption.md#account-encryption-key-and-key-bundle) | The chain from share code to account key to device to bundle: `crates/tracker-sync/src/engine/sharing.rs`, with frames in `crates/tracker-proto/src/bundle.rs` and `share_code.rs`. The relay checks the same chain on publication: `put_key_bundle` in `crates/tracker-server/src/api.rs` | `crates/tracker-sync/tests/key_bundle.rs` (`each_broken_link_of_the_chain_is_refused_and_nothing_is_stored`, `a_share_code_fetches_verifies_and_stores_the_bundle_and_its_device`); `crates/tracker-server/tests/sharing.rs` (`each_broken_link_of_the_chain_is_refused`); `crates/tracker-proto/tests/sharing.rs` (`a_share_code_rejects_each_kind_of_error`) |
+| The relay cannot make a sender use a weaker algorithm, or roll a bundle back | [Key bundle](docs/sync-encryption.md#account-encryption-key-and-key-bundle) | A bundle is signed as a whole and must extend the one a client stored: `crates/tracker-proto/src/bundle.rs`, `crates/tracker-sync/src/engine/sharing.rs`; no fallback in `crates/tracker-crypto/src/kem.rs` | `crates/tracker-sync/tests/key_bundle.rs` (`a_bundle_that_drops_or_changes_a_verified_key_is_a_relay_fault`); `crates/tracker-proto/tests/sharing.rs` (`a_bundle_does_not_extend_one_with_another_key_person_or_account`); `crates/tracker-server/tests/sharing.rs` (`a_key_bundle_put_again_extended_shortened_and_in_conflict`); `crates/tracker-crypto/tests/kem.rs` (`an_unknown_algorithm_is_an_error_not_a_fallback`) |
+| Only the owner's devices write the roster; the relay cannot add, alter or reorder entries | [Roster](docs/sync-encryption.md#roster); [wire](docs/sync-wire-protocol.md#roster) | One verifier for client and relay, `crates/tracker-proto/src/roster_chain.rs`; the client's use in `crates/tracker-sync/src/engine/roster.rs`; the relay's in `crates/tracker-server/src/api.rs` | `crates/tracker-proto/tests/roster_chain.rs`; `crates/tracker-sync/tests/roster_invite.rs` (`a_tampered_roster_entry_is_a_relay_fault_and_is_not_stored`, `a_truncated_roster_or_a_head_below_the_verified_one_is_a_fault`, `an_entry_of_an_unknown_type_needs_an_upgrade`, `two_owner_devices_racing_to_append_both_land`); `crates/tracker-server/tests/rosters.rs` (`each_broken_rule_is_refused_and_nothing_is_stored`, `a_stale_head_is_told_to_refresh`) |
+| Only the invitee can open an invitation, and it cannot be moved to another recipient, sender or stream | [Invitation](docs/sync-encryption.md#invitation); [key encapsulation](docs/sync-encryption.md#key-encapsulation) | `crates/tracker-crypto/src/invitation.rs` and `kem.rs` | `crates/tracker-crypto/tests/invitation.rs` (`each_header_field_is_bound`, `another_recipients_seed_does_not_open`, `an_altered_kem_ciphertext_nonce_ciphertext_or_tag_does_not_open`, `the_invitation_matches_the_known_answer_vectors`); `crates/tracker-crypto/tests/kem.rs` (`x_wing_matches_the_draft_06_vectors`, `a_public_key_that_fails_the_modulus_check_is_refused`); `crates/tracker-crypto/tests/ml_kem.rs` (NIST vectors) |
+| An invitation is accepted only from the sender the invitee named, and only if the roster lists the invitee | [Invitation](docs/sync-encryption.md#invitation), steps 1 to 6 | `crates/tracker-sync/src/engine/membership.rs` | `crates/tracker-sync/tests/membership.rs` (`step_1_…` to `step_6_…`, `another_share_code_than_the_senders_is_refused`, `accepting_an_unverified_sender_needs_the_explicit_choice`); `crates/tracker-cli/tests/share.rs` (`accepting_needs_the_senders_code_or_an_explicit_unverified_sender`) |
+| No invitation can cause a keyring error | [Invitation](docs/sync-encryption.md#invitation); [keyring types](docs/sync-encryption.md#keyring-record-types-for-sharing) | `crates/tracker-sync/src/engine/membership.rs`; records in `crates/tracker-crypto/src/sharing_records.rs` | `crates/tracker-sync/tests/membership.rs` (`step_6_refuses_the_keyring_stream_and_a_project_or_stream_already_held`, `a_second_invitation_for_a_joined_project_with_other_keys_is_refused_without_a_keyring_error`, `two_devices_of_a_person_accepting_at_once_write_one_record`) |
+| Every device decides alike who signed an op of a shared project and whether that account may write it | [Authorship](docs/sync-encryption.md#authorship) | `crates/tracker-sync/src/engine/authorship.rs`, with the signer search in `roster_signer` in `crates/tracker-sync/src/engine/roster.rs`; a device refuses to upload what others would reject: `may_upload` | `crates/tracker-sync/tests/authorship.rs` (a test for each rule, `honest_devices_given_the_same_hostile_stream_end_alike`, `one_device_key_under_two_accounts_is_decided_by_the_actor`, `the_owners_op_with_a_members_actor_applies_and_is_shown_as_uploaded_by_the_owner`, `a_member_device_refuses_to_upload_what_it_may_not_write`); `crates/tracker-app/tests/sharing.rs` |
+| A member cannot read the owner's other projects | [Threat model additions](docs/sync-encryption.md#threat-model-additions) | An invitation carries one project's content keys and op-ID key: `crates/tracker-crypto/src/invitation.rs` | `crates/tracker-sync/tests/authorship.rs` (`a_member_cannot_read_another_project_of_the_owner`) |
+| A non-member cannot fetch a shared project, or tell that it exists | [Access](docs/sync-wire-protocol.md#access) | `crates/tracker-server/src/api.rs` | `crates/tracker-server/tests/shared_push.rs` (`to_a_non_member_a_shared_stream_looks_like_one_that_does_not_exist`); `rosters.rs` (`to_a_non_member_a_roster_looks_like_one_that_does_not_exist`); `sharing.rs` (`a_co_member_reads_and_registers_devices_and_a_stranger_cannot`) |
+| Nobody can upload to a shared stream an envelope that no member's device signed, or one outside the signer's epochs | [Shared project streams](docs/sync-wire-protocol.md#shared-project-streams) | `crates/tracker-server/src/api.rs` | `crates/tracker-server/tests/shared_push.rs` (`an_envelope_that_no_member_device_signed_is_refused`, `key_epochs_must_lie_in_the_signers_membership`) |
+| Only an owner whose roster lists a person can post to that person's mailbox | [Mailbox](docs/sync-wire-protocol.md#mailbox) | `crates/tracker-server/src/api.rs` | `crates/tracker-server/tests/mailbox.rs` (`only_the_owner_of_a_roster_that_lists_the_recipient_may_post`, `mailbox_posts_are_limited_in_rate_and_number`) |
+| The relay stores no plaintext of a shared project, display names included, and only the columns it is meant to see | PRD AC-48; [threat model additions](docs/sync-encryption.md#threat-model-additions) | Sealing in `tracker-sync`; names travel only inside ops and invitations | `crates/tracker-server/tests/relay_blindness.rs` (`the_sqlite_relay_holds_no_plaintext_or_secret_identifier`, `the_postgres_relay_holds_no_plaintext_or_secret_identifier`, with an allowlist of every table's columns); `crates/tracker-sync/tests/relay_blindness.rs` (`the_relay_database_holds_no_plaintext_of_a_shared_project`) |
+| Sharing secrets are never stored in clear on a device | [Keyring types](docs/sync-encryption.md#keyring-record-types-for-sharing) | Encrypted keyring records: `crates/tracker-crypto/src/sharing_records.rs` | `crates/tracker-sync/tests/key_bundle.rs` (`the_seed_is_not_in_any_plaintext_table`); `roster_invite.rs` (`no_content_key_or_op_id_key_is_stored_in_clear`); `membership.rs` (`no_content_key_or_op_id_key_of_a_joined_project_is_stored_in_clear`) |
+| A member cannot use up the owner's storage for other projects | [Shared project streams](docs/sync-wire-protocol.md#shared-project-streams) | A per-project byte limit below the owner's quota: `crates/tracker-server/src/api.rs`, `limits.rs` | `crates/tracker-server/tests/shared_push.rs` (`a_shared_project_has_its_own_byte_limit`, `stored_bytes_are_charged_to_the_owner`, `new_ops_are_charged_to_the_pusher`) |
+| No relay log line pairs an owner with a member | [Logs and limits](docs/sync-wire-protocol.md#logs-and-limits); [relay issues](docs/relay-issues.md) | `crates/tracker-server/src/logging.rs` | `crates/tracker-server/tests/logging.rs` (`no_line_of_a_whole_shared_scenario_names_both_an_owner_and_a_member`, `sharing_refusals_name_the_bearer_and_never_the_other_account`) |
+| Repair restores a shared project, and no device ever signs another account's op | [Kept envelopes and repair](docs/sync-encryption.md#kept-envelopes-and-repair); [repair with shared projects](docs/sync-wire-protocol.md#repair-with-shared-projects) | `crates/tracker-sync/src/engine/repair.rs` | `crates/tracker-sync/tests/shared_repair.rs` (`a_total_loss_repaired_by_the_owner_then_by_the_members_converges`, `after_a_total_loss_a_member_waits_for_the_owner_and_uploads_nothing`, `an_op_of_a_member_who_never_comes_back_is_restored_with_its_original_signature`, `ops_another_account_signed_leave_the_outbox_unsealed`, `a_displaced_op_is_reported_with_its_signer_and_the_relay_keeps_the_first`) |
+| A store with a shared project cannot be moved to another relay | [Repair with shared projects](docs/sync-wire-protocol.md#repair-with-shared-projects) | `crates/tracker-sync/src/engine/repair.rs` | `crates/tracker-sync/tests/shared_repair.rs` (`repair_with_another_relay_is_refused_before_any_request_while_a_project_is_shared`); `crates/tracker-cli/tests/share.rs` (`moving_to_another_relay_is_refused_while_a_project_is_shared`) |
+| Names that another account chose cannot inject terminal control sequences | [Invitation](docs/sync-encryption.md#invitation) | Escaping in `crates/tracker-app/src/text.rs` | `crates/tracker-cli/tests/share.rs` (`names_from_another_account_are_escaped`, `names_in_the_activity_log_from_another_account_are_escaped`) |
+
+Invitations, keyring records and sharing frames are fuzzed too
+(`fuzz/fuzz_targets/`). The container system tests do not yet run sharing
+scenarios; the tests above run the client against an in-process relay.
+
+#### Keys added by sharing
+
+```mermaid
+flowchart TD
+  kk["keyring key<br/>(from the phrase)"] -- "encrypts" --> r03["keyring type 03:<br/>account encryption seed, 32 random bytes"]
+  r03 --> kem["X-Wing key pair<br/>(X25519 + ML-KEM-768)"]
+  kem -- "public key" --> bundle["key bundle on the relay<br/>signed by a device"]
+  bundle -- "fetched and verified<br/>against the share code" --> owner["the owner's device"]
+  owner -- "encapsulates to it;<br/>HKDF; XChaCha20-Poly1305;<br/>Ed25519 by the device" --> inv["invitation:<br/>every epoch's content key,<br/>the project's op-ID key, names"]
+  kem -- "decapsulates" --> inv
+  inv -- "accepted" --> r04["keyring type 04 of the member:<br/>the shared project's mapping and keys"]
+  kk -- "encrypts" --> r04
+```
+
+| Secret | Lifetime | Where it lives |
+| --- | --- | --- |
+| Account encryption seed (keyring type `03`) | Forever; one for each algorithm | Encrypted in the keyring, like project keys. Every device of the account derives the same X-Wing key pair from it |
+| A shared project's content keys and op-ID key, on a member's devices (type `04`) | Forever; one key per epoch | Encrypted in the member's keyring |
+| An invitation's shared secret and derived key | While sealing or opening | Memory, wiped after use |
+
+An invitation carries the key of every epoch from 1, so a member can read the
+whole history. Its sealed bytes stay on the relay until the invitee accepts or
+declines it.
+
+#### Inviting and accepting
+
+```mermaid
+sequenceDiagram
+  participant M as Member's device
+  participant R as Relay
+  participant O as Owner's device
+  participant M2 as Member's other device
+
+  M->>M: share id: create the encryption seed (keyring type 03)
+  M->>R: PUT /v1/keys (key bundle, signed by M)
+  M-->>O: the share code, by any channel
+  O->>R: GET /v1/accounts/{member}/keys
+  O->>O: verify: SHA-256(account key) = code, certificate, bundle signature
+  O->>O: refuse a person ID already on the roster or an actor in the log
+  O->>R: the first time: keyring type 07, then roster entry 1 (the owner)
+  O->>R: roster entry "add member at epoch e" (compare-and-append)
+  R->>R: verify the owner's device, index, prev hash and signature
+  O->>O: member.invite op; seal the invitation to the member's key
+  O->>R: POST /v1/accounts/{member}/mailbox
+  R->>R: the sender owns a roster for this stream that lists the member
+  O-->>M: their own share code, by a channel the member trusts
+  M->>R: GET /v1/mailbox
+  M->>M: share accept --from code: checks 1 to 6 of the specification
+  M->>R: keyring type 04 (compare-and-append)
+  M->>R: DELETE /v1/mailbox/{id}, then pull the project stream from 0
+  M->>R: push member.set (name), signed by M
+  R-->>M2: the keyring, with type 04, at its next sync
+```
+
+Each step is persisted before what it sends, so an interrupted invitation or
+acceptance is finished by the next sync, and a sealed invitation is posted
+again unchanged, never sealed twice. A check that fails leaves the invitation
+in the mailbox and writes nothing to the keyring.
+
+#### Verifying a pulled envelope in a shared project
+
+This replaces the signer check of [Verifying on pull](#verifying-on-pull) for
+a shared project; the sequence, key, decoding, version and clock checks there
+still apply.
+
+```mermaid
+flowchart TD
+  start["An entry of a shared stream"] --> signers{"Roster accounts with a certified device<br/>of this ID whose key verifies the signature?"}
+  signers -- "none, after one roster refresh" --> fault["Not authentic:<br/>stop the stream, keep the cursor, report"]
+  signers -- "one or more" --> top{"Key epoch at most<br/>the roster epoch, after a refresh?"}
+  top -- no --> rej["Authentic, not applicable:<br/>store as rejected, advance the cursor, report"]
+  top -- yes --> open["Decrypt and decode"]
+  open --> pick{"One signer? Or else the member<br/>whose person is the actor, else the owner?"}
+  pick -- "none selected" --> rej
+  pick -- selected --> first{"Epoch at or above the signer's first?"}
+  first -- no --> rej
+  first -- yes --> actor{"A member's op has that member as actor?<br/>The owner may use any actor"}
+  actor -- no --> rej
+  actor -- yes --> kind{"A kind this account may write?<br/>Members: tasks, labels, dependencies,<br/>their own member.set"}
+  kind -- no --> rej
+  kind -- "yes, or a kind not known yet" --> apply["Store the signer and the exact envelope,<br/>then continue as for any op"]
+```
+
+Each verdict depends only on the envelope, the confirmed keys and the roster,
+so every device reaches the same one. The relay checks only that some member's
+device signed the envelope within that account's epochs; it cannot read the
+op, so the actor and kind rules are the clients' alone.
+
+#### Repairing a shared project
+
+```mermaid
+flowchart TD
+  start["tracker sync repair: the device's own account,<br/>and its key bundle if the relay has none"] --> each["For each shared project"]
+  each --> owner{"Owning account and roster<br/>on the relay, or may this<br/>device restore them?"}
+  owner -- "no (a member, after the owner's data was lost)" --> wait["Report that it waits for its owner's repair;<br/>skip it; exit non-zero"]
+  owner -- yes --> roster["Append the verified roster entries the relay lacks,<br/>unchanged, after registering their signers' devices"]
+  roster --> devices["Register the other people's devices the relay forgot,<br/>from their stored certificates"]
+  devices --> pull["Pull the stream from 0"]
+  pull --> push["Push every kept envelope the relay lacks, unchanged"]
+  push --> own{"Owner's device?"}
+  own -- yes --> seal["Seal its own account's ops that have no kept envelope;<br/>post again the invitations it sealed that are not accepted"]
+  own -- no --> done["Report ops it cannot restore"]
+  seal --> done
+```
+
+Every step is idempotent, so the owner and the members can run repair in any
+order and again. A different envelope that the relay already holds for an op
+ID wins, and repair reports the op as displaced, naming its signer.
+
+#### Known limits of sharing
+
+Stated in the specifications, collected here:
+
+- **No independent review yet**, and none of `x-wing` or `ml-kem` exists: by
+  their own READMEs they are unaudited. X-Wing is an Internet-Draft, pinned to
+  revision 06. This is the largest item for the review.
+- **No member removal, no withdrawn invitation, no device removal, no key
+  rotation.** A member keeps every key they received and reads every later
+  change. The way out is to move the open tasks to a new, unshared project.
+- **A member reads all history,** from epoch 1, including values later changed.
+- **A relay can show different members different rosters** built from the
+  owner's own conflicting proposals, and can withhold the newest roster
+  entries or an invitation. Members cannot detect this. It gains the relay no
+  more than withholding: delay or denial, not disclosure.
+- **The owner can upload an op that names a member as its actor.** It is
+  applied, and shown as uploaded by the owner on every device.
+- **Two people who certify one device key can make devices disagree.** If a
+  member certifies another member's device key as their own, and the key holder
+  signs an op whose actor is the first member, a device that has seen that
+  certificate applies it and a device from which the relay withheld the
+  certificate rejects it. It needs both people and the relay to act together,
+  and yields an op one of them could have written alone.
+- **A declined invitation can come back.** The owner's `sync repair` posts
+  every invitation not yet accepted again, because the owner cannot read the
+  invitee's mailbox. The device that declined it deletes it again; the
+  invitee's other devices list it again.
+- **Names in an invitation are unverified claims.** The project name and the
+  owner's display name come from the sender. Only the sender's share code,
+  checked with `--from`, is verified. Display names inside a project are
+  whatever each person set.
+- **Members are trusted within their rights.** A member can write any task
+  field and set their clock up to 24 hours ahead to win conflicts until then;
+  the relay cannot check what it cannot read.
+- **After the relay loses data, a member can upload a different op under the
+  ID of another person's lost op** before it is returned. The relay keeps the
+  first; repair reports the held op as displaced.
+- **No forward secrecy for invitations.** The account encryption key is
+  long-lived: whoever later gets a person's keyring key and has recorded the
+  relay's data can open that person's invitations.
+- **Metadata.** The relay sees which accounts share each project, their person
+  IDs and public keys, when each was added, and who pushed what and when.
+- **One relay.** Both people must use the same relay, and a store with a
+  shared project cannot move to another.
 
 ### How to review
 
@@ -318,6 +581,11 @@ decisions. This page will cover it when it is built.
   I/O) and `crates/tracker-proto/src/frame.rs` with its vectors.
 - The client's checks are in `crates/tracker-sync/src/engine.rs`; the relay's in
   `crates/tracker-server/src/api.rs`.
+- For sharing, read `crates/tracker-crypto/src/kem.rs` and `invitation.rs`,
+  `crates/tracker-proto/src/roster_chain.rs` (the roster verifier that the
+  client and the relay share), then the modules of
+  `crates/tracker-sync/src/engine/`: `sharing.rs` (key bundles), `roster.rs`,
+  `invite.rs`, `membership.rs` (accepting), `authorship.rs` and `repair.rs`.
 - `just ci` runs every test, the dependency rules and the WebAssembly build;
   `just system-test` runs the container scenarios.
 - The in-house [architecture review](docs/m2-architecture-review.md) lists what
