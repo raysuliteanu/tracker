@@ -36,6 +36,12 @@ jobs:
           tool: just@1.59.0,cargo-nextest@0.9.133,cargo-deny@0.19.4
       - run: sudo apt-get update && sudo apt-get install -y zsh fish
       - run: rustup target add wasm32-unknown-unknown
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+        run: |
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" | tar -xz -C "$RUNNER_TEMP" actionlint
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - run: just ci
       - name: Neovim plugin
         env:

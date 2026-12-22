@@ -94,6 +94,10 @@ wasm-check:
 crate-deps:
     scripts/check-crate-deps
 
+# Check the GitHub Actions workflows (.github/actionlint.yaml; mise install provides actionlint).
+actionlint:
+    actionlint .github/workflows/*.yml
+
 # Run the server storage tests against a throwaway Postgres in Docker.
 test-postgres:
     #!/usr/bin/env bash
@@ -170,7 +174,7 @@ system-test *args:
 coverage:
     cargo llvm-cov --locked --fail-under-lines 90
 
-ci: fmt-check lint test deny crate-deps doc wasm-check without-features
+ci: fmt-check lint test deny crate-deps doc wasm-check without-features actionlint
 
 # Check that the commits in RANGE are conventional commits of a type the changelog knows (cliff-lint.toml).
 commit-lint range="origin/main..HEAD":
