@@ -111,5 +111,5 @@ about 80 more. A full run of the 16 scenarios with the images built took about
 four minutes: about 15 seconds for each `share-*` scenario, and the `daemon`
 and `offline` scenarios wait for the daemon's 15-second poll. The device image repeats
 `Dockerfile.server`'s build step, so the relay and the CLI share one compile of
-their common dependencies. [`docs/m2-runbook.md`](docs/m2-runbook.md) keeps
+their common dependencies. [`docs/runbook.md`](docs/runbook.md) keeps
 the checks that still need real machines or a person.

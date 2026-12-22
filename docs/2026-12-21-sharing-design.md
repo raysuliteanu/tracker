@@ -299,7 +299,7 @@ The relay now also sees, for a shared project, which accounts are members and wh
 
 ### 8.1 System tests in containers
 
-M2 was validated by a person on two machines with the [runbook](m2-runbook.md). Sharing doubles the parties, so the same checks are automated with Docker Compose, and the runbook shrinks to what needs real hardware or a person.
+M2 was validated by a person on two machines with the [runbook](runbook.md). Sharing doubles the parties, so the same checks are automated with Docker Compose, and the runbook shrinks to what needs real hardware or a person.
 
 - **Topology.** A test compose file starts the relay behind Caddy with its internal certificate authority, so clients use real HTTPS and the real certificate path, and one container per device: two for the owner, two for a member, one for a person who is not a member. Each has its own `TRACKER_HOME` volume, runs the real `tracker` binary and daemon, and trusts Caddy's root. A further device container runs the released 0.2.x binary, for the upgrade case of §6.10.
 - **Driver.** One script runs scenarios with `docker compose exec`, using only the public CLI with `--json`, `--phrase-stdin` and exit codes, so it also tests that the CLI is automatable. It compares stores with the existing `scripts/compare-state.py`.
