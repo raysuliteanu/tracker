@@ -23,8 +23,11 @@ behaves as the command line does: the same store, default project, date
 format, messages and errors. Nothing blocks the editor while `tracker` runs.
 
 Results and errors appear as notifications: the line `tracker` prints, such
-as "added INBOX-7", or its error. Warnings, such as a task already being
-active, appear as warnings.
+as "added INBOX-7", or its error. Each warning line appears as a warning,
+also when the command fails or lists tasks: a task already being active,
+and the line `tracker` prints when sync or sharing needs attention, such
+as "warning: an invitation to a shared project waits for an answer; run
+tracker share invites". Answer invitations with `tracker share`.
 
 ==============================================================================
 2. REQUIREMENTS                                         *tracker-requirements*
@@ -161,6 +164,15 @@ is refused, and the float stays open.
 chooses the project even when Neovim's current directory is elsewhere. A
 session project (|tracker-project|) still comes first.
 
+                                                    *tracker-selection-shared*
+Everyone a project is shared with reads its tasks' notes, here the file's
+path, its lines, the text and a link to your repository. So before adding
+the task to a shared project, :w asks, naming the project and how many
+other people it is shared with: "Add" adds it, "Cancel" keeps the float
+open, to pick another project with |:Tracker-project| or close it with q.
+If the plugin cannot tell whether the project is shared, it asks too. Turn
+the question off with `confirm_shared_capture = false` (|tracker-setup|).
+
 ==============================================================================
 7. PROJECTS                                                  *tracker-project*
 
@@ -199,6 +211,14 @@ case), or a share code prefix. Lists show `me`, the display name, the
 start of the share code of someone who has not accepted yet, or "unknown
 person" for an assignee no longer among the project's people.
 
+                                                   *tracker-untrusted-text*
+In a shared project, other people write titles, notes, labels, display
+names and the project's name. The plugin shows them as `tracker` does:
+control characters, line breaks and characters that change the direction
+of text appear as escapes such as \u{1b}, in lists, the task view,
+notifications and prompts. It never runs them as commands, and no modeline
+in a task's notes takes effect in a window the plugin opens.
+
 `:Tracker assign` without a person lists the task's project's people: you,
 the owner, and who has not accepted or has left. When two people have the
 same name, the plugin names the one you chose by their share code.
@@ -228,6 +248,8 @@ with lazy.nvim, `opts = {}` calls it. The defaults:
         assign = { "a", "<A-a>" },
         unassign = { "u", "<A-u>" },
       },
+      -- ask before adding a task from a selection to a shared project
+      confirm_shared_capture = true,
     })
 <
 Installing from a checkout of the Tracker repository, with lazy.nvim:

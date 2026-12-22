@@ -16,6 +16,42 @@ local SCHEMA_VERSION = 1
 ---@field data table|nil decoded JSON, when asked for
 ---@field message string|nil the first line of output
 ---@field error string|nil why it failed, without the CLI's "error: " prefix
+---@field warnings string[] the lines on stderr of a command that succeeded, or
+---  the "warning: " lines of one that failed
+
+-- Control characters other than tab: C0, DEL and C1.
+local CONTROL = "[%z\1-\8\10-\31\127]"
+local C1 = "\194[\128-\159]"
+-- Characters that change the direction of the text after them: U+061C,
+-- U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069.
+local DIRECTION = { "\216\156", "\226\128[\142\143\170-\174]", "\226\129[\166-\169]" }
+
+-- One character of one to three bytes of UTF-8, as an escape. Decoded here,
+-- since vim.fn turns a string with NUL into a Blob.
+local function escaped(character)
+  local b1, b2, b3 = character:byte(1, 3)
+  local code = b1
+  if b3 then
+    code = (b1 - 0xE0) * 0x1000 + (b2 - 0x80) * 0x40 + (b3 - 0x80)
+  elseif b2 then
+    code = (b1 - 0xC0) * 0x40 + (b2 - 0x80)
+  end
+  return string.format("\\u{%x}", code)
+end
+
+--- `text` with control characters (except tab) and text-direction characters
+--- shown as escapes such as \u{1b}, as the CLI's text output shows them. JSON
+--- has text exactly as people wrote it, and in a shared project other people
+--- write titles, notes, labels and names: escape it before showing it.
+---@param text string
+---@return string
+function M.escape(text)
+  text = text:gsub(C1, escaped):gsub(CONTROL, escaped)
+  for _, pattern in ipairs(DIRECTION) do
+    text = text:gsub(pattern, escaped)
+  end
+  return text
+end
 
 local function command(args, opts)
   local cmd = { M.config.cmd }
@@ -32,6 +68,7 @@ local function not_found()
     code = -1,
     stdout = "",
     stderr = "",
+    warnings = {},
     error = "tracker command not found: " .. M.config.cmd .. "; install tracker or set cmd in setup()",
   }
 end
@@ -46,10 +83,21 @@ local function result(completed, opts)
   }
   local first = r.stdout:match("^([^\n]*)")
   r.message = first ~= "" and first or nil
-  if not r.ok then
-    -- Warnings, such as a sync warning, can come before the error line.
-    local line = r.stderr:match("error: ([^\n]*)") or r.stderr:match("^([^\n]*)")
-    r.error = (line and line ~= "") and line or ("tracker exited with code " .. r.code)
+  r.warnings = {}
+  local stderr = vim.split(r.stderr, "\n", { plain = true, trimempty = true })
+  if r.ok then
+    r.warnings = stderr
+  else
+    -- One warning line, such as a sync warning, can come before the error;
+    -- and a fault in tracker has no "error: " prefix.
+    for _, line in ipairs(stderr) do
+      if line:find("^warning: ") then
+        table.insert(r.warnings, line)
+      elseif not r.error then
+        r.error = line:match("^error: (.*)$") or line
+      end
+    end
+    r.error = r.error or ("tracker exited with code " .. r.code)
     return r
   end
   if opts.json then

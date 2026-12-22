@@ -1,17 +1,20 @@
 --- Task lists in a picker: snacks.nvim's when it is installed, with a preview
 --- and keys to start and finish tasks; otherwise vim.ui.select.
+local escape = require("tracker.cli").escape
+
 local M = {}
 
 --- A task as `tracker next` shows it: name, title, who it is assigned to,
---- and open blockers with theirs. `assigned_to` comes from people.annotate.
+--- and open blockers with theirs, escaped, since in a shared project others
+--- write them. `assigned_to` comes from people.annotate, escaped.
 local function text(task)
-  local line = task.name .. " " .. task.title
+  local line = escape(task.name) .. " " .. escape(task.title)
   if task.assigned_to then
     line = line .. " [assigned to " .. task.assigned_to .. "]"
   end
   if task.blocked_by and #task.blocked_by > 0 then
     local titles = vim.tbl_map(function(blocker)
-      return blocker.title .. (blocker.assigned_to and (" (" .. blocker.assigned_to .. ")") or "")
+      return escape(blocker.title) .. (blocker.assigned_to and (" (" .. blocker.assigned_to .. ")") or "")
     end, task.blocked_by)
     line = line .. " [blocked by: " .. table.concat(titles, ", ") .. "]"
   end
@@ -19,7 +22,7 @@ local function text(task)
 end
 
 local function split(output)
-  return vim.split(output:gsub("\n+$", ""), "\n", { plain = true })
+  return vim.tbl_map(escape, vim.split(output:gsub("\n+$", ""), "\n", { plain = true }))
 end
 
 local function snacks_pick(snacks, title, tasks, actions, refresh)
@@ -85,7 +88,7 @@ local function snacks_pick(snacks, title, tasks, actions, refresh)
       end
       ctx.preview:set_lines({ "…" })
       require("tracker.cli").run({ "view", name }, {}, function(r)
-        previews[name] = r.ok and split(r.stdout) or { r.error }
+        previews[name] = r.ok and split(r.stdout) or { escape(r.error) }
         -- Only if the picker still shows this task.
         local ok, shown = pcall(function()
           return ctx.picker:current()

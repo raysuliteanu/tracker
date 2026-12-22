@@ -5,8 +5,20 @@ local M = {}
 M.minimum_version = "0.3.0"
 
 function M.check()
-  local health = vim.health
   local cli = require("tracker.cli")
+  -- What tracker prints can hold a project name that someone else chose.
+  local health = {
+    start = vim.health.start,
+    ok = function(message)
+      vim.health.ok(cli.escape(message))
+    end,
+    warn = function(message)
+      vim.health.warn(cli.escape(message))
+    end,
+    error = function(message)
+      vim.health.error(cli.escape(message))
+    end,
+  }
   health.start("tracker")
 
   if vim.fn.has("nvim-0.10") == 1 then

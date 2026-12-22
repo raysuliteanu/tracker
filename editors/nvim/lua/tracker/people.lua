@@ -9,9 +9,17 @@ local M = {}
 --- first, so each project is asked for once until assign asks again.
 M.cache = {}
 
+--- The name of each project in `cache`, as share members gives it.
+M.names = {}
+
 --- The start of a share code, as the CLI shows a person with no name yet.
 local function short_code(code)
-  return (code:match("^(tracker%-share%-1%-[^-]+%-[^-]+)") or code) .. "…"
+  return cli.escape((code:match("^(tracker%-share%-1%-[^-]+%-[^-]+)") or code) .. "…")
+end
+
+--- A display name, escaped: another person chose it.
+local function name_of(person)
+  return type(person.name) == "string" and cli.escape(person.name) or nil
 end
 
 --- Calls `callback(people)` with the people of `project`, false when it is
@@ -27,6 +35,7 @@ function M.of(project, callback, fresh)
     if r.ok then
       local people = r.data.result.data.people
       M.cache[project] = #people > 0 and people or false
+      M.names[project] = r.data.result.data.project_name
     elseif r.code == 2 then
       -- Sync is not enabled, so nothing is shared.
       M.cache[project] = false
@@ -52,10 +61,10 @@ function M.label(people, id)
       if person.me then
         return "me"
       end
-      return type(person.name) == "string" and person.name or short_code(person.share_code)
+      return name_of(person) or short_code(person.share_code)
     end
   end
-  return "unknown person (" .. id:sub(1, 8) .. ")"
+  return "unknown person (" .. cli.escape(id:sub(1, 8)) .. ")"
 end
 
 --- `person` as a choice in the assign picker, with their role and state.
@@ -65,11 +74,11 @@ function M.choice(person)
   local text
   if person.me then
     text = "me"
-    if type(person.name) == "string" then
-      table.insert(notes, person.name)
+    if name_of(person) then
+      table.insert(notes, name_of(person))
     end
   else
-    text = type(person.name) == "string" and person.name or short_code(person.share_code)
+    text = name_of(person) or short_code(person.share_code)
   end
   if person.owner then
     table.insert(notes, "owner")

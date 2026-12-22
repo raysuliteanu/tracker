@@ -1,12 +1,19 @@
 --- A floating window for text from the CLI, such as tracker view.
+local escape = require("tracker.cli").escape
+
 local M = {}
 
---- Shows `lines` in a centred floating window titled `title`; q or <Esc>
+--- Shows `lines` in a centred floating window titled `title`, both escaped,
+--- since in a shared project others write titles and notes; q or <Esc>
 --- closes it.
 ---@param title string
 ---@param lines string[]
 function M.show(title, lines)
+  title = escape(title)
+  lines = vim.tbl_map(escape, lines)
   local buf = vim.api.nvim_create_buf(false, true)
+  -- Notes can hold a line such as "vim: set ...": never a modeline here.
+  vim.bo[buf].modeline = false
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].modifiable = false
   vim.bo[buf].bufhidden = "wipe"

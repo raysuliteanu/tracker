@@ -50,8 +50,10 @@ the help. Finally, `:checkhealth tracker`.
 
 `[task]` defaults to the task name under the cursor, such as `TRK-12` in a
 commit message, or `YC-3` for a shared project with a local alias; with none
-there, the next picker opens, and choosing a task there acts on it. The CLI's warnings, such as a task
-already being active, show as warnings.
+there, the next picker opens, and choosing a task there acts on it. Each of
+the CLI's warning lines shows as a warning, also when a command fails or
+lists tasks: a task already being active, or sync or sharing needing
+attention, such as an invitation that waits for an answer.
 
 ## Keymaps
 
@@ -85,6 +87,10 @@ text in a fenced code block. Write the title on the first line, edit the
 notes if you like, then `:w` or `<C-s>` adds the task; `q` cancels. The file's
 `.tracker.toml` chooses the project. See `:help tracker-selection`.
 
+Everyone a project is shared with reads those notes. Before adding the task
+to a shared project, `:w` asks, naming the project and how many other people
+it is shared with; `confirm_shared_capture = false` turns the question off.
+
 ## Projects
 
 Commands use the project `tracker` chooses for Neovim's current directory: the
@@ -103,6 +109,12 @@ asks once per project in a Neovim session. Sharing itself (share codes,
 invitations, leaving) stays in `tracker share` and the terminal UI. See
 `:help tracker-people`.
 
+In a shared project, other people write titles, notes, labels, display names
+and the project's name. The plugin shows control characters, line breaks and
+text-direction characters in them as escapes such as `\u{1b}`, as `tracker`
+does, never runs them as commands, and ignores modelines in the windows it
+opens.
+
 ## Options
 
 ```lua
@@ -117,6 +129,7 @@ require("tracker").setup({
     assign = { "a", "<A-a>" },
     unassign = { "u", "<A-u>" },
   },
+  confirm_shared_capture = true, -- ask before capturing into a shared project
 })
 ```
 

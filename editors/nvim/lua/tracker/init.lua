@@ -13,10 +13,36 @@ M.options = {
     assign = { "a", "<A-a>" },
     unassign = { "u", "<A-u>" },
   },
+  confirm_shared_capture = true,
 }
 
+local escape = cli.escape
+
+--- Notifies `message`, escaped: it can hold names and titles from others.
+local function notify(message, level)
+  vim.notify(escape(message), level or vim.log.levels.INFO, { title = "Tracker" })
+end
+
 local function notify_error(message)
-  vim.notify(message, vim.log.levels.ERROR, { title = "Tracker" })
+  notify(message, vim.log.levels.ERROR)
+end
+
+--- Notifies the CLI's warnings, such as "INBOX-1 is already active ..." or
+--- the line that says sync or sharing needs attention.
+local function notify_warnings(r)
+  for _, warning in ipairs(r.warnings) do
+    notify(warning, vim.log.levels.WARN)
+  end
+end
+
+--- cli.run, notifying the warnings first. tracker prints the line about sync
+--- or sharing after every command, so an action that runs it more than once
+--- uses this for the first run only.
+local function run(args, opts, callback)
+  cli.run(args, opts, function(r)
+    notify_warnings(r)
+    callback(r)
+  end)
 end
 
 --- Runs tracker and notifies its first line and any warnings, or its error.
@@ -24,28 +50,25 @@ end
 local function run_and_notify(args, then_, opts)
   cli.run(args, opts or {}, function(r)
     if r.ok then
-      vim.notify(r.message or "", vim.log.levels.INFO, { title = "Tracker" })
-      -- Such as "INBOX-1 is already active ...; someone else may be working on it".
-      local warning = vim.trim(r.stderr)
-      if warning ~= "" then
-        vim.notify(warning, vim.log.levels.WARN, { title = "Tracker" })
-      end
+      notify(r.message or "")
+      notify_warnings(r)
       if then_ then
         then_(r)
       end
     else
+      notify_warnings(r)
       notify_error(r.error)
     end
   end)
 end
 
---- `args` with `--project <session project>` after the subcommand, when a
---- session project is set.
+--- `args` with `--project=<session project>` after the subcommand, when a
+--- session project is set. One argument, so that a project name starting
+--- with "-" is not taken for an option.
 local function with_project(args)
   local out = vim.deepcopy(args)
   if M.session_project then
-    table.insert(out, 2, "--project")
-    table.insert(out, 3, M.session_project)
+    table.insert(out, 2, "--project=" .. M.session_project)
   end
   return out
 end
@@ -111,6 +134,51 @@ function M.add(title)
   end)
 end
 
+--- Calls `proceed` when a task added in `dir` goes to a project that is not
+--- shared, or when the user says to add it there anyway: a captured task's
+--- notes hold a file path, lines and a permalink, which everyone the project
+--- is shared with reads.
+local function confirm_shared(dir, proceed)
+  if not M.options.confirm_shared_capture then
+    return proceed()
+  end
+  local people = require("tracker.people")
+  local function ask(prompt)
+    vim.ui.select({ "Add", "Cancel" }, { prompt = escape(prompt) }, function(choice)
+      if choice == "Add" then
+        proceed()
+      end
+    end)
+  end
+  local function check(project)
+    people.of(project, function(found, failed)
+      if found == false then
+        return proceed()
+      elseif found == nil then
+        return ask("Could not tell whether the project is shared (" .. failed.error .. "). Add the task there?")
+      end
+      local others = #vim.tbl_filter(function(person)
+        return not person.me
+      end, found)
+      ask(string.format(
+        "%s is shared with %d other %s, who will read this task's notes: the file, its lines and any link. Add it there?",
+        people.names[project] or "The project",
+        others,
+        others == 1 and "person" or "people"
+      ))
+    end, true)
+  end
+  if M.session_project then
+    return check(M.session_project)
+  end
+  run({ "project" }, { json = true, cwd = dir }, function(r)
+    if not r.ok then
+      return ask("Could not tell whether the project is shared (" .. r.error .. "). Add the task there?")
+    end
+    check(r.data.result.data.id)
+  end)
+end
+
 --- Adds a task from the last Visual selection: a float opens with its text,
 --- file, lines and permalink as notes, to write the title and add.
 function M.add_selection()
@@ -123,8 +191,10 @@ function M.add_selection()
         vim.list_extend(args, { "--notes", notes })
       end
       vim.list_extend(args, { "--", title })
-      -- From the file's directory, so its .tracker.toml chooses the project.
-      run_and_notify(with_project(args), close, { cwd = ctx.dir })
+      confirm_shared(ctx.dir, function()
+        -- From the file's directory, so its .tracker.toml chooses the project.
+        run_and_notify(with_project(args), close, { cwd = ctx.dir })
+      end)
     end)
   end)
 end
@@ -156,7 +226,7 @@ end
 ---@param task string|nil
 function M.view(task)
   with_task(task, "view", function(name)
-    cli.run({ "view", name }, {}, function(r)
+    run({ "view", name }, {}, function(r)
       if not r.ok then
         return notify_error(r.error)
       end
@@ -169,7 +239,7 @@ function M.view(task)
               at = i + 1
             end
           end
-          table.insert(text, at, string.format("%-20s%s", "Made by:", who))
+          table.insert(text, at, string.format("%-20s%s", "Made by:", escape(who)))
         end
         require("tracker.float").show("Tracker: " .. name, text)
       end)
@@ -197,7 +267,7 @@ end
 --- `callback` with how to name the one chosen to tracker assign.
 local function choose_person(name, callback)
   local people = require("tracker.people")
-  cli.run({ "view", name }, { json = true }, function(r)
+  run({ "view", name }, { json = true }, function(r)
     if not r.ok then
       return notify_error(r.error)
     end
@@ -207,7 +277,7 @@ local function choose_person(name, callback)
       end
       local choices = found or { { me = true } }
       vim.ui.select(choices, {
-        prompt = "Tracker: assign " .. name .. " to",
+        prompt = "Tracker: assign " .. escape(name) .. " to",
         format_item = people.choice,
       }, function(person)
         if person then
@@ -244,7 +314,7 @@ end
 
 --- Shows tracker config show and tracker config path together.
 function M.config()
-  cli.run({ "config", "show" }, {}, function(show)
+  run({ "config", "show" }, {}, function(show)
     if not show.ok then
       return notify_error(show.error)
     end
@@ -265,13 +335,14 @@ function pick_from(args, title, confirm)
   if M.session_project then
     title = title .. " (" .. M.session_project .. ")"
   end
+  title = escape(title)
   local people = require("tracker.people")
-  cli.run(args, { json = true }, function(r)
+  run(args, { json = true }, function(r)
     if not r.ok then
       return notify_error(r.error)
     end
     if #r.data.result.data == 0 then
-      return vim.notify("no tasks", vim.log.levels.INFO, { title = "Tracker" })
+      return notify("no tasks")
     end
     people.annotate(r.data.result.data, function(tasks)
       show_picker(title, tasks, args, confirm)
@@ -339,7 +410,7 @@ end
 M.session_project = nil
 
 local function notify_session_project(name)
-  vim.notify("project " .. name .. " for this Neovim session", vim.log.levels.INFO, { title = "Tracker" })
+  notify("project " .. name .. " for this Neovim session")
 end
 
 --- Says which project applies without a session project, and why.
@@ -347,12 +418,12 @@ local function notify_cleared(default)
   cli.run({ "config", "path" }, { json = true }, function(paths)
     local file = paths.ok and paths.data.result.data.project_file
     if file then
-      return vim.notify("no session project: using " .. default .. " from " .. file, vim.log.levels.INFO, { title = "Tracker" })
+      return notify("no session project: using " .. default .. " from " .. file)
     end
     cli.run({ "config", "show" }, { json = true }, function(show)
       local configured = show.ok and show.data.result.data.values.default_project
       local where = configured and "from default_project in the config" or "(no default project)"
-      vim.notify("no session project: using " .. default .. " " .. where, vim.log.levels.INFO, { title = "Tracker" })
+      notify("no session project: using " .. default .. " " .. where)
     end)
   end)
 end
@@ -365,7 +436,7 @@ function M.project(name)
     M.session_project = name
     return notify_session_project(name)
   end
-  cli.run({ "project", "list" }, { json = true }, function(r)
+  run({ "project", "list" }, { json = true }, function(r)
     if not r.ok then
       return notify_error(r.error)
     end
@@ -383,7 +454,7 @@ function M.project(name)
         if item.clear then
           return "No session project"
         end
-        local text = string.format("%s %s (%d open)", item.key, item.name, item.open_tasks)
+        local text = string.format("%s %s (%d open)", escape(item.key), escape(item.name), item.open_tasks)
         if item.default then
           text = text .. " (default)"
         end
@@ -442,7 +513,7 @@ local keymap_names = {
   p = { "project", "project for this session" },
 }
 
----@param opts { cmd?: string, env?: table, keymaps?: boolean, prefix?: string, picker_keys?: table }|nil
+---@param opts { cmd?: string, env?: table, keymaps?: boolean, prefix?: string, picker_keys?: table, confirm_shared_capture?: boolean }|nil
 function M.setup(opts)
   opts = opts or {}
   M.options = vim.tbl_deep_extend("force", M.options, opts)

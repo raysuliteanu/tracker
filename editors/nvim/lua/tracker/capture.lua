@@ -137,6 +137,7 @@ end
 ---@param on_save fun(title: string, notes: string, close: fun())
 function M.edit(notes, on_save)
   local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].modeline = false
   local lines = vim.list_extend({ "", "" }, vim.split(notes, "\n", { plain = true }))
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.api.nvim_buf_set_name(buf, "tracker://new-task/" .. buf)
