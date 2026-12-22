@@ -31,6 +31,7 @@ fn defaults_serve_sqlite_on_localhost() {
     );
     assert!(!settings.config.invite_required);
     assert!(settings.config.trusted_proxies.is_empty());
+    assert!(settings.config.sharing, "every sharing route is served");
 }
 
 #[test]
@@ -46,6 +47,7 @@ fn every_setting_can_be_given() {
             ("TRACKER_SERVER_INVITE_REQUIRED", "1"),
             ("TRACKER_SERVER_TRUSTED_PROXIES", "10.0.0.0/8, fd00::1"),
             ("TRACKER_SERVER_MAX_OP_BYTES", "131072"),
+            ("TRACKER_SERVER_MAX_PROJECT_BYTES", "1048576"),
         ],
         &["serve"],
     )
@@ -56,6 +58,7 @@ fn every_setting_can_be_given() {
     assert!(settings.config.invite_required);
     assert_eq!(settings.config.trusted_proxies.len(), 2);
     assert_eq!(settings.config.max_ciphertext_bytes, 131_072);
+    assert_eq!(settings.config.sharing_limits.max_project_bytes, 1_048_576);
 }
 
 #[test]
@@ -106,6 +109,23 @@ fn bad_settings_are_named() {
             vec![ORIGIN, ("TRACKER_SERVER_MAX_OP_BYTES", "64k")],
             vec![],
             "TRACKER_SERVER_MAX_OP_BYTES",
+        ),
+        // Below one batch, a push could be refused however empty the project.
+        (
+            vec![ORIGIN, ("TRACKER_SERVER_MAX_PROJECT_BYTES", "1048575")],
+            vec![],
+            "TRACKER_SERVER_MAX_PROJECT_BYTES",
+        ),
+        // At the account quota, members could use up the owner's storage.
+        (
+            vec![ORIGIN, ("TRACKER_SERVER_MAX_PROJECT_BYTES", "1073741824")],
+            vec![],
+            "TRACKER_SERVER_MAX_PROJECT_BYTES",
+        ),
+        (
+            vec![ORIGIN, ("TRACKER_SERVER_MAX_PROJECT_BYTES", "256M")],
+            vec![],
+            "TRACKER_SERVER_MAX_PROJECT_BYTES",
         ),
     ] {
         let error = parse(&vars, &args).expect_err("bad settings");

@@ -120,6 +120,7 @@ The command prints the code once; the relay stores only its digest.
 | `TRACKER_SERVER_DATABASE` | A SQLite path, or a `postgresql://` URL. | `tracker-server.sqlite3` |
 | `TRACKER_SERVER_INVITE_REQUIRED` | `1` to require an invite code to create an account. | `0` |
 | `TRACKER_SERVER_MAX_OP_BYTES` | The largest encrypted change the relay accepts, from 65536 to 1048576. Raise it only if a device reports changes too large to send, which can happen for tasks created before Tracker limited field sizes. Never lower it once changes are stored. | `65536` |
+| `TRACKER_SERVER_MAX_PROJECT_BYTES` | The most ciphertext one shared project may hold, from 1048576 to just below the 1 GiB account quota. Its bytes also count against the owner's quota; this limit keeps the members of one project from using up the owner's storage for the others. | `268435456` |
 | `TRACKER_SERVER_LOG` | Log filter, such as `info` or `debug`. | `info` |
 | `TRACKER_SERVER_LOG_FORMAT` | `text`, or `json` for a log collector. | `text` |
 | `TRACKER_SERVER_LOG_DETAIL` | `short`, or `full` to keep whole account and device IDs and client addresses during an investigation (see Logs). | `short` |
@@ -131,9 +132,11 @@ For sharing, it also limits each account to 600 key bundle fetches, 100
 device registrations from another device's record, 100 roster creations and
 600 invitations posted to mailboxes an hour; it refuses such a registration
 once the account has 100 devices, a new roster once it owns 1,000, and a new
-invitation once 1,000 it sent wait in mailboxes. Roster entries count against
-the owner's 1 GiB, and invitations against the sender's until the recipient
-deletes them.
+invitation once 1,000 it sent wait in mailboxes. Roster entries and every
+change pushed to a shared project count against the owner's 1 GiB, and
+invitations against the sender's until the recipient deletes them. New changes
+count against the hourly limit of the account that pushes them, owner or
+member.
 Like the address limits, the hourly ones are counted in each relay process.
 
 ## Logs

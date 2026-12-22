@@ -31,8 +31,8 @@ use tracker_proto::{
 use crate::{
     limits::{RateLimits, SharingLimits},
     storage::{
-        ChallengeUse, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota, RosterQuota,
-        Storage, StorageError,
+        ChallengeUse, Charge, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota,
+        RosterQuota, Storage, StorageError,
     },
 };
 
@@ -73,6 +73,12 @@ pub struct Config {
     pub quota: Quota,
     pub rate_limits: RateLimits,
     pub sharing_limits: SharingLimits,
+    /// Whether `Info` reports that the relay serves the sharing routes. The
+    /// routes are served either way; a client sends no sharing request to a
+    /// relay that does not report them. The relay's settings turn it on.
+    /// `Config::new` leaves it off, so that a relay embedded in tests behaves
+    /// as one from before sharing unless a test turns it on.
+    pub sharing: bool,
     /// How much personal metadata the logs keep.
     pub log_detail: crate::LogDetail,
     /// Proxies whose `X-Forwarded-For` header names the client. Trust no
@@ -99,6 +105,7 @@ impl Config {
                 challenges_per_minute: 20,
             },
             sharing_limits: SharingLimits::default(),
+            sharing: false,
             trusted_proxies: Vec::new(),
         }
     }
@@ -542,9 +549,7 @@ pub(crate) async fn info<S: Storage>(State(state): State<AppState<S>>) -> Json<I
         max_ciphertext_bytes: config.max_ciphertext_bytes,
         max_batch_envelopes: config.max_batch_envelopes,
         max_batch_bytes: config.max_batch_bytes,
-        // Not until every sharing route is served (TRK-210): a client that
-        // sees `true` may call any of them.
-        sharing: false,
+        sharing: config.sharing,
     })
 }
 
@@ -695,17 +700,53 @@ pub(crate) async fn push<S: Storage>(
     Path(stream): Path<String>,
     body: Bytes,
 ) -> Result<Json<PushResult>, ApiError> {
-    let (account, device) = authenticate(&state, &headers).await?;
+    let (bearer, device) = authenticate(&state, &headers).await?;
     let stream: StreamId = stream.parse().map_err(|_| invalid_request())?;
-    let push: Push = parse(&body)?;
+    let push = checked_push(&state, &body)?;
+    // The bearer's own stream: shared, if it has a roster.
+    match state.storage.roster(&bearer, &stream).await? {
+        Some(roster) => push_shared(&state, &bearer, &roster, push).await,
+        None => push_own(&state, &bearer, &device, &stream, push).await,
+    }
+    .map(Json)
+}
+
+/// A push to a shared project stream, addressed by its owner
+/// (docs/sync-wire-protocol.md, "Shared project streams"). To a bearer that
+/// the stream's roster does not list, the stream looks exactly like one that
+/// does not exist.
+pub(crate) async fn shared_push<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path((owner, stream)): Path<(String, String)>,
+    body: Bytes,
+) -> Result<Json<PushResult>, ApiError> {
+    let (bearer, _) = authenticate(&state, &headers).await?;
+    let owner: SyncAccountId = owner.parse().map_err(|_| invalid_request())?;
+    let stream: StreamId = stream.parse().map_err(|_| invalid_request())?;
+    let push = checked_push(&state, &body)?;
+    let roster = state
+        .storage
+        .roster(&owner, &stream)
+        .await?
+        .filter(|roster| roster.account(&bearer).is_some());
+    let Some(roster) = roster else {
+        crate::logging::record_reason("no roster for the stream lists the bearer");
+        return Err(not_found());
+    };
+    push_shared(&state, &bearer, &roster, push).await.map(Json)
+}
+
+/// A push with each envelope's version, and the batch's sizes, checked: the
+/// checks that do not depend on the stream.
+fn checked_push<S>(state: &AppState<S>, body: &Bytes) -> Result<Push, ApiError> {
+    let push: Push = parse(body)?;
     if let Some(index) = push
         .envelopes
         .iter()
         .position(|envelope| envelope.v != VERSION)
     {
-        return Err(
-            ApiError(StatusCode::BAD_REQUEST, ErrorCode::UnsupportedVersion, None).at(index),
-        );
+        return Err(unsupported_version().at(index));
     }
     let config = &state.config;
     if push.envelopes.len() as u64 > config.max_batch_envelopes {
@@ -724,6 +765,19 @@ pub(crate) async fn push<S: Storage>(
     if sizes.sum::<u64>() > config.max_batch_bytes {
         return Err(too_large());
     }
+    Ok(push)
+}
+
+/// A push to a stream that is not shared: every envelope is signed by the
+/// bearer's own device ("Streams and sequences").
+async fn push_own<S: Storage>(
+    state: &AppState<S>,
+    account: &SyncAccountId,
+    device: &DeviceId,
+    stream: &StreamId,
+    push: Push,
+) -> Result<PushResult, ApiError> {
+    let (account, device, stream) = (*account, *device, *stream);
     let stored = state
         .storage
         .account(&account)
@@ -766,11 +820,107 @@ pub(crate) async fn push<S: Storage>(
             &stream,
             &push.envelopes,
             push.if_head,
-            config.quota,
+            state.config.quota,
             now()?,
         )
         .await?;
-    Ok(Json(PushResult { entries }))
+    Ok(PushResult { entries })
+}
+
+/// A push to a shared project stream by `bearer`, an account that `roster`
+/// lists, through either route. In place of "matching signer and bearer
+/// device": each envelope is signed by an enrolled device of some account on
+/// the roster, at a key epoch within that account's membership and not above
+/// the roster epoch. So a member can return another member's envelope
+/// unchanged, which repair needs.
+async fn push_shared<S: Storage>(
+    state: &AppState<S>,
+    bearer: &SyncAccountId,
+    roster: &RosterChain,
+    push: Push,
+) -> Result<PushResult, ApiError> {
+    let (owner, stream) = (roster.owner(), roster.stream());
+    // A roster's stream is never a keyring, so a push to it has no head.
+    if push.if_head.is_some() {
+        return Err(invalid_request());
+    }
+    // The enrolled devices with each ID among the roster's accounts, with
+    // the lowest key epoch of each one's account: 1 for the owner.
+    let mut signers: std::collections::HashMap<DeviceId, Vec<(DeviceKey, u32)>> =
+        std::collections::HashMap::new();
+    for (index, envelope) in push.envelopes.iter().enumerate() {
+        if envelope.stream != stream {
+            crate::logging::record_reason("envelope names another stream than the path");
+            return Err(invalid_envelope().at(index));
+        }
+        let header = envelope
+            .header(owner)
+            .map_err(|_| invalid_envelope().at(index))?;
+        if let std::collections::hash_map::Entry::Vacant(slot) = signers.entry(envelope.device) {
+            let devices = state
+                .storage
+                .roster_devices(&owner, &stream, &envelope.device)
+                .await?
+                .into_iter()
+                .filter_map(|(account, device)| {
+                    let first = if account == owner {
+                        1
+                    } else {
+                        roster.account(&account)?.epoch
+                    };
+                    Some((device.device_key, first))
+                })
+                .collect();
+            slot.insert(devices);
+        }
+        let frame = header.signature_frame(&envelope.ciphertext);
+        // If several accounts have a device that verifies, the widest of
+        // their ranges applies; clients decide the signer.
+        let first_epoch = signers
+            .get(&envelope.device)
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| {
+                VerifyingKey::from_bytes(key.as_bytes())
+                    .and_then(|key| {
+                        key.verify_strict(&frame, &Signature::from_bytes(envelope.sig.as_bytes()))
+                    })
+                    .is_ok()
+            })
+            .map(|&(_, first)| first)
+            .min();
+        let Some(first_epoch) = first_epoch else {
+            crate::logging::record_reason(
+                "envelope is not signed by an enrolled device of an account on the roster",
+            );
+            return Err(invalid_envelope().at(index));
+        };
+        if envelope.key_epoch < first_epoch || envelope.key_epoch > roster.epoch() {
+            crate::logging::record_reason(
+                "envelope key epoch is outside its signer's membership or above the roster epoch",
+            );
+            return Err(invalid_envelope().at(index));
+        }
+    }
+    let charge = Charge {
+        pusher: *bearer,
+        quota: state.config.quota,
+        max_stream_bytes: Some(state.config.sharing_limits.max_project_bytes),
+    };
+    let entries = state
+        .storage
+        .append_charged(&owner, &stream, &push.envelopes, None, charge, now()?)
+        .await
+        .map_err(|error| {
+            refused(
+                error,
+                &[(
+                    StorageError::QuotaExceeded,
+                    "owner's stored bytes, project's bytes or bearer's new ops are used",
+                )],
+            )
+        })?;
+    Ok(PushResult { entries })
 }
 
 /// A body read up to its route's limit. A longer one is `413 too_large`.

@@ -552,3 +552,231 @@ fn mailbox_lines_name_the_bearer_and_never_both_sender_and_recipient() {
         assert!(!line.contains(&id.to_string()), "an invitation ID: {line}");
     }
 }
+
+#[test]
+fn no_line_of_a_whole_shared_scenario_names_both_an_owner_and_a_member() {
+    let relay = Relay::start(&[]);
+    let alice = Client::new(1, 11);
+    let bob = Client::new(2, 21);
+    let carol = Client::new(3, 31);
+    let alices = relay.enroll(&alice);
+    let bobs = relay.enroll(&bob);
+    let carols = relay.enroll(&carol);
+    let bearer = |token: &str| format!("Authorization: Bearer {token}\r\n");
+    let stream = tracker_proto::StreamId::from_bytes([200; 32]);
+    let owner = alice.account_id();
+    let mut responses = Vec::new();
+    let mut send = |method: &str, path: &str, body: String, token: &str, status: &str| {
+        let response = relay.send(method, path, &body, &bearer(token));
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status}")),
+            "{method} {path}: {response}"
+        );
+        responses.push(request_id(&response));
+    };
+
+    // Key bundles, published and fetched both ways.
+    for (client, token) in [(&alice, &alices), (&bob, &bobs)] {
+        let mut bundle = client.bundle(1, &[(1, 1, 1216)]);
+        client.sign(&mut bundle);
+        send("PUT", "/v1/keys", json!(bundle).to_string(), token, "200");
+    }
+    send(
+        "GET",
+        &format!("/v1/accounts/{}/keys", bob.account_id()),
+        String::new(),
+        &alices,
+        "200",
+    );
+    send(
+        "GET",
+        &format!("/v1/accounts/{owner}/keys"),
+        String::new(),
+        &bobs,
+        "200",
+    );
+    // The roster, its invitation, and the member's reads.
+    let first = alice.roster_entry(
+        stream,
+        1,
+        tracker_proto::RosterHash::ZERO,
+        &alice.owner_record(1, 1),
+    );
+    let second = alice.roster_entry(
+        stream,
+        2,
+        first.chain_hash().expect("version 1"),
+        &bob.member_record(2, 2),
+    );
+    let roster = format!("/v1/accounts/{owner}/streams/{stream}/roster");
+    for (entry, head) in [(&first, "0"), (&second, "1")] {
+        let body = json!({ "entry": entry, "if_head": head }).to_string();
+        send("POST", &roster, body, &alices, "200");
+    }
+    let invitation = json!(alice.invitation(bob.account_id(), stream, 7)).to_string();
+    send(
+        "POST",
+        &format!("/v1/accounts/{}/mailbox", bob.account_id()),
+        invitation,
+        &alices,
+        "200",
+    );
+    send("GET", "/v1/mailbox", String::new(), &bobs, "200");
+    let id = tracker_proto::InvitationId::from_bytes([7; 32]);
+    send(
+        "DELETE",
+        &format!("/v1/mailbox/{id}"),
+        String::new(),
+        &bobs,
+        "200",
+    );
+    send(
+        "GET",
+        &format!("{roster}?after=0"),
+        String::new(),
+        &bobs,
+        "200",
+    );
+    // Devices of each other, read and registered.
+    let device = DeviceId::from_bytes([21; 16]);
+    send(
+        "GET",
+        &format!("/v1/accounts/{}/devices/{device}", bob.account_id()),
+        String::new(),
+        &alices,
+        "200",
+    );
+    let forgotten = json!({ "device": Client::new(2, 22).device_record() }).to_string();
+    send(
+        "POST",
+        &format!("/v1/accounts/{}/devices", bob.account_id()),
+        forgotten,
+        &alices,
+        "200",
+    );
+    // Pushes by the member and the owner, through both routes, and pulls.
+    let shared = format!("/v1/accounts/{owner}/streams/{stream}");
+    let push = |client: &Client, op: u8, epoch: u32| {
+        json!({ "envelopes": [client.envelope_for(owner, stream, op, epoch)] }).to_string()
+    };
+    send(
+        "POST",
+        &format!("{shared}/ops"),
+        push(&bob, 1, 2),
+        &bobs,
+        "200",
+    );
+    send(
+        "POST",
+        &format!("{shared}/ops"),
+        push(&bob, 2, 1),
+        &bobs,
+        "403",
+    );
+    send(
+        "POST",
+        &format!("{shared}/ops"),
+        push(&alice, 3, 2),
+        &alices,
+        "200",
+    );
+    send(
+        "POST",
+        &format!("/v1/streams/{stream}/ops"),
+        push(&bob, 1, 2),
+        &alices,
+        "200",
+    );
+    send(
+        "GET",
+        &format!("{shared}?after=0"),
+        String::new(),
+        &bobs,
+        "200",
+    );
+    send(
+        "GET",
+        &format!("/v1/streams/{stream}?after=0"),
+        String::new(),
+        &alices,
+        "200",
+    );
+    // A stranger, refused on each route about the project.
+    send(
+        "POST",
+        &format!("{shared}/ops"),
+        push(&carol, 4, 2),
+        &carols,
+        "404",
+    );
+    send(
+        "GET",
+        &format!("{shared}?after=0"),
+        String::new(),
+        &carols,
+        "404",
+    );
+    send(
+        "GET",
+        &format!("{roster}?after=0"),
+        String::new(),
+        &carols,
+        "404",
+    );
+    let owners_device = DeviceId::from_bytes([11; 16]);
+    send(
+        "GET",
+        &format!("/v1/accounts/{owner}/devices/{owners_device}"),
+        String::new(),
+        &bobs,
+        "200",
+    );
+    send(
+        "GET",
+        &format!("/v1/accounts/{owner}/devices/{owners_device}"),
+        String::new(),
+        &carols,
+        "404",
+    );
+    let ids = responses;
+    let logs = relay.logs();
+
+    for id in &ids {
+        let line = logs
+            .lines()
+            .find(|line| line.contains(id.as_str()) && line.contains(" request "))
+            .unwrap_or_else(|| panic!("no request line for {id} in\n{logs}"));
+        assert!(line.contains("route=\""), "{line}");
+    }
+    let refused = logs
+        .lines()
+        .find(|line| line.contains("status=403"))
+        .expect("the refused push");
+    assert!(
+        refused.contains("outside its signer's membership"),
+        "{refused}"
+    );
+    assert!(
+        logs.contains("route=\"/v1/accounts/{account}/streams/{stream}/ops\""),
+        "{logs}"
+    );
+    for line in logs.lines() {
+        for (one, other) in [(&alice, &bob), (&alice, &carol), (&bob, &carol)] {
+            assert!(
+                !(line.contains(&hex(one, 4)) && line.contains(&hex(other, 4))),
+                "a line names two accounts: {line}"
+            );
+        }
+        for client in [&alice, &bob, &carol] {
+            assert!(
+                !line.contains(&hex(client, 32))
+                    && !line.contains(&client.account_id().to_string()),
+                "a full account ID: {line}"
+            );
+        }
+        assert!(
+            !line.contains(&stream.to_string()) && !line.contains(&id.to_string()),
+            "a project's or an invitation's ID: {line}"
+        );
+    }
+}

@@ -50,6 +50,11 @@ pub struct SharingLimits {
     /// The invitations an account may have in mailboxes at once, waiting for
     /// their recipients.
     pub max_invitations: u32,
+    /// The ciphertext bytes that the stream of one shared project may hold.
+    /// They count against the owner's quota too; this limit, below it, keeps
+    /// the members of one project from using up the owner's storage for the
+    /// others.
+    pub max_project_bytes: u64,
 }
 
 impl Default for SharingLimits {
@@ -62,6 +67,7 @@ impl Default for SharingLimits {
             max_rosters: 1000,
             mailbox_posts_per_hour: 600,
             max_invitations: 1000,
+            max_project_bytes: 256 * 1024 * 1024,
         }
     }
 }

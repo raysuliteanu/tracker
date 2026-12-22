@@ -30,6 +30,7 @@ fn help_prints_the_commands_and_settings_without_any_set() {
             "TRACKER_SERVER_DATABASE",
             "TRACKER_SERVER_INVITE_REQUIRED",
             "TRACKER_SERVER_MAX_OP_BYTES",
+            "TRACKER_SERVER_MAX_PROJECT_BYTES",
             "TRACKER_SERVER_TRUSTED_PROXIES",
         ] {
             assert!(

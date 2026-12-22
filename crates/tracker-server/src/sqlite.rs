@@ -15,12 +15,13 @@ use tracker_proto::{
 };
 
 use crate::storage::{
-    BundlePut, ChallengeUse, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota,
+    BundlePut, ChallengeUse, Charge, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota,
     Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage, Usage,
-    action_from, action_name, backend, charge, charge_bytes, check_unique_op_ids, count_from_db,
-    fixed, from_db, invitation_bytes, kind_from, new_bytes, plan_append, plan_bundle_put,
-    recharge_bytes, resumed_roster, roster_entry_bytes, stored_bundle, stored_invitation,
-    stored_roster_account, stored_roster_entry, time_to_db, to_db,
+    action_from, action_name, backend, charge_append, charge_bytes, check_stream_bytes,
+    check_unique_op_ids, count_from_db, fixed, from_db, invitation_bytes, kind_from, new_bytes,
+    plan_append, plan_bundle_put, recharge_bytes, resumed_roster, roster_entry_bytes,
+    stored_bundle, stored_invitation, stored_roster_account, stored_roster_entry, time_to_db,
+    to_db,
 };
 
 /// Applied in order, by `PRAGMA user_version`, and never edited once released.
@@ -158,6 +159,13 @@ CREATE TABLE invitations (
     created_at INTEGER NOT NULL DEFAULT (unixepoch()),
     PRIMARY KEY (sender_id, stream_id, recipient_id),
     UNIQUE (recipient_id, invitation_id)
+);
+"#,
+    r#"
+ALTER TABLE streams ADD COLUMN stored_bytes INTEGER NOT NULL DEFAULT 0;
+UPDATE streams SET stored_bytes = (
+    SELECT COALESCE(SUM(length(e.ciphertext)), 0) FROM entries e
+    WHERE e.account_id = streams.account_id AND e.stream_id = streams.stream_id
 );
 "#,
 ];
@@ -544,13 +552,13 @@ impl Storage for SqliteStorage {
             .await
     }
 
-    async fn append(
+    async fn append_charged(
         &self,
         account: &SyncAccountId,
         stream: &StreamId,
         envelopes: &[Envelope],
         if_head: Option<Sequence>,
-        quota: Quota,
+        charge: Charge,
         now: u64,
     ) -> Result<Vec<Entry>, StorageError> {
         check_unique_op_ids(envelopes)?;
@@ -573,11 +581,11 @@ impl Storage for SqliteStorage {
                         backend(error)
                     }
                 })?;
-            let head: i64 = transaction
+            let (head, stream_bytes): (i64, i64) = transaction
                 .query_row(
-                    "SELECT head FROM streams WHERE account_id = ?1 AND stream_id = ?2",
+                    "SELECT head, stored_bytes FROM streams WHERE account_id = ?1 AND stream_id = ?2",
                     params![account.as_bytes(), stream.as_bytes()],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(backend)?;
             let mut existing = HashMap::new();
@@ -602,40 +610,27 @@ impl Storage for SqliteStorage {
                 }
             }
             let plan = plan_append(from_db(head)?, &envelopes, &existing, if_head)?;
+            let added_bytes = new_bytes(&plan);
             if !plan.new.is_empty() {
-                let usage = transaction
-                    .query_row(
-                        "SELECT stored_bytes, window_start, window_ops FROM accounts
-                         WHERE account_id = ?1",
-                        [account.as_bytes()],
-                        |row| {
-                            Ok(Usage {
-                                bytes: count_from_db(row.get(0)?),
-                                window_start: count_from_db(row.get(1)?),
-                                window_ops: count_from_db(row.get(2)?),
-                            })
-                        },
-                    )
-                    .map_err(backend)?;
-                let usage = charge(
-                    usage,
-                    new_bytes(&plan),
+                check_stream_bytes(count_from_db(stream_bytes), added_bytes, charge.max_stream_bytes)?;
+                let owner = usage_from(&transaction, &account)?;
+                let pusher = if charge.pusher == account {
+                    None
+                } else {
+                    Some(usage_from(&transaction, &charge.pusher)?)
+                };
+                let (owner, pusher) = charge_append(
+                    owner,
+                    pusher,
+                    added_bytes,
                     plan.new.len() as u64,
-                    quota,
+                    charge.quota,
                     now,
                 )?;
-                transaction
-                    .execute(
-                        "UPDATE accounts SET stored_bytes = ?2, window_start = ?3, window_ops = ?4
-                         WHERE account_id = ?1",
-                        params![
-                            account.as_bytes(),
-                            time_to_db(usage.bytes),
-                            time_to_db(usage.window_start),
-                            time_to_db(usage.window_ops),
-                        ],
-                    )
-                    .map_err(backend)?;
+                store_usage(&transaction, &account, owner)?;
+                if let Some(pusher) = pusher {
+                    store_usage(&transaction, &charge.pusher, pusher)?;
+                }
             }
             {
                 let mut insert = transaction
@@ -666,9 +661,15 @@ impl Storage for SqliteStorage {
             if let Some((head, head_op)) = plan.head {
                 transaction
                     .execute(
-                        "UPDATE streams SET head = ?3, head_op = ?4
+                        "UPDATE streams SET head = ?3, head_op = ?4, stored_bytes = stored_bytes + ?5
                          WHERE account_id = ?1 AND stream_id = ?2",
-                        params![account.as_bytes(), stream.as_bytes(), to_db(head), head_op.as_bytes()],
+                        params![
+                            account.as_bytes(),
+                            stream.as_bytes(),
+                            to_db(head),
+                            head_op.as_bytes(),
+                            time_to_db(added_bytes),
+                        ],
                     )
                     .map_err(backend)?;
             }
@@ -1279,6 +1280,51 @@ impl Storage for SqliteStorage {
         .await
     }
 
+    async fn roster_devices(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        device: &DeviceId,
+    ) -> Result<Vec<(SyncAccountId, Device)>, StorageError> {
+        let (owner, stream, device) = (*owner, *stream, *device);
+        self.run(move |connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT d.account_id, d.device_key, d.certificate
+                     FROM roster_members m JOIN devices d
+                        ON d.account_id = m.account_id AND d.device_id = ?3
+                     WHERE m.owner_id = ?1 AND m.stream_id = ?2
+                     ORDER BY m.idx",
+                )
+                .map_err(backend)?;
+            statement
+                .query_map(
+                    params![owner.as_bytes(), stream.as_bytes(), device.as_bytes()],
+                    |row| {
+                        Ok((
+                            row.get::<_, Vec<u8>>(0)?,
+                            row.get::<_, Vec<u8>>(1)?,
+                            row.get::<_, Vec<u8>>(2)?,
+                        ))
+                    },
+                )
+                .map_err(backend)?
+                .map(|row| {
+                    let (account, key, certificate) = row.map_err(backend)?;
+                    Ok((
+                        SyncAccountId::from_bytes(fixed(account)?),
+                        Device {
+                            device_id: device,
+                            device_key: DeviceKey::from_bytes(fixed(key)?),
+                            certificate: Certificate::from_bytes(fixed(certificate)?),
+                        },
+                    ))
+                })
+                .collect()
+        })
+        .await
+    }
+
     async fn delete_invitation(
         &self,
         account: &SyncAccountId,
@@ -1356,6 +1402,46 @@ fn invitation_where(
         .optional()
         .map_err(backend)?
         .transpose()
+}
+
+/// An account's stored bytes and hourly op count. A missing account is
+/// `NotFound`.
+fn usage_from(connection: &Connection, account: &SyncAccountId) -> Result<Usage, StorageError> {
+    connection
+        .query_row(
+            "SELECT stored_bytes, window_start, window_ops FROM accounts WHERE account_id = ?1",
+            [account.as_bytes()],
+            |row| {
+                Ok(Usage {
+                    bytes: count_from_db(row.get(0)?),
+                    window_start: count_from_db(row.get(1)?),
+                    window_ops: count_from_db(row.get(2)?),
+                })
+            },
+        )
+        .optional()
+        .map_err(backend)?
+        .ok_or(StorageError::NotFound)
+}
+
+fn store_usage(
+    connection: &Connection,
+    account: &SyncAccountId,
+    usage: Usage,
+) -> Result<(), StorageError> {
+    connection
+        .execute(
+            "UPDATE accounts SET stored_bytes = ?2, window_start = ?3, window_ops = ?4
+             WHERE account_id = ?1",
+            params![
+                account.as_bytes(),
+                time_to_db(usage.bytes),
+                time_to_db(usage.window_start),
+                time_to_db(usage.window_ops),
+            ],
+        )
+        .map_err(backend)?;
+    Ok(())
 }
 
 fn roster_from(

@@ -27,6 +27,10 @@ Settings, from environment variables:
                                   account [default: 0]
   TRACKER_SERVER_MAX_OP_BYTES     The largest encrypted change accepted, from
                                   65536 to 1048576 [default: 65536]
+  TRACKER_SERVER_MAX_PROJECT_BYTES
+                                  The most encrypted bytes one shared project
+                                  may hold, from 1048576 to below the 1 GiB
+                                  account quota [default: 268435456]
   TRACKER_SERVER_TRUSTED_PROXIES  Comma-separated proxy addresses or networks
                                   whose X-Forwarded-For names the client
   TRACKER_SERVER_LOG              Log filter, such as info or debug
@@ -102,6 +106,8 @@ impl Settings {
             .parse()
             .map_err(|error| format!("TRACKER_SERVER_ORIGIN: {error}"))?;
         let mut config = Config::new(origin);
+        // The binary serves every sharing route.
+        config.sharing = true;
         config.invite_required = match var("TRACKER_SERVER_INVITE_REQUIRED").as_deref() {
             None | Some("0") => false,
             Some("1") => true,
@@ -129,6 +135,23 @@ impl Settings {
                         "TRACKER_SERVER_MAX_OP_BYTES must be a number of bytes from {} to {}",
                         range.start(),
                         range.end()
+                    )
+                })?;
+        }
+        if let Some(value) = var("TRACKER_SERVER_MAX_PROJECT_BYTES") {
+            // At least one batch, so that any push can be stored; below the
+            // account quota, so that members cannot use up the owner's
+            // storage for other projects.
+            let range = config.max_batch_bytes..config.quota.max_bytes;
+            config.sharing_limits.max_project_bytes = value
+                .parse()
+                .ok()
+                .filter(|bytes| range.contains(bytes))
+                .ok_or_else(|| {
+                    format!(
+                        "TRACKER_SERVER_MAX_PROJECT_BYTES must be a number of bytes from {} to {}",
+                        range.start,
+                        range.end - 1
                     )
                 })?;
         }

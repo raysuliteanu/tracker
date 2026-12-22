@@ -92,6 +92,20 @@ async fn info_describes_the_relay() {
 }
 
 #[tokio::test]
+async fn info_reports_sharing_when_the_relay_serves_it() {
+    let (app, _) = app_with(Config {
+        sharing: true,
+        ..Config::new(ORIGIN.parse().expect("origin"))
+    })
+    .await;
+
+    let (status, body) = call(&app, "GET", "/v1/info", None, None).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["sharing"], json!(true));
+}
+
+#[tokio::test]
 async fn pushed_entries_are_pulled_after_a_cursor() {
     let (app, _) = app(false).await;
     let (client, token) = enrolled(&app).await;

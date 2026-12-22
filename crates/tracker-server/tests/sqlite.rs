@@ -186,3 +186,74 @@ async fn two_instances_append_one_roster_entry_at_each_index() {
     assert_eq!(page.head.get(), 10);
     assert_eq!(page.entries.len(), 10);
 }
+
+#[tokio::test]
+async fn a_migrated_stream_counts_the_bytes_it_held() {
+    let directory = tempfile::tempdir().expect("temp directory");
+    let path = directory.path().join("relay.sqlite3");
+    let storage = SqliteStorage::open(&path).await.expect("open");
+    support::create(&storage, &new_account(1))
+        .await
+        .expect("create");
+    let stream = project(1);
+    let held = [envelope(stream, 1), envelope(stream, 2)];
+    support::append(&storage, &account_id(1), &stream, &held, None)
+        .await
+        .expect("append");
+    drop(storage);
+    // Back to the schema before streams counted their bytes.
+    rusqlite::Connection::open(&path)
+        .expect("connect")
+        .execute_batch(
+            "ALTER TABLE streams DROP COLUMN stored_bytes;
+             PRAGMA user_version = 6;",
+        )
+        .expect("downgrade");
+
+    let storage = SqliteStorage::open(&path).await.expect("migrate");
+    let limited = |max| support::limited_to(1, max);
+    let third = [envelope(stream, 3)];
+    assert_eq!(
+        storage
+            .append_charged(
+                &account_id(1),
+                &stream,
+                &third,
+                None,
+                limited(119),
+                support::NOW
+            )
+            .await,
+        Err(StorageError::QuotaExceeded),
+        "the 80 bytes held count"
+    );
+    storage
+        .append_charged(
+            &account_id(1),
+            &stream,
+            &third,
+            None,
+            limited(120),
+            support::NOW,
+        )
+        .await
+        .expect("120 bytes fit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_instances_push_to_each_others_shared_streams() {
+    let directory = tempfile::tempdir().expect("temp directory");
+    let path = directory.path().join("relay.sqlite3");
+    let first = SqliteStorage::open(&path).await.expect("first instance");
+    let second = SqliteStorage::open(&path).await.expect("second instance");
+    support::cross_pushes(first, second).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_instances_post_invitations_to_each_other() {
+    let directory = tempfile::tempdir().expect("temp directory");
+    let path = directory.path().join("relay.sqlite3");
+    let first = SqliteStorage::open(&path).await.expect("first instance");
+    let second = SqliteStorage::open(&path).await.expect("second instance");
+    support::cross_invitations(first, second).await;
+}

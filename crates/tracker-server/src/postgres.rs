@@ -11,12 +11,13 @@ use tracker_proto::{
 };
 
 use crate::storage::{
-    BundlePut, ChallengeUse, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota,
+    BundlePut, ChallengeUse, Charge, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota,
     Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage, Usage,
-    action_from, action_name, backend, charge, charge_bytes, check_unique_op_ids, count_from_db,
-    fixed, from_db, invitation_bytes, kind_from, new_bytes, plan_append, plan_bundle_put,
-    recharge_bytes, resumed_roster, roster_entry_bytes, stored_bundle, stored_invitation,
-    stored_roster_account, stored_roster_entry, time_to_db, to_db,
+    action_from, action_name, backend, charge_append, charge_bytes, check_stream_bytes,
+    check_unique_op_ids, count_from_db, fixed, from_db, invitation_bytes, kind_from, new_bytes,
+    plan_append, plan_bundle_put, recharge_bytes, resumed_roster, roster_entry_bytes,
+    stored_bundle, stored_invitation, stored_roster_account, stored_roster_entry, time_to_db,
+    to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
@@ -163,6 +164,13 @@ CREATE TABLE invitations (
     PRIMARY KEY (sender_id, stream_id, recipient_id),
     UNIQUE (recipient_id, invitation_id)
 );
+"#,
+    r#"
+ALTER TABLE streams ADD COLUMN stored_bytes BIGINT NOT NULL DEFAULT 0;
+UPDATE streams s SET stored_bytes = COALESCE((
+    SELECT SUM(octet_length(e.ciphertext)) FROM entries e
+    WHERE e.account_id = s.account_id AND e.stream_id = s.stream_id
+), 0);
 "#,
 ];
 
@@ -501,13 +509,13 @@ impl Storage for PostgresStorage {
         device_from(&client, account, device).await
     }
 
-    async fn append(
+    async fn append_charged(
         &self,
         account: &SyncAccountId,
         stream: &StreamId,
         envelopes: &[Envelope],
         if_head: Option<Sequence>,
-        quota: Quota,
+        charge: Charge,
         now: u64,
     ) -> Result<Vec<Entry>, StorageError> {
         check_unique_op_ids(envelopes)?;
@@ -530,14 +538,15 @@ impl Storage for PostgresStorage {
                 }
             })?;
         // The row lock orders appends to one stream across every instance.
-        let head: i64 = transaction
+        let row = transaction
             .query_one(
-                "SELECT head FROM streams WHERE account_id = $1 AND stream_id = $2 FOR UPDATE",
+                "SELECT head, stored_bytes FROM streams
+                 WHERE account_id = $1 AND stream_id = $2 FOR UPDATE",
                 &[&account_bytes, &stream_bytes],
             )
             .await
-            .map_err(backend)?
-            .get(0);
+            .map_err(backend)?;
+        let (head, stored_stream_bytes): (i64, i64) = (row.get(0), row.get(1));
         let op_ids: Vec<&[u8]> = envelopes
             .iter()
             .map(|envelope| envelope.op_id.as_bytes().as_slice())
@@ -557,39 +566,63 @@ impl Storage for PostgresStorage {
         }
 
         let plan = plan_append(from_db(head)?, envelopes, &existing, if_head)?;
+        let added_bytes = new_bytes(&plan);
         if !plan.new.is_empty() {
-            let row = transaction
-                .query_one(
-                    "SELECT stored_bytes, window_start, window_ops FROM accounts
-                     WHERE account_id = $1 FOR UPDATE",
-                    &[&account_bytes],
+            check_stream_bytes(
+                count_from_db(stored_stream_bytes),
+                added_bytes,
+                charge.max_stream_bytes,
+            )?;
+            // The owner's and the pusher's rows, locked in ID order, so that
+            // appends of two accounts to each other's streams cannot
+            // deadlock. Nothing locks an account before a stream. NO KEY
+            // UPDATE, since only counters change: it does not wait for the
+            // key-share locks that inserts referring to an account take, which
+            // FOR UPDATE would, deadlocking with them.
+            let accounts: Vec<&[u8]> = if charge.pusher == *account {
+                vec![account_bytes]
+            } else {
+                vec![account_bytes, charge.pusher.as_bytes().as_slice()]
+            };
+            let mut usages = HashMap::new();
+            for row in transaction
+                .query(
+                    "SELECT account_id, stored_bytes, window_start, window_ops FROM accounts
+                     WHERE account_id = ANY($1) ORDER BY account_id FOR NO KEY UPDATE",
+                    &[&accounts],
                 )
                 .await
-                .map_err(backend)?;
-            let usage = charge(
-                Usage {
-                    bytes: count_from_db(row.get(0)),
-                    window_start: count_from_db(row.get(1)),
-                    window_ops: count_from_db(row.get(2)),
-                },
-                new_bytes(&plan),
+                .map_err(backend)?
+            {
+                let id: Vec<u8> = row.get(0);
+                usages.insert(
+                    id,
+                    Usage {
+                        bytes: count_from_db(row.get(1)),
+                        window_start: count_from_db(row.get(2)),
+                        window_ops: count_from_db(row.get(3)),
+                    },
+                );
+            }
+            let mut usage_of = |id: &[u8]| usages.remove(id).ok_or(StorageError::NotFound);
+            let owner = usage_of(account_bytes)?;
+            let pusher = if charge.pusher == *account {
+                None
+            } else {
+                Some(usage_of(charge.pusher.as_bytes())?)
+            };
+            let (owner, pusher) = charge_append(
+                owner,
+                pusher,
+                added_bytes,
                 plan.new.len() as u64,
-                quota,
+                charge.quota,
                 now,
             )?;
-            transaction
-                .execute(
-                    "UPDATE accounts SET stored_bytes = $2, window_start = $3, window_ops = $4
-                     WHERE account_id = $1",
-                    &[
-                        &account_bytes,
-                        &time_to_db(usage.bytes),
-                        &time_to_db(usage.window_start),
-                        &time_to_db(usage.window_ops),
-                    ],
-                )
-                .await
-                .map_err(backend)?;
+            store_usage(&transaction, account, owner).await?;
+            if let Some(pusher) = pusher {
+                store_usage(&transaction, &charge.pusher, pusher).await?;
+            }
         }
         for &index in &plan.new {
             let entry = &plan.entries[index];
@@ -617,13 +650,14 @@ impl Storage for PostgresStorage {
         if let Some((head, head_op)) = plan.head {
             transaction
                 .execute(
-                    "UPDATE streams SET head = $3, head_op = $4
+                    "UPDATE streams SET head = $3, head_op = $4, stored_bytes = stored_bytes + $5
                      WHERE account_id = $1 AND stream_id = $2",
                     &[
                         &account_bytes,
                         &stream_bytes,
                         &to_db(head),
                         &head_op.as_bytes().as_slice(),
+                        &time_to_db(added_bytes),
                     ],
                 )
                 .await
@@ -1124,9 +1158,12 @@ impl Storage for PostgresStorage {
         // The sender's row lock orders its posts, and deletions of its
         // invitations, across instances: for the count and the stored bytes.
         // Two senders racing for one ID in a mailbox meet at its unique index.
+        // NO KEY UPDATE, so that two accounts posting to each other do not
+        // deadlock on the key-share lock that the insert takes on the
+        // recipient's row.
         let stored_bytes: i64 = transaction
             .query_opt(
-                "SELECT stored_bytes FROM accounts WHERE account_id = $1 FOR UPDATE",
+                "SELECT stored_bytes FROM accounts WHERE account_id = $1 FOR NO KEY UPDATE",
                 &[&sender],
             )
             .await
@@ -1241,6 +1278,42 @@ impl Storage for PostgresStorage {
             .collect()
     }
 
+    async fn roster_devices(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        device: &DeviceId,
+    ) -> Result<Vec<(SyncAccountId, Device)>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        client
+            .query(
+                "SELECT d.account_id, d.device_key, d.certificate
+                 FROM roster_members m JOIN devices d
+                    ON d.account_id = m.account_id AND d.device_id = $3
+                 WHERE m.owner_id = $1 AND m.stream_id = $2
+                 ORDER BY m.idx",
+                &[
+                    &owner.as_bytes().as_slice(),
+                    &stream.as_bytes().as_slice(),
+                    &device.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(backend)?
+            .iter()
+            .map(|row| {
+                Ok((
+                    SyncAccountId::from_bytes(fixed(row.get(0))?),
+                    Device {
+                        device_id: *device,
+                        device_key: DeviceKey::from_bytes(fixed(row.get(1))?),
+                        certificate: Certificate::from_bytes(fixed(row.get(2))?),
+                    },
+                ))
+            })
+            .collect()
+    }
+
     async fn delete_invitation(
         &self,
         account: &SyncAccountId,
@@ -1263,7 +1336,7 @@ impl Storage for PostgresStorage {
         let sender = stored.from.as_bytes().as_slice();
         transaction
             .execute(
-                "SELECT 1 FROM accounts WHERE account_id = $1 FOR UPDATE",
+                "SELECT 1 FROM accounts WHERE account_id = $1 FOR NO KEY UPDATE",
                 &[&sender],
             )
             .await
@@ -1331,6 +1404,27 @@ async fn invitation_where(
         .map_err(backend)?
         .map(|row| invitation_from(&row))
         .transpose()
+}
+
+async fn store_usage(
+    client: &impl deadpool_postgres::GenericClient,
+    account: &SyncAccountId,
+    usage: Usage,
+) -> Result<(), StorageError> {
+    client
+        .execute(
+            "UPDATE accounts SET stored_bytes = $2, window_start = $3, window_ops = $4
+             WHERE account_id = $1",
+            &[
+                &account.as_bytes().as_slice(),
+                &time_to_db(usage.bytes),
+                &time_to_db(usage.window_start),
+                &time_to_db(usage.window_ops),
+            ],
+        )
+        .await
+        .map_err(backend)?;
+    Ok(())
 }
 
 async fn roster_from(

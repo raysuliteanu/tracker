@@ -3423,6 +3423,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "tracker-crypto",
  "tracker-proto",
 ]
 

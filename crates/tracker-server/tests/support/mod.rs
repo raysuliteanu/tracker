@@ -12,7 +12,7 @@ use tracker_proto::{
     StreamId, StreamKind, SyncAccountId, WireOpId,
 };
 use tracker_server::{
-    ChallengeUse, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota, Registered,
+    ChallengeUse, Charge, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota, Registered,
     RosterPage, RosterQuota, Storage, StorageError,
 };
 
@@ -1535,6 +1535,296 @@ pub async fn concurrent_posts_of_one_id_keep_one(storage: &impl Storage) {
     );
 }
 
+pub async fn a_shared_append_charges_bytes_to_the_owner_and_ops_to_the_pusher(
+    storage: &impl Storage,
+) {
+    for n in 1..=3 {
+        create(storage, &new_account(n)).await.expect("create");
+    }
+    let stream = project(1);
+    let quota = Quota {
+        max_bytes: 120,
+        max_ops_per_hour: 2,
+    };
+    let by = |pusher: u8| Charge {
+        pusher: account_id(pusher),
+        quota,
+        max_stream_bytes: None,
+    };
+    let append = |op: u8, pusher: u8| async move {
+        storage
+            .append_charged(
+                &account_id(1),
+                &stream,
+                &[envelope(stream, op)],
+                None,
+                by(pusher),
+                NOW,
+            )
+            .await
+    };
+
+    append(1, 2).await.expect("account 2's first op");
+    append(2, 2).await.expect("account 2's second op");
+    assert_eq!(
+        append(3, 2).await,
+        Err(StorageError::QuotaExceeded),
+        "account 2's ops are used, though account 1's bytes are not"
+    );
+    assert_eq!(
+        append(1, 2).await.map(|entries| entries.len()),
+        Ok(1),
+        "a retry is not charged"
+    );
+    append(3, 3).await.expect("account 3's ops");
+    assert_eq!(
+        append(4, 3).await,
+        Err(StorageError::QuotaExceeded),
+        "account 1's bytes are used, though account 3's ops are not"
+    );
+    // Account 2's bytes and account 1's ops are untouched.
+    storage
+        .append_charged(
+            &account_id(2),
+            &project(2),
+            &[envelope(project(2), 1)],
+            None,
+            by(3),
+            NOW,
+        )
+        .await
+        .expect("account 2 stores bytes for account 3's op");
+    storage
+        .append_charged(
+            &account_id(3),
+            &project(3),
+            &[envelope(project(3), 1), envelope(project(3), 2)],
+            None,
+            by(1),
+            NOW,
+        )
+        .await
+        .expect("account 1 pushes two ops");
+    assert_eq!(
+        storage
+            .read(&account_id(1), &stream, Sequence::ZERO, 10)
+            .await
+            .map(|page| page.map(|page| seqs(&page.entries))),
+        Ok(Some(vec![1, 2, 3]))
+    );
+}
+
+pub async fn a_shared_streams_bytes_are_limited(storage: &impl Storage) {
+    create(storage, &new_account(1)).await.expect("create");
+    let limited = |max: u64| Charge {
+        pusher: account_id(1),
+        quota: Quota::UNLIMITED,
+        max_stream_bytes: Some(max),
+    };
+    let stream = project(1);
+    // Bytes stored before the limit applied count against it.
+    append(
+        storage,
+        &account_id(1),
+        &stream,
+        &[envelope(stream, 1)],
+        None,
+    )
+    .await
+    .expect("unlimited");
+    let append_limited = |op: u8, max: u64| async move {
+        storage
+            .append_charged(
+                &account_id(1),
+                &stream,
+                &[envelope(stream, op)],
+                None,
+                limited(max),
+                NOW,
+            )
+            .await
+    };
+
+    append_limited(2, 80).await.expect("80 bytes fit");
+    assert_eq!(
+        append_limited(3, 80).await,
+        Err(StorageError::QuotaExceeded)
+    );
+    assert_eq!(
+        append_limited(2, 80).await.map(|entries| entries.len()),
+        Ok(1),
+        "a retry is not charged"
+    );
+    append_limited(3, 120).await.expect("a higher limit");
+    // Another stream has its own bytes.
+    storage
+        .append_charged(
+            &account_id(1),
+            &project(2),
+            &[envelope(project(2), 1)],
+            None,
+            limited(40),
+            NOW,
+        )
+        .await
+        .expect("another stream");
+}
+
+pub async fn roster_devices_are_found_among_the_rosters_accounts(storage: &impl Storage) {
+    for n in 1..=4 {
+        create(storage, &sharing_account(n)).await.expect("create");
+    }
+    roster(storage, 1, project(1), &[2, 3]).await;
+    let shared = device(9, 9);
+    for (account, key) in [(2, 90), (4, 91)] {
+        let device = Device {
+            device_key: DeviceKey::from_bytes([key; 32]),
+            ..shared.clone()
+        };
+        storage
+            .register_device_record(&sharing_id(account), &device, 10)
+            .await
+            .expect("register");
+    }
+    let found = |stream: StreamId, device: u8| async move {
+        storage
+            .roster_devices(&sharing_id(1), &stream, &DeviceId::from_bytes([device; 16]))
+            .await
+            .expect("query")
+            .into_iter()
+            .map(|(account, device)| (account, device.device_key.as_bytes()[0]))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        found(project(1), 9).await,
+        [(sharing_id(2), 90)],
+        "account 4 is not on the roster"
+    );
+    assert_eq!(
+        found(project(1), 1).await,
+        [(sharing_id(1), 1)],
+        "the owner's"
+    );
+    assert_eq!(found(project(1), 3).await, [(sharing_id(3), 3)]);
+    assert_eq!(found(project(1), 4).await, []);
+    assert_eq!(found(project(2), 1).await, [], "no roster");
+}
+
+/// A charge to `pusher` with no account limits, for a stream that may hold at
+/// most `max` bytes.
+pub fn limited_to(pusher: u8, max: u64) -> Charge {
+    Charge {
+        pusher: account_id(pusher),
+        quota: Quota::UNLIMITED,
+        max_stream_bytes: Some(max),
+    }
+}
+
+/// Accounts 1 and 2 push to each other's shared streams at once, through two
+/// instances, each charging its pusher: every append commits, with no
+/// deadlock, and every charge is counted.
+pub async fn cross_pushes<S: Storage + Clone + 'static>(first: S, second: S) {
+    for n in 1..=2 {
+        create(&first, &new_account(n)).await.expect("create");
+    }
+    let quota = Quota {
+        max_bytes: u64::MAX,
+        max_ops_per_hour: 120,
+    };
+    let push = |storage: S, owner: u8, pusher: u8| async move {
+        let stream = project(owner);
+        for op in 0..60 {
+            let batch = [envelope(stream, pusher * 70 + op)];
+            let charge = Charge {
+                pusher: account_id(pusher),
+                quota,
+                max_stream_bytes: Some(u64::MAX),
+            };
+            storage
+                .append_charged(&account_id(owner), &stream, &batch, None, charge, NOW)
+                .await
+                .expect("concurrent append");
+        }
+    };
+    let (a, b, c, d) = tokio::join!(
+        tokio::spawn(push(first.clone(), 1, 2)),
+        tokio::spawn(push(second.clone(), 2, 1)),
+        tokio::spawn(push(first.clone(), 2, 2)),
+        tokio::spawn(push(second.clone(), 1, 1)),
+    );
+    for task in [a, b, c, d] {
+        task.expect("task");
+    }
+    for owner in 1..=2 {
+        let page = first
+            .read(&account_id(owner), &project(owner), Sequence::ZERO, 1000)
+            .await
+            .expect("read")
+            .expect("stream");
+        assert_eq!(page.entries.len(), 120);
+    }
+    // Each account pushed 120 ops this hour, its limit.
+    for pusher in 1..=2 {
+        let charge = Charge {
+            pusher: account_id(pusher),
+            quota,
+            max_stream_bytes: None,
+        };
+        let stream = project(3);
+        assert_eq!(
+            first
+                .append_charged(
+                    &account_id(1),
+                    &stream,
+                    &[envelope(stream, 1)],
+                    None,
+                    charge,
+                    NOW
+                )
+                .await,
+            Err(StorageError::QuotaExceeded),
+            "account {pusher}"
+        );
+    }
+}
+
+/// Accounts 1 and 2 post invitations to each other, and delete them, at once
+/// through two instances: every post and deletion commits, with no deadlock.
+pub async fn cross_invitations<S: Storage + Clone + 'static>(first: S, second: S) {
+    for n in 1..=2 {
+        create(&first, &new_account(n)).await.expect("create");
+    }
+    let post = |storage: S, from: u8, to: u8| async move {
+        for id in 0..40 {
+            let sent = invitation(from, to, project(id), from * 50 + id, 40);
+            storage
+                .post_invitation(&sent, NO_MAILBOX_LIMITS)
+                .await
+                .expect("concurrent post");
+            if id % 2 == 0 {
+                storage
+                    .delete_invitation(&account_id(to), &sent.id)
+                    .await
+                    .expect("concurrent delete");
+            }
+        }
+    };
+    let (a, b) = tokio::join!(
+        tokio::spawn(post(first.clone(), 1, 2)),
+        tokio::spawn(post(second.clone(), 2, 1)),
+    );
+    a.expect("task");
+    b.expect("task");
+    for account in 1..=2 {
+        let mailbox = first
+            .mailbox(&account_id(account), None, 100)
+            .await
+            .expect("mailbox");
+        assert_eq!(mailbox.len(), 20);
+    }
+}
+
 /// Runs every case, each against a fresh, empty store.
 #[macro_export]
 macro_rules! storage_suite {
@@ -1569,6 +1859,9 @@ macro_rules! storage_suite {
             a_mailbox_keeps_one_invitation_per_sender_stream_and_recipient,
             invitations_count_against_the_sender_and_are_capped,
             concurrent_posts_of_one_id_keep_one,
+            a_shared_append_charges_bytes_to_the_owner_and_ops_to_the_pusher,
+            a_shared_streams_bytes_are_limited,
+            roster_devices_are_found_among_the_rosters_accounts,
         );
     };
     ($fresh:expr; $($case:ident,)*) => {$(

@@ -178,8 +178,20 @@ impl Client {
 
     /// An envelope for `stream`, signed by this device.
     pub fn envelope(&self, stream: StreamId, op: u8, key_epoch: u32) -> Envelope {
+        self.envelope_for(self.account_id(), stream, op, key_epoch)
+    }
+
+    /// An envelope for `owner`'s `stream`, signed by this device: for a
+    /// member, an envelope of a shared project.
+    pub fn envelope_for(
+        &self,
+        owner: SyncAccountId,
+        stream: StreamId,
+        op: u8,
+        key_epoch: u32,
+    ) -> Envelope {
         let header = EnvelopeHeader {
-            account: self.account_id(),
+            account: owner,
             stream,
             op_id: WireOpId::from_bytes([op; 32]),
             key_epoch,

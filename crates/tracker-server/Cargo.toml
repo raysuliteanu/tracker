@@ -32,6 +32,7 @@ serde_json = "1.0.157"
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["macros", "rt", "rt-multi-thread"] }
 tower = { version = "0.5.3", features = ["util"] }
+tracker-crypto = { path = "../tracker-crypto", features = ["sharing"] }
 
 # Released as a binary by dist, though not published to crates.io.
 [package.metadata.dist]

@@ -245,3 +245,95 @@ async fn two_instances_append_one_roster_entry_at_each_index() {
     assert_eq!(page.head.get(), 10);
     assert_eq!(page.entries.len(), 10);
 }
+
+#[tokio::test]
+async fn a_migrated_stream_counts_the_bytes_it_held() {
+    let Some(config) = fresh_database().await else {
+        return;
+    };
+    let storage = PostgresStorage::connect(config.clone())
+        .await
+        .expect("connect");
+    support::create(&storage, &new_account(1))
+        .await
+        .expect("create");
+    let stream = project(1);
+    let held = [envelope(stream, 1), envelope(stream, 2)];
+    support::append(&storage, &account_id(1), &stream, &held, None)
+        .await
+        .expect("append");
+    let (client, connection) = config
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("connect");
+    tokio::spawn(connection);
+    // Back to the schema before streams counted their bytes.
+    client
+        .batch_execute(
+            "ALTER TABLE streams DROP COLUMN stored_bytes;
+             DELETE FROM schema_migrations WHERE version = 7;",
+        )
+        .await
+        .expect("downgrade");
+
+    let storage = PostgresStorage::connect(config).await.expect("migrate");
+    let limited = |max| support::limited_to(1, max);
+    let third = [envelope(stream, 3)];
+    assert_eq!(
+        storage
+            .append_charged(
+                &account_id(1),
+                &stream,
+                &third,
+                None,
+                limited(119),
+                support::NOW
+            )
+            .await,
+        Err(StorageError::QuotaExceeded),
+        "the 80 bytes held count"
+    );
+    storage
+        .append_charged(
+            &account_id(1),
+            &stream,
+            &third,
+            None,
+            limited(120),
+            support::NOW,
+        )
+        .await
+        .expect("120 bytes fit");
+}
+
+#[tokio::test]
+async fn two_instances_push_to_each_others_shared_streams() {
+    let Some(config) = fresh_database().await else {
+        return;
+    };
+    let (first, second) = tokio::join!(
+        PostgresStorage::connect(config.clone()),
+        PostgresStorage::connect(config)
+    );
+    support::cross_pushes(
+        first.expect("first instance"),
+        second.expect("second instance"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn two_instances_post_invitations_to_each_other() {
+    let Some(config) = fresh_database().await else {
+        return;
+    };
+    let (first, second) = tokio::join!(
+        PostgresStorage::connect(config.clone()),
+        PostgresStorage::connect(config)
+    );
+    support::cross_invitations(
+        first.expect("first instance"),
+        second.expect("second instance"),
+    )
+    .await;
+}

@@ -204,14 +204,28 @@ pub trait Storage: Send + Sync {
         device: &DeviceId,
     ) -> impl Future<Output = Result<Option<Device>, StorageError>> + Send;
 
-    /// Appends a batch atomically and returns one entry per envelope, in order.
-    /// An envelope whose op ID the stream holds returns the stored entry, which
-    /// is never replaced. New envelopes get consecutive sequence numbers, and a
-    /// missing stream is created as a project stream. `if_head` must equal the
-    /// head when the batch adds anything.
+    /// Appends a batch to `account`'s `stream` atomically and returns one
+    /// entry per envelope, in order. An envelope whose op ID the stream holds
+    /// returns the stored entry, which is never replaced. New envelopes get
+    /// consecutive sequence numbers, and a missing stream is created as a
+    /// project stream. `if_head` must equal the head when the batch adds
+    /// anything.
     ///
-    /// New entries are charged to the account's `quota` at `now`; a refused
-    /// append stores nothing.
+    /// New entries are charged at `now` as `charge` says: their bytes to
+    /// `account`, which owns the stream, and their number to the pusher. A
+    /// refused append stores nothing.
+    fn append_charged(
+        &self,
+        account: &SyncAccountId,
+        stream: &StreamId,
+        envelopes: &[Envelope],
+        if_head: Option<Sequence>,
+        charge: Charge,
+        now: u64,
+    ) -> impl Future<Output = Result<Vec<Entry>, StorageError>> + Send;
+
+    /// [`Storage::append_charged`], pushed by the account that owns the stream:
+    /// every charge is the account's own, under `quota`.
     fn append(
         &self,
         account: &SyncAccountId,
@@ -220,7 +234,14 @@ pub trait Storage: Send + Sync {
         if_head: Option<Sequence>,
         quota: Quota,
         now: u64,
-    ) -> impl Future<Output = Result<Vec<Entry>, StorageError>> + Send;
+    ) -> impl Future<Output = Result<Vec<Entry>, StorageError>> + Send {
+        let charge = Charge {
+            pusher: *account,
+            quota,
+            max_stream_bytes: None,
+        };
+        self.append_charged(account, stream, envelopes, if_head, charge, now)
+    }
 
     /// The account's streams in stream ID order, after `after`.
     fn list_streams(
@@ -365,6 +386,16 @@ pub trait Storage: Send + Sync {
         after: Option<&InvitationId>,
         limit: u32,
     ) -> impl Future<Output = Result<Vec<Invitation>, StorageError>> + Send;
+
+    /// The enrolled devices with ID `device` of the accounts that `owner`'s
+    /// roster for `stream` lists, with their accounts: the envelope signers
+    /// that the shared-stream push rule tries.
+    fn roster_devices(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        device: &DeviceId,
+    ) -> impl Future<Output = Result<Vec<(SyncAccountId, Device)>, StorageError>> + Send;
 
     /// Removes the invitation with `id` from `account`'s mailbox, if there is
     /// one, and releases its bytes from its sender's usage.
@@ -642,6 +673,20 @@ pub(crate) fn kind_from(name: &str) -> Result<StreamKind, StorageError> {
     }
 }
 
+/// Who pays for an append, and the limits it is checked against in its
+/// transaction (docs/sync-wire-protocol.md, "Shared project streams").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Charge {
+    /// The account whose new ops per hour the entries count against: the
+    /// bearer who pushes. The stream's owner pays for the stored bytes.
+    pub pusher: SyncAccountId,
+    /// The limits of each account, for the owner's bytes and the pusher's ops.
+    pub quota: Quota,
+    /// For a shared project, the most ciphertext bytes its stream may hold,
+    /// so that its members cannot use up the owner's quota.
+    pub max_stream_bytes: Option<u64>,
+}
+
 /// Per-account limits, enforced in the append transaction so that every server
 /// instance sees the same totals. Only new entries are charged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -704,6 +749,56 @@ pub(crate) fn charge(
         window_start,
         window_ops,
     })
+}
+
+/// Adds new ops to `usage`'s hourly count only, or refuses them if they would
+/// pass `quota`: for a pusher whose bytes another account pays for.
+pub(crate) fn charge_ops(
+    usage: Usage,
+    new_ops: u64,
+    quota: Quota,
+    now: u64,
+) -> Result<Usage, StorageError> {
+    let charged = charge(Usage { bytes: 0, ..usage }, 0, new_ops, quota, now)?;
+    Ok(Usage {
+        bytes: usage.bytes,
+        ..charged
+    })
+}
+
+/// Charges an append: bytes to the stream's owner and ops to the pusher, who
+/// may be the same account. Returns both usages to store, the owner's first;
+/// the pusher's is `None` when it is the owner.
+pub(crate) fn charge_append(
+    owner: Usage,
+    pusher: Option<Usage>,
+    new_bytes: u64,
+    new_ops: u64,
+    quota: Quota,
+    now: u64,
+) -> Result<(Usage, Option<Usage>), StorageError> {
+    match pusher {
+        None => Ok((charge(owner, new_bytes, new_ops, quota, now)?, None)),
+        Some(pusher) => {
+            let bytes = charge_bytes(owner.bytes, new_bytes, quota)?;
+            let pusher = charge_ops(pusher, new_ops, quota, now)?;
+            Ok((Usage { bytes, ..owner }, Some(pusher)))
+        }
+    }
+}
+
+/// Refuses an append that would take a shared project's stream past its limit.
+pub(crate) fn check_stream_bytes(
+    stored: u64,
+    new_bytes: u64,
+    limit: Option<u64>,
+) -> Result<(), StorageError> {
+    match limit {
+        Some(limit) if new_bytes > 0 && stored.saturating_add(new_bytes) > limit => {
+            Err(StorageError::QuotaExceeded)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// A key bundle from its stored columns: account key, person ID, encoded keys,

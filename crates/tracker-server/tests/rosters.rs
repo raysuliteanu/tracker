@@ -702,24 +702,6 @@ async fn a_roster_may_come_before_its_stream_has_an_entry() {
 }
 
 #[tokio::test]
-async fn the_owner_addressed_push_is_not_served_yet() {
-    let People {
-        app,
-        owner,
-        members,
-        member,
-        ..
-    } = people().await;
-    // TRK-210 adds it with the shared-stream push rule.
-    let push = json!({ "envelopes": [member.envelope(PROJECT, 1, 1)] });
-    let uri = format!("/v1/accounts/{}/streams/{PROJECT}/ops", owner.account_id());
-    let response = call(&app, "POST", &uri, Some(push), Some(&members)).await;
-    let unmatched = call(&app, "POST", "/v1/nothing", None, Some(&members)).await;
-    assert_eq!(refused(&response), NOT_FOUND);
-    assert_eq!(response, unmatched);
-}
-
-#[tokio::test]
 async fn roster_creations_are_limited_in_rate_and_number() {
     let (app, _) = app_with(Config {
         sharing_limits: SharingLimits {
