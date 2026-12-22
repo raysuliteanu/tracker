@@ -252,6 +252,10 @@
               "type": "string"
             },
             "from": true,
+            "joined": {
+              "description": "Present and true on the person's first change in the project:\nan invitee accepting, or the owner sharing it.",
+              "type": "boolean"
+            },
             "person": {
               "type": "string"
             },
@@ -359,6 +363,17 @@
           "description": "The project the op belongs to.",
           "type": "string"
         },
+        "signer": {
+          "description": "Present when the op was uploaded by someone other than its actor, as\nwhen a shared project's owner uploads a change in a member's name:\nthe person whose device signed it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ActivitySignerJson"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "time": {
           "description": "The op's clock: Unix milliseconds, and a counter that orders ops of\none millisecond.",
           "type": "integer",
@@ -442,6 +457,17 @@
           "description": "The op's ID.",
           "type": "string"
         },
+        "signer": {
+          "description": "Present when the op was uploaded by someone other than its actor, as\nwhen a shared project's owner uploads a change in a member's name:\nthe person whose device signed it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ActivitySignerJson"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "time": {
           "description": "The op's clock: Unix milliseconds, and a counter that orders ops of\none millisecond.",
           "type": "integer",
@@ -456,6 +482,29 @@
         "actor",
         "actor_name",
         "device"
+      ]
+    },
+    "ActivitySignerJson": {
+      "description": "The person who signed an op that names someone else as its actor.",
+      "type": "object",
+      "properties": {
+        "account": {
+          "description": "Their sync account ID, in hexadecimal.",
+          "type": "string"
+        },
+        "person": {
+          "description": "Their person ID.",
+          "type": "string"
+        },
+        "person_name": {
+          "description": "As `actor_name` names people.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "person",
+        "person_name",
+        "account"
       ]
     },
     "BlockerJson": {

@@ -265,6 +265,21 @@ a value that a change from another device replaced says so, such as
 Tracker cannot tell whether the two changes were made at the same time or one
 after the other, so it notes every value that another device replaced.
 
+In a shared project ([§10](#10-sharing-a-project)) each change names its
+person by display name, and `me` for you. The history also shows who invited
+whom, who accepted, and who left and rejoined:
+
+```text
+2026-12-21 09:12:03 -08:00  me  shared the project, with the display name "Ray"
+2026-12-21 09:12:03 -08:00  me  invited Dana to the project
+2026-12-21 10:40:17 -08:00  Dana  accepted the invitation, with the display name "Dana"
+2026-12-21 11:02:45 -08:00  Dana  left the project
+```
+
+The owner's devices may upload a change in a member's name, as with history
+from before the project was shared. Every device keeps who uploaded each
+change, so such a change says so, as in `Dana, uploaded by Ray`.
+
 Long values are shortened, with their full length, and characters that
 could control the terminal are shown as escapes such as `\u{1b}`. `--json`
 gives every value in full, with IDs and times beside the words.

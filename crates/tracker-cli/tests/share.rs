@@ -829,3 +829,152 @@ fn a_key_that_becomes_taken_after_accepting_gets_an_alias_at_the_next_sync() {
     assert!(dana.ok(&["view", "MN-1"]).contains("Own task 0"));
     assert!(dana.ok(&["view", "YC-1"]).contains("Write the script"));
 }
+
+/// The person a store writes as.
+fn person_of(person: &Person) -> tracker_core::AccountId {
+    tracker_store::Store::open(person.home().join("tracker.sqlite3"))
+        .expect("store")
+        .local_identity()
+        .expect("identity")
+        .expect("an identity")
+        .0
+}
+
+/// Writes an op to `person`'s store directly, with `actor` as its actor,
+/// as a command could not: an owner uploading a change in a member's name
+/// (encryption specification, Authorship rule 3).
+fn write_as(
+    person: &Person,
+    actor: tracker_core::AccountId,
+    build: impl FnOnce(&tracker_core::View, tracker_core::OpMeta) -> tracker_core::Op,
+) {
+    let mut store =
+        tracker_store::Store::open(person.home().join("tracker.sqlite3")).expect("store");
+    let mut transaction = store.begin_write().expect("write");
+    let (_, device) = transaction
+        .local_identity()
+        .expect("identity")
+        .expect("an identity");
+    let last = transaction.last_hlc().expect("hlc").expect("a clock");
+    let now = tracker_app::now_ms().expect("now");
+    let meta = tracker_core::OpMeta {
+        id: tracker_core::OpId::from(uuid::Uuid::now_v7()),
+        device,
+        actor: tracker_core::ActorId::from(actor.into_uuid()),
+        hlc: tracker_core::HlcClock::resume(device, last)
+            .tick(now)
+            .expect("tick"),
+    };
+    let op = build(transaction.view(), meta);
+    transaction.append(&op, now).expect("append");
+    transaction.commit().expect("commit");
+}
+
+/// Share codes, local times and the IDs of people no project names.
+fn activity_filters() -> Vec<(&'static str, &'static str)> {
+    let mut filters = codes();
+    filters.extend([
+        (
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{2}:[0-9]{2}",
+            "[time]",
+        ),
+        (r"unknown person \([0-9a-f]{8}\)", "unknown person ([id])"),
+    ]);
+    filters
+}
+
+#[test]
+fn the_activity_log_names_people_and_shows_sharing_events() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana, _) = invited(&url);
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+    dana.ok(&["config", "set", "name", "Dana B"]);
+    dana.ok(&["add", "Record the voice-over", "--project", "YT"]);
+    dana.ok(&["share", "leave", "YT"]);
+    dana.ok(&["share", "rejoin", "YT"]);
+    dana.sync();
+    ray.sync();
+    // Ray uploads a change in Dana's name, which no command does.
+    let task = tracker_app::Context::with_store(
+        tracker_store::Store::open(ray.home().join("tracker.sqlite3")).expect("store"),
+    )
+    .task("YT-1")
+    .expect("YT-1");
+    write_as(&ray, person_of(&dana), |view, meta| {
+        tracker_core::set_task_fields(
+            view,
+            task,
+            tracker_core::TaskPatch {
+                title: Some("Write the script, as Dana".to_owned()),
+                ..Default::default()
+            },
+            meta,
+        )
+        .expect("retitle")
+    });
+    ray.sync();
+    dana.sync();
+
+    insta::with_settings!({ filters => activity_filters() }, {
+        insta::assert_snapshot!("activity_owner", ray.ok(&["activity", "--project", "YT"]));
+        insta::assert_snapshot!("activity_member", dana.ok(&["activity", "--project", "YT"]));
+    });
+    let uploaded = dana.ok(&["activity", "YT-1"]);
+    assert!(uploaded.contains("me, uploaded by Ray"), "{uploaded}");
+
+    let json = dana.json(&["activity", "--project", "YT"]);
+    let entries = json["result"]["data"]["entries"]
+        .as_array()
+        .expect("entries");
+    let by_ray = entries
+        .iter()
+        .find(|entry| {
+            entry["description"]
+                .as_str()
+                .is_some_and(|text| text.contains("as Dana"))
+        })
+        .expect("the uploaded change");
+    assert_eq!(by_ray["actor_name"], "me");
+    assert_eq!(by_ray["signer"]["person_name"], "Ray");
+    assert_eq!(by_ray["signer"]["person"], person_of(&ray).to_string());
+    let joined = entries
+        .iter()
+        .find(|entry| entry["changes"][0]["joined"] == true && entry["actor_name"] == "me")
+        .expect("Dana's acceptance");
+    assert_eq!(joined["changes"][0]["change"], "person_field");
+    // Ops whose signer is their actor's own person have no signer field.
+    let own = ray.json(&["activity", "--project", "YT"]);
+    assert!(
+        own["result"]["data"]["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .filter(|entry| entry["actor_name"] == "me")
+            .all(|entry| entry.get("signer").is_none()),
+        "{own}"
+    );
+}
+
+#[test]
+fn names_in_the_activity_log_from_another_account_are_escaped() {
+    let (_runtime, url) = relay();
+    let ray = Person::new(&url);
+    ray.ok(&["project", "add", "Evil\u{202e}name", "--key", "EV"]);
+    ray.ready("Ray\u{202e}");
+    let dana = Person::new(&url);
+    let dana_code = dana.ready("Dana");
+    let ray_code = ray.json(&["share", "id"])["result"]["data"]["share_code"]
+        .as_str()
+        .expect("code")
+        .to_owned();
+    ray.ok(&["share", "invite", "EV", &dana_code]);
+    dana.ok(&["share", "invites"]);
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+
+    let activity = dana.ok(&["activity", "--project", "EV"]);
+
+    assert!(!activity.contains('\u{202e}'), "{activity}");
+    assert!(activity.contains("Ray\\u{202e}"), "{activity}");
+    let json = dana.json(&["activity", "--project", "EV"]);
+    assert!(json.to_string().contains('\u{202e}'), "JSON is exact");
+}

@@ -1,0 +1,14 @@
+---
+source: crates/tracker-cli/tests/share.rs
+expression: "ray.ok(&[\"activity\", \"--project\", \"YT\"])"
+---
+[time]  me  created the project "YouTube channel" with key YT
+[time]  me  YT-1: created the task "Write the script"
+[time]  me  shared the project, with the display name "Ray"
+[time]  me  invited Dana B to the project
+[time]  Dana B  accepted the invitation, with the display name "Dana"
+[time]  Dana B  changed the display name from "Dana" to "Dana B"
+[time]  Dana B  YT-2: created the task "Record the voice-over"
+[time]  Dana B  left the project
+[time]  Dana B  rejoined the project
+[time]  Dana B, uploaded by me  YT-1: changed the title from "Write the script" to "Write the script, as Dana"

@@ -692,7 +692,7 @@ fn show_activity(args: ActivityArgs, json: bool) -> anyhow::Result<()> {
         let line = format!(
             "{}  {}  {}",
             format_timestamp(entry.by.hlc.wall_ms())?,
-            describer.person(entry.project, entry.by.actor),
+            describer.actor(entry.project, &entry.by),
             describer.entry(entry, focus)?
         );
         outln!("{}", tracker_app::text::for_terminal(&line))?;
@@ -707,7 +707,9 @@ fn activity_json(
     scope: tracker_app::activity::Scope,
     entries: &[tracker_app::activity::Entry],
 ) -> anyhow::Result<crate::output::ActivityJson> {
-    use crate::output::{ActivityChangeJson, ActivityEntryJson, ActivityJson, ActivityOpJson};
+    use crate::output::{
+        ActivityChangeJson, ActivityEntryJson, ActivityJson, ActivityOpJson, ActivitySignerJson,
+    };
     use tracker_app::activity::{Describer, OpRef, Scope};
 
     let describer = Describer::new(view, me, aliases, None);
@@ -726,6 +728,11 @@ fn activity_json(
         actor: by.actor.to_string(),
         actor_name: people::person_name(view, me, project, by.actor),
         device: by.device.to_string(),
+        signer: by.uploader.map(|uploader| ActivitySignerJson {
+            person: uploader.person.to_string(),
+            person_name: people::person_name(view, me, project, uploader.person),
+            account: hex(uploader.account.as_bytes()),
+        }),
     };
     let entries = entries
         .iter()
@@ -823,24 +830,27 @@ fn change_json(
             field,
             from,
             to,
+            joined,
+            ..
         } => ChangeJson::PersonField {
             person: person.to_string(),
             person_name: people::person_name(view, me, project, *person),
             field: person_field_name(*field).to_owned(),
             from: from.as_ref().map(field_value_json),
             to: field_value_json(to),
+            joined: *joined,
         },
         What::PersonInvited { person, account } => ChangeJson::PersonInvited {
             person: person.to_string(),
             person_name: people::person_name(view, me, project, *person),
-            account: account
-                .as_bytes()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            account: hex(account.as_bytes()),
         },
         What::Unknown => ChangeJson::Unknown,
     }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// A field's value as task JSON writes it: IDs and dates as strings,

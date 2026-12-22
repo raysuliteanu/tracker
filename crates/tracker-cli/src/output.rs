@@ -553,6 +553,22 @@ pub struct ActivityOpJson {
     /// The actor as lists name people: `me`, a display name, or a share code.
     pub actor_name: String,
     pub device: String,
+    /// Present when the op was uploaded by someone other than its actor, as
+    /// when a shared project's owner uploads a change in a member's name:
+    /// the person whose device signed it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signer: Option<ActivitySignerJson>,
+}
+
+/// The person who signed an op that names someone else as its actor.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ActivitySignerJson {
+    /// Their person ID.
+    pub person: String,
+    /// As `actor_name` names people.
+    pub person_name: String,
+    /// Their sync account ID, in hexadecimal.
+    pub account: String,
 }
 
 /// One change of an op. `change` says which; `from` is the value before,
@@ -623,6 +639,10 @@ pub enum ChangeJson {
         #[serde(skip_serializing_if = "Option::is_none")]
         from: Option<serde_json::Value>,
         to: serde_json::Value,
+        /// Present and true on the person's first change in the project:
+        /// an invitee accepting, or the owner sharing it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        joined: bool,
     },
     PersonInvited {
         person: String,

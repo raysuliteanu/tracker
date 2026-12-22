@@ -42,6 +42,17 @@ pub struct OpRef {
     /// The person the op is attributed to (its actor).
     pub actor: AccountId,
     pub device: DeviceId,
+    /// Who signed the op's envelope, when that is not the actor: "Dana,
+    /// uploaded by Ray" (encryption specification, Authorship).
+    pub uploader: Option<Uploader>,
+}
+
+/// The person on a shared project's roster whose device signed an op that
+/// names another person as its actor, and their sync account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Uploader {
+    pub person: AccountId,
+    pub account: SyncAccountId,
 }
 
 impl OpRef {
@@ -51,6 +62,7 @@ impl OpRef {
             hlc: op.hlc,
             actor: AccountId::from(op.actor.into_uuid()),
             device: op.device,
+            uploader: None,
         }
     }
 }
@@ -113,6 +125,11 @@ pub enum What {
         field: PersonField,
         from: Option<FieldValue>,
         to: FieldValue,
+        /// The person's first `member.set` in the project: an invitee
+        /// accepting, or the owner sharing it (sharing design §6.7).
+        joined: bool,
+        /// Whether the person wrote it about themselves.
+        by_self: bool,
     },
     PersonInvited {
         person: AccountId,
@@ -149,8 +166,38 @@ impl Context {
         use anyhow::Context as _;
         let view = self.store.load_view().context("load Tracker view")?;
         let ops = self.store.all_ops().context("read the op log")?;
-        let entries = activity(&ops, &view, scope);
+        let mut entries = activity(&ops, &view, scope);
+        for entry in &mut entries {
+            let by = std::iter::once(&mut entry.by).chain(
+                entry
+                    .changes
+                    .iter_mut()
+                    .filter_map(|change| change.replaced_by.as_mut()),
+            );
+            for by in by {
+                by.uploader = self.uploader(by.op)?;
+            }
+        }
         Ok((view, entries))
+    }
+
+    /// Who uploaded `op`, if its signer's person is not its actor. Ops with
+    /// no stored signer, such as those this device pushed to its own
+    /// streams, have none.
+    fn uploader(&self, op: OpId) -> anyhow::Result<Option<Uploader>> {
+        use anyhow::Context as _;
+        let uploader = self
+            .store
+            .op_uploader(op)
+            .context("read who uploaded an op")?;
+        Ok(uploader
+            .filter(|uploader| uploader.other_than_actor)
+            .and_then(|uploader| {
+                uploader.person.map(|person| Uploader {
+                    person,
+                    account: uploader.signer.account,
+                })
+            }))
     }
 }
 
@@ -452,6 +499,12 @@ fn changes(
                             field,
                             from: previous(meta),
                             to,
+                            joined: view
+                                .people
+                                .get(&(op.project, member.person))
+                                .and_then(|person| person.accepted)
+                                == Some(stamp),
+                            by_self: member.person.into_uuid() == op.actor.into_uuid(),
                         },
                         replaced_by: replaced(meta),
                     });
@@ -602,11 +655,24 @@ impl<'a> Describer<'a> {
         Ok(parts.join("; "))
     }
 
+    /// Who made an op: its actor, and who uploaded it when that is someone
+    /// else, as `Dana, uploaded by Ray`.
+    pub fn actor(&self, project: ProjectId, by: &OpRef) -> String {
+        let actor = self.person(project, by.actor);
+        match by.uploader {
+            Some(uploader) => format!(
+                "{actor}, uploaded by {}",
+                self.person(project, uploader.person)
+            ),
+            None => actor,
+        }
+    }
+
     /// `overridden by Dana on device 1a2b3c4d at <time>`.
     pub fn overridden(&self, project: ProjectId, by: &OpRef) -> anyhow::Result<String> {
         Ok(format!(
             "overridden by {} on device {} at {}",
-            self.person(project, by.actor),
+            self.actor(project, by),
             &by.device.to_simple_string()[..8],
             crate::dates::format_timestamp(by.hlc.wall_ms())?
         ))
@@ -656,12 +722,44 @@ impl<'a> Describer<'a> {
                 self.task(*copy)
             ),
             What::Person {
-                person, field, to, ..
+                person,
+                field,
+                from,
+                to,
+                joined,
+                by_self,
             } => {
                 let who = self.person(project, *person);
+                let invited = self
+                    .view
+                    .people
+                    .get(&(project, *person))
+                    .is_some_and(|person| person.invited.is_some());
                 match (field, to) {
+                    (PersonField::Name, FieldValue::Text(name)) if *by_self && *joined => {
+                        let event = if invited {
+                            "accepted the invitation"
+                        } else {
+                            "shared the project"
+                        };
+                        format!("{event}, with the display name {}", self.quote(name))
+                    }
+                    (PersonField::Name, FieldValue::Text(name)) if *by_self => match from {
+                        Some(FieldValue::Text(old)) => format!(
+                            "changed the display name from {} to {}",
+                            self.quote(old),
+                            self.quote(name)
+                        ),
+                        _ => format!("set the display name to {}", self.quote(name)),
+                    },
                     (PersonField::Name, FieldValue::Text(name)) => {
                         format!("set the display name of {who} to {}", self.quote(name))
+                    }
+                    (PersonField::Left, FieldValue::Bool(true)) if *by_self => {
+                        "left the project".to_owned()
+                    }
+                    (PersonField::Left, FieldValue::Bool(false)) if *by_self => {
+                        "rejoined the project".to_owned()
                     }
                     (PersonField::Left, FieldValue::Bool(true)) => {
                         format!("recorded that {who} left the project")
@@ -677,7 +775,7 @@ impl<'a> Describer<'a> {
                 }
             }
             What::PersonInvited { person, .. } => {
-                format!("invited {}", self.person(project, *person))
+                format!("invited {} to the project", self.person(project, *person))
             }
             What::Unknown => "made a change this version of Tracker cannot read".to_owned(),
         })
@@ -1112,9 +1210,9 @@ mod tests {
                 "WRK-1: added a dependency on WRK-2",
                 "WRK-1: removed the dependency on WRK-2",
                 r#"renamed the project from "Work" to "Job""#,
-                "invited Dana",
-                r#"set the display name of Dana to "Dana""#,
-                "recorded that Dana left the project",
+                "invited Dana to the project",
+                r#"accepted the invitation, with the display name "Dana""#,
+                "left the project",
                 "made a change this version of Tracker cannot read (task.comment version 1)",
                 "archived the project",
             ]
@@ -1127,6 +1225,79 @@ mod tests {
                 "WRK-1: removed the dependency on WRK-2",
             ]
         );
+    }
+
+    #[test]
+    fn sharing_events_read_as_what_each_person_did() {
+        let mut log = Log::new();
+        log.project(WORK, "Work", "WRK");
+        let name = |log: &mut Log, person: AccountId, name: &str| {
+            let meta = log.meta(person, if person == ME { LAPTOP } else { DESKTOP });
+            let op = set_member_name(&log.view(), WORK, name.to_owned(), meta);
+            log.push(op);
+        };
+        let left = |log: &mut Log, left: bool| {
+            let meta = log.meta(DANA, DESKTOP);
+            let op = set_member_left(&log.view(), WORK, left, meta);
+            log.push(op);
+        };
+        name(&mut log, ME, "Ray");
+        let meta = log.mine();
+        let op = invite_member(
+            &log.view(),
+            WORK,
+            DANA,
+            SyncAccountId::from_bytes([9; 32]),
+            meta,
+        );
+        log.push(op);
+        name(&mut log, DANA, "Dana");
+        name(&mut log, DANA, "Dana B");
+        left(&mut log, true);
+        left(&mut log, false);
+        // Dana's rejoining again, in my name: someone else's record of it.
+        let mut recorded = log.ops.last().expect("an op").clone();
+        recorded.id = OpId::from_bytes([0xdd; 16]);
+        log.wall_ms += 1;
+        recorded.hlc = Hlc::new(log.wall_ms, 0, DESKTOP);
+        recorded.actor = ActorId::from(ME.into_uuid());
+        log.ops.push(recorded);
+
+        assert_eq!(
+            log.lines(Scope::Project(WORK), None)[1..],
+            [
+                r#"shared the project, with the display name "Ray""#,
+                "invited Dana B to the project",
+                r#"accepted the invitation, with the display name "Dana""#,
+                r#"changed the display name from "Dana" to "Dana B""#,
+                "left the project",
+                "rejoined the project",
+                "recorded that Dana B rejoined the project",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_op_uploaded_by_someone_else_names_both() {
+        let mut log = Log::new();
+        log.project(WORK, "Work", "WRK");
+        let meta = log.meta(DANA, DESKTOP);
+        let op = set_member_name(&log.view(), WORK, "Dana".to_owned(), meta);
+        log.push(op);
+        let view = log.view();
+        let me = Me::new(ME);
+        let aliases = crate::ids::Aliases::new();
+        let describer = Describer::new(&view, &me, &aliases, None);
+        let mut entry = activity(&log.ops, &view, Scope::Project(WORK))
+            .pop()
+            .expect("an entry");
+        assert_eq!(describer.actor(WORK, &entry.by), "Dana");
+
+        entry.by.uploader = Some(super::Uploader {
+            person: ME,
+            account: SyncAccountId::from_bytes([7; 32]),
+        });
+        assert_eq!(describer.actor(WORK, &entry.by), "Dana, uploaded by me");
     }
 
     #[test]
