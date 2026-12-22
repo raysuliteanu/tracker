@@ -55,6 +55,9 @@ pub enum ResultData {
     Paths(PathsJson),
     Message {
         message: String,
+        /// Only from `sync repair`: what it did in shared projects.
+        #[serde(flatten)]
+        repair: Option<RepairJson>,
     },
     Config {
         values: BTreeMap<String, String>,
@@ -717,6 +720,80 @@ pub enum ChangeJson {
     },
     /// An op this version cannot read: see `op_kind` and `op_version`.
     Unknown,
+}
+
+/// What `sync repair` did beyond the account's own projects.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RepairJson {
+    /// The relay held no key bundle for this account, so repair published
+    /// it again.
+    pub key_bundle_published: bool,
+    /// Each shared project this account syncs, own or joined.
+    pub shared_projects: Vec<SharedRepairJson>,
+}
+
+/// The repair of one shared project.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SharedRepairJson {
+    pub project: String,
+    /// Null if this store does not hold the project's tasks yet.
+    pub project_name: Option<String>,
+    pub key: Option<String>,
+    /// Whether this account owns the project.
+    pub owner: bool,
+    /// `repaired`; `waits_for_owner`, when the relay holds nothing of the
+    /// project that this device may restore, and nothing was uploaded; or
+    /// `stopped`, on a relay fault named in `error`.
+    pub outcome: String,
+    pub error: Option<String>,
+    /// Indexes of roster entries returned to the relay, unchanged.
+    pub roster_entries_restored: Vec<u64>,
+    /// Devices the relay had forgotten, registered again.
+    pub devices_registered: usize,
+    /// Changes uploaded as their kept envelopes, unchanged.
+    pub envelopes_uploaded: usize,
+    /// This account's own changes with no kept envelope, sealed anew: only
+    /// on the owner's devices.
+    pub ops_sealed: usize,
+    /// People whose invitations, not accepted yet, were posted again.
+    pub invitations_reposted: Vec<RepairPersonJson>,
+    /// Changes held here whose ID the relay holds with another envelope;
+    /// `person` signed the relay's.
+    pub displaced: Vec<RepairOpJson>,
+    /// Changes this device can neither upload nor seal; `person` is their
+    /// stored signer.
+    pub unrecoverable: Vec<RepairOpJson>,
+    /// People whose changes and invitations wait for their own repair.
+    pub waiting: Vec<RepairWaitingJson>,
+}
+
+/// An account that a repair names, with what this store knows of it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RepairPersonJson {
+    /// The sync account ID, in hexadecimal.
+    pub account: String,
+    /// In full, when the project's roster lists the account.
+    pub share_code: Option<String>,
+    /// The person ID, when the roster lists the account.
+    pub person: Option<String>,
+    /// Their display name in the project, when they said one.
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RepairOpJson {
+    pub op: String,
+    pub person: Option<RepairPersonJson>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RepairWaitingJson {
+    #[serde(flatten)]
+    pub person: RepairPersonJson,
+    /// Their kept envelopes, not uploaded.
+    pub envelopes: usize,
+    /// Invitations to them, not posted.
+    pub invitations: usize,
 }
 
 pub fn document_schema() -> schemars::Schema {

@@ -542,7 +542,10 @@ fn decline(number: usize, json: bool) -> anyhow::Result<()> {
         invitation.sender_code
     );
     if json {
-        return print_json(ResultData::Message { message });
+        return print_json(ResultData::Message {
+            message,
+            repair: None,
+        });
     }
     outln!("{message}")?;
     Ok(())

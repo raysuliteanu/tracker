@@ -193,6 +193,7 @@ fn re_enable(
     if json {
         return print_json(ResultData::Message {
             message: format!("re-enabled sync with {}", origin.as_str()),
+            repair: None,
         });
     }
     outln!(
@@ -218,6 +219,7 @@ pub fn disable(json: bool) -> anyhow::Result<()> {
     if json {
         return print_json(ResultData::Message {
             message: message.to_owned(),
+            repair: None,
         });
     }
     outln!("{message}")?;
@@ -319,7 +321,10 @@ pub fn accept(json: bool) -> anyhow::Result<()> {
          a local edit that they would override is refused"
     );
     if json {
-        return print_json(ResultData::Message { message });
+        return print_json(ResultData::Message {
+            message,
+            repair: None,
+        });
     }
     outln!("{message}")?;
     Ok(())
@@ -501,26 +506,28 @@ pub fn repair(args: crate::cli::SyncRepairArgs, json: bool) -> anyhow::Result<()
     let transport = transport(&origin)?;
     // The daemon may be syncing; wait for it rather than fail.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
+    #[cfg_attr(not(feature = "sharing"), allow(clippy::let_unit_value))]
+    let repaired = loop {
         let result = SyncEngine::open_at(
             &mut context.store,
             &transport,
             secrets.as_ref(),
             origin.clone(),
         )
-        .and_then(|mut engine| engine.repair(invite, &mut OsRandom, now_ms().unwrap_or(0)));
+        .and_then(|mut engine| run_repair(&mut engine, invite, now_ms().unwrap_or(0)));
         match result {
             Err(SyncError::Busy) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
+            #[cfg(feature = "sharing")]
+            Err(SyncError::MoveRefused { .. }) => return refuse_moving_shared(&context),
             result => {
-                result.map_err(|error| {
+                break result.map_err(|error| {
                     AppError::Sync(format!("repair failed: {error}; it is safe to run again"))
                 })?;
-                break;
             }
         }
-    }
+    };
     if moving {
         // A running daemon still talks to the old relay.
         crate::daemon::restart_if_running(&paths)?;
@@ -530,11 +537,47 @@ pub fn repair(args: crate::cli::SyncRepairArgs, json: bool) -> anyhow::Result<()
     } else {
         format!("repaired sync with {}", origin.as_str())
     };
-    if json {
-        return print_json(ResultData::Message { message });
+    #[cfg(feature = "sharing")]
+    return shared_repair::print(&context, message, repaired, json);
+    #[cfg(not(feature = "sharing"))]
+    {
+        let () = repaired;
+        if json {
+            return print_json(ResultData::Message {
+                message,
+                repair: None,
+            });
+        }
+        outln!("{message}")?;
+        Ok(())
     }
-    outln!("{message}")?;
-    Ok(())
+}
+
+/// Repairs, and with sharing returns the report and the rosters that name
+/// the accounts in it.
+#[cfg(feature = "sharing")]
+fn run_repair(
+    engine: &mut SyncEngine<'_, tracker_sync::HttpTransport>,
+    invite: Option<InviteCode>,
+    now: u64,
+) -> Result<shared_repair::Repaired, SyncError> {
+    let report = engine.repair_with_report(invite, &mut OsRandom, now)?;
+    // A roster this store cannot read only leaves accounts unnamed.
+    let rosters = report
+        .projects
+        .iter()
+        .filter_map(|project| engine.roster(project.project).ok().flatten())
+        .collect();
+    Ok((report, rosters))
+}
+
+#[cfg(not(feature = "sharing"))]
+fn run_repair(
+    engine: &mut SyncEngine<'_, tracker_sync::HttpTransport>,
+    invite: Option<InviteCode>,
+    now: u64,
+) -> Result<(), SyncError> {
+    engine.repair(invite, &mut OsRandom, now)
 }
 
 /// Sharing needs every person on one relay in this version, so a store that
@@ -695,4 +738,348 @@ fn too_large_items(
         }
     }
     Ok(items.into_iter().collect())
+}
+
+/// What `sync repair` did in each shared project, as text and JSON.
+#[cfg(feature = "sharing")]
+mod shared_repair {
+    use tracker_sync::{ProjectRoster, RepairReport, SharedRepair, SharedRepairOutcome};
+
+    use crate::{
+        app::print_json,
+        context::Context,
+        error::AppError,
+        output::{
+            RepairJson, RepairOpJson, RepairPersonJson, RepairWaitingJson, ResultData,
+            SharedRepairJson,
+        },
+    };
+
+    pub(super) type Repaired = (RepairReport, Vec<ProjectRoster>);
+
+    /// Prints the repair, then fails with exit code 5 if a shared project
+    /// was skipped, so that it is run again.
+    pub(super) fn print(
+        context: &Context,
+        message: String,
+        (report, rosters): Repaired,
+        json: bool,
+    ) -> anyhow::Result<()> {
+        let skipped = report.skipped();
+        let repair = repair_json(context, &report, &rosters)?;
+        let failure = (!skipped.is_empty()).then(|| skipped_error(&repair));
+        let message = if skipped.is_empty() {
+            message
+        } else {
+            format!("{message}, except the shared projects that did not finish")
+        };
+        if json {
+            print_json(ResultData::Message {
+                message,
+                repair: Some(repair),
+            })?;
+        } else {
+            print_text(&message, &repair)?;
+        }
+        failure.map_or(Ok(()), |error| Err(error.into()))
+    }
+
+    fn print_text(message: &str, repair: &RepairJson) -> anyhow::Result<()> {
+        outln!("{message}")?;
+        if repair.key_bundle_published {
+            outln!("published this account's key bundle again")?;
+        }
+        for project in &repair.shared_projects {
+            let label = label(project);
+            match project.outcome.as_str() {
+                "waits_for_owner" => {
+                    outln!("{label} waits for its owner's repair")?;
+                    continue;
+                }
+                "stopped" => {
+                    let error = project.error.as_deref().unwrap_or("a relay fault");
+                    outln!("{label} stopped: {error}")?;
+                    continue;
+                }
+                _ => {}
+            }
+            let lines = lines(project);
+            if lines.is_empty() {
+                outln!("{label}: nothing to restore")?;
+            } else {
+                outln!("{label}:")?;
+                for line in lines {
+                    outln!("  {line}")?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One line for each thing done or left in a repaired project.
+    fn lines(project: &SharedRepairJson) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (n, one, many, done) in [
+            (
+                project.roster_entries_restored.len(),
+                "roster entry",
+                "roster entries",
+                "restored {}",
+            ),
+            (
+                project.devices_registered,
+                "device",
+                "devices",
+                "registered {} again",
+            ),
+            (
+                project.envelopes_uploaded,
+                "change",
+                "changes",
+                "uploaded {} unchanged",
+            ),
+            (project.ops_sealed, "change", "changes", "sealed {} anew"),
+        ] {
+            if n > 0 {
+                lines.push(done.replace("{}", &count(n, one, many)));
+            }
+        }
+        if !project.invitations_reposted.is_empty() {
+            let people: Vec<String> = project.invitations_reposted.iter().map(who).collect();
+            lines.push(format!(
+                "posted {} again, to {}",
+                count(people.len(), "invitation", "invitations"),
+                people.join(", ")
+            ));
+        }
+        for displaced in &project.displaced {
+            lines.push(format!(
+                "held change {} displaced by {} envelope; the relay keeps that one",
+                short_id(&displaced.op),
+                displaced
+                    .person
+                    .as_ref()
+                    .map_or_else(|| "another account's".to_owned(), possessive)
+            ));
+        }
+        for lost in &project.unrecoverable {
+            lines.push(match &lost.person {
+                Some(signer) => format!(
+                    "change {} cannot be restored from this device: signed by {}",
+                    short_id(&lost.op),
+                    who(signer)
+                ),
+                None => format!(
+                    "change {} cannot be restored from this device",
+                    short_id(&lost.op)
+                ),
+            });
+        }
+        for waiting in &project.waiting {
+            let mut what = Vec::new();
+            if waiting.envelopes > 0 {
+                what.push(count(waiting.envelopes, "change", "changes"));
+            }
+            if waiting.invitations > 0 {
+                what.push(count(waiting.invitations, "invitation", "invitations"));
+            }
+            lines.push(format!(
+                "waits for {} repair: {}",
+                possessive(&waiting.person),
+                what.join(", ")
+            ));
+        }
+        lines
+    }
+
+    /// Exit code 5, naming the projects to repair again.
+    fn skipped_error(repair: &RepairJson) -> AppError {
+        let (waiting, stopped): (Vec<_>, Vec<_>) = repair
+            .shared_projects
+            .iter()
+            .filter(|project| project.outcome != "repaired")
+            .partition(|project| project.outcome == "waits_for_owner");
+        let names = |projects: &[&SharedRepairJson]| {
+            projects
+                .iter()
+                .map(|project| label(project))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let mut reasons = Vec::new();
+        if !waiting.is_empty() {
+            reasons.push(format!(
+                "{} {} for the owner's repair; run tracker sync repair again once the owner has run it",
+                names(&waiting),
+                if waiting.len() == 1 { "waits" } else { "wait" }
+            ));
+        }
+        if !stopped.is_empty() {
+            reasons.push(format!(
+                "the relay is at fault with {}; tell whoever runs the relay, then run tracker sync repair again",
+                names(&stopped)
+            ));
+        }
+        AppError::Sync(format!(
+            "repair did not finish: {}; it is safe to run again",
+            reasons.join("; ")
+        ))
+    }
+
+    fn repair_json(
+        context: &Context,
+        report: &RepairReport,
+        rosters: &[ProjectRoster],
+    ) -> anyhow::Result<RepairJson> {
+        let view = context.view()?;
+        let aliases = context.aliases()?;
+        let me = context.identity()?;
+        let shared_projects = report
+            .projects
+            .iter()
+            .map(|repair| {
+                let found = view.projects.get(&repair.project);
+                let roster = rosters
+                    .iter()
+                    .find(|roster| roster.project == repair.project);
+                let people = People { roster, me: &me };
+                project_json(repair, found, &aliases, &people)
+            })
+            .collect();
+        Ok(RepairJson {
+            key_bundle_published: report.bundle_published,
+            shared_projects,
+        })
+    }
+
+    fn project_json(
+        repair: &SharedRepair,
+        found: Option<&tracker_core::Project>,
+        aliases: &tracker_app::ids::Aliases,
+        people: &People<'_>,
+    ) -> SharedRepairJson {
+        let (outcome, error) = match &repair.outcome {
+            SharedRepairOutcome::Repaired => ("repaired", None),
+            SharedRepairOutcome::WaitsForOwner => ("waits_for_owner", None),
+            SharedRepairOutcome::Stopped(error) => ("stopped", Some(error.to_string())),
+        };
+        SharedRepairJson {
+            project: repair.project.to_string(),
+            project_name: found.map(|project| project.name.clone()),
+            key: found
+                .and_then(|project| tracker_app::ids::shown_key(project, aliases))
+                .map(str::to_owned),
+            owner: repair.is_owner,
+            outcome: outcome.to_owned(),
+            error,
+            roster_entries_restored: repair.roster_entries_restored.clone(),
+            devices_registered: repair.devices_registered.len(),
+            envelopes_uploaded: repair.envelopes_uploaded.len(),
+            ops_sealed: repair.ops_sealed.len(),
+            invitations_reposted: repair
+                .invitations_reposted
+                .iter()
+                .map(|account| people.get(*account))
+                .collect(),
+            displaced: repair
+                .displaced
+                .iter()
+                .map(|displaced| RepairOpJson {
+                    op: displaced.op.to_string(),
+                    person: displaced.by.map(|account| people.get(account)),
+                })
+                .collect(),
+            unrecoverable: repair
+                .unrecoverable
+                .iter()
+                .map(|lost| RepairOpJson {
+                    op: lost.op.to_string(),
+                    person: lost.signer.map(|account| people.get(account)),
+                })
+                .collect(),
+            waiting: repair
+                .waiting
+                .iter()
+                .map(|waiting| RepairWaitingJson {
+                    person: people.get(waiting.account),
+                    envelopes: waiting.envelopes,
+                    invitations: waiting.invitations,
+                })
+                .collect(),
+        }
+    }
+
+    /// Names accounts by the project's roster, with the names said in it.
+    struct People<'a> {
+        roster: Option<&'a ProjectRoster>,
+        me: &'a tracker_app::people::Me,
+    }
+
+    impl People<'_> {
+        fn get(&self, account: tracker_core::SyncAccountId) -> RepairPersonJson {
+            let listed = self.roster.and_then(|roster| {
+                roster
+                    .people
+                    .iter()
+                    .find(|person| person.account == account)
+            });
+            RepairPersonJson {
+                account: account
+                    .as_bytes()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect(),
+                share_code: listed.map(|person| person.share_code.to_string()),
+                person: listed.map(|person| person.person.to_string()),
+                name: listed.and_then(|person| {
+                    if self.me.is_me(person.person) {
+                        Some("me".to_owned())
+                    } else {
+                        person.name.clone()
+                    }
+                }),
+            }
+        }
+    }
+
+    fn label(project: &SharedRepairJson) -> String {
+        let name = project.project_name.as_deref().unwrap_or(&project.project);
+        match &project.key {
+            Some(key) => format!("{name} ({key})"),
+            None => name.to_owned(),
+        }
+    }
+
+    /// A person as text output names them: their name, else the start of
+    /// their share code, else of their account ID.
+    fn who(person: &RepairPersonJson) -> String {
+        if let Some(name) = person.name.as_deref().filter(|name| !name.is_empty()) {
+            return name.to_owned();
+        }
+        match &person.share_code {
+            // `tracker-share-1-abcde-fghij…`, as `share members` shows codes.
+            Some(code) => format!("{}…", code.get(..27).unwrap_or(code)),
+            None => format!("account {}", short_id(&person.account)),
+        }
+    }
+
+    fn possessive(person: &RepairPersonJson) -> String {
+        if person.name.as_deref() == Some("me") {
+            "your own".to_owned()
+        } else {
+            format!("{}'s", who(person))
+        }
+    }
+
+    fn short_id(op: &str) -> &str {
+        op.get(..8).unwrap_or(op)
+    }
+
+    fn count(n: usize, one: &str, many: &str) -> String {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    }
 }

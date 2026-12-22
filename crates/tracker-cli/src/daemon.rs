@@ -103,7 +103,10 @@ pub(crate) fn restart_if_running(paths: &StorePaths) -> anyhow::Result<()> {
 
 fn report(json: bool, message: String) -> anyhow::Result<()> {
     if json {
-        return print_json(ResultData::Message { message });
+        return print_json(ResultData::Message {
+            message,
+            repair: None,
+        });
     }
     outln!("{message}")?;
     Ok(())

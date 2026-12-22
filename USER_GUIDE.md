@@ -759,6 +759,30 @@ simply run again, and local history is never deleted. With `--relay <origin>` it
 does the same against another relay and switches to it only when it succeeds;
 it is the only way to move an enrolled store, and it restarts a running daemon.
 
+With [shared projects](#10-sharing-a-project), everyone who shares a project
+runs repair, in any order, and each repair prints what it did in each shared
+project:
+
+```text
+repaired sync with https://relay.example
+YouTube channel (YT):
+  restored 2 roster entries
+  uploaded 4 changes unchanged
+  sealed 2 changes anew
+  waits for Dana's repair: 2 changes
+```
+
+It names the roster entries (the project's list of people) it returned to the
+relay, the devices it registered again, the changes it uploaded exactly as they
+were signed, and, on the owner's devices only, the owner's own changes it
+sealed anew; invitations not yet accepted that it posted again; a change held
+here whose ID the relay holds from someone else ("displaced"), which stays here
+unsent; a change this device can neither upload nor seal, with who signed it;
+and the people whose changes and invitations wait until they run repair
+themselves. A project that the relay holds nothing of that a member may restore
+prints `waits for its owner's repair`, and nothing is uploaded for it; repair
+then exits with code 5, and running it again after the owner's finishes it.
+
 #### Restoring a database from a log export
 
 A log export holds every change ([§11](#export-and-import)), so a device can

@@ -1377,6 +1377,109 @@
         }
       ]
     },
+    "RepairOpJson": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "type": "string"
+        },
+        "person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepairPersonJson"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "op"
+      ]
+    },
+    "RepairPersonJson": {
+      "description": "An account that a repair names, with what this store knows of it.",
+      "type": "object",
+      "properties": {
+        "account": {
+          "description": "The sync account ID, in hexadecimal.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Their display name in the project, when they said one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "person": {
+          "description": "The person ID, when the roster lists the account.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "share_code": {
+          "description": "In full, when the project's roster lists the account.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "account"
+      ]
+    },
+    "RepairWaitingJson": {
+      "description": "An account that a repair names, with what this store knows of it.",
+      "type": "object",
+      "properties": {
+        "account": {
+          "description": "The sync account ID, in hexadecimal.",
+          "type": "string"
+        },
+        "envelopes": {
+          "description": "Their kept envelopes, not uploaded.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "invitations": {
+          "description": "Invitations to them, not posted.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "name": {
+          "description": "Their display name in the project, when they said one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "person": {
+          "description": "The person ID, when the roster lists the account.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "share_code": {
+          "description": "In full, when the project's roster lists the account.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "account",
+        "envelopes",
+        "invitations"
+      ]
+    },
     "ResultData": {
       "oneOf": [
         {
@@ -1539,10 +1642,22 @@
           "type": "object",
           "properties": {
             "data": {
+              "description": "What `sync repair` did beyond the account's own projects.",
               "type": "object",
               "properties": {
+                "key_bundle_published": {
+                  "description": "The relay held no key bundle for this account, so repair published\nit again.",
+                  "type": "boolean"
+                },
                 "message": {
                   "type": "string"
+                },
+                "shared_projects": {
+                  "description": "Each shared project this account syncs, own or joined.",
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/SharedRepairJson"
+                  }
                 }
               },
               "required": [
@@ -2131,6 +2246,110 @@
         "code_start",
         "person",
         "step"
+      ]
+    },
+    "SharedRepairJson": {
+      "description": "The repair of one shared project.",
+      "type": "object",
+      "properties": {
+        "devices_registered": {
+          "description": "Devices the relay had forgotten, registered again.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "displaced": {
+          "description": "Changes held here whose ID the relay holds with another envelope;\n`person` signed the relay's.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepairOpJson"
+          }
+        },
+        "envelopes_uploaded": {
+          "description": "Changes uploaded as their kept envelopes, unchanged.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "invitations_reposted": {
+          "description": "People whose invitations, not accepted yet, were posted again.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepairPersonJson"
+          }
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ops_sealed": {
+          "description": "This account's own changes with no kept envelope, sealed anew: only\non the owner's devices.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "outcome": {
+          "description": "`repaired`; `waits_for_owner`, when the relay holds nothing of the\nproject that this device may restore, and nothing was uploaded; or\n`stopped`, on a relay fault named in `error`.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "Whether this account owns the project.",
+          "type": "boolean"
+        },
+        "project": {
+          "type": "string"
+        },
+        "project_name": {
+          "description": "Null if this store does not hold the project's tasks yet.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "roster_entries_restored": {
+          "description": "Indexes of roster entries returned to the relay, unchanged.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "unrecoverable": {
+          "description": "Changes this device can neither upload nor seal; `person` is their\nstored signer.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepairOpJson"
+          }
+        },
+        "waiting": {
+          "description": "People whose changes and invitations wait for their own repair.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepairWaitingJson"
+          }
+        }
+      },
+      "required": [
+        "project",
+        "owner",
+        "outcome",
+        "roster_entries_restored",
+        "devices_registered",
+        "envelopes_uploaded",
+        "ops_sealed",
+        "invitations_reposted",
+        "displaced",
+        "unrecoverable",
+        "waiting"
       ]
     },
     "TaskDetailsJson": {

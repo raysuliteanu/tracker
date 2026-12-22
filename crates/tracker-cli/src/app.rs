@@ -120,6 +120,7 @@ fn run_command(cli: Cli) -> anyhow::Result<()> {
             if json {
                 print_json(ResultData::Message {
                     message: format!("rebuilt {}", store.path().display()),
+                    repair: None,
                 })
             } else {
                 outln!("rebuilt {}", store.path().display())?;
@@ -1133,7 +1134,10 @@ fn import(path: &std::path::Path, json: bool) -> anyhow::Result<()> {
     }
     let message = format!("imported {} operations", imported.operations);
     if json {
-        print_json(ResultData::Message { message })
+        print_json(ResultData::Message {
+            message,
+            repair: None,
+        })
     } else {
         outln!("{message}")?;
         Ok(())
