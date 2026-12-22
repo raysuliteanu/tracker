@@ -132,7 +132,7 @@ tracker share rejoin youtube
 - `share accept` needs the inviter's share code: `tracker share accept 1 --from <code>`. Without it the command refuses, unless the inviter already owns a project this person has joined or `--unverified` is given. Otherwise the relay, which sees that an owner added someone, could send its own invitation in the owner's name and read what the invitee writes. So two people who share exchange codes both ways.
 - `share decline <n>` deletes the invitation from the mailbox. The owner still sees it as pending.
 - Running `share invite` again for a person already on the roster sends the invitation again and adds no roster entry. This covers a declined or lost invitation.
-- `share leave` stops syncing the project on all of the person's devices and archives it locally (§6.7). It revokes nothing: the person stays on the roster until Phase 2. `tracker share rejoin <project>` undoes it and needs no new invitation.
+- `share leave` stops syncing the project on all of the person's devices; its tasks stay in the store, marked as left, and local changes wait until `share rejoin` (§6.7). It revokes nothing: the person stays on the roster until Phase 2. `tracker share rejoin <project>` undoes it and needs no new invitation.
 - Only the owner can invite. Members cannot rename, archive, re-key or change the ranking mode of the project; the command fails with the conflict exit code and names the owner.
 - Every command has `--json`, and none prompts.
 
