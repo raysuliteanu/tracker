@@ -171,3 +171,7 @@ coverage:
     cargo llvm-cov --locked --fail-under-lines 90
 
 ci: fmt-check lint test deny crate-deps doc wasm-check without-features
+
+# Check that the commits in RANGE are conventional commits of a type the changelog knows (cliff-lint.toml).
+commit-lint range="origin/main..HEAD":
+    git-cliff --config cliff-lint.toml --output /dev/null {{range}}

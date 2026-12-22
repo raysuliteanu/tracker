@@ -1,0 +1,28 @@
+name: Commits
+
+# Checks that a pull request's commits are conventional commits of a type the
+# changelog knows (cliff-lint.toml), since the changelog is generated from
+# them. It is its own workflow so that it also runs for changes that only
+# touch documentation, which CI skips. Locally: `just commit-lint`.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  commits:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The whole history, so that the base commit is present.
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just@1.59.0,git-cliff@2.14.2
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: just commit-lint "$BASE..$HEAD"

@@ -1,0 +1,20 @@
+# Checks that every commit in a range is a conventional commit of a type the
+# changelog knows: `just commit-lint <base>..<head>`. git-cliff exits non-zero
+# and names the commits that are not. The changelog itself uses cliff.toml;
+# these checks have no effect there, because its filters drop a commit before
+# they see it.
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+require_conventional = true
+fail_on_unmatched_commit = true
+commit_preprocessors = [
+    # Merge commits are not conventional; treat them as chores, as cliff.toml does.
+    { pattern = '^Merge .*', replace = "chore: merge" },
+]
+# The types cliff.toml groups, and chore, which it leaves out of the changelog.
+# Keep the two lists the same.
+commit_parsers = [
+    { message = '^(feat|fix|perf|refactor|docs?|test|build|ci|chore)(\([^)]+\))?!?: \S', group = "Checked" },
+]
