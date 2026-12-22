@@ -358,8 +358,8 @@ ADRs [0015](adr/0015-share-codes-identify-people.md),
 [wire protocol](sync-wire-protocol.md#sharing) has the objects and routes.
 Everything above stays in force for a project that is not shared. Notation is
 as above. Known-answer vectors for every frame in this section are added to
-[`frames.json`](../crates/tracker-proto/vectors/frames.json) with the code,
-as are those for the key encapsulation.
+[`frames.json`](../crates/tracker-proto/vectors/frames.json) with the code.
+Those for the key encapsulation are with the tests of `tracker-crypto`.
 
 ### Threat model additions
 
