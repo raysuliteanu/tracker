@@ -8,7 +8,7 @@ people and AI agents alike.
 
 ## Source control
 
-Use plain git. The owner works with [jj](https://jj-vcs.github.io/jj/) on top of the same git repository, and the instructions for AI agents in `AGENTS.md` say `jj` for that reason, but nothing in the build, the tests or the review of a contribution needs it. Write commit messages as [conventional commits](https://www.conventionalcommits.org), since the changelog is generated from them.
+Use plain git. The owner works with [jj](https://jj-vcs.github.io/jj/) on top of the same git repository, and the instructions for AI agents in `AGENTS.md` say `jj` for that reason, but nothing in the build, the tests or the review of a contribution needs it. Commit messages must be [conventional commits](https://www.conventionalcommits.org), since the changelog is generated from them. A pull request whose commits do not follow the convention is not accepted.
 
 ## Build and test
 
