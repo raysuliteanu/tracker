@@ -249,6 +249,7 @@ impl Writer<'_> {
         Err(crate::error::AppError::conflict(not_owner(
             self.view(),
             &crate::people::Me::new(self.account),
+            &crate::people::ShareCodes::from_roster(&self.transaction.shared_people()?),
             project,
             &format!("only its owner can {change}"),
         ))
@@ -282,6 +283,7 @@ impl Writer<'_> {
                 not_owner(
                     self.view(),
                     &crate::people::Me::new(self.account),
+                    &crate::people::ShareCodes::from_roster(&self.transaction.shared_people()?),
                     op.project,
                     &refusal,
                 )
@@ -343,12 +345,13 @@ impl Writer<'_> {
 pub(crate) fn not_owner(
     view: &View,
     me: &crate::people::Me,
+    codes: &crate::people::ShareCodes,
     project: ProjectId,
     refusal: &str,
 ) -> String {
     let owner = view.projects.get(&project).map_or_else(
         || "its owner".to_owned(),
-        |found| crate::people::person_name(view, me, project, found.owner),
+        |found| crate::people::person_name(view, me, codes, project, found.owner),
     );
     format!(
         "{} is shared with you by {owner}; {refusal}",

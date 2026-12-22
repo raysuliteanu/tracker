@@ -85,7 +85,7 @@ impl App {
         {
             choices.push(PersonChoice {
                 id: Some(current),
-                label: people::person_name(&self.view, &self.me, project, current),
+                label: people::person_name(&self.view, &self.me, &self.codes, project, current),
                 value: None,
             });
         }
@@ -148,7 +148,13 @@ impl App {
             {
                 Some((task, assignee)) => format!(
                     "assigned {name} to {}",
-                    people::person_name(&view, &me, task.project, assignee)
+                    people::person_name(
+                        &view,
+                        &me,
+                        &self.context.share_codes()?,
+                        task.project,
+                        assignee
+                    )
                 ),
                 None => format!("unassigned {name}"),
             },

@@ -79,6 +79,7 @@ pub fn refuse_unless_owner(
     Err(AppError::conflict(crate::context::not_owner(
         &view,
         &context.identity()?,
+        &context.share_codes()?,
         project,
         &format!("only its owner can {change}"),
     ))

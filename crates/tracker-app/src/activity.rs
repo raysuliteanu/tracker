@@ -13,7 +13,7 @@ use tracker_core::{
 use crate::{
     context::Context,
     ids::DisplayIds,
-    people::{Me, person_name},
+    people::{Me, ShareCodes, person_name},
 };
 
 /// Whose history to show.
@@ -554,6 +554,7 @@ fn previous(meta: &FieldMeta, stamp: Stamp) -> Option<FieldValue> {
 pub struct Describer<'a> {
     view: &'a View,
     me: &'a Me,
+    codes: &'a ShareCodes,
     aliases: &'a crate::ids::Aliases,
     ids: DisplayIds,
     max_chars: Option<usize>,
@@ -563,12 +564,14 @@ impl<'a> Describer<'a> {
     pub fn new(
         view: &'a View,
         me: &'a Me,
+        codes: &'a ShareCodes,
         aliases: &'a crate::ids::Aliases,
         max_chars: Option<usize>,
     ) -> Self {
         Self {
             view,
             me,
+            codes,
             aliases,
             ids: DisplayIds::new(view, aliases),
             max_chars,
@@ -577,7 +580,9 @@ impl<'a> Describer<'a> {
 
     /// A person as lists show them: `me`, a display name, or a share code.
     pub fn person(&self, project: ProjectId, person: AccountId) -> String {
-        self.clip(&person_name(self.view, self.me, project, person))
+        self.clip(&person_name(
+            self.view, self.me, self.codes, project, person,
+        ))
     }
 
     /// A task by name, or ID prefix until it has one.
@@ -987,7 +992,7 @@ mod tests {
     };
 
     use super::{Describer, Entry, Scope, What, activity};
-    use crate::people::Me;
+    use crate::people::{Me, ShareCodes};
 
     const ME: AccountId = AccountId::from_bytes([1; 16]);
     const DANA: AccountId = AccountId::from_bytes([2; 16]);
@@ -1081,7 +1086,8 @@ mod tests {
             let view = self.view();
             let me = Me::new(ME);
             let aliases = crate::ids::Aliases::new();
-            let describer = Describer::new(&view, &me, &aliases, max_chars);
+            let codes = ShareCodes::default();
+            let describer = Describer::new(&view, &me, &codes, &aliases, max_chars);
             let focus = match scope {
                 Scope::Task(task) => Some(task),
                 Scope::Project(_) => None,
@@ -1287,7 +1293,8 @@ mod tests {
         let view = log.view();
         let me = Me::new(ME);
         let aliases = crate::ids::Aliases::new();
-        let describer = Describer::new(&view, &me, &aliases, None);
+        let codes = ShareCodes::default();
+        let describer = Describer::new(&view, &me, &codes, &aliases, None);
         let mut entry = activity(&log.ops, &view, Scope::Project(WORK))
             .pop()
             .expect("an entry");

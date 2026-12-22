@@ -65,6 +65,15 @@ impl ShareCodes {
             .map(|person| (person.project, person.person, person.account))
             .collect()
     }
+
+    /// The person's code letters on `project`'s roster, else on any roster.
+    fn of(&self, project: ProjectId, id: AccountId) -> Option<String> {
+        self.0.get(&(project, id)).cloned().or_else(|| {
+            self.0
+                .iter()
+                .find_map(|((_, person), letters)| (*person == id).then(|| letters.clone()))
+        })
+    }
 }
 
 impl FromIterator<(ProjectId, AccountId, SyncAccountId)> for ShareCodes {
@@ -207,9 +216,16 @@ pub fn assignees(
 }
 
 /// A person as lists show them: `me`, their display name in `project`, the
-/// start of their share code if they have no name yet, or an unknown person
-/// for an ID no project knows, such as a stale assignee.
-pub fn person_name(view: &View, me: &Me, project: ProjectId, id: AccountId) -> String {
+/// start of their share code if they have no name yet, from their invitation
+/// or from `codes`, or an unknown person for an ID no project knows, such as
+/// a stale assignee.
+pub fn person_name(
+    view: &View,
+    me: &Me,
+    codes: &ShareCodes,
+    project: ProjectId,
+    id: AccountId,
+) -> String {
     if me.is_me(id) {
         return "me".to_owned();
     }
@@ -219,7 +235,9 @@ pub fn person_name(view: &View, me: &Me, project: ProjectId, id: AccountId) -> S
                 .values()
                 .filter(|person| person.id == id)
                 .find_map(|person| person.invited)
-                .map(|invitation| short_code(&invitation.account.share_code_letters()))
+                .map(|invitation| invitation.account.share_code_letters())
+                .or_else(|| codes.of(project, id))
+                .map(|letters| short_code(&letters))
         })
         .unwrap_or_else(|| unknown(id))
 }
@@ -244,7 +262,7 @@ pub fn assignable(view: &View, me: &Me, codes: &ShareCodes, project: ProjectId) 
     if let Some(current) = me.current {
         mine.push(Assignable {
             id: current,
-            label: person_label(view, me, project, current),
+            label: person_label(view, me, codes, project, current),
             value: "me".to_owned(),
         });
     }
@@ -268,7 +286,7 @@ pub fn assignable(view: &View, me: &Me, codes: &ShareCodes, project: ProjectId) 
                 })
                 .map(|value| Assignable {
                     id,
-                    label: person_name(view, me, project, id),
+                    label: person_name(view, me, codes, project, id),
                     value: value.clone(),
                 })
         })
@@ -286,12 +304,18 @@ fn short_code(letters: &str) -> String {
 
 /// A person as `view` shows them: like `person_name`, with my own display
 /// name too when a shared project has one, as `Ray (me)`.
-pub fn person_label(view: &View, me: &Me, project: ProjectId, id: AccountId) -> String {
+pub fn person_label(
+    view: &View,
+    me: &Me,
+    codes: &ShareCodes,
+    project: ProjectId,
+    id: AccountId,
+) -> String {
     if me.is_me(id) {
         return display_name(view, project, id)
             .map_or_else(|| "me".to_owned(), |name| format!("{name} (me)"));
     }
-    person_name(view, me, project, id)
+    person_name(view, me, codes, project, id)
 }
 
 /// The person's name in `project`, else in any project: one name per person
@@ -702,17 +726,47 @@ mod tests {
     #[test]
     fn people_are_named_for_output() {
         let view = view();
-        assert_eq!(person_name(&view, &me(), SHARED, FORMER), "me");
-        assert_eq!(person_name(&view, &me(), SHARED, DANA), "Dana");
+        assert_eq!(person_name(&view, &me(), &no_codes(), SHARED, FORMER), "me");
+        assert_eq!(person_name(&view, &me(), &no_codes(), SHARED, DANA), "Dana");
         assert_eq!(
-            person_name(&view, &me(), SHARED, LEE),
+            person_name(&view, &me(), &no_codes(), SHARED, LEE),
             "tracker-share-1-77777-77777…"
         );
-        assert_eq!(person_label(&view, &me(), SHARED, ME), "Ray (me)");
-        assert_eq!(person_label(&view, &me(), PERSONAL, FORMER), "me");
         assert_eq!(
-            person_name(&view, &me(), SHARED, AccountId::from_bytes([0xab; 16])),
+            person_label(&view, &me(), &no_codes(), SHARED, ME),
+            "Ray (me)"
+        );
+        assert_eq!(
+            person_label(&view, &me(), &no_codes(), PERSONAL, FORMER),
+            "me"
+        );
+        assert_eq!(
+            person_name(
+                &view,
+                &me(),
+                &no_codes(),
+                SHARED,
+                AccountId::from_bytes([0xab; 16])
+            ),
             "unknown person (abababab)"
         );
+    }
+
+    /// The owner of a project shared with me was never invited, so only the
+    /// roster has their share code, which names them until they say a name.
+    #[test]
+    fn an_owner_without_a_name_is_named_by_the_share_code_on_the_roster() {
+        const OWNER: AccountId = AccountId::from_bytes([30; 16]);
+        let mut view = view();
+        view.people
+            .insert((SHARED, OWNER), person(SHARED, OWNER, None, None));
+        let codes: ShareCodes = [(SHARED, OWNER, account(0x44))].into_iter().collect();
+        let owner = account(0x44).share_code_letters();
+        let short = format!("tracker-share-1-{}-{}…", &owner[..5], &owner[5..10]);
+
+        assert_eq!(person_name(&view, &me(), &codes, SHARED, OWNER), short);
+        assert_eq!(person_label(&view, &me(), &codes, SHARED, OWNER), short);
+        // The roster of another project names the same account too.
+        assert_eq!(person_name(&view, &me(), &codes, OTHER, OWNER), short);
     }
 }

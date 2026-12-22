@@ -23,7 +23,7 @@ use crate::{
         BlockerJson, DependencyJson, JsonResult, MovedTaskJson, Names, PathsJson, ProjectJson,
         ProjectSharing, RankedTaskJson, ResultData, TaskDetailsJson, TaskJson,
     },
-    people::{self, Me},
+    people::{self, Me, ShareCodes},
     projects::{self, ProjectChange},
     recurrence::parse_recurrence,
     tasks::{self, project_filter},
@@ -214,7 +214,13 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
         if let Some(assignee) = added.assignee {
             details.push(format!(
                 "assigned to {}",
-                people::person_name(&view, &context.identity()?, added.project, assignee)
+                people::person_name(
+                    &view,
+                    &context.identity()?,
+                    &context.share_codes()?,
+                    added.project,
+                    assignee
+                )
             ));
         }
         if details.is_empty() {
@@ -231,8 +237,9 @@ fn assign(tasks: Vec<String>, person: Option<String>, json: bool) -> anyhow::Res
     let assigned = tasks::assign_tasks(&mut context, &tasks, person.as_deref())?;
     let view = context.view()?;
     let me = context.identity()?;
+    let codes = context.share_codes()?;
     if json {
-        let names = json_names(&view, &context.aliases()?, &me);
+        let names = json_names(&view, &context.aliases()?, &me, &codes);
         return print_json(ResultData::Tasks(
             assigned
                 .iter()
@@ -247,7 +254,7 @@ fn assign(tasks: Vec<String>, person: Option<String>, json: bool) -> anyhow::Res
             Some(assignee) => outln!(
                 "assigned {} to {}",
                 display_ids.get(task.id),
-                people::person_name(&view, &me, task.project, assignee)
+                people::person_name(&view, &me, &codes, task.project, assignee)
             )?,
             None => outln!("unassigned {}", display_ids.get(task.id))?,
         }
@@ -256,11 +263,16 @@ fn assign(tasks: Vec<String>, person: Option<String>, json: bool) -> anyhow::Res
 }
 
 /// ` [assigned to Dana]` for an assigned task in a list, else nothing.
-fn assigned_to(view: &tracker_core::View, me: &Me, task: &tracker_core::Task) -> String {
+fn assigned_to(
+    view: &tracker_core::View,
+    me: &Me,
+    codes: &ShareCodes,
+    task: &tracker_core::Task,
+) -> String {
     task.assignee.map_or_else(String::new, |assignee| {
         format!(
             " [assigned to {}]",
-            people::person_name(view, me, task.project, assignee)
+            people::person_name(view, me, codes, task.project, assignee)
         )
     })
 }
@@ -354,7 +366,8 @@ fn move_to_project(args: MoveArgs, json: bool) -> anyhow::Result<()> {
     let title = |task: &TaskId| view.tasks[task].title.as_str();
     if json {
         let me = context.identity()?;
-        let names = json_names(&view, &context.aliases()?, &me);
+        let codes = context.share_codes()?;
+        let names = json_names(&view, &context.aliases()?, &me, &codes);
         return print_json(ResultData::Moved(
             result
                 .moved
@@ -426,10 +439,11 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
     let project = project_filter(&context, args.project.as_deref(), args.all_projects)?;
     let view = context.view()?;
     let me = context.identity()?;
+    let codes = context.share_codes()?;
     let assignees = people::assignees(
         &view,
         &me,
-        &context.share_codes()?,
+        &codes,
         project,
         args.for_person.as_deref(),
         args.everyone,
@@ -448,7 +462,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
         ranked.retain(|task| !left.contains(&task.task.project));
     }
     if json {
-        let names = json_names(&view, &context.aliases()?, &me);
+        let names = json_names(&view, &context.aliases()?, &me, &codes);
         return print_json(ResultData::Tasks(
             ranked
                 .iter()
@@ -471,7 +485,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
                         Some(assignee) => format!(
                             "{} ({})",
                             blocker.title,
-                            people::person_name(&view, &me, blocker.project, assignee)
+                            people::person_name(&view, &me, &codes, blocker.project, assignee)
                         ),
                         None => blocker.title.clone(),
                     })
@@ -479,7 +493,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
                     .join(", ")
             )
         };
-        let assigned = assigned_to(&view, &me, task.task);
+        let assigned = assigned_to(&view, &me, &codes, task.task);
         if args.explain {
             outln!(
                 "{id} {} score={}{assigned}{blocked_by}",
@@ -509,10 +523,11 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
     };
     let view = context.view()?;
     let me = context.identity()?;
+    let codes = context.share_codes()?;
     let assignees = people::assignees(
         &view,
         &me,
-        &context.share_codes()?,
+        &codes,
         filter.project,
         args.for_person.as_deref(),
         args.for_person.is_none(),
@@ -524,7 +539,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
         tasks.retain(|task| !left.contains(&task.project));
     }
     if json {
-        let names = json_names(&view, &context.aliases()?, &me);
+        let names = json_names(&view, &context.aliases()?, &me, &codes);
         return print_json(ResultData::Tasks(
             tasks
                 .iter()
@@ -537,7 +552,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
         let assigned = task.assignee.map_or_else(String::new, |assignee| {
             format!(
                 " assigned={}",
-                people::person_name(&view, &me, task.project, assignee)
+                people::person_name(&view, &me, &codes, task.project, assignee)
             )
         });
         outln!(
@@ -655,7 +670,8 @@ fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
     )?;
     if json {
         let me = context.identity()?;
-        let names = json_names(&view, &context.aliases()?, &me);
+        let codes = context.share_codes()?;
+        let names = json_names(&view, &context.aliases()?, &me, &codes);
         return print_json(ResultData::Tasks(
             tasks
                 .iter()
@@ -687,6 +703,7 @@ fn show_activity(args: ActivityArgs, json: bool) -> anyhow::Result<()> {
         entries.drain(..entries.len().saturating_sub(limit));
     }
     let me = context.identity()?;
+    let codes = context.share_codes()?;
     let aliases = context.aliases()?;
     let focus = match scope {
         Scope::Task(task) => Some(task),
@@ -694,12 +711,12 @@ fn show_activity(args: ActivityArgs, json: bool) -> anyhow::Result<()> {
     };
     if json {
         return print_json(ResultData::Activity(activity_json(
-            &view, &me, &aliases, scope, &entries,
+            &view, &me, &codes, &aliases, scope, &entries,
         )?));
     }
     // Values come from other people and devices: shortened, and escaped
     // so they cannot control the terminal.
-    let describer = Describer::new(&view, &me, &aliases, Some(ACTIVITY_VALUE_CHARS));
+    let describer = Describer::new(&view, &me, &codes, &aliases, Some(ACTIVITY_VALUE_CHARS));
     for entry in &entries {
         let line = format!(
             "{}  {}  {}",
@@ -715,6 +732,7 @@ fn show_activity(args: ActivityArgs, json: bool) -> anyhow::Result<()> {
 fn activity_json(
     view: &tracker_core::View,
     me: &Me,
+    codes: &ShareCodes,
     aliases: &tracker_app::ids::Aliases,
     scope: tracker_app::activity::Scope,
     entries: &[tracker_app::activity::Entry],
@@ -724,7 +742,7 @@ fn activity_json(
     };
     use tracker_app::activity::{Describer, OpRef, Scope};
 
-    let describer = Describer::new(view, me, aliases, None);
+    let describer = Describer::new(view, me, codes, aliases, None);
     let names = TaskNames::new(view, aliases);
     let (project, task) = match scope {
         Scope::Project(project) => (project, None),
@@ -738,11 +756,11 @@ fn activity_json(
         time: by.hlc.wall_ms(),
         counter: by.hlc.counter(),
         actor: by.actor.to_string(),
-        actor_name: people::person_name(view, me, project, by.actor),
+        actor_name: people::person_name(view, me, codes, project, by.actor),
         device: by.device.to_string(),
         signer: by.uploader.map(|uploader| ActivitySignerJson {
             person: uploader.person.to_string(),
-            person_name: people::person_name(view, me, project, uploader.person),
+            person_name: people::person_name(view, me, codes, project, uploader.person),
             account: hex(uploader.account.as_bytes()),
         }),
     };
@@ -754,7 +772,7 @@ fn activity_json(
                 .iter()
                 .map(|change| {
                     Ok(ActivityChangeJson {
-                        change: change_json(view, me, entry.project, &names, &change.what),
+                        change: change_json(view, me, codes, entry.project, &names, &change.what),
                         task: change.task.map(|task| task.to_string()),
                         task_name: change.task.and_then(|task| names.name(task)),
                         description: describer.change(entry.project, change)?,
@@ -791,6 +809,7 @@ fn activity_json(
 fn change_json(
     view: &tracker_core::View,
     me: &Me,
+    codes: &ShareCodes,
     project: ProjectId,
     names: &TaskNames,
     what: &tracker_app::activity::What,
@@ -846,7 +865,7 @@ fn change_json(
             ..
         } => ChangeJson::PersonField {
             person: person.to_string(),
-            person_name: people::person_name(view, me, project, *person),
+            person_name: people::person_name(view, me, codes, project, *person),
             field: person_field_name(*field).to_owned(),
             from: from.as_ref().map(field_value_json),
             to: field_value_json(to),
@@ -854,7 +873,7 @@ fn change_json(
         },
         What::PersonInvited { person, account } => ChangeJson::PersonInvited {
             person: person.to_string(),
-            person_name: people::person_name(view, me, project, *person),
+            person_name: people::person_name(view, me, codes, project, *person),
             account: hex(account.as_bytes()),
         },
         What::Unknown => ChangeJson::Unknown,
@@ -898,6 +917,7 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
             &view,
             &context.aliases()?,
             &context.identity()?,
+            &context.share_codes()?,
             task,
         )?);
     }
@@ -949,12 +969,13 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
         }
     )?;
     let me = context.identity()?;
+    let codes = context.share_codes()?;
     outln!(
         "{:<FIELD_WIDTH$}{}",
         "Assigned to:",
         task.assignee.map_or_else(
             || "none".to_owned(),
-            |id| people::person_label(&view, &me, task.project, id)
+            |id| people::person_label(&view, &me, &codes, task.project, id)
         )
     )?;
     outln!(
@@ -1031,6 +1052,7 @@ fn task_details_data(
     view: &tracker_core::View,
     aliases: &tracker_app::ids::Aliases,
     me: &Me,
+    codes: &ShareCodes,
     task: TaskId,
 ) -> anyhow::Result<ResultData> {
     let current = view.tasks.get(&task).context("task should exist")?;
@@ -1038,7 +1060,7 @@ fn task_details_data(
         .projects
         .get(&current.project)
         .context("task project should exist")?;
-    let names = json_names(view, aliases, me);
+    let names = json_names(view, aliases, me, codes);
     Ok(ResultData::TaskDetails(Box::new(TaskDetailsJson {
         task: TaskJson::new(current, &names),
         project_name: project.name.clone(),
@@ -1389,9 +1411,10 @@ fn print_task(context: &Context, task: TaskId) -> anyhow::Result<()> {
         .get(&task)
         .context("task should exist after commit")?;
     let me = context.identity()?;
+    let codes = context.share_codes()?;
     print_json(ResultData::Task(Box::new(TaskJson::new(
         task,
-        &json_names(&view, &context.aliases()?, &me),
+        &json_names(&view, &context.aliases()?, &me, &codes),
     ))))
 }
 
@@ -1400,11 +1423,15 @@ fn json_names<'a>(
     view: &'a tracker_core::View,
     aliases: &tracker_app::ids::Aliases,
     me: &'a Me,
+    codes: &'a ShareCodes,
 ) -> Names<'a> {
     Names {
         tasks: TaskNames::new(view, aliases),
         person: Box::new(move |project, id| {
-            (people::person_name(view, me, project, id), me.is_me(id))
+            (
+                people::person_name(view, me, codes, project, id),
+                me.is_me(id),
+            )
         }),
     }
 }

@@ -271,6 +271,7 @@ fn refuse_if_joined(session: &Session, project: ProjectId) -> anyhow::Result<()>
         return Ok(());
     }
     let view = session.context.view()?;
+    let codes = session.context.share_codes()?;
     let (name, owner) = view
         .projects
         .get(&project)
@@ -278,7 +279,7 @@ fn refuse_if_joined(session: &Session, project: ProjectId) -> anyhow::Result<()>
             let me = session.context.identity().unwrap_or_default();
             (
                 found.name.clone(),
-                people::person_name(&view, &me, project, found.owner),
+                people::person_name(&view, &me, &codes, project, found.owner),
             )
         })
         .unwrap_or_else(|| (project.to_string(), "its owner".to_owned()));

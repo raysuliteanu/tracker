@@ -295,7 +295,7 @@ fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             }
             spans.push(Span::raw(task.title.clone()));
             if let Some(assignee) = task.assignee {
-                let person = person_name(&app.view, &app.me, task.project, assignee);
+                let person = person_name(&app.view, &app.me, &app.codes, task.project, assignee);
                 spans.push(Span::styled(format!("  @{person}"), theme.dim()));
             }
             Some(ListItem::new(Line::from(spans)))

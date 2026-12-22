@@ -66,8 +66,9 @@ pub fn lines(app: &crate::App, row: &Row, names: &DisplayIds, theme: &Theme) -> 
     ));
     lines.push(field(
         "Assigned to",
-        task.assignee
-            .map_or_else(none, |id| person_label(view, &app.me, task.project, id)),
+        task.assignee.map_or_else(none, |id| {
+            person_label(view, &app.me, &app.codes, task.project, id)
+        }),
     ));
     if let Some(position) = &task.explicit_position {
         lines.push(field("Position", position.clone()));
@@ -107,7 +108,10 @@ pub fn lines(app: &crate::App, row: &Row, names: &DisplayIds, theme: &Theme) -> 
         for blocker in blockers {
             // A blocker names its assignee (sharing design §6.8).
             let assignee = blocker.assignee.map_or_else(String::new, |id| {
-                format!(" ({})", person_name(view, &app.me, blocker.project, id))
+                format!(
+                    " ({})",
+                    person_name(view, &app.me, &app.codes, blocker.project, id)
+                )
             });
             lines.push(Line::raw(format!(
                 "  {} {}{assignee}",
