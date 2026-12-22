@@ -104,17 +104,14 @@ pub struct Accepted {
     pub owner_name: String,
     /// The owner's project key, once the project's ops are here.
     pub project_key: Option<String>,
-    /// Another project in this store has the same key, so a local alias is
-    /// needed (sharing design §6.9).
-    pub key_taken: bool,
     /// Tasks in the project after the first pull.
     pub tasks: usize,
     /// The keyring already held this project's record, as when another
     /// device of the account accepted, or an earlier call was interrupted.
     pub already_joined: bool,
     /// Whether the project now says this person's name. It is not said if
-    /// the owner's ops of the project are not on the relay yet; accepting
-    /// again says it.
+    /// the owner's ops of the project are not on the relay yet; a sync given
+    /// the name says it once they are, as accepting again does.
     pub name_said: bool,
     /// The first pull of the project. Its faults leave the project joined.
     pub pull: PullReport,
@@ -358,11 +355,6 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             .projects
             .get(&project_id)
             .and_then(|shared| shared.key.clone());
-        let key_taken = project_key.as_ref().is_some_and(|key| {
-            view.projects
-                .values()
-                .any(|other| other.id != project_id && other.key.as_ref() == Some(key))
-        });
         Ok(Accepted {
             project: project_id,
             owner: stored.sender,
@@ -370,7 +362,6 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             project_name: content.project_name,
             owner_name: content.owner_name,
             project_key,
-            key_taken,
             tasks: view
                 .tasks
                 .values()
@@ -566,9 +557,25 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         Ok(())
     }
 
+    /// Says `name`, the configured display name, with `member.set` in the
+    /// shared projects that do not say this person's name yet (see
+    /// `names_unsaid`). Returns the projects it said it in; push sends them.
+    pub fn say_names_unsaid(&mut self, name: &str, now: u64) -> Result<Vec<ProjectId>, SyncError> {
+        let mut said = Vec::new();
+        for project in self.names_unsaid()? {
+            match self.emit_own_name(project, name, now) {
+                Ok(()) => said.push(project),
+                Err(SharingError::Sync(error)) => return Err(error),
+                // An invalid name stays unsaid, and the warning says so.
+                Err(_) => {}
+            }
+        }
+        Ok(said)
+    }
+
     /// Shared projects, not left, whose ops are here but that do not say
     /// this person's name yet, as after an acceptance interrupted before it.
-    pub(super) fn names_unsaid(&self) -> Result<Vec<ProjectId>, SyncError> {
+    pub(crate) fn names_unsaid(&self) -> Result<Vec<ProjectId>, SyncError> {
         let Some((person, _)) = self.keyring.identity() else {
             return Ok(Vec::new());
         };

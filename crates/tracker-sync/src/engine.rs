@@ -81,6 +81,24 @@ pub struct PushReport {
     pub stopped: Vec<StreamId>,
 }
 
+impl PushReport {
+    /// Adds what a later push in the same sync did. Ops that stay in the
+    /// outbox, too large or refused, are what the later push found.
+    #[cfg(feature = "sharing")]
+    pub(crate) fn add(&mut self, later: Self) {
+        self.pushed += later.pushed;
+        self.limit = later.limit;
+        self.too_large = later.too_large;
+        self.conflicts.extend(later.conflicts);
+        self.refused = later.refused;
+        for stream in later.stopped {
+            if !self.stopped.contains(&stream) {
+                self.stopped.push(stream);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooLarge {
     pub op: OpId,

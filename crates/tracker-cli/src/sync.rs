@@ -103,8 +103,16 @@ pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
         create_account(store, &transport, &mut random, enroll)
     };
     enrolled.map_err(enroll_error)?;
-    let outcome = sync_once(store, &transport, secrets.as_ref(), &mut random, now_ms()?)
-        .context("enrolled, but the first sync failed; it will be retried")?;
+    let name = crate::config::Config::load(&paths)?.name;
+    let outcome = sync_once(
+        store,
+        &transport,
+        secrets.as_ref(),
+        &mut random,
+        now_ms()?,
+        name.as_deref(),
+    )
+    .context("enrolled, but the first sync failed; it will be retried")?;
     let renamed_inbox = outcome
         .adoption
         .and_then(|adoption| adoption.renamed.into_iter().next())
@@ -459,6 +467,7 @@ fn sync_recorded(
 ) -> anyhow::Result<(usize, tracker_sync::SyncOutcome)> {
     let (origin, secrets) = recorded(paths, enrollment)?;
     let transport = transport(&origin)?;
+    let name = crate::config::Config::load(paths)?.name;
     // The daemon may be syncing; wait for it rather than fail.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
@@ -468,6 +477,7 @@ fn sync_recorded(
             secrets.as_ref(),
             &mut OsRandom,
             now_ms()?,
+            name.as_deref(),
         );
         match result {
             Err(SyncError::Busy) if std::time::Instant::now() < deadline => {
@@ -609,8 +619,6 @@ pub fn now(json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     let enrollment = enrolled(&context)?;
     let (_, outcome) = sync_recorded(&paths, &mut context, &enrollment)?;
-    #[cfg(feature = "sharing")]
-    say_unsaid_name(&paths, &mut context, &outcome)?;
     if let Some((stream, error)) = outcome.pull.faults.first() {
         return Err(AppError::Sync(format!("sync failed for stream {stream}: {error}")).into());
     }
@@ -641,23 +649,6 @@ pub fn now(json: bool) -> anyhow::Result<()> {
             outcome.push.limit,
             too_large_items(&context, &outcome.push.too_large)?.join(", ")
         )?;
-    }
-    Ok(())
-}
-
-/// Says my name in joined projects that do not show it yet, as after an
-/// acceptance interrupted before it; the next sync sends it.
-#[cfg(feature = "sharing")]
-fn say_unsaid_name(
-    paths: &StorePaths,
-    context: &mut Context,
-    outcome: &tracker_sync::SyncOutcome,
-) -> anyhow::Result<()> {
-    if outcome.sharing.names_unsaid.is_empty() {
-        return Ok(());
-    }
-    if let Some(name) = crate::config::Config::load(paths)?.name {
-        crate::people::say_name(context, &name, true)?;
     }
     Ok(())
 }

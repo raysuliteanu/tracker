@@ -135,6 +135,7 @@ impl Device {
             &secrets(self.home.path()),
             &mut random(),
             now(),
+            None,
         )
         .expect("sync")
     }

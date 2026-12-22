@@ -104,6 +104,7 @@ impl Session {
     /// Syncs once, so that the mailbox and rosters are current. Offline, it
     /// warns and goes on with what this device has.
     fn sync(&mut self) -> anyhow::Result<()> {
+        let name = crate::config::Config::load(&self.paths)?.name;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
             match tracker_sync::sync_once(
@@ -112,6 +113,7 @@ impl Session {
                 self.secrets.as_ref(),
                 &mut OsRandom,
                 now_ms()?,
+                name.as_deref(),
             ) {
                 Err(SyncError::Busy) if std::time::Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -269,21 +271,9 @@ fn refuse_if_joined(session: &Session, project: ProjectId) -> anyhow::Result<()>
 fn invites(json: bool) -> anyhow::Result<()> {
     let mut session = Session::open()?;
     session.sync()?;
-    let (received, sent, codes) = session.engine(|engine| {
+    let (received, sent) = session.engine(|engine| {
         let sent = engine.pending_invitations().map_err(sharing_error)?;
-        // The engine gives an invitee's account; the roster, its share code.
-        let mut codes = std::collections::BTreeMap::new();
-        for project in sent.iter().map(|invitation| invitation.project) {
-            for person in engine
-                .roster(project)
-                .map_err(sharing_error)?
-                .map(|roster| roster.people)
-                .unwrap_or_default()
-            {
-                codes.insert(person.account, person.share_code);
-            }
-        }
-        Ok((waiting(engine)?, sent, codes))
+        Ok((waiting(engine)?, sent))
     })?;
     let view = session.context.view()?;
     let received: Vec<ReceivedInvitationJson> = received
@@ -316,11 +306,8 @@ fn invites(json: bool) -> anyhow::Result<()> {
                 project: invitation.project.to_string(),
                 project_name: project.map(|found| found.name.clone()),
                 key: project.and_then(|found| found.key.clone()),
-                share_code: codes.get(&invitation.recipient).map(ToString::to_string),
-                code_start: short_text_code(&format!(
-                    "tracker-share-1-{}",
-                    letters_in_groups(&invitation.recipient.share_code_letters())
-                )),
+                share_code: invitation.recipient_code.to_string(),
+                code_start: short_code(&invitation.recipient_code),
                 person: invitation.person.to_string(),
                 step: step_name(invitation.step).to_owned(),
             }
@@ -430,7 +417,7 @@ fn accept(args: ShareAcceptArgs, json: bool) -> anyhow::Result<()> {
     for (stream, error) in &accepted.pull.faults {
         errln!("warning: the project's first sync failed for stream {stream}: {error}");
     }
-    // `accepted.key_taken` looks at keys only; aliases and former keys count too.
+    // Aliases and former keys count as taken too, which the store knows.
     session.context.store.alias_joined_projects()?;
     let (key, owner_key) = match session.context.aliases()?.remove(&accepted.project) {
         Some(alias) => (Some(alias), accepted.project_key),
@@ -701,16 +688,6 @@ fn rejoin(project: &str, json: bool) -> anyhow::Result<()> {
 fn parse_code(code: &str) -> anyhow::Result<ShareCode> {
     code.parse()
         .map_err(|error| AppError::usage(format!("{code:?} is not a share code: {error}")).into())
-}
-
-/// Share code letters in the groups of five that codes are written in.
-fn letters_in_groups(letters: &str) -> String {
-    letters
-        .as_bytes()
-        .chunks(5)
-        .map(|group| String::from_utf8_lossy(group).into_owned())
-        .collect::<Vec<_>>()
-        .join("-")
 }
 
 const fn step_name(step: InvitationStep) -> &'static str {

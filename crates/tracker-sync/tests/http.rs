@@ -66,7 +66,7 @@ fn two_devices_sync_over_http_to_a_loopback_relay() {
         backend: BACKEND,
     };
     create_account(&mut first, &transport, &mut random(), enroll).expect("create");
-    sync_once(&mut first, &transport, &file, &mut random(), NOW).expect("first sync");
+    sync_once(&mut first, &transport, &file, &mut random(), NOW, None).expect("first sync");
 
     let second_home = tempfile::tempdir().expect("home");
     let mut second = store(second_home.path());
@@ -79,7 +79,15 @@ fn two_devices_sync_over_http_to_a_loopback_relay() {
         backend: BACKEND,
     };
     join_account(&mut second, &transport, &mut random(), enroll).expect("join");
-    sync_once(&mut second, &transport, &second_file, &mut random(), NOW).expect("second sync");
+    sync_once(
+        &mut second,
+        &transport,
+        &second_file,
+        &mut random(),
+        NOW,
+        None,
+    )
+    .expect("second sync");
 
     assert_eq!(
         second.load_summary().expect("view").tasks,

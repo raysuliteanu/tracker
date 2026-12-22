@@ -52,6 +52,8 @@ pub struct PendingInvitation {
     pub invite_id: [u8; 32],
     pub project: ProjectId,
     pub recipient: tracker_core::SyncAccountId,
+    /// The recipient's share code, in full.
+    pub recipient_code: ShareCode,
     pub person: AccountId,
     pub step: InvitationStep,
 }
@@ -108,7 +110,8 @@ pub struct SharingReport {
     /// their record, and the invitation is now marked and deleted.
     pub acceptances_finished: usize,
     /// Shared projects that do not say this person's name yet, as after an
-    /// acceptance interrupted before it; accepting again says it.
+    /// acceptance interrupted before it. A sync given the configured name
+    /// says it and leaves this empty; without one, it stays unsaid.
     pub names_unsaid: Vec<ProjectId>,
     /// Keyring records kept and not applied: an upgrade may be needed.
     pub skipped_records: Vec<crate::SkippedRecord>,
@@ -351,6 +354,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 invite_id: invitation.invite_id,
                 project: invitation.project,
                 recipient: invitation.recipient,
+                recipient_code: ShareCode::from(tracker_proto::SyncAccountId::from_bytes(
+                    *invitation.recipient.as_bytes(),
+                )),
                 person: invitation.person,
                 step: invitation.step,
             })

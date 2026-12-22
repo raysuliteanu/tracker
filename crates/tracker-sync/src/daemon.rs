@@ -37,15 +37,18 @@ pub struct SyncOutcome {
     pub pull: PullReport,
 }
 
-/// Syncs a store once. `now` is local time in Unix milliseconds.
+/// Syncs a store once. `now` is local time in Unix milliseconds. `name` is
+/// the configured display name, which the sync says in shared projects that
+/// do not show it yet, as after an acceptance interrupted before saying it.
 pub fn sync_once<T: Transport + ?Sized>(
     store: &mut Store,
     transport: &T,
     secrets: &dyn SecretStore,
     random: &mut impl SecureRandom,
     now: u64,
+    name: Option<&str>,
 ) -> Result<SyncOutcome, SyncError> {
-    let result = sync(store, transport, secrets, random, now, &mut None);
+    let result = sync(store, transport, secrets, random, now, name, &mut None);
     record(store, &result, now)?;
     result
 }
@@ -57,6 +60,7 @@ fn sync<T: Transport + ?Sized>(
     secrets: &dyn SecretStore,
     random: &mut impl SecureRandom,
     now: u64,
+    name: Option<&str>,
     session: &mut Option<DeviceSession>,
 ) -> Result<SyncOutcome, SyncError> {
     let mut engine = SyncEngine::open(store, transport, secrets)?;
@@ -64,9 +68,21 @@ fn sync<T: Transport + ?Sized>(
     let result = (|| {
         let adoption = engine.sync_keyring(random)?;
         #[cfg(feature = "sharing")]
-        let sharing = engine.sync_sharing(random, now)?;
-        let push = engine.push(random)?;
+        let mut sharing = engine.sync_sharing(random, now)?;
+        #[cfg_attr(not(feature = "sharing"), allow(unused_mut))]
+        let mut push = engine.push(random)?;
         let pull = engine.pull(now)?;
+        // After the pull, which may bring a joined project's ops: a name is
+        // said only in a project that is here.
+        #[cfg(feature = "sharing")]
+        if let Some(name) = name {
+            if !engine.say_names_unsaid(name, now)?.is_empty() {
+                push.add(engine.push(random)?);
+            }
+            sharing.names_unsaid = engine.names_unsaid()?;
+        }
+        #[cfg(not(feature = "sharing"))]
+        let _ = name;
         Ok(SyncOutcome {
             adoption,
             #[cfg(feature = "sharing")]
@@ -209,13 +225,17 @@ pub struct DaemonSettings {
     pub poll: Duration,
     /// How often to look for changes made by other processes.
     pub check: Duration,
+    /// The configured display name, as `sync_once` takes it. A daemon
+    /// started before the name changed is restarted to read it.
+    pub name: Option<String>,
 }
 
 impl DaemonSettings {
-    pub fn new(poll: Duration) -> Self {
+    pub fn new(poll: Duration, name: Option<String>) -> Self {
         Self {
             poll,
             check: Duration::from_secs(1),
+            name,
         }
     }
 }
@@ -274,7 +294,15 @@ pub fn run_daemon_with_wake<T: Transport + ?Sized>(
             while wake.try_recv().is_ok() {}
             seen = Some(version);
             let now = now_ms();
-            let result = sync(store, transport, secrets, &mut OsRandom, now, &mut session);
+            let result = sync(
+                store,
+                transport,
+                secrets,
+                &mut OsRandom,
+                now,
+                settings.name.as_deref(),
+                &mut session,
+            );
             let wait = rate_limit_wait(&result);
             if wait.is_none() || limited_until.is_some() {
                 record(store, &result, now)?;

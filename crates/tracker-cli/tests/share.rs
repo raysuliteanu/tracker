@@ -5,6 +5,7 @@
 #![cfg(feature = "sharing")]
 #![allow(clippy::expect_used)]
 
+use axum::response::IntoResponse as _;
 use std::{
     net::SocketAddr,
     path::Path,
@@ -523,6 +524,71 @@ fn the_listings_as_text() {
         insta::assert_snapshot!("members", ray.ok(&["share", "members", "YT"]));
     });
     let _ = dana_code;
+}
+
+/// A relay with sharing for `ORIGIN` that refuses to delete from a mailbox
+/// while `refusing` is set, as when an acceptance is interrupted after its
+/// keyring record and before it says the person's name.
+fn relay_refusing_mailbox_deletes(
+    refusing: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> (tokio::runtime::Runtime, String) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let mut config = tracker_server::Config::new(ORIGIN.parse().expect("origin"));
+    config.sharing = true;
+    let address = runtime.block_on(async {
+        let storage = tracker_server::SqliteStorage::open(":memory:")
+            .await
+            .expect("storage");
+        let app = tracker_server::router(storage, config)
+            .layer(axum::middleware::from_fn(
+                move |request: axum::extract::Request, next: axum::middleware::Next| {
+                    let refuse = refusing.load(std::sync::atomic::Ordering::SeqCst)
+                        && request.method() == axum::http::Method::DELETE
+                        && request.uri().path().starts_with("/v1/mailbox/");
+                    async move {
+                        if refuse {
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response()
+                        } else {
+                            next.run(request).await
+                        }
+                    }
+                },
+            ))
+            .into_make_service_with_connect_info::<SocketAddr>();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        address
+    });
+    (runtime, format!("http://{address}"))
+}
+
+#[test]
+fn an_acceptance_interrupted_before_the_name_is_said_says_it_at_the_next_sync() {
+    let refusing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (_runtime, url) = relay_refusing_mailbox_deletes(refusing.clone());
+    let (ray, ray_code, dana, _) = invited(&url);
+    refusing.store(true, std::sync::atomic::Ordering::SeqCst);
+    let interrupted = dana.run(&["share", "accept", "1", "--from", &ray_code]);
+    assert!(!interrupted.status.success(), "{interrupted:?}");
+    refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // One plain sync finishes the acceptance and says the name, with no
+    // other command run.
+    dana.sync();
+    ray.sync();
+
+    let members = ray.ok(&["share", "members", "YT"]);
+    assert!(members.contains("Dana"), "{members}");
+    assert!(members.contains("accepted"), "{members}");
+    let output = dana.run(&["list"]);
+    assert!(output.stderr.is_empty(), "no warning left: {output:?}");
 }
 
 #[test]

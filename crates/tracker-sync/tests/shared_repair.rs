@@ -1169,6 +1169,7 @@ fn a_store_with_no_shared_project_repairs_its_own_projects_as_before() {
         &secrets(ray.home.path()),
         &mut random(),
         now(),
+        None,
     )
     .expect("sync");
     assert!(outcome.pull.faults.is_empty());

@@ -46,7 +46,7 @@ fn first(relay: &impl Transport, phrase: &RecoveryPhrase) -> (tempfile::TempDir,
     add_task(&mut store, INBOX, "first");
     let file = secrets(home.path());
     create_account(&mut store, relay, &mut random(), enroll(phrase, &file)).expect("create");
-    sync_once(&mut store, relay, &file, &mut random(), now()).expect("sync");
+    sync_once(&mut store, relay, &file, &mut random(), now(), None).expect("sync");
     (home, store)
 }
 
@@ -72,6 +72,7 @@ fn start(
             let settings = DaemonSettings {
                 poll,
                 check: Duration::from_millis(20),
+                name: None,
             };
             run_daemon(
                 &mut store,
@@ -124,6 +125,7 @@ fn the_daemon_syncs_at_start_and_on_its_poll_interval() {
         &secrets(first_home.path()),
         &mut random(),
         now(),
+        None,
     )
     .expect("sync");
     wait_for("a periodic pull", || {
@@ -156,6 +158,7 @@ fn a_change_from_another_process_is_pushed_without_waiting_for_the_poll() {
             &secrets(first_home.path()),
             &mut random(),
             now(),
+            None,
         )
         .expect("sync");
         titles(&first).contains(&"from the CLI".to_owned())
@@ -182,6 +185,7 @@ fn the_daemon_keeps_running_while_offline() {
     let settings = DaemonSettings {
         poll: Duration::from_millis(10),
         check: Duration::from_millis(5),
+        name: None,
     };
 
     run_daemon(
@@ -221,7 +225,7 @@ fn each_sync_records_success_and_failure_but_offline_is_not_an_error() {
         after_sending: false,
         failures: std::sync::atomic::AtomicUsize::new(usize::MAX),
     };
-    assert!(sync_once(&mut store, &offline, &file, &mut random(), now()).is_err());
+    assert!(sync_once(&mut store, &offline, &file, &mut random(), now(), None).is_err());
     assert_eq!(
         store.sync_status().expect("status").last_error,
         None,
@@ -231,7 +235,7 @@ fn each_sync_records_success_and_failure_but_offline_is_not_an_error() {
     let broken = support::Rejecting {
         inner: relay.clone(),
     };
-    assert!(sync_once(&mut store, &broken, &file, &mut random(), now()).is_err());
+    assert!(sync_once(&mut store, &broken, &file, &mut random(), now(), None).is_err());
     let failed = store.sync_status().expect("status");
     assert!(
         failed
@@ -245,7 +249,7 @@ fn each_sync_records_success_and_failure_but_offline_is_not_an_error() {
         "the last success is kept"
     );
 
-    sync_once(&mut store, &relay, &file, &mut random(), now()).expect("sync");
+    sync_once(&mut store, &relay, &file, &mut random(), now(), None).expect("sync");
     assert_eq!(
         store.sync_status().expect("status").last_error,
         None,
@@ -280,6 +284,7 @@ fn nothing_uses_the_network_unless_sync_is_enabled() {
     let settings = DaemonSettings {
         poll: Duration::from_millis(1),
         check: Duration::from_millis(1),
+        name: None,
     };
     run_daemon(
         &mut store,
@@ -290,7 +295,7 @@ fn nothing_uses_the_network_unless_sync_is_enabled() {
         |_| panic!("no sync runs"),
     )
     .expect("daemon");
-    assert!(sync_once(&mut store, &Forbidden, &file, &mut random(), now()).is_err());
+    assert!(sync_once(&mut store, &Forbidden, &file, &mut random(), now(), None).is_err());
 
     // Disabled after enrolling.
     let (home, mut enrolled) = first(&relay, &phrase);
@@ -308,7 +313,7 @@ fn nothing_uses_the_network_unless_sync_is_enabled() {
         |_| panic!("no sync runs"),
     )
     .expect("daemon");
-    assert!(sync_once(&mut enrolled, &Forbidden, &file, &mut random(), now()).is_err());
+    assert!(sync_once(&mut enrolled, &Forbidden, &file, &mut random(), now(), None).is_err());
 }
 
 #[test]
@@ -333,6 +338,7 @@ fn a_wake_starts_a_sync_without_waiting_for_the_next_check() {
             let settings = DaemonSettings {
                 poll: Duration::from_secs(3600),
                 check: Duration::from_secs(3600),
+                name: None,
             };
             tracker_sync::run_daemon_with_wake(
                 &mut store,
@@ -376,8 +382,8 @@ fn changes_too_large_for_the_relay_are_reported_while_the_rest_syncs() {
     let file = secrets(home.path());
     create_account(&mut store, &relay, &mut random(), enroll(&phrase(1), &file)).expect("create");
 
-    let outcome =
-        sync_once(&mut store, &relay, &file, &mut random(), now()).expect("sync itself works");
+    let outcome = sync_once(&mut store, &relay, &file, &mut random(), now(), None)
+        .expect("sync itself works");
 
     assert_eq!(outcome.push.too_large.len(), 2);
     assert_eq!(outcome.push.limit, 130);
@@ -411,6 +417,7 @@ fn wake_one_by_one(
         &DaemonSettings {
             poll: Duration::from_secs(3600),
             check: Duration::from_secs(3600),
+            name: None,
         },
         &stop,
         &woken,
@@ -492,6 +499,7 @@ fn wakes_that_arrive_during_a_sync_share_the_next_one() {
             &DaemonSettings {
                 poll: Duration::from_secs(3600),
                 check: Duration::from_millis(20),
+                name: None,
             },
             &stop,
             &woken,
@@ -535,6 +543,7 @@ fn sync_through_rate_limit(limited: usize) -> (Vec<Option<String>>, Duration) {
         &DaemonSettings {
             poll: Duration::from_millis(10),
             check: Duration::from_millis(5),
+            name: None,
         },
         &stop,
         |result| {

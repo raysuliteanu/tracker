@@ -140,6 +140,7 @@ fn sharing_a_project_creates_the_roster_and_posts_the_invitation() {
     let pending = engine.pending_invitations().expect("pending");
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].invite_id, outcome.invite_id);
+    assert_eq!(pending[0].recipient_code, bob.code());
     assert_eq!(pending[0].step, InvitationStep::Posted);
     // A sync after it changes nothing.
     drop(engine);

@@ -210,8 +210,11 @@ fn run(paths: &StorePaths) -> anyhow::Result<()> {
     let enrollment = enrolled(&context)?;
     let (origin, secrets) = recorded(paths, &enrollment)?;
     let transport = transport(&origin)?;
-    let poll = crate::config::Config::load(paths)?.sync_poll_seconds();
-    let settings = DaemonSettings::new(Duration::from_secs(u64::from(poll)));
+    let config = crate::config::Config::load(paths)?;
+    let settings = DaemonSettings::new(
+        Duration::from_secs(u64::from(config.sync_poll_seconds())),
+        config.name.clone(),
+    );
     let stop = Arc::new(AtomicBool::new(false));
     let (wake, woken) = mpsc::channel();
     let listening = IpcServer::listen(
@@ -234,6 +237,7 @@ fn run(paths: &StorePaths) -> anyhow::Result<()> {
                 secrets.as_ref(),
                 &mut random,
                 now,
+                config.name.as_deref(),
             )
             .map(|_| ())
             .context("sync once");

@@ -65,6 +65,7 @@ impl Device {
             &secrets(self.home.path()),
             &mut random(),
             NOW,
+            None,
         )
     }
 

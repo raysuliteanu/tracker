@@ -35,7 +35,7 @@ fn a_wiped_device_recovers_everything_from_the_phrase() {
         }
         let file = secrets(home.path());
         create_account(&mut store, &relay, &mut random(), enroll(&phrase, &file)).expect("create");
-        sync_once(&mut store, &relay, &file, &mut random(), NOW).expect("sync");
+        sync_once(&mut store, &relay, &file, &mut random(), NOW, None).expect("sync");
         let person = store.local_identity().expect("read").expect("identity").0;
         (person, store.load_summary().expect("view").tasks)
         // The device, its store and its keys are gone.
@@ -45,7 +45,7 @@ fn a_wiped_device_recovers_everything_from_the_phrase() {
     let mut store = store(home.path());
     let file = secrets(home.path());
     join_account(&mut store, &relay, &mut random(), enroll(&phrase, &file)).expect("re-enroll");
-    sync_once(&mut store, &relay, &file, &mut random(), NOW).expect("sync");
+    sync_once(&mut store, &relay, &file, &mut random(), NOW, None).expect("sync");
 
     assert_eq!(store.load_summary().expect("view").tasks, tasks);
     assert_eq!(
@@ -66,7 +66,7 @@ fn without_the_phrase_and_any_device_the_data_cannot_be_recovered() {
         let file = secrets(home.path());
         create_account(&mut store, &relay, &mut random(), enroll(&phrase(1), &file))
             .expect("create");
-        sync_once(&mut store, &relay, &file, &mut random(), NOW).expect("sync");
+        sync_once(&mut store, &relay, &file, &mut random(), NOW, None).expect("sync");
     }
 
     // Any other phrase names another account, which does not exist.

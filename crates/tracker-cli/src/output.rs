@@ -211,9 +211,8 @@ pub struct SentInvitationJson {
     pub project: String,
     pub project_name: Option<String>,
     pub key: Option<String>,
-    /// The invitee's share code, in full; null until the project's roster
-    /// lists them, which the next sync does.
-    pub share_code: Option<String>,
+    /// The invitee's share code, in full.
+    pub share_code: String,
     /// The start of the invitee's share code, as the text output shows it.
     pub code_start: String,
     pub person: String,

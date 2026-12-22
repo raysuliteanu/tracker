@@ -2230,11 +2230,8 @@
           ]
         },
         "share_code": {
-          "description": "The invitee's share code, in full; null until the project's roster\nlists them, which the next sync does.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "description": "The invitee's share code, in full.",
+          "type": "string"
         },
         "step": {
           "description": "As in `invited`.",
@@ -2243,6 +2240,7 @@
       },
       "required": [
         "project",
+        "share_code",
         "code_start",
         "person",
         "step"

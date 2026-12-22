@@ -1281,6 +1281,9 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                     config.save(&paths)?;
                     // The people of shared projects see the new name.
                     people::say_name(&mut Context::open()?, &name, false)?;
+                    // A running daemon says the name it read at its start.
+                    #[cfg(feature = "sync")]
+                    crate::daemon::restart_if_running(&paths)?;
                     return print_config_value(&config, &key, json);
                 }
                 "data_dir" => {

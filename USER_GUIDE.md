@@ -1020,9 +1020,10 @@ exit codes ([§12](#output-errors-and-exit-codes)):
 
 Every command's warning line ([§9](#when-sync-needs-attention)) also says
 when an invitation waits for an answer, and when a project shared with you
-does not show your name yet; `tracker sync now` then says it, once a name is
-set. A problem with a project's people list on the relay, and records from a
-newer version of Tracker, show as `warning: sync is failing`. So does a change
+does not show your name yet, as after `share accept` was interrupted; the next
+sync, `tracker sync now` or the daemon's, says it once a name is set. A
+problem with a project's people list on the relay, and records from a newer
+version of Tracker, show as `warning: sync is failing`. So does a change
 to a shared project that only its owner may make, such as one an older version
 of Tracker let you write: it is not sent, and shows on this device only. Ask
 the owner to make the change; their newer value then replaces yours here.
