@@ -457,8 +457,8 @@ at the first failure:
 
 A sender seals to the key with the highest `alg` it supports.
 
-A bundle only grows. One bundle **extends** another when their account and
-`person_id` are equal and every key of the other is in it, with the same `alg`
+A bundle only grows. One bundle **extends** another when their account,
+account key and `person_id` are equal and every key of the other is in it, with the same `alg`
 and the same bytes. Two bundles with the same keys are **the same bundle**; the
 device and signature may differ, because any device of the account may publish.
 No key is changed or removed in this version.
@@ -477,9 +477,11 @@ The **share code** is the text `tracker-share-1-` followed by the lowercase,
 unpadded [RFC 4648 base32](https://www.rfc-editor.org/rfc/rfc4648#section-6) of
 `sync_account_id[32] || check[2]`, in groups of five characters joined by `-`,
 where `check` is the first two bytes of
-`SHA256("tracker/v1/share-code" || sync_account_id)`. Accept upper case, and
-`-` or ASCII whitespace anywhere after the prefix. Reject an unknown prefix,
-a wrong length, a non-alphabet character, nonzero pad bits or a wrong check.
+`SHA256("tracker/v1/share-code" || sync_account_id)`. The prefix is matched
+exactly, in lower case; a front end trims surrounding whitespace first. After
+the prefix, accept upper case, and `-` or ASCII whitespace anywhere. Reject, in
+this order, an unknown prefix, a non-alphabet character, a wrong length,
+nonzero pad bits or a wrong check.
 The code is public. The check catches typing errors only.
 
 ### Roster

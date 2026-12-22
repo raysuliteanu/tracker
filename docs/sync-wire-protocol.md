@@ -305,7 +305,7 @@ sends no sharing request.
 | `RosterEntry` | `v`, `owner` (32), `stream` (32, the project stream), `index` (positive sequence), `prev` (32), `device` (16), `record` (1 to 256), `sig` (64) |
 | `RosterPush` | `entry` (`RosterEntry`), `if_head` |
 | `RosterPull` | `head`, `entries` (array of `RosterEntry`) |
-| `Invitation` | `v`, `id` (32), `from` (32), `to` (32), `stream` (32), `alg` (integer), `device` (16), `kem_ct` (1120 for `alg` 1), `ciphertext` (at least 40), `sig` (64) |
+| `Invitation` | `v`, `id` (32), `from` (32), `to` (32), `stream` (32), `alg` (integer), `device` (16), `kem_ct` (1120 for `alg` 1; 1 to 4096 for another), `ciphertext` (at least 40), `sig` (64) |
 | `Mailbox` | `invitations` (array of `Invitation`), `next_after` (32 or `null`) |
 | `DeviceRecord` | `device` (`Device`) |
 
