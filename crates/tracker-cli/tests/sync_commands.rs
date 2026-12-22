@@ -1254,3 +1254,39 @@ fn changes_from_a_newer_version_warn_until_upgrade() {
         "{stderr}"
     );
 }
+
+#[test]
+fn the_first_device_knows_the_account_inbox_right_after_enabling() {
+    let (_runtime, url) = relay();
+    let home = tempfile::tempdir().expect("home");
+    new_account(home.path(), &url);
+
+    let projects: serde_json::Value = serde_json::from_str(&success(
+        home.path(),
+        &url,
+        &["--json", "project", "list"],
+        None,
+    ))
+    .expect("JSON");
+    let inbox = projects["result"]["data"][0]["id"]
+        .as_str()
+        .expect("the Inbox")
+        .to_owned();
+    let store = tracker_store::Store::open(home.path().join("tracker.sqlite3")).expect("store");
+    assert_eq!(
+        store
+            .account_inbox()
+            .expect("read")
+            .map(|id| id.to_string()),
+        Some(inbox),
+        "before any other sync"
+    );
+    drop(store);
+    let archived = tracker(home.path(), &url, &["project", "archive", "Inbox"], None);
+    assert_eq!(
+        archived.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&archived.stderr)
+    );
+}

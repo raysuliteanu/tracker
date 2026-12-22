@@ -76,6 +76,17 @@ fn sync<T: Transport + ?Sized>(
         })
     })();
     *session = engine.session();
+    let identity = engine.keyring_identity();
+    drop(engine);
+    // `sync_keyring` adopts the identity before it proposes one, so the
+    // account's first device, which proposes it, would record its Inbox only
+    // at the next sync (TRK-248).
+    if let Some((_, inbox)) = identity {
+        let inbox = tracker_core::ProjectId::from_bytes(inbox);
+        if store.account_inbox()? != Some(inbox) {
+            store.set_account_inbox(inbox)?;
+        }
+    }
     result
 }
 
