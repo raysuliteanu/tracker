@@ -571,6 +571,322 @@ fn pushed_ops_of_a_shared_project_keep_their_envelope_and_this_device_as_signer(
     );
 }
 
+const OTHER_STREAM: [u8; 32] = [62; 32];
+const DANA_DEVICE: Signer = Signer {
+    account: DANA_ACCOUNT,
+    device: DeviceId::from_bytes([2; 16]),
+};
+const OWNER_DEVICE: Signer = Signer {
+    account: OWNER,
+    device: DeviceId::from_bytes([9; 16]),
+};
+
+/// Two shared projects, one per stream, as a member of both holds them.
+fn two_shared_projects(store: &Store) {
+    store
+        .replace_shared_projects(&[
+            shared(SharedRole::Joined { left: false }),
+            SharedProject {
+                project: ProjectId::from_bytes([8; 16]),
+                stream: OTHER_STREAM,
+                ..shared(SharedRole::Joined { left: false })
+            },
+        ])
+        .expect("shared");
+}
+
+fn cursor_on(stream: [u8; 32], seq: u64) -> StreamCursor {
+    StreamCursor {
+        stream,
+        ..cursor(seq)
+    }
+}
+
+fn record(seq: u64, envelope: &str, content: Pulled, signer: Signer) -> PulledRecord {
+    PulledRecord {
+        seq,
+        envelope: envelope.to_owned(),
+        content,
+        signer: Some(signer),
+    }
+}
+
+/// Another op under the ID of `task_create(2)`, with a clock far ahead.
+fn forged_future() -> Op {
+    let mut forged = task_create(2);
+    forged.body = task_create(3).body;
+    forged.hlc = Hlc::new(u64::MAX >> 2, 0, forged.device);
+    forged
+}
+
+fn future(mut op: Op) -> Op {
+    op.hlc = Hlc::new(u64::MAX >> 2, 0, op.device);
+    op
+}
+
+/// What a pulled op's kept envelope and signer are, and where.
+fn kept(store: &Store, op: OpId) -> (Option<Signer>, Option<String>, Vec<(OpId, String)>) {
+    (
+        store.op_signer(op).expect("signer"),
+        store.kept_envelope(op).expect("kept"),
+        store.kept_envelopes(&OTHER_STREAM).expect("other stream"),
+    )
+}
+
+#[test]
+fn a_held_op_under_the_id_of_a_logged_op_is_a_conflict_and_keeps_nothing() {
+    let (_home, mut store) = store();
+    two_shared_projects(&store);
+    let x = task_create(2);
+    store
+        .apply_pulled(
+            &[record(1, "x on S1", Pulled::Op(x.clone()), DANA_DEVICE)],
+            1,
+            &cursor(1),
+        )
+        .expect("pull S1");
+
+    let page = store
+        .apply_pulled(
+            &[record(
+                1,
+                "forged on S2",
+                Pulled::Future(forged_future()),
+                OWNER_DEVICE,
+            )],
+            1,
+            &cursor_on(OTHER_STREAM, 1),
+        )
+        .expect("pull S2");
+
+    assert_eq!(
+        (page.appended, page.quarantined, page.rejected),
+        (0, 0, 1),
+        "handled as a conflicting op ID"
+    );
+    assert_eq!(page.conflicts, [x.id]);
+    assert_eq!(
+        kept(&store, x.id),
+        (Some(DANA_DEVICE), Some("x on S1".to_owned()), Vec::new())
+    );
+    assert_eq!(
+        store.kept_envelopes(&STREAM).expect("kept"),
+        [(x.id, "x on S1".to_owned())]
+    );
+    assert!(store.quarantined().expect("quarantine").is_empty());
+    let rejected = store.rejected_records().expect("rejected");
+    assert_eq!(
+        rejected
+            .iter()
+            .map(|r| (r.stream, r.seq))
+            .collect::<Vec<_>>(),
+        [(OTHER_STREAM, 1)]
+    );
+    assert_eq!(store.all_ops().expect("ops"), [x]);
+}
+
+#[test]
+fn an_op_under_the_id_of_a_held_op_is_a_conflict_and_keeps_nothing() {
+    let (_home, mut store) = store();
+    two_shared_projects(&store);
+    let held = future(task_create(2));
+    store
+        .apply_pulled(
+            &[record(
+                1,
+                "held on S1",
+                Pulled::Future(held.clone()),
+                DANA_DEVICE,
+            )],
+            1,
+            &cursor(1),
+        )
+        .expect("pull S1");
+
+    let mut different = task_create(2);
+    different.body = task_create(3).body;
+    let page = store
+        .apply_pulled(
+            &[
+                record(
+                    1,
+                    "forged held on S2",
+                    Pulled::Future(forged_future()),
+                    OWNER_DEVICE,
+                ),
+                record(2, "forged on S2", Pulled::Op(different), OWNER_DEVICE),
+            ],
+            1,
+            &cursor_on(OTHER_STREAM, 2),
+        )
+        .expect("pull S2");
+
+    assert_eq!((page.appended, page.quarantined, page.rejected), (0, 0, 2));
+    assert_eq!(page.conflicts, [held.id, held.id]);
+    assert_eq!(
+        kept(&store, held.id),
+        (Some(DANA_DEVICE), Some("held on S1".to_owned()), Vec::new())
+    );
+    assert_eq!(store.quarantined().expect("quarantine"), [held]);
+    assert!(store.all_ops().expect("ops").is_empty());
+}
+
+#[test]
+fn a_held_op_that_arrives_again_unchanged_is_harmless() {
+    let (_home, mut store) = store();
+    two_shared_projects(&store);
+    let held = future(task_create(2));
+    for seq in 1..=2 {
+        let page = store
+            .apply_pulled(
+                &[record(
+                    seq,
+                    &format!("held {seq}"),
+                    Pulled::Future(held.clone()),
+                    DANA_DEVICE,
+                )],
+                1,
+                &cursor(seq),
+            )
+            .expect("pull");
+        assert_eq!((page.rejected, page.conflicts.len()), (0, 0));
+    }
+    assert_eq!(
+        kept(&store, held.id),
+        (Some(DANA_DEVICE), Some("held 2".to_owned()), Vec::new()),
+        "the relay's copy on the op's own stream replaces the kept one"
+    );
+
+    store.accept_quarantined().expect("accept");
+    assert_eq!(store.all_ops().expect("ops"), std::slice::from_ref(&held));
+    assert!(store.quarantined().expect("quarantine").is_empty());
+    assert_eq!(store.op_signer(held.id).expect("signer"), Some(DANA_DEVICE));
+}
+
+#[test]
+fn releasing_a_held_op_whose_id_the_log_holds_changes_neither_signer_nor_envelope() {
+    let (_home, mut store) = store();
+    two_shared_projects(&store);
+    let x = task_create(2);
+    store
+        .apply_pulled(
+            &[record(1, "x on S1", Pulled::Op(x.clone()), DANA_DEVICE)],
+            1,
+            &cursor(1),
+        )
+        .expect("pull S1");
+    // Only a store written before the hold compared IDs can hold this.
+    store
+        .connection()
+        .execute(
+            "INSERT INTO sync_quarantine (stream, seq, op_id, wall_ms, op)
+             VALUES (?1, 1, ?2, 1, ?3)",
+            rusqlite::params![
+                OTHER_STREAM,
+                x.id.to_string(),
+                forged_future().to_cbor().expect("cbor")
+            ],
+        )
+        .expect("held");
+
+    assert_eq!(store.accept_quarantined().expect("accept"), 1);
+
+    assert_eq!(store.all_ops().expect("ops"), std::slice::from_ref(&x));
+    assert!(store.quarantined().expect("quarantine").is_empty());
+    assert_eq!(
+        kept(&store, x.id),
+        (Some(DANA_DEVICE), Some("x on S1".to_owned()), Vec::new())
+    );
+}
+
+#[test]
+fn the_same_op_again_on_its_stream_replaces_the_signer_only_within_its_account() {
+    let (_home, mut store) = store();
+    two_shared_projects(&store);
+    let x = task_create(2);
+    let other_device = Signer {
+        device: DeviceId::from_bytes([5; 16]),
+        ..DANA_DEVICE
+    };
+    store
+        .apply_pulled(
+            &[record(1, "x 1", Pulled::Op(x.clone()), DANA_DEVICE)],
+            1,
+            &cursor(1),
+        )
+        .expect("first");
+
+    // After the relay lost data, another device of the account uploaded it.
+    let page = store
+        .apply_pulled(
+            &[record(2, "x 2", Pulled::Op(x.clone()), other_device)],
+            1,
+            &cursor(2),
+        )
+        .expect("second");
+    assert_eq!((page.rejected, page.conflicts.len()), (0, 0));
+    assert_eq!(
+        kept(&store, x.id),
+        (Some(other_device), Some("x 2".to_owned()), Vec::new()),
+        "the kept envelope and its signer stay together"
+    );
+
+    // Another account's envelope displaces nothing.
+    let page = store
+        .apply_pulled(
+            &[record(3, "x 3", Pulled::Op(x.clone()), OWNER_DEVICE)],
+            1,
+            &cursor(3),
+        )
+        .expect("third");
+    assert_eq!((page.appended, page.rejected), (0, 1));
+    assert_eq!(page.conflicts, [x.id]);
+    assert_eq!(
+        kept(&store, x.id),
+        (Some(other_device), Some("x 2".to_owned()), Vec::new())
+    );
+}
+
+#[test]
+fn the_same_op_on_another_stream_does_not_move_its_kept_envelope() {
+    let (_home, mut store) = store();
+    two_shared_projects(&store);
+    let x = task_create(2);
+    store
+        .apply_pulled(
+            &[record(1, "x on S1", Pulled::Op(x.clone()), DANA_DEVICE)],
+            1,
+            &cursor(1),
+        )
+        .expect("pull S1");
+
+    let page = store
+        .apply_pulled(
+            &[
+                record(1, "x on S2", Pulled::Op(x.clone()), DANA_DEVICE),
+                record(
+                    2,
+                    "x on S2 by another device",
+                    Pulled::Op(x.clone()),
+                    Signer {
+                        device: DeviceId::from_bytes([5; 16]),
+                        ..DANA_DEVICE
+                    },
+                ),
+            ],
+            1,
+            &cursor_on(OTHER_STREAM, 2),
+        )
+        .expect("pull S2");
+
+    assert_eq!(page.appended, 0);
+    assert_eq!(
+        kept(&store, x.id),
+        (Some(DANA_DEVICE), Some("x on S1".to_owned()), Vec::new())
+    );
+    assert_eq!(store.all_ops().expect("ops"), [x]);
+}
+
 #[test]
 fn a_key_bundle_only_grows() {
     let (_home, store) = store();

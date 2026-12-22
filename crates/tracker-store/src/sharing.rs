@@ -957,19 +957,58 @@ pub(crate) fn is_shared_stream(connection: &Connection, stream: &[u8; 32]) -> Re
     )?)
 }
 
+/// What `keep_pulled` did with a record of an op that matches the one held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kept {
+    Stored,
+    /// The op's envelope is kept for another stream, and stays there: an op
+    /// ID belongs to one project stream.
+    OtherStream,
+    /// Another account signed what is kept for the op. This is the displaced
+    /// op of the specification, a conflict.
+    OtherAccount,
+}
+
 /// Stores the signer of a pulled op and, in a shared project, its envelope.
-/// The relay's copy replaces one kept from a push.
+/// The caller has checked that the op equals any op held under its ID. The
+/// relay's copy on the op's own stream replaces one kept before, as from a
+/// push, and its signer replaces the stored one only within one account, so
+/// that the kept envelope and its signer stay together. Nothing moves to
+/// another stream or account; the statements refuse that too.
 pub(crate) fn keep_pulled(
     connection: &Connection,
     op: OpId,
     record: &PulledRecord,
     shared: bool,
     stream: &[u8; 32],
-) -> Result<(), Error> {
+) -> Result<Kept, Error> {
+    let kept_stream: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT stream FROM sync_kept_envelopes WHERE op_id = ?1",
+            [op.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if kept_stream.is_some_and(|kept| kept != stream) {
+        return Ok(Kept::OtherStream);
+    }
+    let account: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT account FROM sync_signers WHERE op_id = ?1",
+            [op.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let (Some(account), Some(signer)) = (account, record.signer)
+        && account != signer.account.as_bytes()
+    {
+        return Ok(Kept::OtherAccount);
+    }
     if let Some(signer) = record.signer {
         connection.execute(
             "INSERT INTO sync_signers (op_id, account, device) VALUES (?1, ?2, ?3)
-             ON CONFLICT (op_id) DO UPDATE SET account = excluded.account, device = excluded.device",
+             ON CONFLICT (op_id) DO UPDATE SET device = excluded.device
+             WHERE sync_signers.account = excluded.account",
             params![
                 op.to_string(),
                 signer.account.as_bytes(),
@@ -980,11 +1019,12 @@ pub(crate) fn keep_pulled(
     if shared {
         connection.execute(
             "INSERT INTO sync_kept_envelopes (op_id, stream, envelope) VALUES (?1, ?2, ?3)
-             ON CONFLICT (op_id) DO UPDATE SET stream = excluded.stream, envelope = excluded.envelope",
+             ON CONFLICT (op_id) DO UPDATE SET envelope = excluded.envelope
+             WHERE sync_kept_envelopes.stream = excluded.stream",
             params![op.to_string(), stream, record.envelope],
         )?;
     }
-    Ok(())
+    Ok(Kept::Stored)
 }
 
 /// This store's account and device, which sign what it pushes.
