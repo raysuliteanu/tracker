@@ -109,7 +109,7 @@ name people as `tracker` does, and whether a project is shared comes from
 All of them read what your store has, as of its last sync. With an older
 `tracker`, the plugin asks `share members`, which synced first there, once
 per project in a Neovim session. Sharing itself (share codes,
-invitations, leaving) stays in `tracker share` and the terminal UI. See
+invitations, leaving) stays in `tracker share`. See
 `:help tracker-people`.
 
 In a shared project, other people write titles, notes, labels, display names

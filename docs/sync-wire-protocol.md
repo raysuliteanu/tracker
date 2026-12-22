@@ -482,8 +482,8 @@ non-zero if any was skipped. After the steps for the device's own account:
    project waits for its owner's repair, and skip it. A member's account that the relay has lost is created again by that
    member's own repair; until then others skip its envelopes and report them.
 
-The owner's repair also publishes the key bundle again if the relay has none, and
-posts pending invitations again. Only the device that sealed an invitation posts
+Every account's repair publishes its key bundle again if the relay has none, and
+the owner's repair posts pending invitations again. Only the device that sealed an invitation posts
 it again, since the relay requires the invitation's `device` to be the bearer's;
 an invitation the invitee declined comes back this way, because the sender
 cannot read the invitee's mailbox. Every step is idempotent, so the people involved can run

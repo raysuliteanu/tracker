@@ -204,7 +204,7 @@ task's name already says its project. <leader>Tp opens the picker.
 A task can be assigned to one person. In a project you have not shared,
 the only person is you, `me`. In a shared project, the people are its
 owner and members; sharing itself (share codes, invitations, leaving) is
-done with `tracker share` or the terminal UI, not in Neovim.
+done with `tracker share`, not in Neovim.
 
 A person is named as `tracker` names them: `me`, a display name (ignoring
 case), or a share code prefix. Lists show `me`, the display name, the
