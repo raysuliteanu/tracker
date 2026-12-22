@@ -332,6 +332,7 @@ impl Writer<'_> {
         crate::people::find_person(
             self.view(),
             &crate::people::Me::new(self.account),
+            &crate::people::ShareCodes::from_roster(&self.transaction.shared_people()?),
             Some(project),
             value,
         )

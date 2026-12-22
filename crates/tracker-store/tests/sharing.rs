@@ -12,7 +12,8 @@ use tracker_core::{
 use tracker_store::{
     DeviceRecord, Enrollment, EnrollmentState, Error, IncomingInvitation, IncomingState,
     InvitationStep, KeyBundleRecord, OutgoingInvitation, Pulled, PulledRecord, RosterEntryRecord,
-    RosterMember, RosterRecord, SharedProject, SharedRole, Signer, Store, StreamCursor, StreamKind,
+    RosterMember, RosterRecord, SharedPerson, SharedProject, SharedRole, Signer, Store,
+    StreamCursor, StreamKind,
 };
 
 const OWNER: SyncAccountId = SyncAccountId::from_bytes([40; 32]);
@@ -306,6 +307,41 @@ fn roster_entries_round_trip_with_their_members() {
             .roster_entries(OWNER, &[61; 32])
             .expect("other roster")
             .is_empty()
+    );
+}
+
+#[test]
+fn the_people_of_shared_projects_come_from_their_stored_rosters() {
+    let (_home, store) = store();
+    store
+        .commit_roster_entries(OWNER, &STREAM, &[owner_entry(), add_entry(2, 31, DANA)])
+        .expect("commit");
+    // A roster whose project the keyring does not map is not shared here.
+    store
+        .commit_roster_entries(OWNER, &[61; 32], &[owner_entry()])
+        .expect("other roster");
+    assert!(store.shared_people().expect("none").is_empty());
+
+    store
+        .replace_shared_projects(&[shared(SharedRole::Joined { left: false })])
+        .expect("replace");
+
+    assert_eq!(
+        store.shared_people().expect("people"),
+        [
+            SharedPerson {
+                project: PROJECT,
+                account: OWNER,
+                person: RAY,
+                is_owner: true,
+            },
+            SharedPerson {
+                project: PROJECT,
+                account: DANA_ACCOUNT,
+                person: DANA,
+                is_owner: false,
+            },
+        ]
     );
 }
 

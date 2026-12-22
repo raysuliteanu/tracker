@@ -87,6 +87,11 @@ impl WriteTransaction<'_> {
         crate::sharing::shared_projects_from(&self.transaction)
     }
 
+    /// The people of the shared projects; see `Store::shared_people`.
+    pub fn shared_people(&self) -> Result<Vec<crate::SharedPerson>, Error> {
+        crate::sharing::shared_people_from(&self.transaction)
+    }
+
     /// Every person ID this store has written ops as; see `Store::accounts`.
     pub fn accounts(&self) -> Result<std::collections::BTreeSet<AccountId>, Error> {
         crate::identity::accounts_from(&self.transaction)

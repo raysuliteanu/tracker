@@ -978,3 +978,50 @@ fn names_in_the_activity_log_from_another_account_are_escaped() {
     let json = dana.json(&["activity", "--project", "EV"]);
     assert!(json.to_string().contains('\u{202e}'), "JSON is exact");
 }
+
+/// The assignee of task `name` in `person`'s store.
+fn assignee_of(person: &Person, name: &str) -> String {
+    person.json(&["view", name])["result"]["data"]["assignee"]
+        .as_str()
+        .expect("an assignee")
+        .to_owned()
+}
+
+#[test]
+fn every_person_of_a_shared_project_is_named_by_share_code_in_every_store() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana, dana_code) = invited(&url);
+    let lee = Person::new(&url);
+    let lee_code = lee.ready("Lee");
+    ray.ok(&["share", "invite", PROJECT, &lee_code]);
+    lee.ok(&["share", "invites"]);
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+    lee.ok(&["share", "accept", "1", "--from", &ray_code]);
+    ray.sync();
+    dana.sync();
+    lee.sync();
+    let ray_id = person_of(&ray).to_string();
+    let dana_id = person_of(&dana).to_string();
+    // "tracker-share-1-abcde-fg": seven letters of the code.
+    let prefix = |code: &str| code[.."tracker-share-1-abcde-fg".len()].to_owned();
+
+    // A member names the owner, who was never invited.
+    dana.ok(&["assign", "YT-1", &ray_code]);
+    assert_eq!(assignee_of(&dana, "YT-1"), ray_id, "by the whole code");
+    dana.ok(&["unassign", "YT-1"]);
+    dana.ok(&["assign", "YT-1", &prefix(&ray_code)]);
+    assert_eq!(assignee_of(&dana, "YT-1"), ray_id, "by a prefix");
+    // The owner names a member, and so does another member.
+    ray.ok(&["assign", "YT-1", &dana_code]);
+    assert_eq!(assignee_of(&ray, "YT-1"), dana_id);
+    lee.ok(&["assign", "YT-1", &prefix(&dana_code)]);
+    assert_eq!(assignee_of(&lee, "YT-1"), dana_id);
+    lee.ok(&["assign", "YT-1", &prefix(&ray_code)]);
+    assert_eq!(assignee_of(&lee, "YT-1"), ray_id);
+
+    let members = dana.ok(&["share", "members", "YT"]);
+    assert!(
+        members.contains(&prefix(&ray_code)),
+        "the owner with their code: {members}"
+    );
+}

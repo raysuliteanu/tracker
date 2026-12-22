@@ -4,7 +4,11 @@
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use tracker_app::{Context, people::Me, projects::ProjectSummary};
+use tracker_app::{
+    Context,
+    people::{Me, ShareCodes},
+    projects::ProjectSummary,
+};
 use tracker_core::{
     Assignees, Factor, ProjectId, RankFilter, TaskId, TaskStatus, View, open_blockers, rank,
 };
@@ -137,6 +141,8 @@ pub struct App {
     pub aliases: tracker_app::ids::Aliases,
     /// Who "me" is, read with the view.
     pub me: Me,
+    /// The share codes of the people of shared projects, read with the view.
+    pub codes: ShareCodes,
     /// Next shows every task, whoever has it, as `tracker next --everyone`.
     pub everyone: bool,
     pub projects: Vec<ProjectSummary>,
@@ -212,6 +218,7 @@ impl App {
             view,
             aliases: tracker_app::ids::Aliases::new(),
             me: Me::default(),
+            codes: ShareCodes::default(),
             everyone: false,
             projects: Vec::new(),
             left: std::collections::BTreeSet::new(),
@@ -257,6 +264,7 @@ impl App {
         self.view = self.context.view()?;
         self.aliases = self.context.aliases()?;
         self.me = self.context.identity()?;
+        self.codes = self.context.share_codes()?;
         self.projects =
             tracker_app::projects::project_summaries(&self.context, self.show_archived)?;
         self.left = tracker_app::projects::left_projects(&self.context)?;

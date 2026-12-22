@@ -18,8 +18,8 @@ pub use path::StorePaths;
 pub use query::ListFilter;
 pub use sharing::{
     DeviceRecord, IncomingInvitation, IncomingState, InvitationStep, KeyBundleRecord,
-    OutgoingInvitation, RosterEntryRecord, RosterMember, RosterRecord, SharedProject, SharedRole,
-    Signer, Uploader,
+    OutgoingInvitation, RosterEntryRecord, RosterMember, RosterRecord, SharedPerson, SharedProject,
+    SharedRole, Signer, Uploader,
 };
 pub use store::Store;
 pub use sync::{

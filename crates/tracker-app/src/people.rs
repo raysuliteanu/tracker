@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tracker_core::{AccountId, Assignees, ProjectId, View};
+use tracker_core::{AccountId, Assignees, ProjectId, SyncAccountId, View};
 
 use crate::{context::Context, error::AppError};
 
@@ -44,6 +44,36 @@ impl Context {
         let mut ids = self.store.accounts()?;
         ids.extend(current);
         Ok(Me { current, ids })
+    }
+
+    /// The share codes of the people on the rosters this store keeps.
+    pub fn share_codes(&self) -> anyhow::Result<ShareCodes> {
+        Ok(ShareCodes::from_roster(&self.store.shared_people()?))
+    }
+}
+
+/// The share code letters of each person on the verified rosters this store
+/// keeps, by project. Ops name a person's code only where they were invited,
+/// so only the roster has the owner's (TRK-251).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShareCodes(BTreeMap<(ProjectId, AccountId), String>);
+
+impl ShareCodes {
+    pub fn from_roster(people: &[tracker_store::SharedPerson]) -> Self {
+        people
+            .iter()
+            .map(|person| (person.project, person.person, person.account))
+            .collect()
+    }
+}
+
+impl FromIterator<(ProjectId, AccountId, SyncAccountId)> for ShareCodes {
+    fn from_iter<I: IntoIterator<Item = (ProjectId, AccountId, SyncAccountId)>>(iter: I) -> Self {
+        Self(
+            iter.into_iter()
+                .map(|(project, person, account)| ((project, person), account.share_code_letters()))
+                .collect(),
+        )
     }
 }
 
@@ -96,11 +126,13 @@ pub fn say_name(context: &mut Context, name: &str, unsaid: bool) -> anyhow::Resu
 
 /// Finds the person `value` names among the people of `project`, or of every
 /// project when `None`: `me`, then a display name ignoring case, then a
-/// prefix of a share code. A project that is not shared has one person, me.
-/// A name that fits several people is a conflict, and lists them.
+/// prefix of a share code, from its invitation or from `codes`. A project
+/// that is not shared has one person, me. A name that fits several people is
+/// a conflict, and lists them.
 pub fn find_person(
     view: &View,
     me: &Me,
+    codes: &ShareCodes,
     project: Option<ProjectId>,
     value: &str,
 ) -> anyhow::Result<AccountId> {
@@ -109,7 +141,7 @@ pub fn find_person(
             .current
             .ok_or_else(|| AppError::not_found("this store has no person yet").into());
     }
-    let people = people_of(view, project);
+    let people = people_of(view, codes, project);
     let wanted = value.to_lowercase();
     let by_name: BTreeSet<_> = people
         .iter()
@@ -155,6 +187,7 @@ pub fn find_person(
 pub fn assignees(
     view: &View,
     me: &Me,
+    codes: &ShareCodes,
     project: Option<ProjectId>,
     person: Option<&str>,
     everyone: bool,
@@ -165,7 +198,7 @@ pub fn assignees(
     let Some(person) = person else {
         return Ok(Assignees::Me(me.ids.clone()));
     };
-    let id = find_person(view, me, project, person)?;
+    let id = find_person(view, me, codes, project, person)?;
     Ok(Assignees::Person(if me.is_me(id) {
         me.ids.clone()
     } else {
@@ -206,7 +239,7 @@ pub struct Assignable {
 /// The people of `project` a task can be assigned to: me first, then the
 /// others by label. People who left are not offered, nor anyone no text
 /// names uniquely, since a command could not name them either.
-pub fn assignable(view: &View, me: &Me, project: ProjectId) -> Vec<Assignable> {
+pub fn assignable(view: &View, me: &Me, codes: &ShareCodes, project: ProjectId) -> Vec<Assignable> {
     let mut mine = Vec::new();
     if let Some(current) = me.current {
         mine.push(Assignable {
@@ -215,7 +248,7 @@ pub fn assignable(view: &View, me: &Me, project: ProjectId) -> Vec<Assignable> {
             value: "me".to_owned(),
         });
     }
-    let mut others: Vec<_> = people_of(view, Some(project))
+    let mut others: Vec<_> = people_of(view, codes, Some(project))
         .into_iter()
         .filter(|(id, _)| !me.is_me(*id))
         .filter(|(id, _)| {
@@ -230,7 +263,8 @@ pub fn assignable(view: &View, me: &Me, project: ProjectId) -> Vec<Assignable> {
                 .iter()
                 .chain(&known.names)
                 .find(|value| {
-                    find_person(view, me, Some(project), value).is_ok_and(|found| found == id)
+                    find_person(view, me, codes, Some(project), value)
+                        .is_ok_and(|found| found == id)
                 })
                 .map(|value| Assignable {
                     id,
@@ -277,11 +311,16 @@ fn unknown(id: AccountId) -> String {
 #[derive(Default)]
 struct Known {
     names: BTreeSet<String>,
-    /// The share code letters of each account the person was invited as.
+    /// The share code letters of each account the person was invited as or
+    /// is listed on a roster as.
     codes: BTreeSet<String>,
 }
 
-fn people_of(view: &View, project: Option<ProjectId>) -> BTreeMap<AccountId, Known> {
+fn people_of(
+    view: &View,
+    codes: &ShareCodes,
+    project: Option<ProjectId>,
+) -> BTreeMap<AccountId, Known> {
     let mut people: BTreeMap<AccountId, Known> = BTreeMap::new();
     for person in view.people.values() {
         if project.is_some_and(|project| project != person.project) {
@@ -294,6 +333,11 @@ fn people_of(view: &View, project: Option<ProjectId>) -> BTreeMap<AccountId, Kno
                 .invited
                 .map(|invitation| invitation.account.share_code_letters()),
         );
+    }
+    for ((in_project, id), letters) in &codes.0 {
+        if project.is_none_or(|project| project == *in_project) {
+            people.entry(*id).or_default().codes.insert(letters.clone());
+        }
     }
     people
 }
@@ -376,7 +420,8 @@ mod tests {
     };
 
     use super::{
-        Me, assignable, assignees, find_person, person_label, person_name, share_code_letters,
+        Me, ShareCodes, assignable, assignees, find_person, person_label, person_name,
+        share_code_letters,
     };
     use crate::error::AppError;
 
@@ -394,6 +439,10 @@ mod tests {
             current: Some(ME),
             ids: BTreeSet::from([ME, FORMER]),
         }
+    }
+
+    fn no_codes() -> ShareCodes {
+        ShareCodes::default()
     }
 
     fn account(byte: u8) -> SyncAccountId {
@@ -456,35 +505,43 @@ mod tests {
     #[test]
     fn me_names_the_current_person_in_any_project() {
         for project in [Some(SHARED), Some(PERSONAL), None] {
-            assert_eq!(find_person(&view(), &me(), project, "me").expect("me"), ME);
-            assert_eq!(find_person(&view(), &me(), project, "ME").expect("me"), ME);
+            assert_eq!(
+                find_person(&view(), &me(), &no_codes(), project, "me").expect("me"),
+                ME
+            );
+            assert_eq!(
+                find_person(&view(), &me(), &no_codes(), project, "ME").expect("me"),
+                ME
+            );
         }
-        let error = find_person(&view(), &Me::default(), Some(PERSONAL), "me").expect_err("none");
+        let error = find_person(&view(), &Me::default(), &no_codes(), Some(PERSONAL), "me")
+            .expect_err("none");
         assert_eq!(exit_code(&error), 3);
     }
 
     #[test]
     fn a_display_name_matches_ignoring_case_within_the_project() {
         assert_eq!(
-            find_person(&view(), &me(), Some(SHARED), "DANA").expect("dana"),
+            find_person(&view(), &me(), &no_codes(), Some(SHARED), "DANA").expect("dana"),
             DANA
         );
         assert_eq!(
-            find_person(&view(), &me(), Some(OTHER), "Dana").expect("dana"),
+            find_person(&view(), &me(), &no_codes(), Some(OTHER), "Dana").expect("dana"),
             DANA_TOO
         );
         assert_eq!(
-            find_person(&view(), &me(), Some(SHARED), "ray").expect("my own name"),
+            find_person(&view(), &me(), &no_codes(), Some(SHARED), "ray").expect("my own name"),
             ME
         );
         // A prefix of a name is not a name.
-        let error = find_person(&view(), &me(), Some(SHARED), "Dan").expect_err("prefix");
+        let error =
+            find_person(&view(), &me(), &no_codes(), Some(SHARED), "Dan").expect_err("prefix");
         assert_eq!(exit_code(&error), 3);
     }
 
     #[test]
     fn a_name_two_people_share_is_ambiguous_and_lists_them() {
-        let error = find_person(&view(), &me(), None, "dana").expect_err("ambiguous");
+        let error = find_person(&view(), &me(), &no_codes(), None, "dana").expect_err("ambiguous");
         assert_eq!(exit_code(&error), 4);
         let message = error.to_string();
         assert!(
@@ -505,30 +562,80 @@ mod tests {
             format!("tracker-share-1-{lee}xyzw"),
         ] {
             assert_eq!(
-                find_person(&view(), &me(), Some(SHARED), &value).expect("lee"),
+                find_person(&view(), &me(), &no_codes(), Some(SHARED), &value).expect("lee"),
                 LEE,
                 "{value}"
             );
         }
         // Too short to be a prefix, and not a name.
-        let error = find_person(&view(), &me(), Some(SHARED), &lee[..3]).expect_err("short");
+        let error =
+            find_person(&view(), &me(), &no_codes(), Some(SHARED), &lee[..3]).expect_err("short");
         assert_eq!(exit_code(&error), 3);
         // A code from another project's person is not a member here.
         let dana_too = account(0x88).share_code_letters();
-        let error =
-            find_person(&view(), &me(), Some(SHARED), &dana_too[..8]).expect_err("not here");
+        let error = find_person(&view(), &me(), &no_codes(), Some(SHARED), &dana_too[..8])
+            .expect_err("not here");
         assert_eq!(exit_code(&error), 3);
     }
 
     #[test]
+    fn a_share_code_on_the_roster_names_a_person_no_invitation_names() {
+        const OWNER: AccountId = AccountId::from_bytes([30; 16]);
+        let mut view = view();
+        view.people
+            .insert((SHARED, OWNER), person(SHARED, OWNER, Some("Kim"), None));
+        let mut near = [0x00; 32];
+        near[31] = 1;
+        let codes: ShareCodes = [
+            (SHARED, OWNER, account(0x44)),
+            (SHARED, DANA, account(0x00)),
+            (OTHER, ME, SyncAccountId::from_bytes(near)),
+        ]
+        .into_iter()
+        .collect();
+        let owner = account(0x44).share_code_letters();
+        for value in [format!("tracker-share-1-{owner}"), owner[..6].to_owned()] {
+            assert_eq!(
+                find_person(&view, &me(), &codes, Some(SHARED), &value).expect("owner"),
+                OWNER,
+                "{value}"
+            );
+        }
+        let error = find_person(&view, &me(), &no_codes(), Some(SHARED), &owner[..6])
+            .expect_err("only the roster has it");
+        assert_eq!(exit_code(&error), 3);
+        // Dana's code from her invitation and from the roster is one person.
+        let dana = account(0x00).share_code_letters();
+        assert_eq!(
+            find_person(&view, &me(), &codes, Some(SHARED), &dana[..6]).expect("dana"),
+            DANA
+        );
+        // A prefix that fits two people is still refused.
+        let error =
+            find_person(&view, &me(), &codes, None, &dana[..6]).expect_err("ambiguous prefix");
+        assert_eq!(exit_code(&error), 4);
+        let offered = assignable(&view, &me(), &codes, SHARED);
+        let owner = offered
+            .iter()
+            .find(|person| person.id == OWNER)
+            .expect("the owner is offered");
+        assert_eq!(
+            find_person(&view, &me(), &codes, Some(SHARED), &owner.value).expect("resolves"),
+            OWNER
+        );
+    }
+
+    #[test]
     fn an_unknown_person_is_not_found_and_says_where() {
-        let error = find_person(&view(), &me(), Some(PERSONAL), "dana").expect_err("personal");
+        let error =
+            find_person(&view(), &me(), &no_codes(), Some(PERSONAL), "dana").expect_err("personal");
         assert_eq!(exit_code(&error), 3);
         assert!(
             error.to_string().contains("Inbox, which is not shared"),
             "{error}"
         );
-        let error = find_person(&view(), &me(), Some(SHARED), "zed").expect_err("unknown");
+        let error =
+            find_person(&view(), &me(), &no_codes(), Some(SHARED), "zed").expect_err("unknown");
         assert_eq!(exit_code(&error), 3);
         assert!(error.to_string().contains("YouTube channel"), "{error}");
     }
@@ -548,19 +655,20 @@ mod tests {
     fn assignees_follow_the_flags_and_include_my_former_ids() {
         let view = view();
         assert_eq!(
-            assignees(&view, &me(), None, None, false).expect("mine"),
+            assignees(&view, &me(), &no_codes(), None, None, false).expect("mine"),
             Assignees::Me(BTreeSet::from([ME, FORMER]))
         );
         assert_eq!(
-            assignees(&view, &me(), None, None, true).expect("everyone"),
+            assignees(&view, &me(), &no_codes(), None, None, true).expect("everyone"),
             Assignees::Everyone
         );
         assert_eq!(
-            assignees(&view, &me(), None, Some("me"), false).expect("for me"),
+            assignees(&view, &me(), &no_codes(), None, Some("me"), false).expect("for me"),
             Assignees::Person(BTreeSet::from([ME, FORMER]))
         );
         assert_eq!(
-            assignees(&view, &me(), Some(SHARED), Some("dana"), false).expect("for dana"),
+            assignees(&view, &me(), &no_codes(), Some(SHARED), Some("dana"), false)
+                .expect("for dana"),
             Assignees::Person(BTreeSet::from([DANA]))
         );
     }
@@ -571,7 +679,7 @@ mod tests {
         let mut gone = person(SHARED, DANA_TOO, Some("Gone"), Some(0x44));
         gone.left = true;
         view.people.insert((SHARED, DANA_TOO), gone);
-        let people = assignable(&view, &me(), SHARED);
+        let people = assignable(&view, &me(), &no_codes(), SHARED);
         let labels: Vec<_> = people.iter().map(|p| p.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -580,14 +688,15 @@ mod tests {
         );
         for person in &people {
             assert_eq!(
-                find_person(&view, &me(), Some(SHARED), &person.value).expect("resolves"),
+                find_person(&view, &me(), &no_codes(), Some(SHARED), &person.value)
+                    .expect("resolves"),
                 person.id
             );
         }
-        let personal = assignable(&view, &me(), PERSONAL);
+        let personal = assignable(&view, &me(), &no_codes(), PERSONAL);
         assert_eq!(personal.len(), 1, "an unshared project has only me");
         assert_eq!(personal[0].value, "me");
-        assert!(assignable(&view, &Me::default(), PERSONAL).is_empty());
+        assert!(assignable(&view, &Me::default(), &no_codes(), PERSONAL).is_empty());
     }
 
     #[test]

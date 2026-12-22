@@ -72,7 +72,7 @@ impl App {
         project: ProjectId,
         current: Option<AccountId>,
     ) -> Vec<PersonChoice> {
-        let mut choices: Vec<_> = people::assignable(&self.view, &self.me, project)
+        let mut choices: Vec<_> = people::assignable(&self.view, &self.me, &self.codes, project)
             .into_iter()
             .map(|person| PersonChoice {
                 id: Some(person.id),

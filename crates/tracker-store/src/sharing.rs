@@ -101,6 +101,15 @@ pub struct SharedProject {
     pub role: SharedRole,
 }
 
+/// A person on the verified roster of a shared project, own or joined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedPerson {
+    pub project: ProjectId,
+    pub account: SyncAccountId,
+    pub person: AccountId,
+    pub is_owner: bool,
+}
+
 /// A key bundle that the caller verified. `keys` maps each `alg` to its
 /// public key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -418,6 +427,12 @@ impl Store {
 
     pub fn shared_projects(&self) -> Result<Vec<SharedProject>, Error> {
         shared_projects_from(self.connection())
+    }
+
+    /// The people on the verified rosters of the shared projects, by project,
+    /// the owner first. Reads only what this device stored.
+    pub fn shared_people(&self) -> Result<Vec<SharedPerson>, Error> {
+        shared_people_from(self.connection())
     }
 
     /// The envelope kept for an op of a shared project.
@@ -1243,6 +1258,32 @@ CREATE TABLE project_aliases (
     )
 ) WITHOUT ROWID;
 "#;
+
+pub(crate) fn shared_people_from(connection: &Connection) -> Result<Vec<SharedPerson>, Error> {
+    let mut statement = connection.prepare(
+        "SELECT p.project, m.account, m.person, m.idx FROM sync_shared_projects p
+         JOIN sync_roster_members m ON m.owner = p.owner AND m.stream = p.stream
+         ORDER BY p.project, m.idx",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Vec<u8>>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (project, account, person, index) = row?;
+        Ok(SharedPerson {
+            project: ProjectId::from(Uuid::parse_str(&project)?),
+            account: SyncAccountId::from_bytes(fixed(account)?),
+            person: AccountId::from(Uuid::parse_str(&person)?),
+            is_owner: index == 1,
+        })
+    })
+    .collect()
+}
 
 pub(crate) fn shared_projects_from(connection: &Connection) -> Result<Vec<SharedProject>, Error> {
     let mut statement = connection.prepare(

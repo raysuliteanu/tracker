@@ -427,6 +427,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
     let assignees = people::assignees(
         &view,
         &me,
+        &context.share_codes()?,
         project,
         args.for_person.as_deref(),
         args.everyone,
@@ -509,6 +510,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
     let assignees = people::assignees(
         &view,
         &me,
+        &context.share_codes()?,
         filter.project,
         args.for_person.as_deref(),
         args.for_person.is_none(),
