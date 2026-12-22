@@ -374,11 +374,10 @@ def received_from(device, sender_code):
 
 
 def accept(device, owner):
-    step(f"{device.name} checks the sender's code and accepts")
-    code = share_code(owner)
-    invitations = received_from(device, code)
-    check(len(invitations) == 1, f"{device.name}: {len(invitations)} invitations from {owner.name}")
-    return device.json("share", "accept", str(invitations[0]["number"]), "--from", code)
+    """Accepts the device's one invitation, which must come from `owner`'s
+    code; `share accept` reads the mailbox itself."""
+    step(f"{device.name} accepts, checking the sender's code")
+    return device.json("share", "accept", "1", "--from", share_code(owner))
 
 
 def share(owner, member, project, *titles):

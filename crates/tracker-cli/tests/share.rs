@@ -368,6 +368,47 @@ fn accepting_needs_the_senders_code_or_an_explicit_unverified_sender() {
 }
 
 #[test]
+fn accept_and_decline_look_for_new_invitations_first() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana, dana_code) = ray_and_dana(&url);
+    ray.ok(&["project", "add", "Podcast", "--key", "PC"]);
+    ray.ok(&["share", "invite", PROJECT, &dana_code]);
+
+    // Dana has not run `share invites` since the invitation arrived.
+    let joined = dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+    assert!(joined.contains("Joined YouTube channel"), "{joined}");
+
+    ray.ok(&["share", "invite", "Podcast", &dana_code]);
+    let declined = dana.ok(&["share", "decline", "1"]);
+    assert!(declined.contains("to Podcast"), "{declined}");
+}
+
+#[test]
+fn an_unknown_invitation_number_offline_says_what_to_run() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana, dana_code) = ray_and_dana(&url);
+    ray.ok(&["share", "invite", PROJECT, &dana_code]);
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind")
+        .local_addr()
+        .expect("address");
+    let offline = Person {
+        home: dana.home,
+        url: format!("http://{closed}"),
+    };
+
+    for args in [
+        &["share", "accept", "1", "--from", &ray_code][..],
+        &["share", "decline", "1"],
+    ] {
+        let error = offline.fails(args, 5);
+        assert!(error.contains("no invitation 1"), "{error}");
+        assert!(error.contains("cannot be reached"), "{error}");
+        assert!(error.contains("tracker share invites"), "{error}");
+    }
+}
+
+#[test]
 fn invite_refuses_the_inbox_own_codes_unknown_accounts_and_projects_of_others() {
     let (_runtime, url) = relay();
     let (ray, ray_code, dana, dana_code) = ray_and_dana(&url);

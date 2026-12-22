@@ -104,6 +104,14 @@ impl Session {
     /// Syncs once, so that the mailbox and rosters are current. Offline, it
     /// warns and goes on with what this device has.
     fn sync(&mut self) -> anyhow::Result<()> {
+        if let Err(error) = self.try_sync()? {
+            errln!("warning: the relay cannot be reached ({error}); showing what this device has");
+        }
+        Ok(())
+    }
+
+    /// Syncs once; the inner error says why the relay cannot be reached.
+    fn try_sync(&mut self) -> anyhow::Result<Result<(), String>> {
         let name = crate::config::Config::load(&self.paths)?.name;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
@@ -118,16 +126,28 @@ impl Session {
                 Err(SyncError::Busy) if std::time::Instant::now() < deadline => {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
-                Ok(_) => return Ok(()),
-                Err(SyncError::Offline(error)) => {
-                    errln!(
-                        "warning: the relay cannot be reached ({error}); showing what this device has"
-                    );
-                    return Ok(());
-                }
+                Ok(_) => return Ok(Ok(())),
+                Err(SyncError::Offline(error)) => return Ok(Err(error.to_string())),
                 Err(error) => return Err(sync_error(error)),
             }
         }
+    }
+
+    /// Syncs, so the mailbox is read, unless invitation `number` is already
+    /// here. Only then: a sync could forget an invitation the relay lost and
+    /// renumber the ones after it, which the user chose by number.
+    fn look_for_invitation(&mut self, number: usize) -> anyhow::Result<()> {
+        let here = self.engine(|engine| Ok(waiting(engine)?.len()))?;
+        if (1..=here).contains(&number) {
+            return Ok(());
+        }
+        if let Err(error) = self.try_sync()? {
+            return Err(AppError::Sync(format!(
+                "there is no invitation {number} on this device, and the relay cannot be reached to look for new ones ({error}); when it can, tracker share invites lists them"
+            ))
+            .into());
+        }
+        Ok(())
     }
 
     fn project(&self, value: &str) -> anyhow::Result<ProjectId> {
@@ -403,6 +423,7 @@ fn accept(args: ShareAcceptArgs, json: bool) -> anyhow::Result<()> {
     let name = session.name()?;
     let from = args.from.as_deref().map(parse_code).transpose()?;
     let number = args.number;
+    session.look_for_invitation(number)?;
     let accepted = session.engine(|engine| {
         let invitation = numbered(engine, number)?;
         let check = match (&from, args.unverified) {
@@ -515,6 +536,7 @@ fn change_alias(project: &str, alias: Option<&str>, json: bool) -> anyhow::Resul
 
 fn decline(number: usize, json: bool) -> anyhow::Result<()> {
     let mut session = Session::open()?;
+    session.look_for_invitation(number)?;
     let invitation = session.engine(|engine| {
         let invitation = numbered(engine, number)?;
         engine.decline(&invitation.id).map_err(sharing_error)?;

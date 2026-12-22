@@ -935,7 +935,13 @@ on another of your devices or after its owner changes the key, gets an alias
 at the next sync.
 
 `tracker share decline 1` declines an invitation. Its sender still sees it
-as not accepted. `share invites` also lists the invitations you sent that are
+as not accepted.
+
+The numbers are those `share invites` shows. When a number is not on this
+device yet, as for an invitation that arrived after you last ran
+`share invites` here, `accept` and `decline` look for new invitations first.
+If the relay cannot be reached then, they change nothing and exit with code
+5; run `tracker share invites` once it can. `share invites` also lists the invitations you sent that are
 not accepted yet.
 
 ### Working together
