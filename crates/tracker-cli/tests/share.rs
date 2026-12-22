@@ -873,6 +873,19 @@ fn a_change_the_relay_would_refuse_is_named_with_how_to_recover() {
             .is_some_and(|error| error.contains("ask the owner")),
         "{json}"
     );
+    // It leaves the outbox when it is refused, so the warning is said once
+    // and the next sync clears it.
+    assert_eq!(json["result"]["data"]["pending"], 0, "{json}");
+    dana.sync();
+    let output = dana.run(&["list"]);
+    assert!(output.stderr.is_empty(), "the warning clears: {output:?}");
+    let json = dana.json(&["sync", "status"]);
+    assert_eq!(
+        json["result"]["data"]["last_error"],
+        serde_json::Value::Null
+    );
+    // Like a local op the relay holds otherwise, it stays applied here.
+    assert!(dana.ok(&["project", "list"]).contains("Dana's name for it"));
     // Everyone else still has the owner's name for it.
     ray.sync();
     assert!(ray.ok(&["project", "list"]).contains("YouTube channel"));

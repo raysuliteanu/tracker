@@ -1375,8 +1375,13 @@ fn a_member_device_refuses_to_upload_what_it_may_not_write() {
         .map(|entry| entry.op.id)
         .collect();
     for op in &forbidden {
-        assert!(waiting.contains(&op.id), "kept in the outbox, not sent");
+        assert!(!waiting.contains(&op.id), "out of the outbox, never sent");
+        assert!(has_op(&party.bob, op), "still in the log, as a conflict's");
     }
+    assert!(
+        party.bob.sync(&relay).push.refused.is_empty(),
+        "refused once, reported once"
+    );
     party.alice.sync(&relay);
     assert!(has_op(&party.alice, &allowed));
     assert!(rejected(&party.alice, stream).is_empty());

@@ -1025,8 +1025,9 @@ sync, `tracker sync now` or the daemon's, says it once a name is set. A
 problem with a project's people list on the relay, and records from a newer
 version of Tracker, show as `warning: sync is failing`. So does a change
 to a shared project that only its owner may make, such as one an older version
-of Tracker let you write: it is not sent, and shows on this device only. Ask
-the owner to make the change; their newer value then replaces yours here.
+of Tracker let you write: it is never sent, and shows on this device only. The
+warning says so once, and the next sync clears it. Ask the owner to make the
+change; their newer value then replaces yours here.
 
 ## 11. Your data
 

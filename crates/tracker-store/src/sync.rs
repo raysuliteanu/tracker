@@ -406,7 +406,10 @@ impl Store {
         Ok(())
     }
 
-    /// Stops retrying an op whose ID the relay holds with other contents.
+    /// Stops retrying an op that will never be sent: the relay holds its ID
+    /// with other contents, or the authorship rules of a shared project
+    /// refuse it. It stays in the log; the outbox no longer lists or counts
+    /// it.
     pub fn mark_outbox_conflict(&self, op: tracker_core::OpId) -> Result<(), Error> {
         self.connection().execute(
             "UPDATE outbox SET conflict = 1 WHERE op_id = ?1",

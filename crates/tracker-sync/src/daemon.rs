@@ -133,7 +133,7 @@ fn record(
                 if let Some(message) = too_large_message(&outcome.push) {
                     store.record_sync_failure(&message)?;
                 }
-                // They stay in the outbox, unsent, so they stay here too.
+                // Said once: they left the outbox, so the next sync clears it.
                 if let Some(message) = refused_message(&outcome.push) {
                     store.record_sync_failure(&message)?;
                 }
@@ -186,19 +186,20 @@ fn too_large_message(push: &PushReport) -> Option<String> {
 }
 
 /// Changes to shared projects this account may not make, or `None` if
-/// there are none. They apply on this device only; a newer value from the
-/// owner brings it back in line with everyone else.
+/// there are none. They left the outbox, so the next sync clears this. They
+/// apply on this device only; a newer value from the owner brings it back in
+/// line with everyone else.
 fn refused_message(push: &PushReport) -> Option<String> {
     Some(match push.refused.len() {
         0 => return None,
-        1 => "1 change to a shared project is not sent: only the project's owner may make it, \
-              so it shows on this device only; ask the owner to make the change, and their newer \
-              value replaces it here"
+        1 => "1 change to a shared project was not sent and never will be: only the project's \
+              owner may make it, so it shows on this device only; ask the owner to make the \
+              change, and their newer value replaces it here"
             .to_owned(),
         count => format!(
-            "{count} changes to shared projects are not sent: only the project's owner may make \
-             them, so they show on this device only; ask the owner to make the changes, and their \
-             newer values replace them here"
+            "{count} changes to shared projects were not sent and never will be: only the \
+             project's owner may make them, so they show on this device only; ask the owner to \
+             make the changes, and their newer values replace them here"
         ),
     })
 }
@@ -369,7 +370,7 @@ mod tests {
         assert_eq!(store.sync_status().expect("status").last_error, None);
     }
 
-    /// An op this account may not write stays unsent; the status says so,
+    /// An op this account may not write is not sent; the status says so,
     /// and how to bring this device back in line with the others.
     #[test]
     fn refused_ops_stay_in_the_status_with_how_to_recover() {

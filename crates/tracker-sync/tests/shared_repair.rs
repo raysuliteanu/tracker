@@ -1177,3 +1177,58 @@ fn a_store_with_no_shared_project_repairs_its_own_projects_as_before() {
     fresh.sync(&relay);
     assert_eq!(fresh.titles(PROJECT), vec!["Ray's".to_owned()]);
 }
+
+/// An op the owner's device refused at push left the outbox; repair neither
+/// seals it nor reports it as sealed.
+#[test]
+fn an_op_refused_at_push_is_not_sealed_or_reported_by_repair() {
+    let lost = sharing_relay();
+    let mut party = with_dana(&lost);
+    let (_, device) = party.ray.store.local_identity().expect("read").expect("id");
+    // The owner says a name for Dana, which no device may upload.
+    let meta = OpMeta {
+        id: OpId::from_bytes(*uuid::Uuid::now_v7().as_bytes()),
+        device,
+        actor: ActorId::from_bytes(*party.ray.person().as_bytes()),
+        hlc: Hlc::new(now(), 0, device),
+    };
+    let refused = Op {
+        id: meta.id,
+        device: meta.device,
+        actor: meta.actor,
+        hlc: meta.hlc,
+        project: project(),
+        kind: tracker_core::OpKind::MemberSet,
+        kind_ver: 1,
+        body: tracker_core::encode_body(&tracker_core::MemberSet {
+            person: party.dana.person(),
+            name: Some("Not Dana".to_owned()),
+            left: None,
+        })
+        .expect("body"),
+    };
+    party
+        .ray
+        .store
+        .commit_local(&refused, now())
+        .expect("local");
+    assert_eq!(party.ray.sync(&lost).push.refused, vec![refused.id]);
+    let relay = sharing_relay();
+
+    let report = repaired(&mut party.ray, &relay);
+
+    assert!(
+        !shared(&report).ops_sealed.contains(&refused.id),
+        "{:?}",
+        shared(&report).ops_sealed
+    );
+    assert!(
+        party
+            .ray
+            .store
+            .kept_envelope(refused.id)
+            .expect("kept")
+            .is_none(),
+        "never sealed"
+    );
+}

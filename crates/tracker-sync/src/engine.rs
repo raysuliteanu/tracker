@@ -75,22 +75,26 @@ pub struct PushReport {
     pub conflicts: Vec<OpId>,
     /// Ops of a shared project that this account may not write: another
     /// person's actor in a project it joined, a kind only the owner writes,
-    /// or a `member.set` for another person. They stay in the outbox, unsent.
+    /// or a `member.set` for another person. Every other device would reject
+    /// them, so they leave the outbox unsent, as an op in conflict does, and
+    /// only the push that refused them reports them. They stay in the log,
+    /// which is append-only, so this device shows them until a newer op
+    /// replaces them.
     pub refused: Vec<OpId>,
     /// Shared project streams not pushed because their roster has a fault.
     pub stopped: Vec<StreamId>,
 }
 
 impl PushReport {
-    /// Adds what a later push in the same sync did. Ops that stay in the
-    /// outbox, too large or refused, are what the later push found.
+    /// Adds what a later push in the same sync did. Ops too large for the
+    /// relay stay in the outbox, so they are what the later push found.
     #[cfg(feature = "sharing")]
     pub(crate) fn add(&mut self, later: Self) {
         self.pushed += later.pushed;
         self.limit = later.limit;
         self.too_large = later.too_large;
         self.conflicts.extend(later.conflicts);
-        self.refused = later.refused;
+        self.refused.extend(later.refused);
         for stream in later.stopped {
             if !self.stopped.contains(&stream) {
                 self.stopped.push(stream);
@@ -694,6 +698,9 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         }
         #[cfg(feature = "sharing")]
         self.store.drop_from_outbox(&others)?;
+        for op in &report.refused {
+            self.store.mark_outbox_conflict(*op)?;
+        }
         for (route, items) in streams.into_values() {
             for batch in batches(&items, &info) {
                 // Never `if_head`: other people append to a shared stream.

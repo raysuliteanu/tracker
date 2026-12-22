@@ -227,14 +227,16 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         }
         self.store.requeue_unshared_log()?;
         self.push(random)?;
-        let unsent: HashSet<OpId> = self
-            .store
-            .outbox()?
-            .into_iter()
-            .map(|entry| entry.op.id)
-            .collect();
+        // Sealed means uploaded, which keeps the envelope: an op still in
+        // the outbox, refused or in conflict was not.
         for project in &mut report.projects {
-            project.ops_sealed.retain(|op| !unsent.contains(op));
+            let mut sealed = Vec::new();
+            for op in project.ops_sealed.drain(..) {
+                if self.store.kept_envelope(op)?.is_some() {
+                    sealed.push(op);
+                }
+            }
+            project.ops_sealed = sealed;
         }
         if moving {
             self.store.set_enrollment_relay(self.origin.as_str())?;
