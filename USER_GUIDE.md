@@ -1131,8 +1131,8 @@ change made by a command, another TUI or sync shows up within a second.
 
 ```text
 ┌ [1] Projects ──────┐┌ [3] Next: mine and unassigned ─┐┌ [4] INBOX-1 ─────────┐
-│▸ All projects 3    ││INBOX-1 Inbox  Write the report ││Write the report      │
-│  Inbox 2           ││WOR-1   Work   Plan the release ││Status: pending       │
+│▸ All projects 3    ││  INBOX-1 Inbox Write the report││Write the report      │
+│  Inbox 2           ││  WOR-1   Work  Plan the release││Status: pending       │
 │  Work [shared] 1   ││                                ││Priority: high        │
 └────────────────────┘│                                ││Why here              │
 ┌ [2] Views ─────────┐│                                ││  Priority: high (300)│
@@ -1152,8 +1152,11 @@ a add  s start  d done  w wait  c cancel  o reopen  @ assign  h/l column  + zoom
   assigned to you, waiting ones too, in the order of `tracker list --for
   me`; it is empty until something is assigned to you. *All* is
   `tracker list`.
-- **Tasks** (pane 3): the list. Under All projects it shows each task's
-  project. An assigned task ends with its person, as `@me` or `@Dana`.
+- **Tasks** (pane 3): the list. Each row starts with the task's state, so
+  it shows without colour too: `●` active, `○` waiting, `!` blocked, `✓`
+  done, `×` cancelled, and nothing for pending. Under All projects it shows
+  each task's project. An assigned task ends with its person, as `@me` or
+  `@Dana`.
 - **Detail** (pane 4): what `tracker view` shows, including `Assigned to:`,
   and in Next why the task ranks where it does. A blocker someone has names
   them, as `next` does.

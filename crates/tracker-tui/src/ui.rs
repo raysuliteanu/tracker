@@ -286,7 +286,11 @@ fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             let task = app.view.tasks.get(&row.task)?;
             let name = names.get(task.id);
             let mut spans = vec![Span::styled(
-                format!("{} ", fit(&name, name_width)),
+                format!(
+                    "{} {} ",
+                    state_marker(task.status, row.blocked),
+                    fit(&name, name_width)
+                ),
                 if row.blocked {
                     theme.blocked()
                 } else {
@@ -325,6 +329,20 @@ fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         .highlight_style(theme.selected(app.focus == Focus::Tasks));
     let mut state = ListState::default().with_selected((!app.rows.is_empty()).then_some(app.row));
     frame.render_stateful_widget(list, area, &mut state);
+}
+
+/// A row's state in one cell, beside its colour: without colour, and on the
+/// selected row, whose highlight replaces the colour, it is the only sign.
+/// Blocked first, as the colour is.
+fn state_marker(status: TaskStatus, blocked: bool) -> char {
+    match status {
+        _ if blocked => '!',
+        TaskStatus::Pending => ' ',
+        TaskStatus::Active => '●',
+        TaskStatus::Waiting => '○',
+        TaskStatus::Done => '✓',
+        TaskStatus::Cancelled => '×',
+    }
 }
 
 /// `text` cut and padded to `width` terminal cells; `format!` padding counts
@@ -794,6 +812,64 @@ mod tests {
         assert!(text.contains("PERSONALAB-1 Personal"), "{text}");
         // Ten cells of a name of wide characters is five of them.
         assert!(text.contains("日本語のプ Wide task"), "{text}");
+    }
+
+    /// The row of the task list that shows `title`.
+    fn row_of<'a>(text: &'a str, title: &str) -> &'a str {
+        text.lines()
+            .find(|line| line.contains(title))
+            .unwrap_or_else(|| panic!("{title}: {text}"))
+            .trim_start_matches('"')
+    }
+
+    #[test]
+    fn a_rows_state_shows_without_colour_and_when_selected() {
+        let (_dir, mut app) = app();
+        for title in ["Pending one", "Active one", "Blocked one"] {
+            add_in(&mut app, "Inbox", title);
+        }
+        tracker_app::tasks::set_status(&mut app.context, "INBOX-2", TaskStatus::Active)
+            .expect("start");
+        tracker_app::tasks::change_dependency(&mut app.context, "INBOX-3", "INBOX-1", true)
+            .expect("dependency");
+        app.reload().expect("reload");
+        app.zoomed = true;
+        app.theme = Theme::new(
+            false,
+            tracker_app::theme::ThemeMode::Dark,
+            &std::collections::BTreeMap::new(),
+        );
+        let text = draw(&app, 100, 24);
+        for (title, marker) in [
+            ("Pending one", "│  INBOX-1"),
+            ("Active one", "│● INBOX-2"),
+            ("Blocked one", "│! INBOX-3"),
+        ] {
+            assert!(row_of(&text, title).starts_with(marker), "{title}: {text}");
+        }
+
+        // The selection recolours the row, so the marker must still be there.
+        app.theme = Theme::default();
+        select(&mut app, "INBOX-2");
+        let text = draw(&app, 100, 24);
+        assert!(
+            row_of(&text, "Active one").starts_with("│● INBOX-2"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn each_state_has_its_own_one_cell_marker_and_pending_none() {
+        use TaskStatus::*;
+        let markers: Vec<char> = [Active, Waiting, Done, Cancelled]
+            .into_iter()
+            .map(|status| state_marker(status, false))
+            .chain([state_marker(Pending, true)])
+            .collect();
+        let distinct: std::collections::BTreeSet<_> = markers.iter().collect();
+        assert_eq!(distinct.len(), markers.len(), "{markers:?}");
+        assert!(markers.iter().all(|&c| c.width() == Some(1) && c != ' '));
+        assert_eq!(state_marker(Pending, false), ' ');
     }
 
     /// Marks Work as shared with me, as the keyring would.

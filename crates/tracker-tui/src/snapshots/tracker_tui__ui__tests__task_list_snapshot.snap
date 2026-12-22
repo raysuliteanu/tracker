@@ -3,8 +3,8 @@ source: crates/tracker-tui/src/ui.rs
 expression: "draw(&app, 100, 24)"
 ---
 "┌ [3] Next: mine and unassigned ───────────────────────────────────────────────────────────────────┐"
-"│INBOX-1 Inbox      Write the TUI                                                                  │"
-"│INBOX-2 Inbox      Review the design                                                              │"
+"│  INBOX-1 Inbox      Write the TUI                                                                │"
+"│  INBOX-2 Inbox      Review the design                                                            │"
 "│                                                                                                  │"
 "│                                                                                                  │"
 "│                                                                                                  │"

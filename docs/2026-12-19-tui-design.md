@@ -278,7 +278,10 @@ Sparing, on the terminal's own palette so light and dark themes both work:
   highlight;
 - active yellow, done green, cancelled dim; a blocked task's name red; an
   overdue due date red;
-- everything else in the default colours. `NO_COLOR` turns colour off.
+- everything else in the default colours. `NO_COLOR` turns colour off;
+- a task row's state also as a one-cell marker before its name (`●` active,
+  `○` waiting, `!` blocked, `✓` done, `×` cancelled, blank for pending), so
+  it reads without colour and on the selected row.
 
 ### Data flow and refresh
 
