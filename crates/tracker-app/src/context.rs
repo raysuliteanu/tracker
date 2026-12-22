@@ -14,6 +14,8 @@ use tracker_core::{
 use tracker_store::{Store, WriteTransaction};
 use uuid::Uuid;
 
+use crate::ids::Aliases;
+
 /// Called after each committed write with the database path and whether sync
 /// is enabled, so the `tracker` binary can wake its daemon.
 pub type AfterWrite = fn(&std::path::Path, bool);
@@ -102,8 +104,10 @@ impl Context {
             device,
             clock,
         };
-        let result =
-            change(&mut writer).map_err(|error| crate::error::with_names(error, writer.view()))?;
+        let result = change(&mut writer).map_err(|error| match writer.aliases() {
+            Ok(aliases) => crate::error::with_names(error, writer.view(), &aliases),
+            Err(_) => error,
+        })?;
         writer
             .transaction
             .commit()
@@ -125,16 +129,28 @@ impl Context {
         self.view()
     }
 
+    /// The store's local project aliases.
+    pub fn aliases(&self) -> anyhow::Result<Aliases> {
+        self.store
+            .project_aliases()
+            .context("load local project aliases")
+    }
+
     pub fn project(&self, value: Option<&str>) -> anyhow::Result<ProjectId> {
-        find_project(&self.view()?, value, self.store.account_inbox()?)
+        find_project(
+            &self.view()?,
+            value,
+            self.store.account_inbox()?,
+            &self.aliases()?,
+        )
     }
 
     pub fn task(&self, value: &str) -> anyhow::Result<TaskId> {
-        crate::ids::resolve_id(value, &self.view()?)
+        crate::ids::resolve_id(value, &self.view()?, &self.aliases()?)
     }
 
     pub fn display_task(&self, task: TaskId) -> anyhow::Result<String> {
-        Ok(crate::ids::DisplayIds::new(&self.view()?).get(task))
+        Ok(crate::ids::DisplayIds::new(&self.view()?, &self.aliases()?).get(task))
     }
 }
 
@@ -212,7 +228,19 @@ impl Writer<'_> {
     }
 
     pub fn project(&self, value: Option<&str>) -> anyhow::Result<ProjectId> {
-        find_project(self.view(), value, self.transaction.account_inbox()?)
+        find_project(
+            self.view(),
+            value,
+            self.transaction.account_inbox()?,
+            &self.aliases()?,
+        )
+    }
+
+    /// The store's local project aliases.
+    pub fn aliases(&self) -> anyhow::Result<Aliases> {
+        self.transaction
+            .project_aliases()
+            .context("load local project aliases")
     }
 
     /// The account's Inbox, while sync is enabled.
@@ -221,7 +249,7 @@ impl Writer<'_> {
     }
 
     pub fn task(&self, value: &str) -> anyhow::Result<TaskId> {
-        crate::ids::resolve_id(value, self.view())
+        crate::ids::resolve_id(value, self.view(), &self.aliases()?)
     }
 
     /// The person `value` names among the people of `project`.
@@ -235,17 +263,19 @@ impl Writer<'_> {
     }
 }
 
-/// Finds a project by ID, name or key. With no value it is the configured
-/// default project, else the Inbox: by `account_inbox` once sync has one.
+/// Finds a project by ID, name, key or local alias. With no value it is the
+/// configured default project, else the Inbox: by `account_inbox` once sync
+/// has one.
 pub fn find_project(
     view: &View,
     value: Option<&str>,
     account_inbox: Option<ProjectId>,
+    aliases: &Aliases,
 ) -> anyhow::Result<ProjectId> {
     let Some(value) = value else {
         let paths = tracker_store::StorePaths::discover()?;
         if let Some(default) = crate::config::DefaultProject::find(&paths)? {
-            return find_project(view, Some(default.project()), account_inbox)
+            return find_project(view, Some(default.project()), account_inbox, aliases)
                 .map_err(|_| crate::error::AppError::not_found(default.not_found()).into());
         }
         if let Some(inbox) = account_inbox {
@@ -268,10 +298,13 @@ pub fn find_project(
             return Ok(id);
         }
     }
-    resolve_project(view, value)
+    resolve_project(view, value, aliases)
 }
 
-fn resolve_project(view: &View, value: &str) -> anyhow::Result<ProjectId> {
+/// A project's keys are found as its tasks' names are (`TaskNames`): an
+/// aliased project by its alias, and by its owner's keys only where no key
+/// shown here matches.
+fn resolve_project(view: &View, value: &str, aliases: &Aliases) -> anyhow::Result<ProjectId> {
     let mut matches: Vec<_> = view
         .projects
         .values()
@@ -279,17 +312,28 @@ fn resolve_project(view: &View, value: &str) -> anyhow::Result<ProjectId> {
         .collect();
     if matches.is_empty() {
         let key = value.to_ascii_uppercase();
+        let has_key = |project: &&tracker_core::Project| {
+            project.key.as_ref() == Some(&key)
+                || view
+                    .former_keys
+                    .get(&project.id)
+                    .is_some_and(|keys| keys.contains(&key))
+        };
         matches = view
             .projects
             .values()
-            .filter(|project| {
-                project.key.as_ref() == Some(&key)
-                    || view
-                        .former_keys
-                        .get(&project.id)
-                        .is_some_and(|keys| keys.contains(&key))
+            .filter(|project| match aliases.get(&project.id) {
+                Some(alias) => *alias == key,
+                None => has_key(project),
             })
             .collect();
+        if matches.is_empty() {
+            matches = view
+                .projects
+                .values()
+                .filter(|project| aliases.contains_key(&project.id) && has_key(project))
+                .collect();
+        }
     }
     let Some(first) = matches.first() else {
         return Err(
@@ -321,9 +365,53 @@ pub fn now_ms() -> anyhow::Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use tracker_core::{AccountId, Project, ProjectId, RankingMode, View};
 
     use super::resolve_project;
+
+    fn project(id: ProjectId, name: &str, key: &str) -> (ProjectId, Project) {
+        (
+            id,
+            Project {
+                key: Some(key.to_owned()),
+                id,
+                name: name.to_owned(),
+                owner: AccountId::from_bytes([3; 16]),
+                ranking: RankingMode::Computed,
+                archived: false,
+            },
+        )
+    }
+
+    #[test]
+    fn an_alias_names_a_shared_project_and_its_owners_key_falls_back() {
+        let mine = ProjectId::from_bytes([1; 16]);
+        let shared = ProjectId::from_bytes([2; 16]);
+        let other = ProjectId::from_bytes([4; 16]);
+        let view = View {
+            projects: [
+                project(mine, "Yard", "YT"),
+                project(shared, "YouTube channel", "YT"),
+                project(other, "Garden", "GD"),
+            ]
+            .into_iter()
+            .collect(),
+            ..View::default()
+        };
+        let aliases = BTreeMap::from([(shared, "YC".to_owned()), (other, "GD2".to_owned())]);
+
+        let resolve = |value| resolve_project(&view, value, &aliases).ok();
+        assert_eq!(resolve("yc"), Some(shared));
+        assert_eq!(resolve("YT"), Some(mine), "the key shown here wins");
+        assert_eq!(resolve("GD"), Some(other), "the owner's key, unambiguous");
+        assert_eq!(resolve("GD2"), Some(other));
+
+        let two = BTreeMap::from([(shared, "YC".to_owned()), (mine, "YD".to_owned())]);
+        let error = resolve_project(&view, "YT", &two).expect_err("two owners' keys");
+        assert_eq!(crate::error::AppError::exit_code(&error), 4);
+    }
 
     #[test]
     fn active_project_wins_over_archived_duplicate_name() {
@@ -350,7 +438,7 @@ mod tests {
         };
 
         assert_eq!(
-            resolve_project(&view, "contextus").expect("active name"),
+            resolve_project(&view, "contextus", &BTreeMap::new()).expect("active name"),
             active
         );
     }

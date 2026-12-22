@@ -675,7 +675,7 @@ fn too_large_items(
 ) -> anyhow::Result<Vec<String>> {
     let ops: std::collections::BTreeSet<_> = too_large.iter().map(|op| op.op).collect();
     let view = context.view()?;
-    let names = crate::ids::DisplayIds::new(&view);
+    let names = crate::ids::DisplayIds::new(&view, &context.aliases()?);
     let mut items = std::collections::BTreeSet::new();
     for entry in context.store.outbox()? {
         if !ops.contains(&entry.op.id) {

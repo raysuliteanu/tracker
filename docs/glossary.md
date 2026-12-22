@@ -153,8 +153,9 @@ the split from the sync account ID). Not: user.
 sharing. Each task belongs to exactly one.
 
 **Project alias** *(sharing)*. A project key that one store uses for a shared
-project whose owner's key is already taken there. Local, never synced. In code:
-table `project_aliases`. See [sharing design §6.9](2026-12-21-sharing-design.md#69-project-keys-and-task-numbers).
+project whose owner's key is already taken there. Local, never synced. Its
+tasks are named by it; the **owner's key** still finds them wherever no key
+shown in that store does. In code: table `project_aliases`. See [sharing design §6.9](2026-12-21-sharing-design.md#69-project-keys-and-task-numbers).
 
 **Project key.** The short name of a project, such as `TRK`, used in task
 names. Not a cryptographic key; that is a project's **content key**. See

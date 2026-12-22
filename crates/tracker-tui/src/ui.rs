@@ -90,7 +90,7 @@ fn render_modal(frame: &mut Frame, app: &App, modal: &Modal, theme: &Theme, area
             );
         }
         Modal::Deps { task, selected } => {
-            let names = DisplayIds::new(&app.view);
+            let names = DisplayIds::new(&app.view, &app.aliases);
             let links = tracker_core::list_dependencies(&app.view, *task);
             let mut items: Vec<_> = links
                 .iter()
@@ -267,7 +267,7 @@ fn entry_item<'a>(theme: &Theme, label: &str, count: &str, active: bool) -> List
 }
 
 fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
-    let names = DisplayIds::new(&app.view);
+    let names = DisplayIds::new(&app.view, &app.aliases);
     let show_project = app.scope == Scope::AllProjects;
     let items: Vec<_> = app
         .rows
@@ -318,7 +318,7 @@ fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
 }
 
 fn render_detail(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
-    let names = DisplayIds::new(&app.view);
+    let names = DisplayIds::new(&app.view, &app.aliases);
     let Some(row) = app.rows.get(app.row) else {
         let empty = Paragraph::new("No tasks here.")
             .style(theme.dim())
@@ -540,6 +540,23 @@ mod tests {
         }
         press(&mut app, KeyCode::Char('E'));
         assert!(draw_wide(&app).contains("[3] Next: mine and unassigned"));
+    }
+
+    #[test]
+    fn tasks_of_a_project_with_a_local_alias_are_named_by_it() {
+        let (_dir, mut app) = shared_app();
+        let work = app.context.project(Some("Work")).expect("project");
+        app.context
+            .store
+            .set_project_alias(work, "JOB")
+            .expect("alias");
+        app.reload().expect("reload");
+        press(&mut app, KeyCode::Char('E'));
+        let text = draw_wide(&app);
+        assert!(text.contains("JOB-1    Work       Mine  @me"), "{text}");
+        assert!(!text.contains("WK-1"), "{text}");
+        select(&mut app, "JOB-2");
+        assert!(draw_wide(&app).contains("JOB-2"));
     }
 
     #[test]

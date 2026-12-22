@@ -158,6 +158,7 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
         &view,
         args.project.as_deref(),
         context.store.account_inbox()?,
+        &context.aliases()?,
     )?;
     let notes = if args.edit_notes {
         Some(tracker_app::notes::edit_in_editor(
@@ -229,7 +230,7 @@ fn assign(tasks: Vec<String>, person: Option<String>, json: bool) -> anyhow::Res
     let assigned = tasks::assign_tasks(&mut context, &tasks, person.as_deref())?;
     let view = context.view()?;
     if json {
-        let names = TaskNames::new(&view);
+        let names = TaskNames::new(&view, &context.aliases()?);
         return print_json(ResultData::Tasks(
             assigned
                 .iter()
@@ -238,7 +239,7 @@ fn assign(tasks: Vec<String>, person: Option<String>, json: bool) -> anyhow::Res
         ));
     }
     let me = context.identity()?;
-    let display_ids = crate::ids::DisplayIds::new(&view);
+    let display_ids = crate::ids::DisplayIds::new(&view, &context.aliases()?);
     for task in assigned {
         let task = &view.tasks[&task];
         match task.assignee {
@@ -350,7 +351,7 @@ fn move_to_project(args: MoveArgs, json: bool) -> anyhow::Result<()> {
     }
     let view = context.view()?;
     let title = |task: &TaskId| view.tasks[task].title.as_str();
-    let names = TaskNames::new(&view);
+    let names = TaskNames::new(&view, &context.aliases()?);
     if json {
         return print_json(ResultData::Moved(
             result
@@ -366,7 +367,7 @@ fn move_to_project(args: MoveArgs, json: bool) -> anyhow::Result<()> {
     if result.moved.is_empty() {
         outln!("no open tasks to move")?;
     }
-    let display_ids = crate::ids::DisplayIds::new(&view);
+    let display_ids = crate::ids::DisplayIds::new(&view, &context.aliases()?);
     for (from, copy) in &result.moved {
         outln!(
             "moved {} to {} {}",
@@ -444,7 +445,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
         ranked.retain(|task| !left.contains(&task.task.project));
     }
     if json {
-        let names = TaskNames::new(&view);
+        let names = TaskNames::new(&view, &context.aliases()?);
         return print_json(ResultData::Tasks(
             ranked
                 .iter()
@@ -452,7 +453,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
                 .collect(),
         ));
     }
-    let display_ids = crate::ids::DisplayIds::new(&view);
+    let display_ids = crate::ids::DisplayIds::new(&view, &context.aliases()?);
     for task in ranked {
         let id = display_ids.get(task.task.id);
         let blocked_by = if task.open_blockers.is_empty() {
@@ -519,7 +520,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
         tasks.retain(|task| !left.contains(&task.project));
     }
     if json {
-        let names = TaskNames::new(&view);
+        let names = TaskNames::new(&view, &context.aliases()?);
         return print_json(ResultData::Tasks(
             tasks
                 .iter()
@@ -527,7 +528,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
                 .collect(),
         ));
     }
-    let display_ids = crate::ids::DisplayIds::new(&view);
+    let display_ids = crate::ids::DisplayIds::new(&view, &context.aliases()?);
     for task in tasks {
         let assigned = task.assignee.map_or_else(String::new, |assignee| {
             format!(
@@ -557,7 +558,10 @@ fn list_projects(all: bool, json: bool) -> anyhow::Result<()> {
         .into_iter()
         .map(|summary| crate::output::ProjectSummaryJson {
             left: left.contains(&summary.project.id),
-            project: ProjectJson::from(&summary.project),
+            project: ProjectJson {
+                owner_key: summary.owner_key.clone(),
+                ..ProjectJson::from(&summary.project)
+            },
             default: summary.default,
             open_tasks: summary.open_tasks,
             tasks: summary.tasks,
@@ -595,6 +599,9 @@ fn list_projects(all: bool, json: bool) -> anyhow::Result<()> {
         }
         if project.project.archived {
             line.push_str(" [archived]");
+        }
+        if let Some(owner_key) = &project.project.owner_key {
+            line.push_str(&format!(" (its owner's key is {owner_key})"));
         }
         if project.left {
             line.push_str(" [left]");
@@ -636,7 +643,7 @@ fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
         args.reverse,
     )?;
     if json {
-        let names = TaskNames::new(&view);
+        let names = TaskNames::new(&view, &context.aliases()?);
         return print_json(ResultData::Tasks(
             tasks
                 .iter()
@@ -644,7 +651,7 @@ fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
                 .collect(),
         ));
     }
-    let display_ids = crate::ids::DisplayIds::new(&view);
+    let display_ids = crate::ids::DisplayIds::new(&view, &context.aliases()?);
     for task in tasks {
         outln!("{} {}", display_ids.get(task.id), task.title)?;
     }
@@ -668,18 +675,19 @@ fn show_activity(args: ActivityArgs, json: bool) -> anyhow::Result<()> {
         entries.drain(..entries.len().saturating_sub(limit));
     }
     let me = context.identity()?;
+    let aliases = context.aliases()?;
     let focus = match scope {
         Scope::Task(task) => Some(task),
         Scope::Project(_) => None,
     };
     if json {
         return print_json(ResultData::Activity(activity_json(
-            &view, &me, scope, &entries,
+            &view, &me, &aliases, scope, &entries,
         )?));
     }
     // Values come from other people and devices: shortened, and escaped
     // so they cannot control the terminal.
-    let describer = Describer::new(&view, &me, Some(ACTIVITY_VALUE_CHARS));
+    let describer = Describer::new(&view, &me, &aliases, Some(ACTIVITY_VALUE_CHARS));
     for entry in &entries {
         let line = format!(
             "{}  {}  {}",
@@ -695,14 +703,15 @@ fn show_activity(args: ActivityArgs, json: bool) -> anyhow::Result<()> {
 fn activity_json(
     view: &tracker_core::View,
     me: &Me,
+    aliases: &tracker_app::ids::Aliases,
     scope: tracker_app::activity::Scope,
     entries: &[tracker_app::activity::Entry],
 ) -> anyhow::Result<crate::output::ActivityJson> {
     use crate::output::{ActivityChangeJson, ActivityEntryJson, ActivityJson, ActivityOpJson};
     use tracker_app::activity::{Describer, OpRef, Scope};
 
-    let describer = Describer::new(view, me, None);
-    let names = TaskNames::new(view);
+    let describer = Describer::new(view, me, aliases, None);
+    let names = TaskNames::new(view, aliases);
     let (project, task) = match scope {
         Scope::Project(project) => (project, None),
         Scope::Task(task) => (
@@ -863,7 +872,7 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
     let task = context.task(&args.id)?;
     let view = context.view()?;
     if json {
-        return print_json(task_details_data(&view, task)?);
+        return print_json(task_details_data(&view, &context.aliases()?, task)?);
     }
 
     let task = view.tasks.get(&task).context("task should exist")?;
@@ -871,7 +880,7 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
         .projects
         .get(&task.project)
         .context("task project should exist")?;
-    let display_ids = crate::ids::DisplayIds::new(&view);
+    let display_ids = crate::ids::DisplayIds::new(&view, &context.aliases()?);
     // Values line up after the longest label, "Occurrence created: ".
     const FIELD_WIDTH: usize = 20;
     outln!("{}", task.title)?;
@@ -991,17 +1000,21 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn task_details_data(view: &tracker_core::View, task: TaskId) -> anyhow::Result<ResultData> {
+fn task_details_data(
+    view: &tracker_core::View,
+    aliases: &tracker_app::ids::Aliases,
+    task: TaskId,
+) -> anyhow::Result<ResultData> {
     let current = view.tasks.get(&task).context("task should exist")?;
     let project = view
         .projects
         .get(&current.project)
         .context("task project should exist")?;
-    let names = TaskNames::new(view);
+    let names = TaskNames::new(view, aliases);
     Ok(ResultData::TaskDetails(Box::new(TaskDetailsJson {
         task: TaskJson::new(current, &names),
         project_name: project.name.clone(),
-        dependencies: dependencies_json(view, task),
+        dependencies: dependencies_json(view, aliases, task),
         blocked_by: open_blockers(view, task)
             .into_iter()
             .map(|blocker| BlockerJson::new(blocker, &names))
@@ -1021,10 +1034,10 @@ fn dependency(command: DepCommand, json: bool) -> anyhow::Result<()> {
             let context = Context::open()?;
             let task = context.task(&args.id)?;
             if json {
-                print_json(dependency_data(&context.view()?, task))
+                print_json(dependency_data(&context.view()?, &context.aliases()?, task))
             } else {
                 let view = context.view()?;
-                let display_ids = crate::ids::DisplayIds::new(&view);
+                let display_ids = crate::ids::DisplayIds::new(&view, &context.aliases()?);
                 for dependency in list_dependencies(&view, task) {
                     outln!("{}", tasks::dependency_line(&display_ids, &dependency))?;
                 }
@@ -1038,7 +1051,7 @@ fn change_dependency(args: DependencyArgs, add: bool, json: bool) -> anyhow::Res
     let mut context = Context::open()?;
     let (task, blocker) = tasks::change_dependency(&mut context, &args.task, &args.blocker, add)?;
     if json {
-        print_json(dependency_data(&context.view()?, task))
+        print_json(dependency_data(&context.view()?, &context.aliases()?, task))
     } else {
         let action = if add { "added" } else { "removed" };
         let blocker_title = context.view()?.tasks[&blocker].title.clone();
@@ -1051,15 +1064,23 @@ fn change_dependency(args: DependencyArgs, add: bool, json: bool) -> anyhow::Res
     }
 }
 
-fn dependency_data(view: &tracker_core::View, task: TaskId) -> ResultData {
+fn dependency_data(
+    view: &tracker_core::View,
+    aliases: &tracker_app::ids::Aliases,
+    task: TaskId,
+) -> ResultData {
     ResultData::Dependencies {
         task: task.to_string(),
-        dependencies: dependencies_json(view, task),
+        dependencies: dependencies_json(view, aliases, task),
     }
 }
 
-fn dependencies_json(view: &tracker_core::View, task: TaskId) -> Vec<DependencyJson> {
-    let names = TaskNames::new(view);
+fn dependencies_json(
+    view: &tracker_core::View,
+    aliases: &tracker_app::ids::Aliases,
+    task: TaskId,
+) -> Vec<DependencyJson> {
+    let names = TaskNames::new(view, aliases);
     list_dependencies(view, task)
         .into_iter()
         .map(|dependency| DependencyJson {
@@ -1335,7 +1356,7 @@ fn print_task(context: &Context, task: TaskId) -> anyhow::Result<()> {
         .context("task should exist after commit")?;
     print_json(ResultData::Task(Box::new(TaskJson::new(
         task,
-        &TaskNames::new(&view),
+        &TaskNames::new(&view, &context.aliases()?),
     ))))
 }
 
@@ -1371,7 +1392,8 @@ fn project_key(id: Option<&str>, json: bool) -> anyhow::Result<()> {
         .projects
         .get(&project)
         .context("the resolved project should exist")?;
-    let Some(key) = &project.key else {
+    let aliases = context.aliases()?;
+    let Some(key) = tracker_app::ids::shown_key(project, &aliases) else {
         return Err(crate::error::AppError::not_found(format!(
             "project {} has no key yet; set one with tracker project key {} <key>",
             project.name, project.name
@@ -1388,7 +1410,10 @@ fn print_project(context: &Context, project: ProjectId) -> anyhow::Result<()> {
         .projects
         .get(&project)
         .context("project should exist after commit")?;
-    print_json(ResultData::Project(ProjectJson::from(project)))
+    print_json(ResultData::Project(ProjectJson::here(
+        project,
+        &context.aliases()?,
+    )))
 }
 
 pub(crate) fn print_json(data: ResultData) -> anyhow::Result<()> {

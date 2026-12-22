@@ -820,17 +820,7 @@ impl Store {
     /// Local project keys for shared projects whose owner's key collides with
     /// one of this store's (design §6.9). Never synced.
     pub fn project_aliases(&self) -> Result<BTreeMap<ProjectId, String>, Error> {
-        let mut statement = self
-            .connection()
-            .prepare("SELECT project, alias FROM project_aliases")?;
-        let rows = statement.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        rows.map(|row| {
-            let (project, alias) = row?;
-            Ok((ProjectId::from(Uuid::parse_str(&project)?), alias))
-        })
-        .collect()
+        project_aliases_from(self.connection())
     }
 
     /// Sets or changes a project's alias, a valid project key that the caller
@@ -843,6 +833,35 @@ impl Store {
             params![project.to_string(), alias],
         )?;
         Ok(())
+    }
+
+    /// Gives each joined project whose owner's key another project here
+    /// shows a local alias (design §6.9), in project order, and returns the
+    /// aliases it added. A project that has an alias keeps it.
+    pub fn alias_joined_projects(&self) -> Result<Vec<(ProjectId, String)>, Error> {
+        let joined: Vec<_> = self
+            .shared_projects()?
+            .into_iter()
+            .filter(|shared| matches!(shared.role, SharedRole::Joined { .. }))
+            .map(|shared| shared.project)
+            .collect();
+        let mut aliases = self.project_aliases()?;
+        let mut added = Vec::new();
+        if joined.iter().all(|project| aliases.contains_key(project)) {
+            return Ok(added);
+        }
+        let view = self.load_summary()?;
+        for project in joined {
+            if aliases.contains_key(&project) {
+                continue;
+            }
+            if let Some(alias) = tracker_core::derive_alias(&view, project, &aliases) {
+                self.set_project_alias(project, &alias)?;
+                aliases.insert(project, alias.clone());
+                added.push((project, alias));
+            }
+        }
+        Ok(added)
     }
 
     pub fn remove_project_alias(&self, project: ProjectId) -> Result<(), Error> {
@@ -1252,3 +1271,17 @@ CREATE TABLE project_aliases (
     )
 ) WITHOUT ROWID;
 "#;
+
+pub(crate) fn project_aliases_from(
+    connection: &rusqlite::Connection,
+) -> Result<BTreeMap<ProjectId, String>, Error> {
+    let mut statement = connection.prepare("SELECT project, alias FROM project_aliases")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    rows.map(|row| {
+        let (project, alias) = row?;
+        Ok((ProjectId::from(Uuid::parse_str(&project)?), alias))
+    })
+    .collect()
+}

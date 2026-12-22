@@ -539,3 +539,141 @@ fn a_new_name_reaches_the_people_of_shared_projects() {
     assert!(members.contains("Dana B"), "{members}");
     ray.ok(&["assign", "YT-1", "dana b"]);
 }
+
+/// Ray shares `PROJECT` (YT) with Dana, who has projects of her own with
+/// `keys`, each with one task.
+fn colliding(url: &str, keys: &[&str]) -> (Person, String, Person) {
+    let (ray, ray_code, dana, dana_code) = ray_and_dana(url);
+    ray.ok(&["add", "Edit the intro", "--project", "YT"]);
+    ray.sync();
+    for (index, key) in keys.iter().enumerate() {
+        let name = format!("Mine {index}");
+        dana.ok(&["project", "add", &name, "--key", key]);
+        dana.ok(&["add", &format!("Own task {index}"), "--project", key]);
+    }
+    ray.ok(&["share", "invite", PROJECT, &dana_code]);
+    dana.ok(&["share", "invites"]);
+    (ray, ray_code, dana)
+}
+
+#[test]
+fn a_shared_project_whose_key_is_taken_gets_a_local_alias() {
+    let (_runtime, url) = relay();
+    let (_ray, ray_code, dana) = colliding(&url, &["YT"]);
+
+    let joined = dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+
+    assert!(joined.contains("Joined YouTube channel as YC"), "{joined}");
+    assert!(joined.contains("YT is taken here"), "{joined}");
+    let list = dana.ok(&["list", "--project", "YC"]);
+    assert!(list.contains("YC-1 Write the script"), "{list}");
+    assert!(list.contains("YC-2 Edit the intro"), "{list}");
+    assert!(dana.ok(&["view", "yc-1"]).contains("Write the script"));
+    assert!(dana.ok(&["list", "--project", "YT"]).contains("Own task 0"));
+    let task = dana.json(&["view", "YC-2"]);
+    assert_eq!(task["result"]["data"]["name"], "YC-2");
+    let project = dana.json(&["share", "alias", "YC"]);
+    assert_eq!(project["result"]["data"]["owner_key"], "YT");
+    assert_eq!(project["result"]["data"]["alias"], "YC");
+    let projects = dana.ok(&["project", "list"]);
+    assert!(
+        projects
+            .lines()
+            .any(|line| line.starts_with("YC ") && line.ends_with("(its owner's key is YT)")),
+        "{projects}"
+    );
+    let projects = dana.json(&["project", "list"]);
+    let shared = projects["result"]["data"]
+        .as_array()
+        .expect("projects")
+        .iter()
+        .find(|project| project["name"] == "YouTube channel")
+        .expect("the shared project");
+    assert_eq!(shared["key"], "YC");
+    assert_eq!(shared["owner_key"], "YT");
+
+    // The alias is the store's own: the view is still the fold of the log.
+    let store = tracker_store::Store::open(dana.home().join("tracker.sqlite3")).expect("store");
+    assert_eq!(
+        store.load_view().expect("view"),
+        tracker_core::fold(&store.all_ops().expect("ops")).expect("fold")
+    );
+    assert_eq!(store.project_aliases().expect("aliases").len(), 1);
+}
+
+#[test]
+fn the_alias_skips_keys_that_are_taken_too() {
+    let (_runtime, url) = relay();
+    let (_ray, ray_code, dana) = colliding(&url, &["YT", "YC"]);
+
+    let joined = dana.json(&["share", "accept", "1", "--from", &ray_code]);
+
+    assert_eq!(joined["result"]["data"]["key"], "YC2");
+    assert_eq!(joined["result"]["data"]["owner_key"], "YT");
+    assert!(dana.ok(&["view", "YC2-1"]).contains("Write the script"));
+}
+
+#[test]
+fn the_owners_key_resolves_where_no_name_shown_here_takes_it() {
+    let (_runtime, url) = relay();
+    let (_ray, ray_code, dana) = colliding(&url, &["YT"]);
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+
+    // YT-1 is shown here for Dana's own task, so it keeps meaning that one.
+    assert!(dana.ok(&["view", "YT-1"]).contains("Own task 0"));
+    assert!(
+        dana.ok(&["view", "YT-2"]).contains("Edit the intro"),
+        "only the shared project has a task 2"
+    );
+    let list = dana.ok(&["list", "--project", "YT"]);
+    assert!(
+        list.contains("Own task 0") && !list.contains("Write the script"),
+        "{list}"
+    );
+    let list = dana.ok(&["list", "--project", PROJECT]);
+    assert!(list.contains("YC-1 Write the script"), "{list}");
+}
+
+#[test]
+fn the_alias_can_be_changed_and_survives_a_rebuild() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana) = colliding(&url, &["YT"]);
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+
+    assert_eq!(dana.ok(&["share", "alias", "YC"]), "YC\n");
+    let changed = dana.ok(&["share", "alias", "YC", "tube"]);
+    assert!(changed.contains("TUBE"), "{changed}");
+    assert!(dana.ok(&["view", "TUBE-1"]).contains("Write the script"));
+    dana.fails(&["view", "YC-1"], 3);
+    dana.fails(&["share", "alias", "TUBE", "YT"], 4);
+    dana.fails(&["share", "alias", "TUBE", "Mine 0"], 2);
+    dana.fails(&["share", "alias", "Mine 0", "MN"], 4);
+    ray.fails(&["share", "alias", "YT", "RAY"], 4);
+
+    dana.ok(&["admin", "rebuild"]);
+    assert!(
+        dana.ok(&["list", "--project", "TUBE"])
+            .contains("TUBE-1 Write the script")
+    );
+    let activity = dana.ok(&["activity", "--project", "TUBE"]);
+    assert!(activity.contains("TUBE-2"), "{activity}");
+    assert!(!activity.contains("YT-"), "{activity}");
+}
+
+#[test]
+fn a_key_that_becomes_taken_after_accepting_gets_an_alias_at_the_next_sync() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana) = colliding(&url, &["MN"]);
+    let joined = dana.json(&["share", "accept", "1", "--from", &ray_code]);
+    assert_eq!(joined["result"]["data"]["key"], "YT", "YT is free here");
+
+    ray.ok(&["project", "key", "YT", "MN"]);
+    ray.sync();
+    dana.sync();
+
+    let alias = dana.json(&["share", "alias", "YC"]);
+    assert_eq!(alias["result"]["data"]["owner_key"], "MN");
+    assert_eq!(alias["result"]["data"]["alias"], "YC");
+    assert!(dana.ok(&["view", "MN-1"]).contains("Own task 0"));
+    assert!(dana.ok(&["view", "YC-1"]).contains("Write the script"));
+}

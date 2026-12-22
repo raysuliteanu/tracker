@@ -140,6 +140,15 @@ pub enum ResultData {
         /// Changes pulled from the project's stream.
         pulled: usize,
     },
+    /// `share alias`: the key a project shared with you has here.
+    Alias {
+        project: String,
+        project_name: String,
+        /// The key its owner gave it.
+        owner_key: Option<String>,
+        /// The key it has in this store instead, if any.
+        alias: Option<String>,
+    },
 }
 
 /// What `share invite` did.
@@ -217,8 +226,12 @@ pub struct JoinedJson {
     pub project_name: String,
     pub owner_name: String,
     pub owner_code: String,
-    /// The owner's project key; null until the project's changes arrive.
+    /// The project's key here: a local alias when another project here has
+    /// the owner's key; null until the project's changes arrive.
     pub key: Option<String>,
+    /// The owner's key, when `key` is a local alias. Present only then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_key: Option<String>,
     /// Tasks in the project after the first pull.
     pub tasks: usize,
     /// True when this account had joined already, as from another device.
@@ -422,12 +435,34 @@ pub struct FactorJson {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ProjectJson {
     pub id: String,
-    /// Prefix of the project's task names.
+    /// Prefix of the project's task names here: a shared project's local
+    /// alias, if it has one.
     pub key: Option<String>,
+    /// For a shared project whose `key` is a local alias, because another
+    /// project here has its owner's key: that key. Present only then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_key: Option<String>,
     pub name: String,
     pub owner: String,
     pub ranking: String,
     pub archived: bool,
+}
+
+impl ProjectJson {
+    /// The project as shown here, by its local alias if it has one.
+    pub fn here(
+        project: &Project,
+        aliases: &std::collections::BTreeMap<tracker_core::ProjectId, String>,
+    ) -> Self {
+        match aliases.get(&project.id) {
+            Some(alias) => Self {
+                key: Some(alias.clone()),
+                owner_key: project.key.clone(),
+                ..Self::from(project)
+            },
+            None => Self::from(project),
+        }
+    }
 }
 
 impl From<&Project> for ProjectJson {
@@ -435,6 +470,7 @@ impl From<&Project> for ProjectJson {
         Self {
             id: project.id.to_string(),
             key: project.key.clone(),
+            owner_key: None,
             name: project.name.clone(),
             owner: project.owner.to_string(),
             ranking: match project.ranking {

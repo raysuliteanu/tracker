@@ -1242,6 +1242,53 @@ fn a_project_alias_is_a_unique_project_key() {
 }
 
 #[test]
+fn a_joined_project_whose_key_is_shown_here_gets_an_alias_once() {
+    let (_home, mut store) = store();
+    let mine = ProjectId::from_bytes([8; 16]);
+    let mut own = op(
+        2,
+        OpKind::ProjectCreate,
+        encode_body(&ProjectCreate {
+            name: "Yard".to_owned(),
+            owner: DANA,
+            key: Some("YT".to_owned()),
+        })
+        .expect("project"),
+    );
+    own.project = mine;
+    store.commit_local(&own, 1).expect("mine");
+    store.commit_local(&project_create(), 1).expect("shared");
+    assert!(
+        store
+            .alias_joined_projects()
+            .expect("none shared")
+            .is_empty()
+    );
+
+    store
+        .replace_shared_projects(&[shared(SharedRole::Joined { left: false })])
+        .expect("joined");
+    assert_eq!(
+        store.alias_joined_projects().expect("alias"),
+        [(PROJECT, "YC".to_owned())]
+    );
+    assert!(store.alias_joined_projects().expect("again").is_empty());
+    store.set_project_alias(PROJECT, "TUBE").expect("changed");
+    assert!(store.alias_joined_projects().expect("kept").is_empty());
+
+    store.rebuild().expect("rebuild");
+    assert_eq!(
+        store.project_aliases().expect("aliases"),
+        BTreeMap::from([(PROJECT, "TUBE".to_owned())])
+    );
+    assert_eq!(
+        store.load_view().expect("view"),
+        fold(&[own, project_create()]).expect("fold"),
+        "the alias is not part of the view"
+    );
+}
+
+#[test]
 fn identifiers_and_keys_have_their_lengths() {
     let (_home, store) = store();
     for sql in [

@@ -59,18 +59,22 @@ impl AppError {
 
 /// Rewrites a core error that names tasks or projects by ID, using their
 /// names and titles instead (TRK-130). The exit code stays the same.
-pub fn with_names(error: anyhow::Error, view: &tracker_core::View) -> anyhow::Error {
+pub fn with_names(
+    error: anyhow::Error,
+    view: &tracker_core::View,
+    aliases: &crate::ids::Aliases,
+) -> anyhow::Error {
     use tracker_core::Error as Core;
     let Some(core) = error.downcast_ref::<Core>() else {
         return error;
     };
-    let names = crate::ids::DisplayIds::new(view);
+    let names = crate::ids::DisplayIds::new(view, aliases);
     let task = |id: &tracker_core::TaskId| match view.tasks.get(id) {
         Some(task) => format!("{} {}", names.get(*id), task.title),
         None => id.to_string(),
     };
     let project = |id: &tracker_core::ProjectId| match view.projects.get(id) {
-        Some(project) => match &project.key {
+        Some(project) => match crate::ids::shown_key(project, aliases) {
             Some(key) => format!("{key} {}", project.name),
             None => project.name.clone(),
         },

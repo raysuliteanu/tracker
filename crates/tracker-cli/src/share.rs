@@ -39,6 +39,7 @@ pub fn command(command: ShareCommand, json: bool) -> anyhow::Result<()> {
         ShareCommand::Members { project } => members(&project, json),
         ShareCommand::Leave { project } => leave(&project, json),
         ShareCommand::Rejoin { project } => rejoin(&project, json),
+        ShareCommand::Alias { project, alias } => change_alias(&project, alias.as_deref(), json),
     }
 }
 
@@ -132,11 +133,18 @@ impl Session {
         self.context.project(Some(value))
     }
 
+    /// The project's name, and its key as shown here.
     fn project_name(&self, project: ProjectId) -> anyhow::Result<(String, Option<String>)> {
         let view = self.context.view()?;
+        let aliases = self.context.aliases()?;
         Ok(view.projects.get(&project).map_or_else(
             || (project.to_string(), None),
-            |found| (found.name.clone(), found.key.clone()),
+            |found| {
+                (
+                    found.name.clone(),
+                    tracker_app::ids::shown_key(found, &aliases).map(str::to_owned),
+                )
+            },
         ))
     }
 }
@@ -423,25 +431,37 @@ fn accept(args: ShareAcceptArgs, json: bool) -> anyhow::Result<()> {
     for (stream, error) in &accepted.pull.faults {
         errln!("warning: the project's first sync failed for stream {stream}: {error}");
     }
+    // `accepted.key_taken` looks at keys only; aliases and former keys count too.
+    session.context.store.alias_joined_projects()?;
+    let (key, owner_key) = match session.context.aliases()?.remove(&accepted.project) {
+        Some(alias) => (Some(alias), accepted.project_key),
+        None => (accepted.project_key, None),
+    };
     if json {
         return print_json(ResultData::Joined(JoinedJson {
             project: accepted.project.to_string(),
             project_name: accepted.project_name,
             owner_name: accepted.owner_name,
             owner_code: accepted.owner_code.to_string(),
-            key: accepted.project_key,
+            key,
+            owner_key,
             tasks: accepted.tasks,
             already_joined: accepted.already_joined,
             name_said: accepted.name_said,
         }));
     }
     let project = or_placeholder(&accepted.project_name);
-    match &accepted.project_key {
+    match &key {
         Some(key) => outln!(
             "Joined {project} as {key}. {}.",
             count(accepted.tasks, "task", "tasks")
         )?,
         None => outln!("Joined {project}. Its tasks arrive with the next sync.")?,
+    }
+    if let (Some(key), Some(owner_key)) = (&key, &owner_key) {
+        outln!(
+            "{owner_key} is taken here, so its tasks are named {key}-1, {key}-2 and so on in this store; change that with tracker share alias {key} <key>."
+        )?;
     }
     outln!(
         "Shared by {} ({}).",
@@ -453,6 +473,56 @@ fn accept(args: ShareAcceptArgs, json: bool) -> anyhow::Result<()> {
     }
     if !accepted.name_said {
         outln!("Your name shows in the project once a later sync can say it.")?;
+    }
+    Ok(())
+}
+
+/// Shows or changes the local alias of a project shared with this account
+/// (design §6.9). An alias never leaves this store.
+fn change_alias(project: &str, alias: Option<&str>, json: bool) -> anyhow::Result<()> {
+    let context = Context::open()?;
+    let project = context.project(Some(project))?;
+    let view = context.view()?;
+    let found = view
+        .projects
+        .get(&project)
+        .context("the resolved project should exist")?;
+    let joined = context.store.shared_projects()?.iter().any(|shared| {
+        shared.project == project && matches!(shared.role, tracker_store::SharedRole::Joined { .. })
+    });
+    let typed = tracker_app::ids::shown_key(found, &context.aliases()?)
+        .map_or_else(|| shell_word(&found.name), str::to_owned);
+    if !joined {
+        return Err(AppError::conflict(format!(
+            "{} is not shared with you, so it has no alias; change its key with tracker project key {typed} <key>",
+            found.name
+        ))
+        .into());
+    }
+    let mut aliases = context.aliases()?;
+    if let Some(alias) = alias {
+        let alias = tracker_core::normalize_new_key(alias)?;
+        if !tracker_core::alias_is_free(&view, project, &aliases, &alias) {
+            return Err(AppError::conflict(format!(
+                "{alias} is taken here by another project, now or before; choose another key"
+            ))
+            .into());
+        }
+        context.store.set_project_alias(project, &alias)?;
+        aliases.insert(project, alias);
+    }
+    let alias = aliases.get(&project).cloned();
+    if json {
+        return print_json(ResultData::Alias {
+            project: project.to_string(),
+            project_name: found.name.clone(),
+            owner_key: found.key.clone(),
+            alias,
+        });
+    }
+    match alias.or_else(|| found.key.clone()) {
+        Some(key) => outln!("{key}")?,
+        None => outln!("{} has no key yet", found.name)?,
     }
     Ok(())
 }

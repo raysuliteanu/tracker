@@ -36,7 +36,10 @@ pub use fold::{Entity, affected_entities, apply, decode_body, fold, would_lose};
 pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, SyncAccountId, TaskId};
 pub use inbox::{INBOX_NAME, default_project, ensure_inbox};
 pub use moving::{MovedTasks, move_tasks, moved_task_id, moved_to};
-pub use naming::{TaskNames, assign_missing_names, normalize_key, set_project_key};
+pub use naming::{
+    TaskNames, alias_is_free, assign_missing_names, derive_alias, normalize_key, normalize_new_key,
+    set_project_key,
+};
 pub use op::{Op, OpKind, encode_body, is_supported};
 pub use payload::{
     Dependency, LabelChange, MemberInvite, MemberSet, ProjectCreate, ProjectSet, RecurrenceChange,

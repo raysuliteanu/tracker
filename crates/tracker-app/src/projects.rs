@@ -105,7 +105,11 @@ pub fn change_project(
 
 #[derive(Debug, Clone)]
 pub struct ProjectSummary {
+    /// The project as shown here: its `key` is a shared project's local
+    /// alias, if it has one, in place of its owner's key.
     pub project: Project,
+    /// The owner's key of a project shown by a local alias.
+    pub owner_key: Option<String>,
     /// Whether it is the project commands use when none is named.
     pub default: bool,
     pub open_tasks: u64,
@@ -116,6 +120,7 @@ pub struct ProjectSummary {
 /// keys existed, come last.
 pub fn project_summaries(context: &Context, all: bool) -> anyhow::Result<Vec<ProjectSummary>> {
     let view = context.view()?;
+    let aliases = context.aliases()?;
     // A configured default that no longer exists marks no project.
     let default = context.project(None).ok();
     let mut projects: Vec<_> = view
@@ -136,8 +141,14 @@ pub fn project_summaries(context: &Context, all: bool) -> anyhow::Result<Vec<Pro
                         total + 1,
                     )
                 });
+            let mut shown = project.clone();
+            let owner_key = match aliases.get(&project.id) {
+                Some(alias) => shown.key.replace(alias.clone()),
+                None => None,
+            };
             ProjectSummary {
-                project: project.clone(),
+                project: shown,
+                owner_key,
                 default: default == Some(project.id),
                 open_tasks: open,
                 tasks: total,

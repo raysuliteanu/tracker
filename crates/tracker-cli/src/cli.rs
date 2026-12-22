@@ -494,6 +494,12 @@ pub enum ShareCommand {
     Leave { project: String },
     /// Sync a project you left again.
     Rejoin { project: String },
+    /// Show or change the key a project shared with you has here.
+    Alias {
+        project: String,
+        /// The new key, used only in this store.
+        alias: Option<String>,
+    },
 }
 
 #[cfg(feature = "sharing")]

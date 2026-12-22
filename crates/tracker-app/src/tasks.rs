@@ -77,7 +77,7 @@ pub fn add_task(context: &mut Context, new: NewTask) -> anyhow::Result<Added> {
             writer.append(&op)?;
             blockers.push(blocker);
         }
-        let names = DisplayIds::new(writer.view());
+        let names = DisplayIds::new(writer.view(), &writer.aliases()?);
         Ok((
             names.get(task),
             blockers

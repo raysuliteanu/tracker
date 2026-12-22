@@ -133,6 +133,8 @@ pub enum Message {
 pub struct App {
     pub context: Context,
     pub view: View,
+    /// The store's local project aliases, read with the view.
+    pub aliases: tracker_app::ids::Aliases,
     /// Who "me" is, read with the view.
     pub me: Me,
     /// Next shows every task, whoever has it, as `tracker next --everyone`.
@@ -205,6 +207,7 @@ impl App {
         let mut app = Self {
             context,
             view,
+            aliases: tracker_app::ids::Aliases::new(),
             me: Me::default(),
             everyone: false,
             projects: Vec::new(),
@@ -248,6 +251,7 @@ impl App {
         self.data_version = self.context.store.data_version()?;
         let selected = self.selected_task();
         self.view = self.context.view()?;
+        self.aliases = self.context.aliases()?;
         self.me = self.context.identity()?;
         self.projects =
             tracker_app::projects::project_summaries(&self.context, self.show_archived)?;

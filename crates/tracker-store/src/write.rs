@@ -75,6 +75,13 @@ impl WriteTransaction<'_> {
         crate::sync::account_inbox_from(&self.transaction)
     }
 
+    /// The local project aliases; see `Store::project_aliases`.
+    pub fn project_aliases(
+        &self,
+    ) -> Result<std::collections::BTreeMap<tracker_core::ProjectId, String>, Error> {
+        crate::sharing::project_aliases_from(&self.transaction)
+    }
+
     /// Every person ID this store has written ops as; see `Store::accounts`.
     pub fn accounts(&self) -> Result<std::collections::BTreeSet<AccountId>, Error> {
         crate::identity::accounts_from(&self.transaction)

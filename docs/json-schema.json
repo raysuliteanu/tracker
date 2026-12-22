@@ -634,7 +634,7 @@
           "type": "boolean"
         },
         "key": {
-          "description": "The owner's project key; null until the project's changes arrive.",
+          "description": "The project's key here: a local alias when another project here has\nthe owner's key; null until the project's changes arrive.",
           "type": [
             "string",
             "null"
@@ -646,6 +646,13 @@
         },
         "owner_code": {
           "type": "string"
+        },
+        "owner_key": {
+          "description": "The owner's key, when `key` is a local alias. Present only then.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "owner_name": {
           "type": "string"
@@ -901,7 +908,7 @@
           "type": "string"
         },
         "key": {
-          "description": "Prefix of the project's task names.",
+          "description": "Prefix of the project's task names here: a shared project's local\nalias, if it has one.",
           "type": [
             "string",
             "null"
@@ -912,6 +919,13 @@
         },
         "owner": {
           "type": "string"
+        },
+        "owner_key": {
+          "description": "For a shared project whose `key` is a local alias, because another\nproject here has its owner's key: that key. Present only then.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "ranking": {
           "type": "string"
@@ -940,7 +954,7 @@
           "type": "string"
         },
         "key": {
-          "description": "Prefix of the project's task names.",
+          "description": "Prefix of the project's task names here: a shared project's local\nalias, if it has one.",
           "type": [
             "string",
             "null"
@@ -961,6 +975,13 @@
         },
         "owner": {
           "type": "string"
+        },
+        "owner_key": {
+          "description": "For a shared project whose `key` is a local alias, because another\nproject here has its owner's key: that key. Present only then.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "ranking": {
           "type": "string"
@@ -1889,6 +1910,49 @@
             "kind": {
               "type": "string",
               "const": "rejoined"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "description": "`share alias`: the key a project shared with you has here.",
+          "type": "object",
+          "properties": {
+            "data": {
+              "type": "object",
+              "properties": {
+                "alias": {
+                  "description": "The key it has in this store instead, if any.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "owner_key": {
+                  "description": "The key its owner gave it.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "project": {
+                  "type": "string"
+                },
+                "project_name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "project",
+                "project_name"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "alias"
             }
           },
           "required": [

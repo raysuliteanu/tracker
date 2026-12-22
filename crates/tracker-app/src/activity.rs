@@ -501,16 +501,23 @@ fn previous(meta: &FieldMeta, stamp: Stamp) -> Option<FieldValue> {
 pub struct Describer<'a> {
     view: &'a View,
     me: &'a Me,
+    aliases: &'a crate::ids::Aliases,
     ids: DisplayIds,
     max_chars: Option<usize>,
 }
 
 impl<'a> Describer<'a> {
-    pub fn new(view: &'a View, me: &'a Me, max_chars: Option<usize>) -> Self {
+    pub fn new(
+        view: &'a View,
+        me: &'a Me,
+        aliases: &'a crate::ids::Aliases,
+        max_chars: Option<usize>,
+    ) -> Self {
         Self {
             view,
             me,
-            ids: DisplayIds::new(view),
+            aliases,
+            ids: DisplayIds::new(view, aliases),
             max_chars,
         }
     }
@@ -786,9 +793,9 @@ impl<'a> Describer<'a> {
                     .view
                     .projects
                     .get(&project)
-                    .and_then(|project| project.key.clone());
+                    .and_then(|project| crate::ids::shown_key(project, self.aliases));
                 match key {
-                    Some(key) => format!("named it {}-{number}", self.clip(&key)),
+                    Some(key) => format!("named it {}-{number}", self.clip(key)),
                     None => format!("numbered it {number}"),
                 }
             }
@@ -975,7 +982,8 @@ mod tests {
         fn lines(&self, scope: Scope, max_chars: Option<usize>) -> Vec<String> {
             let view = self.view();
             let me = Me::new(ME);
-            let describer = Describer::new(&view, &me, max_chars);
+            let aliases = crate::ids::Aliases::new();
+            let describer = Describer::new(&view, &me, &aliases, max_chars);
             let focus = match scope {
                 Scope::Task(task) => Some(task),
                 Scope::Project(_) => None,

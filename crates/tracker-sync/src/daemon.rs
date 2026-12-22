@@ -85,6 +85,12 @@ fn record(
     result: &Result<SyncOutcome, SyncError>,
     now: u64,
 ) -> Result<(), SyncError> {
+    // A joined project can arrive here, on another device of the account,
+    // or change its key, after its acceptance (design §6.9).
+    #[cfg(feature = "sharing")]
+    if result.is_ok() {
+        store.alias_joined_projects()?;
+    }
     // Being offline, or another sync running, is normal and not a failure.
     match result {
         #[cfg(feature = "sharing")]

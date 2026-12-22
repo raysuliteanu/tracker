@@ -139,7 +139,7 @@ impl App {
     fn assigned_message(&self, task: TaskId) -> anyhow::Result<String> {
         let view = self.context.view()?;
         let me = self.context.identity()?;
-        let name = DisplayIds::new(&view).get(task);
+        let name = DisplayIds::new(&view, &self.context.aliases()?).get(task);
         Ok(
             match view
                 .tasks
@@ -325,10 +325,11 @@ impl App {
         self.act(|app| {
             let (project, action) = projects::change_project(&mut app.context, change)?;
             let view = app.context.view()?;
+            let aliases = app.context.aliases()?;
             let project = &view.projects[&project];
             Ok(Message::Info(format!(
                 "{action} {} {}",
-                project.key.as_deref().unwrap_or_default(),
+                tracker_app::ids::shown_key(project, &aliases).unwrap_or_default(),
                 project.name
             )))
         });
@@ -495,7 +496,8 @@ impl App {
                 all_from.as_deref(),
             )?;
             copy = moved.moved.first().map(|(_, copy)| *copy);
-            let names = tracker_app::ids::DisplayIds::new(&app.context.view()?);
+            let names =
+                tracker_app::ids::DisplayIds::new(&app.context.view()?, &app.context.aliases()?);
             let text = match moved.moved.as_slice() {
                 [] => "no open tasks to move".to_owned(),
                 [(from, to)] => format!("moved {} to {}", names.get(*from), names.get(*to)),
@@ -592,7 +594,7 @@ impl App {
     }
 
     pub(crate) fn display(&self, task: TaskId) -> String {
-        tracker_app::ids::DisplayIds::new(&self.view).get(task)
+        tracker_app::ids::DisplayIds::new(&self.view, &self.aliases).get(task)
     }
 
     pub(crate) fn handle_modal(&mut self, key: KeyEvent) {

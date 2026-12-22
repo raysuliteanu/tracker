@@ -873,6 +873,25 @@ check. So two people who share exchange codes both ways.
 Accepting brings the whole project and its history to this device, and your
 other devices get it at their next sync.
 
+**When its key is taken here.** If one of your projects already uses the
+owner's project key, or used it before, the shared project gets another key
+on this device, derived from its name as new keys are. `share accept` says so,
+and its tasks are named by it here:
+
+```text
+Joined YouTube channel as YC. 143 tasks.
+YT is taken here, so its tasks are named YC-1, YC-2 and so on in this store; change that with tracker share alias YC <key>.
+```
+
+This **alias** is yours alone: it is never sent, and the others still see
+`YT-12`. The owner's key still finds the project and its tasks wherever no
+project shown here takes it: `YT-12` means your own project's task 12 if it
+has one, and the shared one's otherwise. `tracker share alias YC` prints the
+alias, and `tracker share alias YC TUBE` changes it; `project list` shows the
+owner's key after the name. A project that arrives with a taken key later, as
+on another of your devices or after its owner changes the key, gets an alias
+at the next sync.
+
 `tracker share decline 1` declines an invitation. Its sender still sees it
 as not accepted. `share invites` also lists the invitations you sent that are
 not accepted yet.
@@ -1138,7 +1157,7 @@ to a new file.
 | `config show\|get\|set\|edit\|path` | Settings ([§8](#8-configuration-and-files)) |
 | `sync enable\|now\|status\|devices\|accept\|repair\|disable` | Sync ([§9](#9-syncing-your-devices)) |
 | `daemon start\|stop\|restart\|status\|install` | The sync daemon ([§9](#the-daemon)) |
-| `share id\|invite\|invites\|accept\|decline\|members\|leave\|rejoin` | Sharing a project ([§10](#10-sharing-a-project)) |
+| `share id\|invite\|invites\|accept\|decline\|members\|leave\|rejoin\|alias` | Sharing a project ([§10](#10-sharing-a-project)) |
 | `export`, `import <path>` | Your data ([§11](#11-your-data)) |
 | `tui` | The terminal UI, also installed as `tracker-tui` ([§13](#13-the-terminal-ui)) |
 | `admin rebuild` | Rebuild derived tables |
