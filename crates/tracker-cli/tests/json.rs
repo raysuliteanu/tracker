@@ -79,6 +79,28 @@ fn every_implemented_data_command_matches_the_schema() {
     assert_eq!(details["result"]["data"]["project_name"], "Inbox");
     assert_eq!(details["result"]["data"]["dependencies"][0]["id"], other_id);
     assert_eq!(details["result"]["data"]["blocked_by"][0]["id"], other_id);
+    assert_eq!(
+        details["result"]["data"]["blocked_by"][0]["assignee"],
+        serde_json::Value::Null
+    );
+    let assigned = validate(temp.path(), &["assign", &id, other_id, "me"]);
+    assert_eq!(assigned["result"]["kind"], "tasks");
+    let me = assigned["result"]["data"][0]["assignee"].clone();
+    assert!(me.is_string(), "{assigned}");
+    assert_eq!(assigned["result"]["data"][1]["assignee"], me);
+    let details = validate(temp.path(), &["view", &id]);
+    assert_eq!(details["result"]["data"]["assignee"], me);
+    assert_eq!(details["result"]["data"]["blocked_by"][0]["assignee"], me);
+    let next = validate(temp.path(), &["next", "--for", "me"]);
+    assert_eq!(next["result"]["data"][1]["blocked_by"][0]["assignee"], me);
+    validate(temp.path(), &["next", "--everyone"]);
+    validate(temp.path(), &["list", "--for", "me"]);
+    validate(temp.path(), &["add", "Assigned", "--for", "me"]);
+    let unassigned = validate(temp.path(), &["unassign", other_id]);
+    assert_eq!(
+        unassigned["result"]["data"][0]["assignee"],
+        serde_json::Value::Null
+    );
     validate(temp.path(), &["dep", "list", &id]);
     validate(temp.path(), &["dep", "remove", &id, other_id]);
     validate(temp.path(), &["cancel", other_id]);

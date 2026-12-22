@@ -38,7 +38,7 @@ pub use cli::Cli;
 pub use sync::warning as sync_warning;
 // The shared application layer (ADR 0012), under the paths the CLI used
 // before it moved.
-use tracker_app::{config, context, dates, ids, projects, recurrence, tasks};
+use tracker_app::{config, context, dates, ids, people, projects, recurrence, tasks};
 pub use tracker_app::{error, export};
 
 /// `message` as clap reports invalid input for the subcommand this process

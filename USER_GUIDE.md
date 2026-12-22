@@ -170,6 +170,7 @@ tracker add "Write the report" --project Work --due 2026-12-21 \
 | `--edit-notes` | Write the notes in `$EDITOR` instead. |
 | `--recur <rule>` | Repeat the task ([§7](#7-recurring-tasks)). |
 | `--deps <task>,<task>` | Tasks that block this one ([§6](#6-dependencies)). |
+| `--for <person>` | Assign the task to a person ([below](#assigning)). |
 
 Tracker limits what it accepts, so every task stays small enough to sync:
 
@@ -233,9 +234,41 @@ that is still blocked works, and warns with the names of its open blockers.
 ([§5](#ranking)).
 
 `tracker view <task>` shows everything about a task: its name and ID, project,
-status, fields, timestamps, notes, dependencies and open blockers. Times are
+status, fields, who it is assigned to, timestamps, notes, dependencies and
+open blockers. Times are
 shown in your local time zone with its offset, such as
 `2026-12-18 16:57:50 -08:00`.
+
+### Assigning
+
+A task can be assigned to one person, who is then responsible for it:
+
+```sh
+tracker assign WRK-12 dana          # one task
+tracker assign WRK-12 WRK-14 me     # several tasks, the person last
+tracker unassign WRK-12 WRK-14
+tracker add "Cut the trailer" --project Work --for dana
+```
+
+A person is named, in `assign` and in every `--for`, by one of:
+
+- `me`, the person this store writes as;
+- their display name in the task's project, ignoring case, such as `dana` for
+  Dana;
+- a prefix of their share code of at least 4 letters, with or without
+  `tracker-share-1-` and its dashes.
+
+A display name is tried before a share code. A name that fits two people fails
+with exit code 4 and lists them with the start of their share codes; use a
+share code prefix instead. A person who is not among the project's people
+fails with exit code 3. In both cases nothing changes, for any of the tasks
+named. A project that is not shared has one person, me, so assigning to `me`
+works everywhere.
+
+`view` shows who has a task, as `Assigned to:`; `list` adds `assigned=<person>`
+to an assigned task, and `next` adds `[assigned to <person>]`. With
+`--json`, `assignee` is the person's ID. `assign` and `unassign` print one line
+per task, or with `--json` return `kind: "tasks"`.
 
 ### Finding work
 
@@ -248,6 +281,12 @@ INBOX-1 Write the report
 INBOX-2 Book flights
 INBOX-3 Send the report [blocked by: Write the report]
 ```
+
+A task assigned to someone else is not in your next list; unassigned tasks
+are in everyone's. `--for <person>` shows only the tasks assigned to that
+person, and `--everyone` every task, whoever has it. A blocker that someone
+has names them: `[blocked by: Write the report (Dana)]`. Until something is
+assigned, the next list is the same as without assignment.
 
 `tracker next --explain` shows each task's score and the factors behind it:
 
@@ -264,8 +303,8 @@ other projects.
 
 **`tracker list`** shows tasks in every status, done and cancelled included,
 with their fields, in name order: by project key, then number, so `TRK-9`
-comes before `TRK-10`. Filter with `--status`, `--label`, `--due YYYY-MM-DD` and
-`--priority`, and order with `--sort name|created|due|priority|title` and
+comes before `TRK-10`. Filter with `--status`, `--label`, `--due YYYY-MM-DD`,
+`--priority` and `--for <person>`, and order with `--sort name|created|due|priority|title` and
 `--reverse`. Tasks without a due date or priority come last when sorting by
 that field, in either direction.
 
@@ -788,8 +827,8 @@ prompt, so a script is never stuck waiting.
 | 0 | Success |
 | 1 | Other error |
 | 2 | Usage or invalid input |
-| 3 | Task or project not found |
-| 4 | Conflict, such as a transition that is not allowed or an ambiguous name |
+| 3 | Task, project or person not found |
+| 4 | Conflict, such as a transition that is not allowed or an ambiguous name or person |
 | 5 | Sync failed, including an unreachable relay |
 | 141 | The reader of the output stopped early, as `head` does; not an error |
 
@@ -895,11 +934,12 @@ to a new file.
 | `done`, `start`, `wait`, `cancel`, `reopen <task>` | Change a task's status ([§4](#status)) |
 | `edit <task>` | Change a task's fields |
 | `view <task>` | Show everything about a task |
-| `next` | Open tasks in rank order; `--explain` shows why |
+| `next` | Open tasks in rank order, mine and unassigned; `--explain` shows why |
 | `list` | Tasks with filters and sorting |
 | `find <text>` | Search titles and notes |
 | `labels` | Labels and how many tasks have each |
 | `move` | Move open tasks to another project ([§5](#moving-tasks)) |
+| `assign <task>... <person>`, `unassign <task>...` | Who a task is assigned to ([§4](#assigning)) |
 | `dep add\|list\|remove` | Dependencies ([§6](#6-dependencies)) |
 | `project` | The project `add` would use here ([§5](#a-project-per-directory)) |
 | `project list\|add\|key\|rename\|archive\|ranking` | Projects ([§5](#5-projects)) |

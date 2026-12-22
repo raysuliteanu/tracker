@@ -1,0 +1,482 @@
+//! People as commands name them (sharing design §6.7): who "me" is, finding a
+//! person among a project's people by `me`, display name or share code
+//! prefix, and naming one in output.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use tracker_core::{AccountId, Assignees, ProjectId, View};
+
+use crate::{context::Context, error::AppError};
+
+const SHARE_CODE_PREFIX: &str = "tracker-share-1-";
+/// Shorter prefixes would match too many codes, and could be a word meant as
+/// a name.
+const SHARE_CODE_MIN_LETTERS: usize = 4;
+const SHARE_CODE_LETTERS: usize = 51;
+
+/// The person this store writes as, with every ID it has written as before:
+/// adopting an account at enrollment changes the ID but rewrites no task, so
+/// a task assigned to the former local ID is still mine (ADR 0005).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Me {
+    /// `None` until the store's first write.
+    pub current: Option<AccountId>,
+    pub ids: BTreeSet<AccountId>,
+}
+
+impl Me {
+    pub fn new(current: AccountId) -> Self {
+        Self {
+            current: Some(current),
+            ids: BTreeSet::from([current]),
+        }
+    }
+
+    pub fn is_me(&self, id: AccountId) -> bool {
+        self.ids.contains(&id)
+    }
+}
+
+impl Context {
+    /// Who "me" is in this store, with the IDs it adopted from.
+    pub fn identity(&self) -> anyhow::Result<Me> {
+        let current = self.me()?;
+        let mut ids = self.store.accounts()?;
+        ids.extend(current);
+        Ok(Me { current, ids })
+    }
+}
+
+/// Finds the person `value` names among the people of `project`, or of every
+/// project when `None`: `me`, then a display name ignoring case, then a
+/// prefix of a share code. A project that is not shared has one person, me.
+/// A name that fits several people is a conflict, and lists them.
+pub fn find_person(
+    view: &View,
+    me: &Me,
+    project: Option<ProjectId>,
+    value: &str,
+) -> anyhow::Result<AccountId> {
+    if value.eq_ignore_ascii_case("me") {
+        return me
+            .current
+            .ok_or_else(|| AppError::not_found("this store has no person yet").into());
+    }
+    let people = people_of(view, project);
+    let wanted = value.to_lowercase();
+    let by_name: BTreeSet<_> = people
+        .iter()
+        .filter(|(_, person)| {
+            person
+                .names
+                .iter()
+                .any(|name| name.to_lowercase() == wanted)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    let matches = if by_name.is_empty() {
+        share_code_letters(value).map_or_else(BTreeSet::new, |letters| {
+            people
+                .iter()
+                .filter(|(_, person)| person.codes.iter().any(|code| code.starts_with(&letters)))
+                .map(|(id, _)| *id)
+                .collect()
+        })
+    } else {
+        by_name
+    };
+    let mut found = matches.iter();
+    match (found.next(), found.next()) {
+        (Some(id), None) => Ok(*id),
+        (Some(_), Some(_)) => {
+            let candidates: Vec<_> = matches
+                .iter()
+                .map(|id| candidate(view, me, &people[id], *id))
+                .collect();
+            Err(AppError::conflict(format!(
+                "person {value:?} is ambiguous: {}; name them by a share code prefix",
+                candidates.join(", ")
+            ))
+            .into())
+        }
+        (None, _) => Err(AppError::not_found(not_found(view, me, project, value, &people)).into()),
+    }
+}
+
+/// Whose tasks a list shows: with `everyone`, all; with `--for`, that
+/// person's only; otherwise mine and unassigned ones.
+pub fn assignees(
+    view: &View,
+    me: &Me,
+    project: Option<ProjectId>,
+    person: Option<&str>,
+    everyone: bool,
+) -> anyhow::Result<Assignees> {
+    if everyone {
+        return Ok(Assignees::Everyone);
+    }
+    let Some(person) = person else {
+        return Ok(Assignees::Me(me.ids.clone()));
+    };
+    let id = find_person(view, me, project, person)?;
+    Ok(Assignees::Person(if me.is_me(id) {
+        me.ids.clone()
+    } else {
+        BTreeSet::from([id])
+    }))
+}
+
+/// A person as lists show them: `me`, their display name in `project`, the
+/// start of their share code if they have no name yet, or an unknown person
+/// for an ID no project knows, such as a stale assignee.
+pub fn person_name(view: &View, me: &Me, project: ProjectId, id: AccountId) -> String {
+    if me.is_me(id) {
+        return "me".to_owned();
+    }
+    display_name(view, project, id)
+        .or_else(|| {
+            view.people
+                .values()
+                .filter(|person| person.id == id)
+                .find_map(|person| person.invited)
+                .map(|invitation| short_code(&invitation.account.share_code_letters()))
+        })
+        .unwrap_or_else(|| unknown(id))
+}
+
+/// `tracker-share-1-abcde-fghij…`: enough of a share code to tell people
+/// apart and to type as a prefix.
+fn short_code(letters: &str) -> String {
+    format!("{SHARE_CODE_PREFIX}{}-{}…", &letters[..5], &letters[5..10])
+}
+
+/// A person as `view` shows them: like `person_name`, with my own display
+/// name too when a shared project has one, as `Ray (me)`.
+pub fn person_label(view: &View, me: &Me, project: ProjectId, id: AccountId) -> String {
+    if me.is_me(id) {
+        return display_name(view, project, id)
+            .map_or_else(|| "me".to_owned(), |name| format!("{name} (me)"));
+    }
+    person_name(view, me, project, id)
+}
+
+/// The person's name in `project`, else in any project: one name per person
+/// per project, and they may differ.
+fn display_name(view: &View, project: ProjectId, id: AccountId) -> Option<String> {
+    view.people
+        .get(&(project, id))
+        .and_then(|person| person.name.clone())
+        .or_else(|| display_name_anywhere(view, id))
+}
+
+fn unknown(id: AccountId) -> String {
+    format!("unknown person ({})", &id.to_simple_string()[..8])
+}
+
+/// What the ops of the projects in scope say about each person.
+#[derive(Default)]
+struct Known {
+    names: BTreeSet<String>,
+    /// The share code letters of each account the person was invited as.
+    codes: BTreeSet<String>,
+}
+
+fn people_of(view: &View, project: Option<ProjectId>) -> BTreeMap<AccountId, Known> {
+    let mut people: BTreeMap<AccountId, Known> = BTreeMap::new();
+    for person in view.people.values() {
+        if project.is_some_and(|project| project != person.project) {
+            continue;
+        }
+        let known = people.entry(person.id).or_default();
+        known.names.extend(person.name.clone());
+        known.codes.extend(
+            person
+                .invited
+                .map(|invitation| invitation.account.share_code_letters()),
+        );
+    }
+    people
+}
+
+/// The letters of a share code or of a prefix of one, as people type them:
+/// with or without `tracker-share-1-`, dashes and spaces, in either case.
+/// `None` for text that cannot be one.
+fn share_code_letters(value: &str) -> Option<String> {
+    let lower = value.trim().to_ascii_lowercase();
+    let body = lower.strip_prefix(SHARE_CODE_PREFIX).unwrap_or(&lower);
+    let letters: String = body
+        .chars()
+        .filter(|character| *character != '-' && !character.is_ascii_whitespace())
+        .collect();
+    let valid = letters.len() >= SHARE_CODE_MIN_LETTERS
+        && letters
+            .chars()
+            .all(|character| matches!(character, 'a'..='z' | '2'..='7'));
+    // A whole code ends with a check over the account's letters; only those
+    // name the person.
+    valid.then(|| letters.chars().take(SHARE_CODE_LETTERS).collect())
+}
+
+fn candidate(view: &View, me: &Me, known: &Known, id: AccountId) -> String {
+    let name = if me.is_me(id) {
+        Some("me".to_owned())
+    } else {
+        known
+            .names
+            .iter()
+            .next()
+            .cloned()
+            .or_else(|| display_name_anywhere(view, id))
+    };
+    match (name, known.codes.iter().next()) {
+        (Some(name), Some(code)) => format!("{name} ({})", short_code(code)),
+        (None, Some(code)) => short_code(code),
+        (Some(name), None) => format!("{name} (share code not known)"),
+        (None, None) => unknown(id),
+    }
+}
+
+fn display_name_anywhere(view: &View, id: AccountId) -> Option<String> {
+    view.people
+        .values()
+        .filter(|person| person.id == id)
+        .find_map(|person| person.name.clone())
+}
+
+fn not_found(
+    view: &View,
+    me: &Me,
+    project: Option<ProjectId>,
+    value: &str,
+    people: &BTreeMap<AccountId, Known>,
+) -> String {
+    let others = people.keys().any(|id| !me.is_me(*id));
+    match project.and_then(|project| view.projects.get(&project)) {
+        Some(project) if !others => format!(
+            "no person {value:?} in project {}, which is not shared: its only person is me",
+            project.name
+        ),
+        Some(project) => format!(
+            "no person {value:?} in project {}; name a member by display name, me, or a share code prefix",
+            project.name
+        ),
+        None => format!(
+            "no person {value:?} in any project; name a member by display name, me, or a share code prefix"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use tracker_core::{
+        AccountId, Assignees, DeviceId, Hlc, Invitation, OpId, Person, Project, ProjectId,
+        RankingMode, Stamp, SyncAccountId, View,
+    };
+
+    use super::{Me, assignees, find_person, person_label, person_name, share_code_letters};
+    use crate::error::AppError;
+
+    const SHARED: ProjectId = ProjectId::from_bytes([1; 16]);
+    const OTHER: ProjectId = ProjectId::from_bytes([2; 16]);
+    const PERSONAL: ProjectId = ProjectId::from_bytes([3; 16]);
+    const ME: AccountId = AccountId::from_bytes([10; 16]);
+    const FORMER: AccountId = AccountId::from_bytes([11; 16]);
+    const DANA: AccountId = AccountId::from_bytes([20; 16]);
+    const DANA_TOO: AccountId = AccountId::from_bytes([21; 16]);
+    const LEE: AccountId = AccountId::from_bytes([22; 16]);
+
+    fn me() -> Me {
+        Me {
+            current: Some(ME),
+            ids: BTreeSet::from([ME, FORMER]),
+        }
+    }
+
+    fn account(byte: u8) -> SyncAccountId {
+        SyncAccountId::from_bytes([byte; 32])
+    }
+
+    fn person(project: ProjectId, id: AccountId, name: Option<&str>, code: Option<u8>) -> Person {
+        let stamp = Stamp {
+            hlc: Hlc::new(1, 0, DeviceId::from_bytes([0; 16])),
+            op: OpId::from_bytes([0; 16]),
+        };
+        Person {
+            project,
+            id,
+            name: name.map(str::to_owned),
+            left: false,
+            invited: code.map(|byte| Invitation {
+                account: account(byte),
+                stamp,
+            }),
+            accepted: None,
+        }
+    }
+
+    fn view() -> View {
+        let project = |id, name: &str| Project {
+            id,
+            key: None,
+            name: name.to_owned(),
+            owner: ME,
+            ranking: RankingMode::Computed,
+            archived: false,
+        };
+        let people = [
+            person(SHARED, ME, Some("Ray"), None),
+            person(SHARED, DANA, Some("Dana"), Some(0x00)),
+            person(SHARED, LEE, None, Some(0xff)),
+            person(OTHER, DANA_TOO, Some("dana"), Some(0x88)),
+        ];
+        View {
+            projects: [
+                (SHARED, project(SHARED, "YouTube channel")),
+                (OTHER, project(OTHER, "Garden")),
+                (PERSONAL, project(PERSONAL, "Inbox")),
+            ]
+            .into_iter()
+            .collect(),
+            people: people
+                .into_iter()
+                .map(|person| ((person.project, person.id), person))
+                .collect(),
+            ..View::default()
+        }
+    }
+
+    fn exit_code(error: &anyhow::Error) -> i32 {
+        AppError::exit_code(error)
+    }
+
+    #[test]
+    fn me_names_the_current_person_in_any_project() {
+        for project in [Some(SHARED), Some(PERSONAL), None] {
+            assert_eq!(find_person(&view(), &me(), project, "me").expect("me"), ME);
+            assert_eq!(find_person(&view(), &me(), project, "ME").expect("me"), ME);
+        }
+        let error = find_person(&view(), &Me::default(), Some(PERSONAL), "me").expect_err("none");
+        assert_eq!(exit_code(&error), 3);
+    }
+
+    #[test]
+    fn a_display_name_matches_ignoring_case_within_the_project() {
+        assert_eq!(
+            find_person(&view(), &me(), Some(SHARED), "DANA").expect("dana"),
+            DANA
+        );
+        assert_eq!(
+            find_person(&view(), &me(), Some(OTHER), "Dana").expect("dana"),
+            DANA_TOO
+        );
+        assert_eq!(
+            find_person(&view(), &me(), Some(SHARED), "ray").expect("my own name"),
+            ME
+        );
+        // A prefix of a name is not a name.
+        let error = find_person(&view(), &me(), Some(SHARED), "Dan").expect_err("prefix");
+        assert_eq!(exit_code(&error), 3);
+    }
+
+    #[test]
+    fn a_name_two_people_share_is_ambiguous_and_lists_them() {
+        let error = find_person(&view(), &me(), None, "dana").expect_err("ambiguous");
+        assert_eq!(exit_code(&error), 4);
+        let message = error.to_string();
+        assert!(
+            message.contains("Dana (tracker-share-1-aaaaa-aaaaa…)"),
+            "{message}"
+        );
+        assert!(message.contains("dana (tracker-share-1-"), "{message}");
+        assert!(message.contains("share code prefix"), "{message}");
+    }
+
+    #[test]
+    fn a_share_code_prefix_names_a_person_with_or_without_its_prefix() {
+        let lee = account(0xff).share_code_letters();
+        for value in [
+            lee[..4].to_owned(),
+            format!("tracker-share-1-{}-{}", &lee[..5], &lee[5..7]),
+            lee[..6].to_uppercase(),
+            format!("tracker-share-1-{lee}xyzw"),
+        ] {
+            assert_eq!(
+                find_person(&view(), &me(), Some(SHARED), &value).expect("lee"),
+                LEE,
+                "{value}"
+            );
+        }
+        // Too short to be a prefix, and not a name.
+        let error = find_person(&view(), &me(), Some(SHARED), &lee[..3]).expect_err("short");
+        assert_eq!(exit_code(&error), 3);
+        // A code from another project's person is not a member here.
+        let dana_too = account(0x88).share_code_letters();
+        let error =
+            find_person(&view(), &me(), Some(SHARED), &dana_too[..8]).expect_err("not here");
+        assert_eq!(exit_code(&error), 3);
+    }
+
+    #[test]
+    fn an_unknown_person_is_not_found_and_says_where() {
+        let error = find_person(&view(), &me(), Some(PERSONAL), "dana").expect_err("personal");
+        assert_eq!(exit_code(&error), 3);
+        assert!(
+            error.to_string().contains("Inbox, which is not shared"),
+            "{error}"
+        );
+        let error = find_person(&view(), &me(), Some(SHARED), "zed").expect_err("unknown");
+        assert_eq!(exit_code(&error), 3);
+        assert!(error.to_string().contains("YouTube channel"), "{error}");
+    }
+
+    #[test]
+    fn share_code_letters_accept_only_base32() {
+        assert_eq!(share_code_letters("4k2m"), Some("4k2m".to_owned()));
+        assert_eq!(
+            share_code_letters("Tracker-Share-1-AB CD"),
+            Some("abcd".to_owned())
+        );
+        assert_eq!(share_code_letters("abc"), None);
+        assert_eq!(share_code_letters("a1b0"), None);
+    }
+
+    #[test]
+    fn assignees_follow_the_flags_and_include_my_former_ids() {
+        let view = view();
+        assert_eq!(
+            assignees(&view, &me(), None, None, false).expect("mine"),
+            Assignees::Me(BTreeSet::from([ME, FORMER]))
+        );
+        assert_eq!(
+            assignees(&view, &me(), None, None, true).expect("everyone"),
+            Assignees::Everyone
+        );
+        assert_eq!(
+            assignees(&view, &me(), None, Some("me"), false).expect("for me"),
+            Assignees::Person(BTreeSet::from([ME, FORMER]))
+        );
+        assert_eq!(
+            assignees(&view, &me(), Some(SHARED), Some("dana"), false).expect("for dana"),
+            Assignees::Person(BTreeSet::from([DANA]))
+        );
+    }
+
+    #[test]
+    fn people_are_named_for_output() {
+        let view = view();
+        assert_eq!(person_name(&view, &me(), SHARED, FORMER), "me");
+        assert_eq!(person_name(&view, &me(), SHARED, DANA), "Dana");
+        assert_eq!(
+            person_name(&view, &me(), SHARED, LEE),
+            "tracker-share-1-77777-77777…"
+        );
+        assert_eq!(person_label(&view, &me(), SHARED, ME), "Ray (me)");
+        assert_eq!(person_label(&view, &me(), PERSONAL, FORMER), "me");
+        assert_eq!(
+            person_name(&view, &me(), SHARED, AccountId::from_bytes([0xab; 16])),
+            "unknown person (abababab)"
+        );
+    }
+}

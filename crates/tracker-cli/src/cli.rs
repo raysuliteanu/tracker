@@ -44,6 +44,10 @@ pub enum Command {
     Edit(EditArgs),
     /// Move open tasks to another project. Each moved task gets a new ID.
     Move(MoveArgs),
+    /// Assign tasks to a person: me, a display name, or a share code prefix.
+    Assign(AssignArgs),
+    /// Remove the assignee of tasks.
+    Unassign(UnassignArgs),
     /// Show actionable tasks in rank order.
     Next(NextArgs),
     /// List tasks with optional filters.
@@ -112,6 +116,26 @@ pub struct AddArgs {
     /// in the same project; if any is rejected, nothing is added.
     #[arg(long, value_delimiter = ',', value_name = "TASKS")]
     pub deps: Vec<String>,
+    /// Assign the task to this person: me, a display name, or a share code
+    /// prefix.
+    #[arg(long = "for", value_name = "PERSON")]
+    pub for_person: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct AssignArgs {
+    /// The tasks to assign.
+    #[arg(required = true, value_name = "TASK")]
+    pub tasks: Vec<String>,
+    /// Who to assign them to: me, a display name, or a share code prefix.
+    pub person: String,
+}
+
+#[derive(Debug, Args)]
+pub struct UnassignArgs {
+    /// The tasks to unassign.
+    #[arg(required = true, value_name = "TASK")]
+    pub tasks: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -204,6 +228,13 @@ pub struct NextArgs {
     pub all_projects: bool,
     #[arg(long)]
     pub label: Option<String>,
+    /// Only the tasks assigned to this person: me, a display name, or a share
+    /// code prefix. Without it, the tasks assigned to me and unassigned ones.
+    #[arg(long = "for", value_name = "PERSON")]
+    pub for_person: Option<String>,
+    /// Every task, whoever it is assigned to.
+    #[arg(long, conflicts_with = "for_person")]
+    pub everyone: bool,
 }
 
 #[derive(Debug, Args)]
@@ -222,6 +253,10 @@ pub struct ListArgs {
     pub due: Option<String>,
     #[arg(long)]
     pub priority: Option<String>,
+    /// Only the tasks assigned to this person: me, a display name, or a share
+    /// code prefix.
+    #[arg(long = "for", value_name = "PERSON")]
+    pub for_person: Option<String>,
     /// Order the tasks. Ties are ordered oldest first.
     #[arg(long, value_enum, default_value_t = SortArg::Name)]
     pub sort: SortArg,

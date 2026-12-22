@@ -194,6 +194,8 @@ pub struct BlockerJson {
     pub id: String,
     pub name: Option<String>,
     pub title: String,
+    /// The person ID the blocker is assigned to, as in a task's `assignee`.
+    pub assignee: Option<String>,
 }
 
 impl BlockerJson {
@@ -202,6 +204,7 @@ impl BlockerJson {
             id: task.id.to_string(),
             name: names.name(task.id),
             title: task.title.clone(),
+            assignee: task.assignee.map(|id| id.to_string()),
         }
     }
 }

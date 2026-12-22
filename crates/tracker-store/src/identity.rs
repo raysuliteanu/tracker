@@ -11,6 +11,15 @@ impl Store {
     pub fn local_identity(&self) -> Result<Option<(AccountId, DeviceId)>, Error> {
         local_identity_from(self.connection())
     }
+
+    /// Every person ID this store has written ops as: its local account and
+    /// each one it adopted since, which `adopt_account` keeps.
+    pub fn accounts(&self) -> Result<std::collections::BTreeSet<AccountId>, Error> {
+        let mut statement = self.connection().prepare("SELECT id FROM account")?;
+        let ids = statement.query_map([], |row| row.get::<_, String>(0))?;
+        ids.map(|id| Ok(AccountId::from(Uuid::parse_str(&id?)?)))
+            .collect()
+    }
 }
 
 pub(crate) fn local_identity_from(
@@ -86,4 +95,38 @@ pub(crate) fn has_accepted_future_from(connection: &Connection) -> Result<bool, 
         [crate::log::to_i64(now_ms(), "wall_ms")?],
         |row| row.get(0),
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use tracker_core::{AccountId, DeviceId};
+
+    use crate::Store;
+
+    #[test]
+    fn adopting_an_account_keeps_the_former_one() {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let mut store =
+            Store::open(temp.path().join("tracker.sqlite3")).expect("store should open");
+        assert_eq!(store.accounts().expect("accounts"), BTreeSet::new());
+        let local = AccountId::from_bytes([1; 16]);
+        let person = AccountId::from_bytes([2; 16]);
+        let write = store.begin_write().expect("write");
+        write
+            .ensure_identity(local, DeviceId::from_bytes([3; 16]))
+            .expect("identity");
+        write.adopt_account(person).expect("adopt");
+        write.commit().expect("commit");
+
+        assert_eq!(
+            store.local_identity().expect("identity").map(|(id, _)| id),
+            Some(person)
+        );
+        assert_eq!(
+            store.accounts().expect("accounts"),
+            BTreeSet::from([local, person])
+        );
+    }
 }

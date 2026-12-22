@@ -28,6 +28,8 @@ pub struct NewTask {
     pub labels: Vec<String>,
     pub recurrence: Option<RecurrenceRule>,
     pub deps: Vec<String>,
+    /// The person to assign it to, as `--for` names them.
+    pub assignee: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -43,18 +45,24 @@ pub struct Added {
 pub fn add_task(context: &mut Context, new: NewTask) -> anyhow::Result<Added> {
     let task = TaskId::from(uuid::Uuid::new_v4());
     let (name, blockers) = context.write(|writer| {
+        let project = writer.project(new.project.as_deref())?;
+        let assignee = new
+            .assignee
+            .as_deref()
+            .map(|person| writer.person(project, person))
+            .transpose()?;
         let meta = writer.next_meta()?;
         let op = tracker_core::add_task(
             writer.view(),
             AddTask {
-                project: writer.project(new.project.as_deref())?,
+                project,
                 task,
                 title: new.title,
                 notes: new.notes,
                 due: new.due,
                 priority: new.priority,
                 labels: BTreeSet::from_iter(new.labels),
-                assignee: None,
+                assignee,
                 created: now_ms()?,
                 recurrence: new.recurrence,
             },
@@ -82,6 +90,41 @@ pub fn add_task(context: &mut Context, new: NewTask) -> anyhow::Result<Added> {
         task,
         name,
         blockers,
+    })
+}
+
+/// Assigns each task to `person`, or with `None` unassigns it, in one
+/// transaction: if any task or person is not found, nothing changes. The
+/// person is looked up among the people of each task's project.
+pub fn assign_tasks(
+    context: &mut Context,
+    tasks: &[String],
+    person: Option<&str>,
+) -> anyhow::Result<Vec<TaskId>> {
+    context.write(|writer| {
+        let mut assigned = Vec::new();
+        for value in tasks {
+            let task = writer.task(value)?;
+            if assigned.contains(&task) {
+                continue;
+            }
+            assigned.push(task);
+            let current = &writer.view().tasks[&task];
+            let assignee = person
+                .map(|person| writer.person(current.project, person))
+                .transpose()?;
+            if current.assignee == assignee {
+                continue;
+            }
+            let meta = writer.next_meta()?;
+            let patch = TaskPatch {
+                assignee: Some(assignee),
+                ..TaskPatch::default()
+            };
+            let op = set_task_fields(writer.view(), task, patch, meta)?;
+            writer.append(&op)?;
+        }
+        Ok(assigned)
     })
 }
 

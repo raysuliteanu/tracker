@@ -284,7 +284,7 @@ impl App {
                     &RankFilter {
                         project,
                         label: filters.label.clone(),
-                        assignees: Assignees::Me(self.context.me()?),
+                        assignees: Assignees::Me(self.context.identity()?.ids),
                     },
                 )
                 .into_iter()

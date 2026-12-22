@@ -161,9 +161,9 @@ fn person(id: u8) -> AccountId {
 
 fn assignees(fixture: &FixtureAssignees) -> Assignees {
     match fixture {
-        FixtureAssignees::Me(me) => Assignees::Me(me.map(person)),
+        FixtureAssignees::Me(me) => Assignees::Me(me.map(person).into_iter().collect()),
         FixtureAssignees::Everyone => Assignees::Everyone,
-        FixtureAssignees::Person(id) => Assignees::Person(person(*id)),
+        FixtureAssignees::Person(id) => Assignees::Person(BTreeSet::from([person(*id)])),
     }
 }
 
@@ -449,7 +449,7 @@ fn assignment_decides_who_sees_a_task() {
     let fixture = assignee_fixture();
     let view = view(&fixture);
     let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
-    let me = Assignees::Me(fixture.me.map(person));
+    let me = Assignees::Me(fixture.me.map(person).into_iter().collect());
 
     assert_eq!(scores(&view, today, me), expected(&fixture.expected));
     assert_eq!(fixture.cases.len(), 4);
@@ -468,8 +468,8 @@ fn other_peoples_tasks_do_not_change_my_scores() {
     let fixture = assignee_fixture();
     let mut view = view(&fixture);
     let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
-    let me = Assignees::Me(fixture.me.map(person));
-    let before = scores(&view, today, me);
+    let me = Assignees::Me(fixture.me.map(person).into_iter().collect());
+    let before = scores(&view, today, me.clone());
 
     let theirs = Some(person(2));
     view.tasks.retain(|_, task| task.assignee != theirs);
@@ -497,7 +497,7 @@ fn a_hidden_blocker_still_blocks_and_names_its_assignee() {
         &view,
         today,
         &RankFilter {
-            assignees: Assignees::Me(fixture.me.map(person)),
+            assignees: Assignees::Me(fixture.me.map(person).into_iter().collect()),
             ..RankFilter::default()
         },
     );
@@ -509,13 +509,45 @@ fn a_hidden_blocker_still_blocks_and_names_its_assignee() {
     assert_eq!(blocked.open_blockers[0].assignee, Some(person(2)));
 }
 
+// A store that adopted an account keeps tasks assigned to its former local ID
+// (ADR 0005); they stay mine, in my list and in a filter for me.
+#[test]
+fn every_id_of_a_person_counts_as_theirs() {
+    let fixture = assignee_fixture();
+    let mut view = view(&fixture);
+    let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
+    let former = person(9);
+    for task in view.tasks.values_mut() {
+        if task.assignee == Some(person(1)) {
+            task.assignee = Some(former);
+        }
+    }
+    let ids = BTreeSet::from([person(1), former]);
+
+    assert_eq!(
+        scores(&view, today, Assignees::Me(ids.clone())),
+        expected(&fixture.expected)
+    );
+    assert_eq!(
+        scores(&view, today, Assignees::Person(ids)),
+        vec![(11, 2_000), (1, 300)]
+    );
+    assert_eq!(
+        scores(&view, today, Assignees::Me(BTreeSet::from([person(1)]))),
+        vec![(12, 2_000), (3, -9_800)]
+    );
+}
+
 #[test]
 fn the_default_filter_shows_only_unassigned_tasks() {
     let fixture = assignee_fixture();
     let view = view(&fixture);
     let today = parse_due_date(&fixture.today).expect("fixture today should be valid");
 
-    assert_eq!(RankFilter::default().assignees, Assignees::Me(None));
+    assert_eq!(
+        RankFilter::default().assignees,
+        Assignees::Me(BTreeSet::new())
+    );
     assert_eq!(
         scores(&view, today, RankFilter::default().assignees),
         vec![(12, 2_000), (3, -9_800)]

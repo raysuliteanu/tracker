@@ -7,7 +7,7 @@ use std::io::Write as _;
 use anyhow::Context as _;
 use clap::CommandFactory as _;
 use tracker_core::{
-    Assignees, ProjectId, RankFilter, RankingMode, TaskId, TaskNames, TaskPatch, TaskStatus,
+    ProjectId, RankFilter, RankingMode, TaskId, TaskNames, TaskPatch, TaskStatus,
     list_dependencies, moved_to, open_blockers, rank,
 };
 
@@ -15,7 +15,7 @@ use crate::{
     cli::{
         AddArgs, AdminCommand, Cli, Command, ConfigCommand, DepCommand, DependencyArgs, EditArgs,
         ExportFormat, FindArgs, IdArgs, ListArgs, MoveArgs, NextArgs, ProjectArgs, ProjectCommand,
-        RankingModeArg,
+        RankingModeArg, UnassignArgs,
     },
     context::{Context, find_project},
     dates::{format_date, format_timestamp, parse_due},
@@ -23,6 +23,7 @@ use crate::{
         BlockerJson, DependencyJson, JsonResult, MovedTaskJson, PathsJson, ProjectJson,
         RankedTaskJson, ResultData, TaskDetailsJson, TaskJson,
     },
+    people::{self, Me},
     projects::{self, ProjectChange},
     recurrence::parse_recurrence,
     tasks::{self, project_filter},
@@ -87,6 +88,8 @@ fn run_command(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Reopen(args)) => change(args, TaskStatus::Pending, json),
         Some(Command::Edit(args)) => edit(args, json),
         Some(Command::Move(args)) => move_to_project(args, json),
+        Some(Command::Assign(args)) => assign(args.tasks, Some(args.person), json),
+        Some(Command::Unassign(UnassignArgs { tasks })) => assign(tasks, None, json),
         Some(Command::Next(args)) => next(args, json),
         Some(Command::List(args)) => list(args, json),
         Some(Command::Find(args)) => find(args, json),
@@ -182,6 +185,7 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
             labels: args.labels,
             recurrence,
             deps: args.deps,
+            assignee: args.for_person,
         },
     )?;
     if json {
@@ -196,6 +200,17 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
         if !blockers.is_empty() {
             details.push(format!("blocked by {}", blockers.join(", ")));
         }
+        let view = context.view()?;
+        let added = view
+            .tasks
+            .get(&task)
+            .context("task should exist after commit")?;
+        if let Some(assignee) = added.assignee {
+            details.push(format!(
+                "assigned to {}",
+                people::person_name(&view, &context.identity()?, added.project, assignee)
+            ));
+        }
         if details.is_empty() {
             outln!("added {name}")?;
         } else {
@@ -203,6 +218,45 @@ fn add(args: AddArgs, json: bool) -> anyhow::Result<()> {
         }
         Ok(())
     }
+}
+
+fn assign(tasks: Vec<String>, person: Option<String>, json: bool) -> anyhow::Result<()> {
+    let mut context = Context::open()?;
+    let assigned = tasks::assign_tasks(&mut context, &tasks, person.as_deref())?;
+    let view = context.view()?;
+    if json {
+        let names = TaskNames::new(&view);
+        return print_json(ResultData::Tasks(
+            assigned
+                .iter()
+                .map(|task| RankedTaskJson::plain(&view.tasks[task], &names))
+                .collect(),
+        ));
+    }
+    let me = context.identity()?;
+    let display_ids = crate::ids::DisplayIds::new(&view);
+    for task in assigned {
+        let task = &view.tasks[&task];
+        match task.assignee {
+            Some(assignee) => outln!(
+                "assigned {} to {}",
+                display_ids.get(task.id),
+                people::person_name(&view, &me, task.project, assignee)
+            )?,
+            None => outln!("unassigned {}", display_ids.get(task.id))?,
+        }
+    }
+    Ok(())
+}
+
+/// ` [assigned to Dana]` for an assigned task in a list, else nothing.
+fn assigned_to(view: &tracker_core::View, me: &Me, task: &tracker_core::Task) -> String {
+    task.assignee.map_or_else(String::new, |assignee| {
+        format!(
+            " [assigned to {}]",
+            people::person_name(view, me, task.project, assignee)
+        )
+    })
 }
 
 fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
@@ -364,13 +418,21 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
     context.ensure_inbox()?;
     let project = project_filter(&context, args.project.as_deref(), args.all_projects)?;
     let view = context.view()?;
+    let me = context.identity()?;
+    let assignees = people::assignees(
+        &view,
+        &me,
+        project,
+        args.for_person.as_deref(),
+        args.everyone,
+    )?;
     let ranked = rank(
         &view,
         jiff::ZonedDateTime::now().date(),
         &RankFilter {
             project,
             label: args.label,
-            assignees: Assignees::Me(context.me()?),
+            assignees,
         },
     );
     if json {
@@ -392,19 +454,32 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
                 " [blocked by: {}]",
                 task.open_blockers
                     .iter()
-                    .map(|blocker| blocker.title.as_str())
+                    .map(|blocker| match blocker.assignee {
+                        // A blocker names its assignee (sharing design §6.8).
+                        Some(assignee) => format!(
+                            "{} ({})",
+                            blocker.title,
+                            people::person_name(&view, &me, blocker.project, assignee)
+                        ),
+                        None => blocker.title.clone(),
+                    })
                     .collect::<Vec<_>>()
                     .join(", ")
             )
         };
+        let assigned = assigned_to(&view, &me, task.task);
         if args.explain {
-            outln!("{id} {} score={}{blocked_by}", task.task.title, task.score)?;
+            outln!(
+                "{id} {} score={}{assigned}{blocked_by}",
+                task.task.title,
+                task.score
+            )?;
             // JSON keeps the raw values.
             for line in tasks::explanation(task.task, &task.factors)? {
                 outln!("  {line}")?;
             }
         } else {
-            outln!("{id} {}{blocked_by}", task.task.title)?;
+            outln!("{id} {}{assigned}{blocked_by}", task.task.title)?;
         }
     }
     Ok(())
@@ -421,7 +496,16 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
         priority: args.priority.as_deref().map(str::parse).transpose()?,
     };
     let view = context.view()?;
-    let tasks = tasks::list_tasks(&context, &filter, args.sort.into(), args.reverse)?;
+    let me = context.identity()?;
+    let assignees = people::assignees(
+        &view,
+        &me,
+        filter.project,
+        args.for_person.as_deref(),
+        args.for_person.is_none(),
+    )?;
+    let mut tasks = tasks::list_tasks(&context, &filter, args.sort.into(), args.reverse)?;
+    tasks.retain(|task| assignees.includes(task));
     if json {
         let names = TaskNames::new(&view);
         return print_json(ResultData::Tasks(
@@ -433,14 +517,20 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
     }
     let display_ids = crate::ids::DisplayIds::new(&view);
     for task in tasks {
+        let assigned = task.assignee.map_or_else(String::new, |assignee| {
+            format!(
+                " assigned={}",
+                people::person_name(&view, &me, task.project, assignee)
+            )
+        });
         outln!(
-            "{} {} [{}] due={} priority={} labels={}",
+            "{} {} [{}] due={} priority={} labels={}{assigned}",
             display_ids.get(task.id),
             task.title,
             task.status,
             task.due.map_or_else(|| "none".to_owned(), format_date),
             task.priority.map_or("none", tracker_core::Priority::as_str),
-            task.labels.into_iter().collect::<Vec<_>>().join(",")
+            task.labels.iter().cloned().collect::<Vec<_>>().join(",")
         )?;
     }
     Ok(())
@@ -598,11 +688,14 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
             task.labels.iter().cloned().collect::<Vec<_>>().join(", ")
         }
     )?;
+    let me = context.identity()?;
     outln!(
         "{:<FIELD_WIDTH$}{}",
-        "Assignee:",
-        task.assignee
-            .map_or_else(|| "none".to_owned(), |id| id.to_string())
+        "Assigned to:",
+        task.assignee.map_or_else(
+            || "none".to_owned(),
+            |id| people::person_label(&view, &me, task.project, id)
+        )
     )?;
     outln!(
         "{:<FIELD_WIDTH$}{}",

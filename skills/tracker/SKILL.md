@@ -27,7 +27,7 @@ tracker add <title> [--project <name-or-id>] [--due <date>]
                     [--priority low|medium|high] [--label <label>]
                     [--notes <text>] [--edit-notes]
                     [--recur daily|weekly:mon,wed|monthly:31|every:3]
-                    [--deps <task>,<task>]
+                    [--deps <task>,<task>] [--for <person>]
 tracker done|start|wait|cancel|reopen <task>
 tracker edit <task> [--title <title>] [--notes <text>]
                  [--due <date> | --clear-due]
@@ -39,14 +39,17 @@ tracker tui            # interactive terminal UI for people; agents use the comm
 tracker move <task> --project <name-or-id>
 tracker move --all-from <name-or-id> --project <name-or-id>
 tracker next [--explain] [--project <name-or-id> | --all-projects] [--label <label>]
+             [--for <person> | --everyone]
 tracker list [--project <name-or-id> | --all-projects] [--label <label>]
              [--status pending|active|waiting|done|cancelled]
-             [--due <date>] [--priority low|medium|high]
+             [--due <date>] [--priority low|medium|high] [--for <person>]
              [--sort name|created|due|priority|title] [--reverse]
 tracker find <text> [--project <name-or-id> | --all-projects] [--label <label>]
              [--sort name|created|due|priority|title] [--reverse]
 tracker labels [--project <name-or-id> | --all-projects]
 tracker view <task>
+tracker assign <task>... <person>   # several tasks at once; the person comes last
+tracker unassign <task>...
 tracker dep add <task> <blocker>
 tracker dep list <task>
 tracker dep remove <task> <blocker>
@@ -79,6 +82,8 @@ The first command creates an Inbox project and uses it as the fallback default. 
 
 Completing a recurring task creates its next occurrence, due after both today and the task's own due date. Completing early therefore skips to the following date, and completing late does not create the missed ones. `tracker view` on the completed task shows the new one under "Occurrence created".
 
+A person is `me`, a display name in the task's project (ignoring case), or a share code prefix of at least 4 letters. `next` shows tasks assigned to me and unassigned ones; `--for <person>` only that person's, `--everyone` all. `list` shows every task unless given `--for`. In a project that is not shared the only person is `me`. An unknown person exits with 3; a name that fits two people exits with 4 and lists them; either way nothing changes.
+
 `list` and `find` show tasks in name order (project key, then number) unless `--sort` is given. Use `next`, not `list`, to decide what to work on.
 
 ## JSON and schema
@@ -100,7 +105,7 @@ Every data command accepts `--json` and emits an object with `schema_version: 1`
 }
 ```
 
-`next` uses `kind: "tasks"`. Ranked results include `score` and `factors`; factor contributions sum to the score. Blocked ranked tasks also include `blocked_by`, with each open blocker's full `id` and `title`. `view` returns `kind: "task_details"`, adding `project_name`, `dependencies`, and `blocked_by` to the full task fields. Dependency commands return `kind: "dependencies"` with full task/blocker IDs and dependency state. Task JSON includes the optional `recurrence` rule and `occurrence_created` successor ID. `add`, status changes, and `edit` return `kind: "task"` with full task fields. Project commands return `kind: "project"`. `move` returns `kind: "moved"`, an array of the new tasks, each with `from` set to the original ID. `view` includes `moved_to` when a task was moved.
+`next` uses `kind: "tasks"`. Ranked results include `score` and `factors`; factor contributions sum to the score. Blocked ranked tasks also include `blocked_by`, with each open blocker's full `id`, `title` and `assignee`. Task `assignee` is the assigned person's ID or null. `assign` and `unassign` return `kind: "tasks"`. `view` returns `kind: "task_details"`, adding `project_name`, `dependencies`, and `blocked_by` to the full task fields. Dependency commands return `kind: "dependencies"` with full task/blocker IDs and dependency state. Task JSON includes the optional `recurrence` rule and `occurrence_created` successor ID. `add`, status changes, and `edit` return `kind: "task"` with full task fields. Project commands return `kind: "project"`. `move` returns `kind: "moved"`, an array of the new tasks, each with `from` set to the original ID. `view` includes `moved_to` when a task was moved.
 
 Moving a task cancels the original and creates a copy with a **new ID**. Use the returned ID afterwards. Read stderr for dependencies that were dropped.
 
@@ -113,8 +118,8 @@ Human-readable `list`, `next`, `find` and `dep list` output goes through a pager
 - `0`: success.
 - `1`: other error.
 - `2`: usage or invalid input.
-- `3`: task or project not found.
-- `4`: conflict, including invalid transitions, ambiguous names or ID prefixes, a project key that is already used, and moving a task that is closed or was already moved. Nothing was changed. If another process may have completed the task first, check it with `tracker view`.
+- `3`: task, project or person not found.
+- `4`: conflict, including invalid transitions, ambiguous names, people or ID prefixes, a project key that is already used, and moving a task that is closed or was already moved. Nothing was changed. If another process may have completed the task first, check it with `tracker view`.
 - `5`: sync failed, including an unreachable relay (`tracker sync now`).
 - `141`: the output's reader stopped early, as with `tracker list | head`; not an error.
 

@@ -223,6 +223,16 @@ impl Writer<'_> {
     pub fn task(&self, value: &str) -> anyhow::Result<TaskId> {
         crate::ids::resolve_id(value, self.view())
     }
+
+    /// The person `value` names among the people of `project`.
+    pub fn person(&self, project: ProjectId, value: &str) -> anyhow::Result<AccountId> {
+        crate::people::find_person(
+            self.view(),
+            &crate::people::Me::new(self.account),
+            Some(project),
+            value,
+        )
+    }
 }
 
 /// Finds a project by ID, name or key. With no value it is the configured

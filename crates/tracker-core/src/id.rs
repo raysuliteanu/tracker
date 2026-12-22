@@ -72,6 +72,26 @@ impl SyncAccountId {
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
+
+    /// The letters of this account's share code that encode the ID alone: the
+    /// first 51, after `tracker-share-1-` and without dashes. People name
+    /// someone by a prefix of their share code (sharing design §6.7); the
+    /// whole code, with its check, is `ShareCode` in `tracker-proto`, which
+    /// core does not depend on. A test in `tracker-sync` keeps the two in step.
+    pub fn share_code_letters(&self) -> String {
+        const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+        let mut letters = String::with_capacity(51);
+        let (mut bits, mut held) = (0u32, 0);
+        for byte in self.0 {
+            bits = (bits << 8) | u32::from(byte);
+            held += 8;
+            while held >= 5 {
+                held -= 5;
+                letters.push(char::from(ALPHABET[((bits >> held) & 31) as usize]));
+            }
+        }
+        letters
+    }
 }
 
 #[cfg(test)]

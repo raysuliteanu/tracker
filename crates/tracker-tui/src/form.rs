@@ -230,6 +230,7 @@ impl Form {
                 .map(parse_recurrence)
                 .transpose()?,
             deps: self.list(Field::Deps),
+            assignee: None,
         })
     }
 

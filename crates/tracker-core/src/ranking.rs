@@ -2,7 +2,7 @@
 //! blockers, or by explicit position, and keeps the factors so a front end can
 //! explain the order (ADR 0001).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
@@ -29,31 +29,36 @@ pub struct RankFilter {
 /// Whose tasks are eligible (PRD §7.1). A task that is not eligible is left
 /// out, not scored lower, and explicit positions are counted only among the
 /// eligible tasks, so other people's tasks never move mine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// A person is a set of IDs: a store that adopted an account keeps tasks
+/// assigned to its former local ID, and ops are never rewritten (ADR 0005), so
+/// "mine" is every ID this store has written as.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Assignees {
-    /// Unassigned tasks and those assigned to this person, the current one.
-    /// `None` is a store with no identity yet, for which only unassigned
-    /// tasks qualify.
-    Me(Option<AccountId>),
+    /// Unassigned tasks and those assigned to the current person. Empty for a
+    /// store with no identity yet, for which only unassigned tasks qualify.
+    Me(BTreeSet<AccountId>),
     /// Every task, whoever it is assigned to.
     Everyone,
     /// Only the tasks assigned to this person.
-    Person(AccountId),
+    Person(BTreeSet<AccountId>),
 }
 
 impl Default for Assignees {
     // The safe default never shows another person's task.
     fn default() -> Self {
-        Self::Me(None)
+        Self::Me(BTreeSet::new())
     }
 }
 
 impl Assignees {
-    fn includes(self, task: &Task) -> bool {
+    pub fn includes(&self, task: &Task) -> bool {
         match self {
-            Self::Me(me) => task.assignee.is_none() || task.assignee == me,
+            Self::Me(me) => task.assignee.is_none_or(|assignee| me.contains(&assignee)),
             Self::Everyone => true,
-            Self::Person(person) => task.assignee == Some(person),
+            Self::Person(person) => task
+                .assignee
+                .is_some_and(|assignee| person.contains(&assignee)),
         }
     }
 }
@@ -85,11 +90,11 @@ pub struct RankedTask<'a> {
 }
 
 pub fn rank<'a>(view: &'a View, today: Date, filter: &RankFilter) -> Vec<RankedTask<'a>> {
-    let explicit = explicit_positions(view, filter.assignees);
+    let explicit = explicit_positions(view, &filter.assignees);
     let mut ranked: Vec<_> = view
         .tasks
         .values()
-        .filter(|task| eligible(task, filter.assignees))
+        .filter(|task| eligible(task, &filter.assignees))
         .filter(|task| filter.project.is_none_or(|project| project == task.project))
         .filter(|task| {
             filter
@@ -125,11 +130,11 @@ pub fn rank<'a>(view: &'a View, today: Date, filter: &RankFilter) -> Vec<RankedT
     ranked
 }
 
-fn eligible(task: &Task, assignees: Assignees) -> bool {
+fn eligible(task: &Task, assignees: &Assignees) -> bool {
     matches!(task.status, TaskStatus::Pending | TaskStatus::Active) && assignees.includes(task)
 }
 
-fn explicit_positions(view: &View, assignees: Assignees) -> BTreeMap<TaskId, (usize, usize)> {
+fn explicit_positions(view: &View, assignees: &Assignees) -> BTreeMap<TaskId, (usize, usize)> {
     let mut result = BTreeMap::new();
     for project in view.projects.values() {
         if project.archived || project.ranking != RankingMode::Explicit {
