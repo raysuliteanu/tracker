@@ -673,9 +673,16 @@ pass an op off as a member's without every member seeing who signed it.
 Every verdict depends only on the envelope, the confirmed keys and the roster.
 Rules 1, 2 and 4 can only move from "wait" to a final verdict as a roster grows,
 and rule 3 does not depend on roster growth, so every device reaches the same
-verdict. A member who certifies another person's device key changes no verdict:
-the tie-break selects by the op's actor on every device, whether or not it has
-seen the extra certificate.
+verdict. A member who certifies another person's device key changes no verdict
+on an op whose actor is the key holder's own person: the tie-break selects by
+the op's actor on every device, whether or not it has seen the extra
+certificate. One case can differ between devices. If the key holder writes an
+op with another roster person's actor, a device that has seen that person's
+certificate of the key selects that person and applies the op, and a device the
+relay withheld the certificate from rejects it by rule 3. This needs the two
+people to act together and the relay to withhold a certificate, and what it
+yields is an op that one of them could have written alone; it is a known limit
+of this version.
 
 For an op of an unknown kind or version, rules 1 to 3 apply at once, and rule 4
 when a later version understands the kind.
