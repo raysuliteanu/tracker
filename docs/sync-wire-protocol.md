@@ -4,8 +4,8 @@ Status: **accepted by the owner 2026-12-15**, as amended after the
 [architecture review](m2-architecture-review.md). See the [encryption specification](sync-encryption.md)
 for byte frames, keys and trust assumptions. V1 handles one person's devices;
 there is no email verification, server-side merge or telemetry.
-[Sharing](#sharing) is a **proposed** addition to v1 (2026-12-21, TRK-203), not
-yet accepted. It changes no object and no rule for a project that is not shared;
+[Sharing](#sharing) is an addition to v1, **accepted by the owner 2026-12-21**.
+It changes no object and no rule for a project that is not shared;
 for a shared project it replaces one push rule, on both routes that reach it.
 
 ## Transport and types
@@ -281,7 +281,7 @@ scenario containing no task or project plaintext (AC-27).
 
 ## Sharing
 
-Status: **proposed 2026-12-21** (TRK-203), for the owner's acceptance. It adds
+Status: **accepted by the owner 2026-12-21**. It adds
 routes and objects to `/v1` for Phase 1 of the
 [sharing design](2026-12-21-sharing-design.md). The
 [encryption specification](sync-encryption.md#sharing) has the byte frames and
@@ -300,7 +300,8 @@ sends no sharing request.
 
 | Object | JSON fields |
 | --- | --- |
-| `AccountCard` | `account_id` (32), `account_key` (32), `person_id` (16), `alg` (integer), `kem_public` (1216 for `alg` 1), `device` (`Device`), `sig` (64) |
+| `KeyBundle` | `account_id` (32), `account_key` (32), `person_id` (16), `keys` (array of 1 to 8 `BundleKey`, in ascending order of `alg`, each `alg` once), `device` (`Device`), `sig` (64) |
+| `BundleKey` | `alg` (integer, 1 to 255), `kem_public` (1216 for `alg` 1; 1 to 4096 for another) |
 | `RosterEntry` | `v`, `owner` (32), `stream` (32, the project stream), `index` (positive sequence), `prev` (32), `device` (16), `record` (1 to 256), `sig` (64) |
 | `RosterPush` | `entry` (`RosterEntry`), `if_head` |
 | `RosterPull` | `head`, `entries` (array of `RosterEntry`) |
@@ -308,7 +309,7 @@ sends no sharing request.
 | `Mailbox` | `invitations` (array of `Invitation`), `next_after` (32 or `null`) |
 | `DeviceRecord` | `device` (`Device`) |
 
-Both sides reject unknown fields in `AccountCard`, `RosterEntry` and
+Both sides reject unknown fields in `KeyBundle`, `BundleKey`, `RosterEntry` and
 `Invitation`, as for `Envelope`.
 
 ### Access
@@ -318,8 +319,8 @@ In the table, "member" includes the owner.
 
 | Method and path | Request → success response | Authorization |
 | --- | --- | --- |
-| `PUT /v1/card` | `AccountCard` → `200 AccountCard` | Bearer of that account; `device` is the bearer's device |
-| `GET /v1/accounts/{account}/card` | → `200 AccountCard` | Any bearer |
+| `PUT /v1/keys` | `KeyBundle` → `200 KeyBundle` | Bearer of that account; `device` is the bearer's device |
+| `GET /v1/accounts/{account}/keys` | → `200 KeyBundle` | Any bearer |
 | `GET /v1/accounts/{account}/devices/{device}` | → `200 Device` | Bearer of the account or of a co-member |
 | `POST /v1/accounts/{account}/devices` | `DeviceRecord` → `200 Device` | Bearer of the account or of a co-member |
 | `GET /v1/accounts/{owner}/streams/{id}?after=N&after_op=ID&limit=N` | → `200 Pull`, as for the owner's own route | Bearer of a member of that project |
@@ -339,19 +340,30 @@ member learns a shared stream's head from `Pull.head` and checks continuity with
 A resource that the bearer may not access is `404 not_found`, indistinguishable
 from one that does not exist. This includes a project the bearer is not a member
 of, its roster, and a device of an account that is not a co-member. The one
-exception is the card: any account on the relay may fetch the card of an account
+exception is the key bundle: any account on the relay may fetch the bundle of an account
 ID it already knows, because an invitation starts there. Account IDs are 256-bit
 values that cannot be guessed or listed.
 
-### Cards
+### Key bundles
 
-Verify the card's chain as the encryption specification orders: `account_key`
+Verify the bundle's chain as the encryption specification orders: `account_key`
 is the stored key of the bearer's account, `device` is the bearer's enrolled
-device, and `sig` verifies. Store one card per account. Putting the
-[same card](sync-encryption.md#account-encryption-key-and-card) again, from any
-device of the account, returns the stored one; a different one is
-`409 identity_conflict`. A card counts against the account's stored bytes. An account with no
-card answers `404 not_found`.
+device, and `sig` verifies. Check the form of `keys` and the length of a key
+whose `alg` the relay knows; the relay does not otherwise interpret a key, and
+stores one of an `alg` it does not know.
+
+Store one bundle per account. A bundle only grows, as the encryption
+specification [defines](sync-encryption.md#account-encryption-key-and-key-bundle).
+A put, from any device of the account:
+
+| The bundle put | Result |
+| --- | --- |
+| Is the first, or extends the stored one | Stored; `200` with it |
+| Is the same as the stored one, or the stored one extends it | Nothing changes; `200` with the stored one |
+| Anything else: another person ID, or another key for an `alg` | `409 identity_conflict` |
+
+A bundle counts against the account's stored bytes. An account with no bundle
+answers `404 not_found`.
 
 ### Roster
 
@@ -456,15 +468,15 @@ non-zero if any was skipped. After the steps for the device's own account:
    skip it. A member's account that the relay has lost is created again by that
    member's own repair; until then others skip its envelopes and report them.
 
-The owner's repair also publishes the account card again and posts pending
+The owner's repair also publishes the key bundle again and posts pending
 invitations again. Every step is idempotent, so the people involved can run
 repair in any order and again. `tracker sync repair --relay` is refused, before any request, while
 the store holds a shared project; the message names the projects.
 
 ### Logs and limits
 
-Bound the size of a card, a roster record and an invitation before parsing.
-Limit card fetches, mailbox posts, roster creations and device registrations per
+Bound the size of a key bundle, a roster record and an invitation before parsing.
+Limit key bundle fetches, mailbox posts, roster creations and device registrations per
 account, and the number of rosters and devices an account may have. A refusal is logged with
 shortened IDs, and no log line names both an owner and a member
 ([relay issues](relay-issues.md)).
@@ -472,7 +484,8 @@ shortened IDs, and no log line names both an owner and a member
 ### Tests
 
 Add to the acceptance tests: every route above called by the owner, a member, a
-non-member and without a bearer; card replacement; roster races, a wrong index,
+non-member and without a bearer; a key bundle put again, extended, shortened
+and in conflict, and one with a key of an unknown `alg`; roster races, a wrong index,
 `prev`, signer or record, and a replayed entry; a roster entry appended by a member and by a non-member; a roster on
 the keyring stream; a push to a shared stream by a non-member, with an
 unenrolled signer, below the member's epoch, above the roster epoch, through the

@@ -62,3 +62,8 @@ Device removal in Phase 2 must replace this key along with the keyring key.
 ## Links
 
 - [Sharing design §6.3, §6.5 and §11](../2026-12-21-sharing-design.md#11-hybrid-kem-crates)
+- Since 2026-12-21 the "card" named above is called the **key bundle**. It
+  lists one key for each algorithm, so that a changed final version of X-Wing
+  can be added beside algorithm `01` without replacing a key. There is still
+  one key per account for each algorithm, and this version has one algorithm.
+  See the [encryption specification](../sync-encryption.md#account-encryption-key-and-key-bundle).

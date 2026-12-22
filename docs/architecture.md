@@ -409,7 +409,7 @@ Mitigation: all database opens go through one function in `tracker-store`, so ad
 
 The v1 design carried what sharing needs: per-project streams and keys, `key_epoch` on every envelope, per-stream op-ID keys, and an owner and actor on projects and ops. The [sharing design](2026-12-21-sharing-design.md) builds on it in three phases. Phase 1 in outline:
 
-- **Identity.** A person is named by a share code, their sync account ID. Their account card, signed by one of their devices, publishes one hybrid encryption key per account (ADRs [0015](adr/0015-share-codes-identify-people.md), [0017](adr/0017-one-hybrid-encryption-key-per-account.md)).
+- **Identity.** A person is named by a share code, their sync account ID. Their key bundle, signed by one of their devices, publishes one hybrid encryption key per account (ADRs [0015](adr/0015-share-codes-identify-people.md), [0017](adr/0017-one-hybrid-encryption-key-per-account.md)).
 - **Membership.** An owner-signed, hash-chained roster stream per shared project, appended with the keyring's compare-and-append rule. The relay derives access from it and cannot alter it ([ADR 0016](adr/0016-owner-signed-roster-and-envelope-authorship.md)).
 - **Key delivery.** The owner seals the project's keys to the invitee's encryption key and posts them to the invitee's mailbox. On acceptance the invitee's device records them in its own keyring, which carries them to that person's other devices.
 - **Authorship.** The envelope signature is the proof. The sync engine applies an op from a shared project only if its signer is a certified device of a roster account, within that account's membership epochs, with that account's person as actor and an op kind the account may write. Devices keep the envelopes of shared projects and never sign another person's op.
@@ -494,7 +494,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 | **M1** | `dep.*` and recurrence ops, cycle rule (§6.3), deterministic next-occurrence IDs (§6.4), their proptests. |
 | **M2** | `tracker-crypto`, `tracker-proto`, `tracker-sync`, `tracker-server`, enrollment, sync worker/daemon, sync commands. **Gated by** the crypto spec and the independent review. |
 | **M3** | `tracker-app`, `tracker-tui` (ADR 0012). |
-| **M4** | Sharing (§9.5): share codes and account cards, roster streams, mailboxes, hybrid-KEM key delivery, authorship rules, people and assignment. Later phases: rotation and removal; several relays, grants, private projects, owner transfer, export window. |
+| **M4** | Sharing (§9.5): share codes and key bundles, roster streams, mailboxes, hybrid-KEM key delivery, authorship rules, people and assignment. Later phases: rotation and removal; several relays, grants, private projects, owner transfer, export window. |
 | **M5** | `tracker-web`: WASM build, browser store, hosted assets, delivery-trust review. |
 
 Companion documents: [encryption specification](sync-encryption.md), [sync wire protocol](sync-wire-protocol.md), the [user guide](../USER_GUIDE.md) (commands and exit codes), and the [JSON schemas](json-schema.md). Telemetry spec remains to be written.

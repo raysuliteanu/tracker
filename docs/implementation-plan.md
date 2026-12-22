@@ -433,7 +433,7 @@ Also open, outside this list: M2-G.5's second-person run of the self-hosting gui
 
 - Design: [`2026-12-21-sharing-design.md`](2026-12-21-sharing-design.md) (approved 2026-12-21), with ADRs [0014](adr/0014-sharing-before-web-ui.md) to [0017](adr/0017-one-hybrid-encryption-key-per-account.md). Tasks: `tracker list --project tracker --label m4`; TRK-60 is blocked by all Phase 1 tasks.
 - Entry criteria: M2 built. The hybrid KEM spike is done (design §11).
-- Work, Phase 1: the specifications first (encryption and wire protocol), then share codes and account cards, the owner-signed roster, invitations through a mailbox, authorship rules in the sync engine, people's names and assignment, the next-list rule, the `share`, `assign` and `unassign` commands, and system tests in containers. Behind a `sharing` Cargo feature that implies `sync`.
+- Work, Phase 1: the specifications first (encryption and wire protocol), then share codes and key bundles, the owner-signed roster, invitations through a mailbox, authorship rules in the sync engine, people's names and assignment, the next-list rule, the `share`, `assign` and `unassign` commands, and system tests in containers. Behind a `sharing` Cargo feature that implies `sync`.
 - Later phases, each planned in Tracker when it starts: Phase 2, removing members and devices with key rotation; Phase 3, several relays per client, private projects, standing grants, owner transfer and the export window.
 - Release: Phase 1 ships as an alpha, like sync. The independent review (TRK-113) covers the sharing key model before general availability.
 - Exit criteria, Phase 1: the PRD's sharing acceptance criteria (AC-44 to AC-52) pass; the system tests pass in CI; the owner has shared the `tracker` project between two accounts.

@@ -7,8 +7,8 @@ security review or authorization to release sync. See the
 [Atuin source review](atuin-sync-encryption-review.md) for implementation
 lessons on enrollment, recovery, and secret storage.
 
-[Sharing](#sharing) is a **proposed** amendment (2026-12-21, TRK-202), not yet
-accepted. It adds to personal sync and changes one existing rule, marked where
+[Sharing](#sharing) was **accepted by the owner 2026-12-21**. It adds to
+personal sync and changes one existing rule, marked where
 it appears.
 
 ## Threat model
@@ -350,7 +350,7 @@ data.
 
 ## Sharing
 
-Status: **proposed 2026-12-21** (TRK-202), for the owner's acceptance. It
+Status: **accepted by the owner 2026-12-21**. It
 specifies Phase 1 of the [sharing design](2026-12-21-sharing-design.md) under
 ADRs [0015](adr/0015-share-codes-identify-people.md),
 [0016](adr/0016-owner-signed-roster-and-envelope-authorship.md) and
@@ -358,8 +358,8 @@ ADRs [0015](adr/0015-share-codes-identify-people.md),
 [wire protocol](sync-wire-protocol.md#sharing) has the objects and routes.
 Everything above stays in force for a project that is not shared. Notation is
 as above. Known-answer vectors for every frame in this section are added to
-[`frames.json`](../crates/tracker-proto/vectors/frames.json) with the code
-(TRK-206), and for the key encapsulation with TRK-204.
+[`frames.json`](../crates/tracker-proto/vectors/frames.json) with the code,
+as are those for the key encapsulation.
 
 ### Threat model additions
 
@@ -368,7 +368,8 @@ project's content and with nothing else of the owner's.
 
 | Threat | Result |
 | --- | --- |
-| The relay substitutes a key during an invitation | Detected: the account card must chain to the share code |
+| The relay substitutes a key during an invitation | Detected: the key bundle must chain to the share code |
+| The relay removes a key from a key bundle, or serves an older bundle, to make a sender use a weaker algorithm | Detected: a bundle is signed as a whole, and a client that has verified one accepts only a bundle that extends it. A client that sees an account for the first time cannot tell an older bundle from the latest |
 | The relay adds an account to a roster, alters or reorders entries | Detected: owner signatures, indexes and the hash chain |
 | The relay shows different members different rosters built from the owner's own conflicting proposals | Not detected by members. In this version it gains the relay no more than withholding; removal must close it |
 | The relay withholds roster entries or invitations | Possible, as for any record: delay or denial, not disclosure |
@@ -396,11 +397,15 @@ invitations. The keyring key already has this property for the keyring.
 
 | Purpose | Selection and rationale | Review evidence and limits |
 | --- | --- | --- |
-| Key establishment between people | X-Wing: X25519 with ML-KEM-768 ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)), combined as [draft-connolly-cfrg-xwing-kem](https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/) specifies (`x-wing` 0.1.1, RustCrypto, on `ml-kem` and `x25519-dalek`; pinned). A published combiner with a security proof and vectors, so nothing is composed here. Portable Rust, including WASM. | **No independent audit** of `x-wing` or `ml-kem`, by their own READMEs. The construction is an Internet-Draft on the independent stream, not an RFC; the crate implements revision 06, whose vectors equal revision 11's. Test with the draft's vectors and NIST's ML-KEM-768 vectors. The independent review must cover this row. |
+| Key establishment between people | X-Wing: X25519 with ML-KEM-768 ([FIPS 203](https://csrc.nist.gov/pubs/fips/203/final)), combined as [revision 06 of draft-connolly-cfrg-xwing-kem](https://datatracker.ietf.org/doc/html/draft-connolly-cfrg-xwing-kem-06) specifies (`x-wing` 0.1.1, RustCrypto, on `ml-kem` and `x25519-dalek`; pinned). A published combiner with a security proof and vectors, so nothing is composed here. Portable Rust, including WASM. | **No independent audit** of `x-wing` or `ml-kem`, by their own READMEs. The construction is an Internet-Draft on the independent stream, not an RFC; the crate implements revision 06, whose vectors equal revision 11's. Test with the draft's vectors and NIST's ML-KEM-768 vectors. The independent review must cover this row. |
 
-`alg` is one byte naming the algorithm: `01` is X-Wing as above. Reject any
-other value; never fall back. A later algorithm gets a new value and exists
-beside this one.
+`alg` is one byte naming the algorithm. `01` is X-Wing exactly as revision 06
+of the draft specifies, whatever a later revision or an RFC says: a version
+whose output differs in any case gets a new value. Algorithms exist side by
+side. An account may hold one key for each, and values are assigned in order of
+preference, a higher value being preferred. This version defines and writes
+only `01`. Never use an algorithm that is not supported, and never fall back to
+anything that is not in this list.
 
 Sizes for `01`: public key 1216 bytes, ciphertext 1120, shared secret 32, seed
 32. Use the default decapsulation key, which accepts a low-order X25519 share as
@@ -411,40 +416,62 @@ test this with a negative vector and do not assume the library does it. Draw the
 encapsulation randomness from the caller's secure source, and wipe seeds,
 shared secrets and derived keys after use.
 
-### Account encryption key and card
+### Account encryption key and key bundle
 
 The first sharing command on any device of an account generates a random
 `kem_seed[32]` and appends it to the keyring as type `03` (below), with the
 normal append condition. `kem_public` is the X-Wing public key of that seed.
-A second type `03` record with the same bytes is harmless; one that differs is
-a keyring error. A device that loses the append race therefore discards its own
-seed and adopts the installed one, as for the type `02` record.
+A second type `03` record with the same bytes is harmless; one with the same
+`alg` that differs is a keyring error. A device that loses the append race
+therefore discards its own seed and adopts the installed one, as for the type
+`02` record.
 
-The device then publishes the **account card**:
+The device then publishes the account's **key bundle**: the account's
+encryption public keys, one for each algorithm, signed as a whole.
 
 ```
-card     = "tracker/v1/account-card" || sync_account_id[32] || person_id[16]
-           || alg[1] || kem_public_len_be[2] || kem_public || device_id[16]
-card_sig = Ed25519(device_seed, card)
+bundle     = "tracker/v1/key-bundle" || sync_account_id[32] || person_id[16]
+             || key_count[1]
+             || key_count * (alg[1] || kem_public_len_be[2] || kem_public)
+             || device_id[16]
+bundle_sig = Ed25519(device_seed, bundle)
 ```
 
-`person_id` is the account's person ID from the type `02` record. To accept a
-card for an expected account ID, verify in this order, and stop at the first
-failure:
+`person_id` is the account's person ID from the type `02` record. `key_count`
+is 1 to 8, and the keys are in ascending order of `alg`, with each `alg` at
+most once. A bundle holds a key for every type `03` record of the account. This
+version publishes exactly one key, of `alg` `01`.
+
+To accept a bundle for an expected account ID, verify in this order, and stop
+at the first failure:
 
 1. `SHA256(account_key) == sync_account_id`, where `account_key` comes with the
-   card.
+   bundle.
 2. The device certificate verifies under `account_key` for that account and
    `device_id`.
-3. `card_sig` verifies under the certified device key.
-4. `alg` is supported and `kem_public` has its length and is accepted.
+3. `bundle_sig` verifies under the certified device key.
+4. The key list has the form above, with no other bytes. A key of a supported
+   `alg` has its length and is accepted. A key of an unknown `alg` is at most
+   4096 bytes; it is stored and never used.
+5. At least one key has a supported `alg`.
 
-A card is immutable in this version. Two cards are **the same card** when their
-account, `person_id`, `alg` and `kem_public` are equal; the device and signature
-may differ, because any device of the account may publish it. If the relay
-answers a publication with a conflict, fetch the stored card, verify it, and
-accept it if it is the same card. A client that has verified a card for an
-account treats one that is not the same as a relay fault.
+A sender seals to the key with the highest `alg` it supports.
+
+A bundle only grows. One bundle **extends** another when their account and
+`person_id` are equal and every key of the other is in it, with the same `alg`
+and the same bytes. Two bundles with the same keys are **the same bundle**; the
+device and signature may differ, because any device of the account may publish.
+No key is changed or removed in this version.
+
+The relay answers a publication with the bundle it then holds. Accept it if it
+is the same as, or extends, the one sent. On a conflict, fetch the stored
+bundle and verify it; if it does not extend the one sent, report the conflict
+and stop sharing commands, since two devices of the account then disagree about
+a key. A client that has verified a bundle for an account stores it, and treats
+a later bundle that does not extend the stored one as a relay fault. This, with
+the signature over the whole list, is what prevents a downgrade: the relay
+cannot remove a key from a bundle, and cannot return a client to a shorter
+bundle it has already moved past.
 
 The **share code** is the text `tracker-share-1-` followed by the lowercase,
 unpadded [RFC 4648 base32](https://www.rfc-editor.org/rfc/rfc4648#section-6) of
@@ -485,7 +512,7 @@ project as not yet shared and may create entry 1. A roster that a device has
 verified entries of and that the relay reports missing is a relay fault. The
 roster's project stream is never a keyring stream.
 
-The owner's device refuses to add a card whose person ID is the actor of any op
+The owner's device refuses to add a key bundle whose person ID is the actor of any op
 in the project's log or outbox, after syncing the stream. The owner's history
 can hold actors from before its devices adopted one person ID and from imports,
 and a member must not be able to claim that history by presenting its ID.
@@ -512,7 +539,8 @@ range, is not in this version.
 
 ### Invitation
 
-The owner's device verifies the invitee's card, appends the roster entry, emits
+The owner's device verifies the invitee's key bundle, takes from it the key
+with the highest `alg` it supports, appends the roster entry, emits
 `member.invite`, and then seals the invitation:
 
 ```
@@ -548,7 +576,8 @@ invitation with a new `invite_id` and adds no roster entry.
 
 The invitee's device accepts an invitation only if, in this order:
 
-1. Lengths and `alg` are valid, `recipient_account` is its own account, and
+1. Lengths are valid, `alg` is one this account holds a type `03` seed for,
+   `recipient_account` is its own account, and
    `sender_account` is not.
 2. If the person named the sender's share code, `sender_account` equals it.
    Without one, the device refuses unless the person explicitly accepts an
@@ -582,7 +611,7 @@ same project with other keys cannot cause a keyring error.
 
 | Type | Body | Meaning |
 | --- | --- | --- |
-| `03` | `alg[1] \|\| kem_seed[32]` | The account's encryption key seed. One per account. |
+| `03` | `alg[1] \|\| kem_seed` | The seed of the account's encryption key for `alg`; 32 bytes for `01`. One per `alg`. A record with an unknown `alg` is kept, skipped and reported, and is not an error. |
 | `04` | `project_id[16] \|\| project_stream[32] \|\| owner_account[32] \|\| owner_account_key[32] \|\| project_op_id_key[32] \|\| epoch_count_be[2] \|\| epoch_count * (epoch_be[4] \|\| content_key[32])` | A project shared with this account, with every content key known at acceptance: epochs 1 to `epoch_count`, in order, at least one. One per project; the project and stream must not appear in any other `01` or `04` record, and the stream is not a keyring stream. |
 | `05` | `project_id[16] \|\| project_epoch_be[4] \|\| content_key[32]` | A later content key of a shared project. The next epoch after those its `04` and earlier `05` records hold; one immutable key per epoch. Not written in this version, which has no rotation; readers accept it so that the next version can. |
 | `06` | `project_id[16] \|\| state[1]` | `01` left, `02` rejoined. The latest in keyring order decides; with none, the project is joined. A record with another `state` is kept, skipped and reported, like an unknown type. |
@@ -666,7 +695,7 @@ uploaded; `sync repair` reports it and continues.
 `sync repair` for a shared project follows the
 [wire protocol](sync-wire-protocol.md#repair-with-shared-projects). It restores
 the roster from the stored signed entries, unchanged, so the hash chain that
-other members verified still holds. Repair also publishes the account card
+other members verified still holds. Repair also publishes the key bundle
 again and posts again any invitation that is persisted and not yet accepted.
 
 If the relay returns a different envelope for the ID of an op the device holds,
@@ -677,11 +706,14 @@ held op was displaced by another account's envelope, and names the signer.
 
 Add to the tests above:
 
-- **Key encapsulation:** the X-Wing and ML-KEM-768 vectors; a public key of the
+- **Key encapsulation:** the X-Wing vectors of revision 06 and NIST's
+  ML-KEM-768 vectors; a public key of the
   wrong length and one that fails the modulus check.
-- **Card and code:** a card with each link of its chain broken; share codes with
-  each kind of error; two devices racing to write type `03`; a card published
-  by a second device after the first.
+- **Key bundle and code:** a bundle with each link of its chain broken; keys out
+  of order, repeated, none supported, and one of an unknown `alg` beside `01`;
+  a verified bundle followed by one that drops or changes a key; share codes
+  with each kind of error; two devices racing to write type `03`; a bundle
+  published by a second device after the first.
 - **Roster:** a wrong index, `prev`, signer, duplicate account, duplicate person
   ID, decreasing epoch, a second `01`, and an unknown type; two owner devices
   racing to append; a truncated roster, a head below the verified one, and two

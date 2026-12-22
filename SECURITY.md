@@ -11,7 +11,7 @@ is specified, implemented and tested.
   the standards behind them.
 
 **Status.** Tracker is in limited alpha. Its sync has **not had an independent
-security review**. One is required before general availability (TRK-113). Until
+security review**. One is required before general availability. Until
 then, treat the claims below as the design's intent, checked by the tests
 listed, and not as an audited guarantee.
 
@@ -302,7 +302,7 @@ Stated in the specifications, collected here:
 
 ### Sharing (designed, not built)
 
-The [sharing design](docs/2026-12-21-sharing-design.md) and the proposed
+The [sharing design](docs/2026-12-21-sharing-design.md) and the accepted
 [specification sections](docs/sync-encryption.md#sharing) add people to this
 model: share codes, an owner-signed roster, invitations sealed with a hybrid
 post-quantum key encapsulation (X-Wing), and authorship rules that the client

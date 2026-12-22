@@ -11,7 +11,7 @@ task titles.
   to the primary source.
 - "Not" lists words to avoid for that meaning.
 - Entries marked *(sharing)* belong to milestone M4. Their specification is
-  proposed and not yet built.
+  accepted and not yet built.
 
 The [bibliography](#bibliography) collects the sources.
 
@@ -21,11 +21,6 @@ The [bibliography](#bibliography) collects the sources.
 phrase. Identified by the sync account ID. A store that never enables sync has
 a local account ID only. Not: user, login. See
 [ADR 0004](adr/0004-sync-identities.md).
-
-**Account card** *(sharing)*. A person's public encryption key and person ID,
-signed by one of their devices and held by the relay. An owner verifies it
-against a share code before inviting. See
-[encryption specification](sync-encryption.md#account-encryption-key-and-card).
 
 **Activity log.** The history of a project: a query over its ops and the
 superseded values in `field_meta`, not a separate table. See
@@ -82,6 +77,14 @@ invitee a project's keys. Not: invite code.
 **Invite code.** A single-use code that a relay may require to **create an
 account**. It has nothing to do with sharing a project. See
 [self-hosting](self-hosting.md#invite-codes).
+
+**Key bundle** *(sharing)*. A person's public encryption keys, one for each
+algorithm, with their person ID, signed as a whole by one of their devices and
+held by the relay. An owner verifies it against a share code before inviting.
+Unlike the prekey bundles of the Signal protocol, it holds a long-lived key and
+no one-time keys, so it gives no forward secrecy. In code: `KeyBundle`. Not:
+account card, certificate. See
+[encryption specification](sync-encryption.md#account-encryption-key-and-key-bundle).
 
 **Key epoch.** The number of a project's content key, from 1. A new epoch means
 a new key; old epochs stay readable. In code: `key_epoch` in `Envelope`.

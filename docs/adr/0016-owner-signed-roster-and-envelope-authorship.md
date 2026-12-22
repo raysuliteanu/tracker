@@ -10,7 +10,7 @@ A shared project needs an authority for who its members are, a way for the
 relay to grant access without reading content, and a way for every member to
 check who wrote each op. Today an op carries an actor that nothing
 authenticates, and the envelope signature proves only that a device of the
-account uploaded it. [Architecture §9.5](../architecture.md#95-sharing-fit-not-built-in-v1)
+account uploaded it. [Architecture §9.5](../architecture.md#95-sharing-m4)
 sketched membership as reserved op kinds inside the encrypted stream.
 
 ## Decision

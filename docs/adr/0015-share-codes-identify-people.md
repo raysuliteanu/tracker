@@ -56,4 +56,6 @@ and travel encrypted. PRD §10.2, §10.3 and architecture §8.3 change.
 
 ## Links
 
-- [Sharing design §6.3](../2026-12-21-sharing-design.md#63-identity-the-account-card)
+- [Sharing design §6.3](../2026-12-21-sharing-design.md#63-identity-the-key-bundle)
+- Since 2026-12-21 the "account card" named above is called the **key bundle**;
+  see the [glossary](../glossary.md).

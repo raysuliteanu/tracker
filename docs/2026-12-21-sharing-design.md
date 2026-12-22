@@ -1,7 +1,7 @@
 # Sharing design
 
 **Status:** Approved by the owner 2026-12-21. Tracked by TRK-60; tasks are in Tracker under the `m4` label. Decisions are recorded in ADRs [0014](adr/0014-sharing-before-web-ui.md) to [0017](adr/0017-one-hybrid-encryption-key-per-account.md).
-**Inputs:** [PRD §10](prd.md#10-sharing-designed-in-v1-shipped-later), [architecture §9.5](architecture.md#95-sharing-fit-not-built-in-v1), the [encryption specification](sync-encryption.md), the [wire protocol](sync-wire-protocol.md), ADRs [0004](adr/0004-sync-identities.md) and [0005](adr/0005-account-identity-and-inbox.md).
+**Inputs:** [PRD §10](prd.md#10-sharing-designed-in-v1-shipped-in-m4), [architecture §9.5](architecture.md#95-sharing-m4), the [encryption specification](sync-encryption.md), the [wire protocol](sync-wire-protocol.md), ADRs [0004](adr/0004-sync-identities.md) and [0005](adr/0005-account-identity-and-inbox.md).
 **Scope:** the design of sharing as a whole, and Phase 1 in enough detail to plan. Phases 2 and 3 are outlined so that Phase 1 does not block them. Exact byte frames and routes are written into the two specifications as the first tasks of the milestone, as M2 did.
 
 ## 1. Intent
@@ -89,7 +89,7 @@ The owner chose A on 2026-12-21.
 | Owner | The person whose account owns the project's stream. One per project. |
 | Member | A person on the project's roster who is not the owner. "Members" in user-facing text includes the owner. |
 | Share code | A person's account ID, encoded for copying. Public, not secret. |
-| Account card | A person's public encryption key and person ID, signed by one of their devices, held by the relay. |
+| Key bundle | A person's public encryption keys (one in Phase 1) and person ID, signed as a whole by one of their devices, held by the relay. |
 | Roster | The owner-signed list of a project's members, in its own stream on the relay. |
 | Mailbox | A per-account queue on the relay where an owner leaves a wrapped invitation. |
 
@@ -126,7 +126,7 @@ tracker share leave youtube  # Dana only: stops syncing it on her devices
 tracker share rejoin youtube
 ```
 
-- `share id` enables nothing by itself beyond publishing the account card. It fails with a usage error if sync is not enabled or no name is set, and says what to run.
+- `share id` enables nothing by itself beyond publishing the key bundle. It fails with a usage error if sync is not enabled or no name is set, and says what to run.
 - `share invite` checks that the code names an account on this relay, and otherwise says that the person must sync with this relay first.
 - `share invite` prints the two warnings above. With `--json` they are fields.
 - `share accept` needs the inviter's share code: `tracker share accept 1 --from <code>`. Without it the command refuses, unless the inviter already owns a project this person has joined or `--unverified` is given. Otherwise the relay, which sees that an owner added someone, could send its own invitation in the owner's name and read what the invitee writes. So two people who share exchange codes both ways.
@@ -136,16 +136,16 @@ tracker share rejoin youtube
 - Only the owner can invite. Members cannot rename, archive, re-key or change the ranking mode of the project; the command fails with the conflict exit code and names the owner.
 - Every command has `--json`, and none prompts.
 
-### 6.3 Identity: the account card
+### 6.3 Identity: the key bundle
 
 Each account that shares or is shared with has one hybrid encryption keypair: X25519 with ML-KEM-768, combined by the X-Wing construction (crates in §11).
 
 - The first sharing command on any of a person's devices generates a random 32-byte seed for it and appends it to the person's keyring as a new record type, with the usual conditional append. Every device of that person then derives the same keypair. A second, different seed record is a keyring error, as for the person record.
-- The device then publishes the **account card** to the relay: the encryption public key, the person ID, the device ID, and a signature by that device. Anyone verifying a card checks three things in order: the account public key hashes to the account ID they were given; the device certificate is signed by that account key; the card is signed by that device. The relay therefore cannot substitute a key for a share code.
-- No recovery phrase is needed, because any enrolled device already acts for its owner (the M2 trust model). A compromised device could publish a card first. That is inside the existing limit: such a device already reads everything.
-- A card is immutable in Phase 1. A different card for the same account is refused by the relay and treated as a relay fault by clients.
+- The device then publishes the **key bundle** to the relay: the encryption public key, the person ID, the device ID, and a signature by that device. Anyone verifying a key bundle checks three things in order: the account public key hashes to the account ID they were given; the device certificate is signed by that account key; the card is signed by that device. The relay therefore cannot substitute a key for a share code.
+- No recovery phrase is needed, because any enrolled device already acts for its owner (the M2 trust model). A compromised device could publish a key bundle first. That is inside the existing limit: such a device already reads everything.
+- A key bundle only grows. It holds one key per algorithm, and Phase 1 defines one algorithm, so one key. A later algorithm is added beside it; no key is changed or removed. The relay refuses a bundle that does not extend the stored one, and a client that has verified a bundle treats one that does not extend it as a relay fault. A sender uses the strongest algorithm it supports in the bundle. Because the list is signed as a whole and never shrinks, the relay cannot make a sender fall back to a weaker algorithm.
 - The share code is `tracker-share-1-` followed by the account ID and a short checksum in base32, in groups joined by `-` so that it is one word in a shell. The version leaves room for a code that also carries a relay address in Phase 3.
-- The display name is not in the card, since the relay would see it. It travels inside the project (§6.7) and inside invitations.
+- The display name is not in the key bundle, since the relay would see it. It travels inside the project (§6.7) and inside invitations.
 
 The static key gives no forward secrecy: someone who later obtains a person's keyring key and has recorded the relay's data can open old invitations. The keyring key already has that property for everything else.
 
@@ -158,7 +158,7 @@ A shared project has a **roster** on the relay, addressed by the owning account 
 - The Phase 1 record is **add**: the member's account ID, account public key, person ID, and the project's key epoch at that moment. Phase 2 adds **remove** with the new epoch. Unknown record types stop the stream for that client with an "upgrade needed" report; they are never skipped, because skipping a removal would be unsafe.
 - The relay accepts an entry only from a device of the owning account, with a valid signature, the next index, and an `if_head` that matches, exactly as for the keyring. So two of the owner's devices cannot fork the roster: the loser refreshes and retries.
 - Clients verify every entry against the owner's account key, the index sequence and the hash chain, and keep the verified roster locally. The relay cannot add a member or reorder entries. It can withhold the newest entries, which is the existing limit that a relay can withhold records.
-- Person IDs must be unique in a roster, and the owner's client refuses to add a card whose person ID is already there. Otherwise a member could claim the owner's person ID and sign changes that display as the owner's. One consequence: a member who starts over with a new account after a leaked phrase keeps their person ID through the import, so they cannot be invited again until Phase 2 can remove the old account.
+- Person IDs must be unique in a roster, and the owner's client refuses to add a key bundle whose person ID is already there. Otherwise a member could claim the owner's person ID and sign changes that display as the owner's. One consequence: a member who starts over with a new account after a leaked phrase keeps their person ID through the import, so they cannot be invited again until Phase 2 can remove the old account.
 - The relay derives its access rule from the roster: the accounts on it may read the project stream and the roster, write to the project stream, and fetch the device records of the other accounts on it. A stream outside a caller's access stays indistinguishable from one that does not exist.
 - The owner's other devices learn that a project is shared from a keyring record that the inviting device writes first, so the keyring stays the authority on what a device syncs. An envelope signed by an unknown device triggers a roster refresh before it is treated as a relay fault.
 
@@ -168,7 +168,7 @@ Routes gain a way to name the owning account of a stream, since the relay curren
 
 To invite, the owner's device:
 
-1. Fetches and verifies the invitee's account card from the share code.
+1. Fetches and verifies the invitee's key bundle from the share code.
 2. Appends the **add** entry to the roster.
 3. Encapsulates to the invitee's encryption key, derives an AEAD key from the shared secret with HKDF, and seals an invitation: the project ID, the project stream ID, every epoch's content key, the project's op-ID key, the project's name, and the owner's display name. The associated data binds the sender account, the recipient account and the stream.
 4. Signs it with the device key and posts it to the invitee's mailbox.
@@ -243,20 +243,20 @@ Without sync, "me" is the store's local account ID, which is what ops already us
 
 ### 6.10 The relay
 
-- New stored data: account cards, roster streams and a derived membership table, and mailbox items. No new plaintext about tasks or projects. The AC-27 database test is extended with a shared scenario that also seeds display names.
+- New stored data: key bundles, roster streams and a derived membership table, and mailbox items. No new plaintext about tasks or projects. The AC-27 database test is extended with a shared scenario that also seeds display names.
 - Stored bytes of a shared stream count against the owner's quota. The rate of new ops counts against the account that pushes. A full owner quota returns the existing `quota_exceeded` to a member, and the member's ops wait in the outbox.
 - `GET /v1/info` gains a field saying that the relay supports sharing. A client talking to an older relay fails `share` commands with a clear message and makes no other request.
 - New routes are additions to `/v1`. Existing routes and frames do not change meaning, so a 0.2.x client that shares nothing keeps working against a newer relay.
 - **Upgrade every device before sharing.** A 0.2.x device of the owner that meets a member's envelope cannot find the signer, reports a relay fault and stops pulling that project until it is upgraded; its cursor is kept, so it resumes afterwards. It gets an "upgrade may be needed" notice earlier, from the new keyring record that the first sharing command writes. `share id` and `share invite` say this, the user guide says it, and no 0.2.x patch release is planned: these are alpha releases with few users.
 - Logs record decisions, not relationships ([relay issues](relay-issues.md)): an access refusal is logged with shortened IDs, and no log line pairs an owner with a member.
-- `tracker-server` still depends only on `tracker-proto`. It verifies roster, card and mailbox signatures with `ed25519-dalek` and never sees the encryption key's private half or any shared secret.
+- `tracker-server` still depends only on `tracker-proto`. It verifies roster, key bundle and mailbox signatures with `ed25519-dalek` and never sees the encryption key's private half or any shared secret.
 
 ### 6.11 Local store and crates
 
 - `tracker-store`: tables for the verified roster, the shared-project mapping, kept envelopes, the signer account of each op in a shared project, mailbox state, and the local project alias; a `people` view table filled by the fold. One forward-only schema version. All of them are sync tables or droppable view tables; the log format does not change.
 - `tracker-core`: the `member.set` kind and its fold, the eligibility rule, and the ranking explanation. No clock, no I/O.
 - `tracker-crypto`: the hybrid KEM behind a small interface, invitation sealing and opening, with known-answer and negative tests. No I/O.
-- `tracker-proto`: roster, card and mailbox frames and wire types, with vectors.
+- `tracker-proto`: roster, key bundle and mailbox frames and wire types, with vectors.
 - `tracker-sync`: the engine rules of §6.6, roster and mailbox sync, and the invite and accept flows, each resumable.
 - `tracker-app`: person lookup, assignment, and the calls the CLI and TUI share.
 - `tracker-cli`: the `share`, `assign` and `unassign` commands and the new options. `skills/tracker/SKILL.md`, `USER_GUIDE.md` and the JSON schemas change in the same tasks.
@@ -272,7 +272,7 @@ Added to the encryption specification's threat model:
 
 | Threat | Result |
 | --- | --- |
-| The relay substitutes a key during an invitation | Detected: the card must chain to the share code |
+| The relay substitutes a key during an invitation | Detected: the key bundle must chain to the share code |
 | The relay adds an account to a roster, or reorders it | Detected: owner signatures, indexes and the hash chain |
 | The relay withholds roster entries or invitations | Possible, as for any record; the effect is delay or denial, not disclosure |
 | A member forges another member's change | Rejected by every honest client (§6.6) |
@@ -326,7 +326,7 @@ New acceptance criteria are added to the PRD with the revision in §10.
 | [PRD](prd.md) | §4, §12, §15: sharing before the web UI. §7.1: eligibility. §10: phases, share codes in place of email, invitations that cannot be withdrawn in Phase 1. §11: what the relay sees. S-1 stays. New acceptance criteria for Phase 1. |
 | [Architecture](architecture.md) | §4 diagram and crate list, §5.2 op kinds, §8 (roster streams, mailbox, access), §9.2, §9.3 and §9.5, §12, §15. OPEN-18 resolved. |
 | [ARCHITECTURE.md](../ARCHITECTURE.md), [README](../README.md) | Milestone order; the overview's sharing paragraph. |
-| [Encryption specification](sync-encryption.md) | Threat model, the account card, the roster, invitations, new keyring types, the authorship rules, kept envelopes. |
+| [Encryption specification](sync-encryption.md) | Threat model, the key bundle, the roster, invitations, new keyring types, the authorship rules, kept envelopes. |
 | [Wire protocol](sync-wire-protocol.md) | New objects and routes, access rules, quotas, `Info`. |
 | [Implementation plan](implementation-plan.md) | §2 table and the outlines of M4 and M5. Task detail lives in Tracker. |
 | ADRs | New: milestone order; share codes as identity; the roster and envelope authorship; one hybrid encryption key per account. Each updates the index. |
@@ -354,7 +354,7 @@ A throwaway spike (Opus 5.5, 2026-12-21) compared implementations of X-Wing (X25
 Limits to record in the encryption specification and to put before the reviewer:
 
 - **No independent audit** of `x-wing` or `ml-kem` exists, by their own READMEs. This is review evidence of the same kind as the M2 table's weaker rows, and it is the largest item the independent review must cover.
-- **X-Wing is an Internet-Draft** (`draft-connolly-cfrg-xwing-kem`, revision 11, an independent submission, not a CFRG document). The crate implements revision 06; the test vectors of 06 and 11 are byte-identical. The account card and the invitation therefore carry an algorithm tag, so a changed final version can be added beside this one.
+- **X-Wing is an Internet-Draft** (`draft-connolly-cfrg-xwing-kem`, revision 11, an independent submission, not a CFRG document). The crate implements revision 06; the test vectors of 06 and 11 are byte-identical. Algorithm `01` is therefore pinned to revision 06, and the key bundle and the invitation carry an algorithm tag, so a changed final version can be added beside this one without replacing any key.
 - **Deterministic encapsulation is a hidden API** in 0.1.1 (`encapsulate_deterministic`). Pin the version, and prefer `encapsulate_with_rng` with an adapter that serves exactly 64 bytes drawn beforehand, which uses only public API.
 - **Low-order X25519 input.** The default key type accepts a non-contributory X25519 share, as the draft permits, because the ML-KEM part still protects the secret. Use the default; say so in the specification.
 - NIST's ML-KEM-768 vectors were not run in the spike, only the X-Wing vectors. Add them to the known-answer tests.

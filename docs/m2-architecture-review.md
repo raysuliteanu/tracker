@@ -52,7 +52,7 @@ M2-B.1 (crate skeleton), M2-B.2 (recovery phrase), M2-B.4 (AEAD) and M2-B.5 (sig
 
 #### S1. The keyring record can't be extended
 
-The plaintext is "exactly" project, stream, epoch and key. It has no type field, and any other content is invalid. But [architecture §9.5](architecture.md#95-sharing-fit-not-built-in-v1) puts standing access grants in this stream. Device names, revocations and an Inbox identity (W4) would need it too. Adding any of them later means a new envelope version that older clients reject, which breaks the "no rework for sharing" driver (D5).
+The plaintext is "exactly" project, stream, epoch and key. It has no type field, and any other content is invalid. But [architecture §9.5](architecture.md#95-sharing-m4) puts standing access grants in this stream. Device names, revocations and an Inbox identity (W4) would need it too. Adding any of them later means a new envelope version that older clients reject, which breaks the "no rework for sharing" driver (D5).
 
 **Change:** start the plaintext with `record_type[1]`. Type `01` is today's record. A client that meets an authentic but unknown type keeps it, skips it, advances the cursor and warns. A malformed type `01` record stays an error.
 
