@@ -1131,8 +1131,8 @@ change made by a command, another TUI or sync shows up within a second.
 
 ```text
 ┌ [1] Projects ──────┐┌ [3] Next: mine and unassigned ─┐┌ [4] INBOX-1 ─────────┐
-│▸ All projects 3    ││INBOX-1  Inbox  Write the report││Write the report      │
-│  Inbox 2           ││WOR-1    Work   Plan the release││Status: pending       │
+│▸ All projects 3    ││INBOX-1 Inbox  Write the report ││Write the report      │
+│  Inbox 2           ││WOR-1   Work   Plan the release ││Status: pending       │
 │  Work [shared] 1   ││                                ││Priority: high        │
 └────────────────────┘│                                ││Why here              │
 ┌ [2] Views ─────────┐│                                ││  Priority: high (300)│

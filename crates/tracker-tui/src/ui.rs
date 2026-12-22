@@ -9,6 +9,7 @@ use ratatui::{
 };
 use tracker_app::{dates::format_date, ids::DisplayIds, people::person_name};
 use tracker_core::TaskStatus;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
     App, MIN_HEIGHT, MIN_WIDTH,
@@ -271,6 +272,13 @@ fn entry_item<'a>(theme: &Theme, label: &str, count: &str, active: bool) -> List
 fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let names = DisplayIds::new(&app.view, &app.aliases);
     let show_project = app.scope == Scope::AllProjects;
+    // As wide as the widest name, so titles line up whatever the keys' length.
+    let name_width = app
+        .rows
+        .iter()
+        .map(|row| names.get(row.task).width())
+        .max()
+        .unwrap_or(0);
     let items: Vec<_> = app
         .rows
         .iter()
@@ -278,7 +286,7 @@ fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             let task = app.view.tasks.get(&row.task)?;
             let name = names.get(task.id);
             let mut spans = vec![Span::styled(
-                format!("{name:<9}"),
+                format!("{} ", fit(&name, name_width)),
                 if row.blocked {
                     theme.blocked()
                 } else {
@@ -291,7 +299,7 @@ fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                     .projects
                     .get(&task.project)
                     .map_or("", |p| p.name.as_str());
-                spans.push(Span::styled(format!("{project:<10.10} "), theme.dim()));
+                spans.push(Span::styled(format!("{} ", fit(project, 10)), theme.dim()));
             }
             spans.push(Span::raw(task.title.clone()));
             if let Some(assignee) = task.assignee {
@@ -317,6 +325,23 @@ fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         .highlight_style(theme.selected(app.focus == Focus::Tasks));
     let mut state = ListState::default().with_selected((!app.rows.is_empty()).then_some(app.row));
     frame.render_stateful_widget(list, area, &mut state);
+}
+
+/// `text` cut and padded to `width` terminal cells; `format!` padding counts
+/// characters, and a wide character takes two cells.
+fn fit(text: &str, width: usize) -> String {
+    let mut fitted = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let cells = c.width().unwrap_or(0);
+        if used + cells > width {
+            break;
+        }
+        fitted.push(c);
+        used += cells;
+    }
+    fitted.extend(std::iter::repeat_n(' ', width - used));
+    fitted
 }
 
 fn render_detail(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
@@ -534,9 +559,9 @@ mod tests {
         let text = draw_wide(&app);
         assert!(text.contains("[3] Next: everyone's tasks"), "{text}");
         for row in [
-            "WK-1     Work       Mine  @me",
-            "WK-2     Work       Dana's  @Dana",
-            "WK-3     Work       Nobody's  @unknown person (abababab)",
+            "WK-1    Work       Mine  @me",
+            "WK-2    Work       Dana's  @Dana",
+            "WK-3    Work       Nobody's  @unknown person (abababab)",
         ] {
             assert!(text.contains(row), "{row}: {text}");
         }
@@ -555,7 +580,7 @@ mod tests {
         app.reload().expect("reload");
         press(&mut app, KeyCode::Char('E'));
         let text = draw_wide(&app);
-        assert!(text.contains("JOB-1    Work       Mine  @me"), "{text}");
+        assert!(text.contains("JOB-1   Work       Mine  @me"), "{text}");
         assert!(!text.contains("WK-1"), "{text}");
         select(&mut app, "JOB-2");
         assert!(draw_wide(&app).contains("JOB-2"));
@@ -701,6 +726,74 @@ mod tests {
         // Zoomed, so no timestamps from the detail column.
         app.zoomed = true;
         insta::assert_snapshot!(draw(&app, 100, 24));
+    }
+
+    /// The cells of row `y` of a drawn buffer, and where `text` starts in
+    /// them, counted in terminal cells.
+    fn cell_column(buffer: &ratatui::buffer::Buffer, y: u16, text: &str) -> Option<u16> {
+        let symbols: Vec<&str> = (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        let wanted: Vec<String> = text.chars().map(String::from).collect();
+        symbols
+            .windows(wanted.len())
+            .position(|window| window.iter().zip(&wanted).all(|(a, b)| a == b))
+            .and_then(|x| u16::try_from(x).ok())
+    }
+
+    fn add_in(app: &mut App, project: &str, title: &str) {
+        tracker_app::tasks::add_task(
+            &mut app.context,
+            tracker_app::tasks::NewTask {
+                project: Some(project.to_owned()),
+                title: title.to_owned(),
+                ..Default::default()
+            },
+        )
+        .expect("add");
+    }
+
+    fn add_project(app: &mut App, name: &str, key: &str) {
+        tracker_app::projects::change_project(
+            &mut app.context,
+            tracker_app::projects::ProjectChange::Add {
+                name: name.to_owned(),
+                key: Some(key.to_owned()),
+            },
+        )
+        .expect("add project");
+    }
+
+    #[test]
+    fn titles_line_up_after_long_names_and_wide_project_names() {
+        let (_dir, mut app) = app();
+        add_project(&mut app, "Personal", "PERSONALAB");
+        add_project(&mut app, "日本語のプロジェクト", "JP");
+        add_in(&mut app, "Inbox", "Inbox task");
+        add_in(&mut app, "Personal", "Personal task");
+        add_in(&mut app, "日本語のプロジェクト", "Wide task");
+        app.reload().expect("reload");
+        app.zoomed = true;
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).expect("terminal");
+        terminal.draw(|frame| render(frame, &app)).expect("draw");
+        let buffer = terminal.backend().buffer();
+        let titles: Vec<_> = ["Inbox task", "Personal task", "Wide task"]
+            .iter()
+            .map(|title| {
+                (1..buffer.area.height)
+                    .find_map(|y| cell_column(buffer, y, title))
+                    .unwrap_or_else(|| panic!("{title}: {:?}", terminal.backend()))
+            })
+            .collect();
+        assert!(
+            titles.iter().all(|&x| x == titles[0]),
+            "titles start in the same cell: {titles:?}\n{}",
+            terminal.backend()
+        );
+        let text = terminal.backend().to_string();
+        assert!(text.contains("PERSONALAB-1 Personal"), "{text}");
+        // Ten cells of a name of wide characters is five of them.
+        assert!(text.contains("日本語のプ Wide task"), "{text}");
     }
 
     /// Marks Work as shared with me, as the keyring would.

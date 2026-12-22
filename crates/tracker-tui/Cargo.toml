@@ -17,6 +17,7 @@ ratatui = { version = "0.30.2", default-features = false, features = ["crossterm
 tracker-app = { version = "0.1.0", path = "../tracker-app" }
 tracker-core = { version = "0.1.0", path = "../tracker-core" }
 tracker-store = { version = "0.1.0", path = "../tracker-store" }
+unicode-width = "0.2.3"
 
 [dev-dependencies]
 insta = "1.49.0"
