@@ -99,6 +99,10 @@ Never run `scripts/release --release` unless the user asks for a release. Withou
 
 ## After every push
 
+The owner pushes with `jj-push [bookmark]`, a script on their `PATH` (kept in
+their dotfiles, not in this repository): it moves the bookmark, `main` by
+default, to `@-` and pushes it. Push only when the user asks.
+
 1. Use `gh run list --branch <branch> --commit <sha>` to find the GitHub
    Actions CI runs for the pushed commit, not an earlier run. If a run has not
    appeared yet, check again.

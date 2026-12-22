@@ -61,6 +61,13 @@ for tool in jj git git-cliff just cargo perl; do
     fi
 done
 
+# jj-push is not part of this repository: it moves a bookmark to @- and pushes
+# it, and each developer keeps it on PATH.
+if ! command -v jj-push >/dev/null 2>&1; then
+    printf 'error: jj-push not found on PATH; see CONTRIBUTING.md, Releasing\n' >&2
+    exit 1
+fi
+
 if ! jj root >/dev/null 2>&1; then
     printf 'error: must be run inside a jj repository\n' >&2
     exit 1
@@ -119,7 +126,7 @@ if "$DRY_RUN"; then
     printf '  git-cliff --tag %s --output CHANGELOG.md\n' "$TAG"
     printf '  just ci\n'
     printf '  jj commit -m "chore: release %s"\n' "$TAG"
-    printf '  scripts/jj-push main\n'
+    printf '  jj-push main\n'
     printf '  jj tag set %s -r main\n' "$TAG"
     printf '  jj git push --tag %s\n' "$TAG"
     printf '  # the tag push starts the release workflow, which creates the GitHub release\n'
@@ -169,7 +176,7 @@ just ci || rollback "just ci failed"
 jj commit -m "chore: release $TAG" || rollback "the release commit failed"
 
 printf '\nPushing main...\n'
-scripts/jj-push main || rollback "pushing main failed"
+jj-push main || rollback "pushing main failed"
 
 # main now points at the signed, pushed release commit.
 jj tag set "$TAG" -r main
