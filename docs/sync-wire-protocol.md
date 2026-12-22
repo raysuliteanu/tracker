@@ -377,12 +377,16 @@ zero at index 1; a valid signature by an enrolled device of `owner`; a known
 record type that meets the conditions in the encryption specification, including
 no repeated account or person ID and a non-decreasing epoch; and `if_head` equal
 to the current head, else `409 head_changed`. An unknown record type is
-`400 unsupported_version`. Append the entry and update the membership and the
-roster epoch that the relay derives from it.
+`400 unsupported_version`, as is a version other than 1; every other failure
+is `400 invalid_request`. Check `if_head` before the entry's own index, so that
+the loser of a race is told to refresh. Append the entry and update the
+membership and the roster epoch that the relay derives from it.
 
 An entry proves itself, since an owner's device signed it and it names its place
 in the chain. So the bearer need not be the owner: any account that the roster
-lists, or that the entry adds, may append the next entry. This lets a member
+lists, or that the entry adds, may append the next entry. An account that is
+not yet listed is in scope only when its entry verifies or equals the stored
+one; otherwise it is answered as for a missing roster. This lets a member
 return entries that a restored relay has lost, and keeps an owner's device with
 a shorter stored copy from starting a different chain.
 
