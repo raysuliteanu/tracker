@@ -7,7 +7,12 @@ local M = {}
 M.options = {
   keymaps = true,
   prefix = "<leader>T",
-  picker_keys = { start = { "s", "<A-s>" }, done = { "d", "<A-x>" } },
+  picker_keys = {
+    start = { "s", "<A-s>" },
+    done = { "d", "<A-x>" },
+    assign = { "a", "<A-a>" },
+    unassign = { "u", "<A-u>" },
+  },
 }
 
 local function notify_error(message)
@@ -49,6 +54,12 @@ local function lines(text)
   return vim.split(text:gsub("\n+$", ""), "\n", { plain = true })
 end
 
+--- Whether `text` is a task name, such as TRK-12, trk-12.5c, or YC2-3 for a
+--- shared project with a local alias.
+local function is_task_name(text)
+  return text:match("^[A-Za-z][A-Za-z0-9]*%-%d+$") ~= nil or text:match("^[A-Za-z][A-Za-z0-9]*%-%d+%.%x+$") ~= nil
+end
+
 --- The task name under the cursor, such as TRK-12 or trk-12.5c, or nil.
 ---@return string|nil
 function M.task_under_cursor()
@@ -71,7 +82,7 @@ function M.task_under_cursor()
   end
 end
 
-local pick_from
+local pick_from, show_picker
 
 --- Calls `action(task)` with `task`, the name under the cursor, or a task
 --- chosen in the next picker, where choosing it runs `action` (`verb` names
@@ -118,15 +129,50 @@ function M.add_selection()
   end)
 end
 
+--- Calls `callback` with who made task `name` when its project is shared,
+--- from the activity log, since task JSON does not say; else with nil.
+local function made_by(name, callback)
+  cli.run({ "activity", name }, { json = true }, function(r)
+    if not r.ok then
+      return callback(nil)
+    end
+    local log = r.data.result.data
+    require("tracker.people").of(log.project, function(people)
+      if not people then
+        return callback(nil)
+      end
+      for _, entry in ipairs(log.entries) do
+        for _, change in ipairs(entry.changes or {}) do
+          if change.change == "task_created" then
+            return callback(entry.actor_name)
+          end
+        end
+      end
+      callback(nil)
+    end)
+  end)
+end
+
 ---@param task string|nil
 function M.view(task)
   with_task(task, "view", function(name)
     cli.run({ "view", name }, {}, function(r)
-      if r.ok then
-        require("tracker.float").show("Tracker: " .. name, lines(r.stdout))
-      else
-        notify_error(r.error)
+      if not r.ok then
+        return notify_error(r.error)
       end
+      local text = lines(r.stdout)
+      made_by(name, function(who)
+        if who then
+          local at = #text + 1
+          for i, line in ipairs(text) do
+            if line:find("^Assigned to:") then
+              at = i + 1
+            end
+          end
+          table.insert(text, at, string.format("%-20s%s", "Made by:", who))
+        end
+        require("tracker.float").show("Tracker: " .. name, text)
+      end)
     end)
   end)
 end
@@ -144,6 +190,55 @@ end
 function M.done(task, after)
   with_task(task, "finish", function(name)
     run_and_notify({ "done", name }, after)
+  end)
+end
+
+--- Offers the people of task `name`'s project in a picker and calls
+--- `callback` with how to name the one chosen to tracker assign.
+local function choose_person(name, callback)
+  local people = require("tracker.people")
+  cli.run({ "view", name }, { json = true }, function(r)
+    if not r.ok then
+      return notify_error(r.error)
+    end
+    people.of(r.data.result.data.project, function(found, failed)
+      if found == nil then
+        return notify_error(failed.error)
+      end
+      local choices = found or { { me = true } }
+      vim.ui.select(choices, {
+        prompt = "Tracker: assign " .. name .. " to",
+        format_item = people.choice,
+      }, function(person)
+        if person then
+          callback(people.argument(choices, person))
+        end
+      end)
+    end, true)
+  end)
+end
+
+--- Assigns the task to `person`: me, a display name or a share code prefix.
+--- Without one, picks from the people of the task's project.
+---@param task string|nil
+---@param person string|nil
+---@param after fun()|nil called once tracker succeeds
+function M.assign(task, person, after)
+  with_task(task, "assign", function(name)
+    if person and person ~= "" then
+      return run_and_notify({ "assign", "--", name, person }, after)
+    end
+    choose_person(name, function(chosen)
+      run_and_notify({ "assign", "--", name, chosen }, after)
+    end)
+  end)
+end
+
+---@param task string|nil
+---@param after fun()|nil called once tracker succeeds
+function M.unassign(task, after)
+  with_task(task, "unassign", function(name)
+    run_and_notify({ "unassign", "--", name }, after)
   end)
 end
 
@@ -170,6 +265,7 @@ function pick_from(args, title, confirm)
   if M.session_project then
     title = title .. " (" .. M.session_project .. ")"
   end
+  local people = require("tracker.people")
   cli.run(args, { json = true }, function(r)
     if not r.ok then
       return notify_error(r.error)
@@ -177,27 +273,53 @@ function pick_from(args, title, confirm)
     if #r.data.result.data == 0 then
       return vim.notify("no tasks", vim.log.levels.INFO, { title = "Tracker" })
     end
-    require("tracker.picker").pick(title, r.data.result.data, {
-      view = confirm or function(item)
-        M.view(item.name)
-      end,
-      start = function(item, after)
-        M.start(item.name, after)
-      end,
-      done = function(item, after)
-        M.done(item.name, after)
-      end,
-    }, function(done)
-      cli.run(args, { json = true }, function(again)
-        done(again.ok and again.data.result.data or {})
-      end)
+    people.annotate(r.data.result.data, function(tasks)
+      show_picker(title, tasks, args, confirm)
     end)
   end)
 end
 
---- Open tasks in rank order, in a picker.
-function M.next()
-  pick_from({ "next" }, "Tracker: next")
+--- Shows `tasks`, fetched with `args`, in the picker.
+function show_picker(title, tasks, args, confirm)
+  local people = require("tracker.people")
+  require("tracker.picker").pick(title, tasks, {
+    view = confirm or function(item)
+      M.view(item.name)
+    end,
+    start = function(item, after)
+      M.start(item.name, after)
+    end,
+    done = function(item, after)
+      M.done(item.name, after)
+    end,
+    assign = function(item, after)
+      M.assign(item.name, nil, after)
+    end,
+    unassign = function(item, after)
+      M.unassign(item.name, after)
+    end,
+  }, function(done)
+    cli.run(args, { json = true }, function(again)
+      people.annotate(again.ok and again.data.result.data or {}, done)
+    end)
+  end)
+end
+
+--- Open tasks in rank order, in a picker: mine and unassigned ones, as
+--- tracker next shows them, or with `which` "--everyone" or "--for {person}".
+---@param which string|nil
+function M.next(which)
+  which = vim.trim(which or "")
+  if which == "" then
+    return pick_from({ "next" }, "Tracker: next")
+  elseif which == "--everyone" then
+    return pick_from({ "next", "--everyone" }, "Tracker: next (everyone)")
+  end
+  local person = which:match("^%-%-for[=%s]%s*(.-)$")
+  if person and person ~= "" then
+    return pick_from({ "next", "--for=" .. person }, "Tracker: next for " .. person)
+  end
+  notify_error("next takes --everyone or --for {person}, not " .. which)
 end
 
 ---@param text string|nil asked for when nil
@@ -284,7 +406,7 @@ function M.project(name)
   end)
 end
 
-M.subcommands = { "next", "add", "find", "view", "start", "done", "project", "config" }
+M.subcommands = { "next", "add", "find", "view", "start", "done", "assign", "unassign", "project", "config" }
 
 --- Runs `:Tracker {subcommand} [args]`; no subcommand means next.
 ---@param args string the text after :Tracker
@@ -292,7 +414,15 @@ function M.command(args)
   local sub, rest = args:match("^%s*(%S*)%s*(.-)%s*$")
   rest = rest ~= "" and rest or nil
   if sub == "" or sub == "next" then
-    return M.next()
+    return M.next(rest)
+  elseif sub == "assign" then
+    -- The task first, when there is one, then the person, who may have
+    -- spaces in their name.
+    local first, person = (rest or ""):match("^(%S+)%s*(.-)$")
+    if first and is_task_name(first) then
+      return M.assign(first, person)
+    end
+    return M.assign(nil, rest)
   elseif sub == "config" then
     return M.config()
   elseif vim.tbl_contains(M.subcommands, sub) then

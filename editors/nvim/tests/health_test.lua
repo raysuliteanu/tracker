@@ -68,4 +68,23 @@ return {
     local r = run_check()
     h.ok(find(r, "warn", "vim.ui.select"), vim.inspect(r))
   end,
+
+  a_build_with_assign_meets_the_minimum_version = function(h)
+    h.home()
+    local r = run_check()
+    h.ok(find(r, "ok", "0.3.0"), "names the minimum version: " .. vim.inspect(r))
+    h.eq(count(r, "warn") - (find(r, "warn", "vim.ui.select") and 1 or 0), 0, vim.inspect(r))
+  end,
+
+  an_older_tracker_is_a_warning_naming_the_minimum = function(h)
+    h.home()
+    h.fake({
+      { args = "version", stdout = "tracker 0.2.0 (54e75ad)" },
+      { args = "help assign", stderr = "error: unrecognized subcommand 'assign'", code = 2 },
+    })
+    local r = run_check()
+    local w = find(r, "warn", "0.3.0")
+    h.ok(w and w.msg:find("tracker 0.2.0", 1, true) and w.msg:find("assign", 1, true), vim.inspect(r))
+    h.eq(count(r, "error"), 0, vim.inspect(r))
+  end,
 }

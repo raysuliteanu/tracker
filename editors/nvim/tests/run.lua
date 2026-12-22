@@ -45,6 +45,42 @@ function h.last()
   return h.notifications[#h.notifications]
 end
 
+--- Replaces tracker with a script that answers the commands whose arguments
+--- contain a rule's `args` with its `stdout`, `stderr` and `code`, and runs
+--- the real tracker for the rest: for output that needs a shared project,
+--- which needs a relay. Returns a function that lists the calls so far, each
+--- as its arguments.
+---@param rules { args: string, stdout?: string, stderr?: string, code?: integer }[]
+function h.fake(rules)
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  local log = dir .. "/calls"
+  local function quote(s)
+    return "'" .. s:gsub("'", [['\'']]) .. "'"
+  end
+  local script = { "#!/usr/bin/env bash", "printf '%s\\x1f' \"$@\" >> " .. quote(log), "printf '\\n' >> " .. quote(log) }
+  for i, rule in ipairs(rules) do
+    local out, err = dir .. "/" .. i .. ".out", dir .. "/" .. i .. ".err"
+    vim.fn.writefile(vim.split(rule.stdout or "", "\n", { plain = true }), out, "b")
+    vim.fn.writefile(vim.split(rule.stderr or "", "\n", { plain = true }), err, "b")
+    table.insert(script, string.format('if [[ "$*" == *%s* ]]; then cat %s; cat %s >&2; exit %d; fi', quote(rule.args), quote(out), quote(err), rule.code or 0))
+  end
+  table.insert(script, "exec " .. quote(bin) .. ' "$@"')
+  local path = dir .. "/tracker"
+  vim.fn.writefile(script, path)
+  vim.fn.setfperm(path, "rwx------")
+  require("tracker.cli").config.cmd = path
+  return function()
+    if vim.fn.filereadable(log) == 0 then
+      return {}
+    end
+    return vim.tbl_map(function(line)
+      return vim.split(line:gsub("\31$", ""), "\31", { plain = true })
+    end, vim.fn.readfile(log))
+  end
+end
+
+
 local files = vim.fn.globpath(root .. "/tests", "*_test.lua", false, true)
 table.sort(files)
 local passed, failed = 0, 0
@@ -64,6 +100,9 @@ for _, file in ipairs(files) do
       h.home()
       if package.loaded["tracker"] then
         package.loaded["tracker"].session_project = nil
+      end
+      if package.loaded["tracker.people"] then
+        package.loaded["tracker.people"].cache = {}
       end
     end
     local ok, err = pcall(tests[name], h)

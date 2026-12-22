@@ -10,16 +10,17 @@ CONTENTS                                                    *tracker-contents*
   5. Picker ........................................... |tracker-picker|
   6. Adding from a selection ...................... |tracker-selection|
   7. Projects ....................................... |tracker-project|
-  8. Setup ............................................. |tracker-setup|
-  9. Health ........................................... |tracker-health|
+  8. People and assignment ............................ |tracker-people|
+  9. Setup ............................................. |tracker-setup|
+ 10. Health ........................................... |tracker-health|
 
 ==============================================================================
 1. INTRODUCTION                                                      *tracker*
 
-Add, list, find, view, start and finish Tracker tasks without leaving
-Neovim. The plugin runs the installed `tracker` program, so it behaves as
-the command line does: the same store, default project, date format,
-messages and errors. Nothing blocks the editor while `tracker` runs.
+Add, list, find, view, start, finish and assign Tracker tasks without
+leaving Neovim. The plugin runs the installed `tracker` program, so it
+behaves as the command line does: the same store, default project, date
+format, messages and errors. Nothing blocks the editor while `tracker` runs.
 
 Results and errors appear as notifications: the line `tracker` prints, such
 as "added INBOX-7", or its error. Warnings, such as a task already being
@@ -37,7 +38,14 @@ active, appear as warnings.
 3. COMMANDS                                    *tracker-commands* *:Tracker*
 
 :Tracker [next]         Open tasks in rank order (`tracker next`), in a
-                        picker.
+                        picker: those assigned to you and unassigned ones.
+
+:Tracker next --everyone
+                        Every open task, whoever it is assigned to.
+
+:Tracker next --for {person}
+                        The tasks assigned to {person}: me, a display name
+                        or a share code prefix (|tracker-people|).
 
 :Tracker add [title]    Add a task. Without a title, asks for one. The
                         title is passed as it is, quotes and all.
@@ -52,14 +60,27 @@ active, appear as warnings.
 
 :Tracker done [task]    Mark the task done.
 
+:Tracker assign [task] [person]                         *:Tracker-assign*
+                        Assign the task to {person}: me, a display name, or
+                        a share code prefix. Without [person], pick from the
+                        people of the task's project (|tracker-people|).
+                        Give [task] first, as a name such as YT-12; without
+                        one, the name under the cursor is used, so
+                        `:Tracker assign dana` assigns that task to Dana.
+
+:Tracker unassign [task]                              *:Tracker-unassign*
+                        Assign the task to no one.
+
 :Tracker config         Show `tracker config show` and `tracker config path`
                         together in a floating window.
 
                                                         *tracker-task-name*
-For view, start and done, [task] defaults to the task name under the
-cursor, such as TRK-12 in a commit message or a note; surrounding
-punctuation is ignored. With no name under the cursor, the next picker
-opens, and choosing a task there views, starts or finishes it.
+For view, start, done, assign and unassign, [task] defaults to the task
+name under the cursor, such as TRK-12 in a commit message or a note;
+surrounding punctuation is ignored. A shared project whose key is taken in
+your store has a local alias, and its tasks are named by it, such as YC-3:
+use the names the plugin and `tracker` show. With no name under the
+cursor, the next picker opens, and choosing a task there acts on it.
 
 ==============================================================================
 4. KEYMAPS                                                   *tracker-keymaps*
@@ -86,20 +107,27 @@ prefix with `prefix`, or turn the keymaps off with `keymaps = false`.
 ==============================================================================
 5. PICKER                                                     *tracker-picker*
 
-Each line shows a task's name and title, and the tasks blocking it, as
-`tracker next` does. In snacks.nvim's picker, the preview shows
-`tracker view` for the task under the cursor, and:
+Each line shows a task's name and title, who it is assigned to, and the
+tasks blocking it with theirs, as `tracker next` does:
+>
+    YT-3 Cut the trailer [assigned to Dana]
+    YT-4 Upload it [blocked by: Cut the trailer (Dana)]
+<
+In snacks.nvim's picker, the preview shows `tracker view` for the task
+under the cursor, and:
 
   <CR>            view the task
   s  /  <A-s>     start the task
   d  /  <A-x>     finish the task
+  a  /  <A-a>     assign the task, picking the person
+  u  /  <A-u>     unassign the task
 
-s and d act in the list's Normal mode (press <Esc> once in the search box);
-<A-s> and <A-x> (Alt) also work while typing. The picker's title shows the
-keys. After start or done the list refreshes.
+The letters act in the list's Normal mode (press <Esc> once in the search
+box); the <A-...> keys (Alt) also work while typing. The picker's title
+shows the keys. After each the list refreshes.
 
 On macOS, the <A-...> keys need the terminal to send Option as Alt (or
-Meta); otherwise use s and d. Change the keys with `picker_keys`.
+Meta); otherwise use the letters. Change the keys with `picker_keys`.
 
 Without snacks.nvim, |vim.ui.select()| lists the same tasks; choosing one
 views it.
@@ -159,7 +187,31 @@ config file or any `.tracker.toml`. view, start and done are unaffected: a
 task's name already says its project. <leader>Tp opens the picker.
 
 ==============================================================================
-8. SETUP                                                       *tracker-setup*
+8. PEOPLE AND ASSIGNMENT                                      *tracker-people*
+
+A task can be assigned to one person. In a project you have not shared,
+the only person is you, `me`. In a shared project, the people are its
+owner and members; sharing itself (share codes, invitations, leaving) is
+done with `tracker share` or the terminal UI, not in Neovim.
+
+A person is named as `tracker` names them: `me`, a display name (ignoring
+case), or a share code prefix. Lists show `me`, the display name, the
+start of the share code of someone who has not accepted yet, or "unknown
+person" for an assignee no longer among the project's people.
+
+`:Tracker assign` without a person lists the task's project's people: you,
+the owner, and who has not accepted or has left. When two people have the
+same name, the plugin names the one you chose by their share code.
+
+The view of a task in a shared project also says who made it ("Made by:").
+
+`tracker share members` gives the people. It syncs before it answers, so
+the plugin asks once per project in a Neovim session, the first time a list
+shows a task assigned in it; `:Tracker assign` asks again. Assignment needs
+tracker 0.3.0 or later (|tracker-health|).
+
+==============================================================================
+9. SETUP                                                       *tracker-setup*
 
 :Tracker works without setup. Call setup to add keymaps or change options;
 with lazy.nvim, `opts = {}` calls it. The defaults:
@@ -173,6 +225,8 @@ with lazy.nvim, `opts = {}` calls it. The defaults:
       picker_keys = {
         start = { "s", "<A-s>" },
         done = { "d", "<A-x>" },
+        assign = { "a", "<A-a>" },
+        unassign = { "u", "<A-u>" },
       },
     })
 <
@@ -184,12 +238,14 @@ lazy.nvim builds a plugin's help index only when it installs or updates it,
 and never installs a plugin from a local folder: run `:Lazy update tracker.nvim`
 once, and again after pulling changes to this help.
 ==============================================================================
-9. HEALTH                                                     *tracker-health*
+10. HEALTH                                                    *tracker-health*
 
 `:checkhealth tracker` reports whether the plugin can work: the Neovim
-version, where `tracker` was found (or that it was not), its version,
-whether its JSON output is a version this plugin reads, the config and
-database paths it uses, the `.tracker.toml` that applies in the current
-directory, if any, and whether snacks.nvim is installed.
+version, where `tracker` was found (or that it was not), its version and
+whether it is new enough for assignment (0.3.0 or later; a warning names
+what does not work when it is older), whether its JSON output is a
+version this plugin reads, the config and database paths it uses, the
+`.tracker.toml` that applies in the current directory, if any, and whether
+snacks.nvim is installed.
 
  vim:tw=78:ts=8:ft=help:norl:

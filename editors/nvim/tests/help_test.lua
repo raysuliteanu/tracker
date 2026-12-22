@@ -6,7 +6,7 @@ return {
     vim.fn.writefile(vim.fn.readfile(h.root .. "/doc/tracker.txt"), doc .. "/tracker.txt")
     vim.cmd("helptags " .. vim.fn.fnameescape(doc))
     vim.opt.rtp:prepend(vim.fn.fnamemodify(doc, ":h"))
-    for _, tag in ipairs({ "tracker", ":Tracker", "tracker-keymaps", "tracker-picker", "tracker-setup", "tracker-health", "tracker-project", ":Tracker-project", "tracker-selection" }) do
+    for _, tag in ipairs({ "tracker", ":Tracker", "tracker-keymaps", "tracker-picker", "tracker-setup", "tracker-health", "tracker-project", ":Tracker-project", "tracker-selection", ":Tracker-assign", "tracker-people" }) do
       vim.cmd("help " .. tag)
       h.ok(vim.api.nvim_buf_get_name(0):find("doc/tracker.txt$"), tag .. " opened " .. vim.api.nvim_buf_get_name(0))
       vim.cmd("helpclose")

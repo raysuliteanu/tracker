@@ -45,6 +45,9 @@ return {
         h.ok(vim.fn.maparg("s", "n") ~= "", "s is not mapped in the input window's Normal mode")
         h.ok(vim.fn.maparg("d", "n") ~= "", "d is not mapped in the input window's Normal mode")
         h.eq(vim.fn.maparg("s", "i"), "", "s must still type in Insert mode")
+        h.ok(vim.fn.maparg("a", "n") ~= "", "a (assign) is not mapped in the input window's Normal mode")
+        h.ok(vim.fn.maparg("u", "n") ~= "", "u (unassign) is not mapped in the input window's Normal mode")
+        h.ok(vim.fn.maparg("<A-a>", "i") ~= "", "<A-a> is not mapped while typing")
       end)
     end)
   end,

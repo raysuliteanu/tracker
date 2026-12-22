@@ -1,7 +1,7 @@
 # tracker.nvim
 
-Add, list, find, view, start and finish [Tracker](../../README.md) tasks
-without leaving Neovim. The plugin runs the installed `tracker` program, so it
+Add, list, find, view, start, finish and assign [Tracker](../../README.md)
+tasks without leaving Neovim. The plugin runs the installed `tracker` program, so it
 uses the same store, default project, date format, messages and errors as the
 command line, and it never blocks the editor.
 
@@ -11,7 +11,8 @@ repository while it is new; it will move to its own repository.
 ## Requirements
 
 - Neovim 0.10 or later.
-- `tracker` on your `PATH`, or named with the `cmd` option.
+- `tracker` on your `PATH`, or named with the `cmd` option. Assignment needs
+  tracker 0.3.0 or later; `:checkhealth tracker` says when it is older.
 - Optional: [snacks.nvim](https://github.com/folke/snacks.nvim), for a picker
   with previews and keys to start and finish tasks. Without it, lists use
   `vim.ui.select`.
@@ -34,18 +35,22 @@ the help. Finally, `:checkhealth tracker`.
 
 | Command | Does |
 | --- | --- |
-| `:Tracker` or `:Tracker next` | Open tasks in rank order, in a picker |
+| `:Tracker` or `:Tracker next` | Open tasks in rank order, in a picker: yours and unassigned ones |
+| `:Tracker next --everyone` | Every open task, whoever it is assigned to |
+| `:Tracker next --for {person}` | The tasks assigned to that person |
 | `:Tracker add [title]` | Add a task; without a title, asks for one |
 | `:Tracker find {text}` | Tasks whose title or notes contain the text, in a picker |
 | `:Tracker view [task]` | Show the task in a floating window |
 | `:Tracker start [task]` | Mark the task active |
 | `:Tracker done [task]` | Mark the task done |
+| `:Tracker assign [task] [person]` | Assign the task; without a person, pick from the project's people |
+| `:Tracker unassign [task]` | Assign the task to no one |
 | `:Tracker project [name]` | Set the project for this Neovim session; without a name, pick one |
 | `:Tracker config` | Show `tracker config show` and `tracker config path` |
 
 `[task]` defaults to the task name under the cursor, such as `TRK-12` in a
-commit message; with none there, the next picker opens, and choosing a task
-there views, starts or finishes it. The CLI's warnings, such as a task
+commit message, or `YC-3` for a shared project with a local alias; with none
+there, the next picker opens, and choosing a task there acts on it. The CLI's warnings, such as a task
 already being active, show as warnings.
 
 ## Keymaps
@@ -65,9 +70,10 @@ already being active, show as warnings.
 
 In Visual mode, `<leader>Ta` adds a task from the selection (see below).
 
-In the snacks picker, `<CR>` views a task; `s` and `d` start and finish it in
-the list's Normal mode (press `<Esc>` once in the search box), and `<A-s>` and
-`<A-x>` do the same while typing. On macOS, the `<A-…>` keys need the terminal
+Picker lines show who a task is assigned to. In the snacks picker, `<CR>`
+views a task; `s`, `d`, `a` and `u` start, finish, assign and unassign it in
+the list's Normal mode (press `<Esc>` once in the search box), and `<A-s>`,
+`<A-x>`, `<A-a>` and `<A-u>` do the same while typing. On macOS, the `<A-…>` keys need the terminal
 to send Option as Alt (or Meta).
 
 ## Adding from a selection
@@ -86,6 +92,17 @@ nearest `.tracker.toml` (`project = "tracker"`), else `default_project` in
 Tracker's config. `:Tracker project` sets a project for this Neovim session
 only, without changing either; see `:help tracker-project`.
 
+## People and assignment
+
+A person is `me`, a display name or a share code prefix, as for `tracker
+assign`. In a project you have not shared, the only person is you. In a
+shared project, lists name who each task is assigned to, `:Tracker assign`
+offers the project's people, and the task view says who made the task. The
+people come from `tracker share members`, which syncs first, so the plugin
+asks once per project in a Neovim session. Sharing itself (share codes,
+invitations, leaving) stays in `tracker share` and the terminal UI. See
+`:help tracker-people`.
+
 ## Options
 
 ```lua
@@ -94,7 +111,12 @@ require("tracker").setup({
   env = nil,                -- extra environment, such as { TRACKER_HOME = "..." }
   keymaps = true,           -- false: no keymaps
   prefix = "<leader>T",
-  picker_keys = { start = { "s", "<A-s>" }, done = { "d", "<A-x>" } },
+  picker_keys = {
+    start = { "s", "<A-s>" },
+    done = { "d", "<A-x>" },
+    assign = { "a", "<A-a>" },
+    unassign = { "u", "<A-u>" },
+  },
 })
 ```
 

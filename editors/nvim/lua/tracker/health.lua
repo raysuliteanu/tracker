@@ -1,6 +1,9 @@
 --- :checkhealth tracker
 local M = {}
 
+--- The first release with assignment and people (sharing).
+M.minimum_version = "0.3.0"
+
 function M.check()
   local health = vim.health
   local cli = require("tracker.cli")
@@ -27,6 +30,19 @@ function M.check()
     return
   end
   health.ok(version.message or "tracker version printed nothing")
+
+  local number = (version.message or ""):match("^tracker (%d+%.%d+%.%d+)")
+  local needs = "assign, unassign, next --for and --everyone, and people in lists need tracker "
+    .. M.minimum_version
+    .. " or later"
+  if number and vim.version.cmp(number, M.minimum_version) >= 0 then
+    health.ok(needs)
+  elseif cli.run_sync({ "help", "assign" }, {}).ok then
+    -- A development build, numbered before the release that carries them.
+    health.ok(needs .. "; this build of tracker " .. number .. " has them")
+  else
+    health.warn("tracker " .. (number or "of an unknown version") .. " is too old: " .. needs .. "; upgrade tracker")
+  end
 
   local paths = cli.run_sync({ "config", "path" }, { json = true })
   if not paths.ok then

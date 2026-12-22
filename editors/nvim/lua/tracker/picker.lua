@@ -2,12 +2,16 @@
 --- and keys to start and finish tasks; otherwise vim.ui.select.
 local M = {}
 
---- A task as `tracker next` shows it: name, title, and open blockers.
+--- A task as `tracker next` shows it: name, title, who it is assigned to,
+--- and open blockers with theirs. `assigned_to` comes from people.annotate.
 local function text(task)
   local line = task.name .. " " .. task.title
+  if task.assigned_to then
+    line = line .. " [assigned to " .. task.assigned_to .. "]"
+  end
   if task.blocked_by and #task.blocked_by > 0 then
     local titles = vim.tbl_map(function(blocker)
-      return blocker.title
+      return blocker.title .. (blocker.assigned_to and (" (" .. blocker.assigned_to .. ")") or "")
     end, task.blocked_by)
     line = line .. " [blocked by: " .. table.concat(titles, ", ") .. "]"
   end
@@ -30,7 +34,8 @@ local function snacks_pick(snacks, title, tasks, actions, refresh)
 
   -- Plain letters act in the list's normal mode; <A-…> keys also while typing.
   local list_keys, input_keys = {}, {}
-  for _, action in ipairs({ "start", "done" }) do
+  local named = { "start", "done", "assign", "unassign" }
+  for _, action in ipairs(named) do
     for _, key in ipairs(keys[action] or {}) do
       list_keys[key] = action
       if key:match("^<") then
@@ -57,13 +62,15 @@ local function snacks_pick(snacks, title, tasks, actions, refresh)
     end
   end
 
+  local hints = { title .. " " }
+  for _, action in ipairs(named) do
+    if keys[action] and #keys[action] > 0 then
+      table.insert(hints, table.concat(keys[action], "/") .. " " .. action)
+    end
+  end
+
   snacks.picker.pick({
-    title = string.format(
-      "%s   %s start  %s done",
-      title,
-      table.concat(keys.start or {}, "/"),
-      table.concat(keys.done or {}, "/")
-    ),
+    title = table.concat(hints, "  "),
     finder = function()
       return current
     end,
@@ -98,17 +105,17 @@ local function snacks_pick(snacks, title, tasks, actions, refresh)
         actions.view(item.task)
       end
     end,
-    actions = { start = act("start"), done = act("done") },
+    actions = { start = act("start"), done = act("done"), assign = act("assign"), unassign = act("unassign") },
     win = { input = { keys = input_keys }, list = { keys = list_keys } },
   })
 end
 
---- Shows `tasks` in a picker titled `title`. `actions.view(task)`,
---- `actions.start(task, after)` and `actions.done(task, after)` act on a task;
---- `refresh(done)` fetches the list again and passes it to `done`.
+--- Shows `tasks` in a picker titled `title`. `actions.view(task)`, and
+--- `start`, `done`, `assign` and `unassign`, called as `(task, after)`, act
+--- on a task; `refresh(done)` fetches the list again and passes it to `done`.
 ---@param title string
 ---@param tasks table[]
----@param actions { view: fun(task: table), start: fun(task: table, after: fun()), done: fun(task: table, after: fun()) }
+---@param actions table<string, fun(task: table, after: fun()|nil)>
 ---@param refresh fun(done: fun(tasks: table[]))
 function M.pick(title, tasks, actions, refresh)
   local has_snacks, snacks = pcall(require, "snacks")
