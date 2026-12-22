@@ -31,8 +31,18 @@ use crate::{
 };
 
 #[cfg(feature = "sharing")]
+mod invite;
+#[cfg(feature = "sharing")]
+mod roster;
+#[cfg(feature = "sharing")]
 mod sharing;
 
+#[cfg(feature = "sharing")]
+pub use invite::{
+    InvitationOutcome, PendingInvitation, ProjectRoster, RosterPerson, SharingReport,
+};
+#[cfg(feature = "sharing")]
+pub use roster::RosterFault;
 #[cfg(feature = "sharing")]
 pub use sharing::{BundleError, PublishedBundle, SharingError, VerifiedBundle};
 

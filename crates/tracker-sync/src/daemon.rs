@@ -25,11 +25,14 @@ use crate::{
 const RATE_LIMIT_WAIT: Duration = Duration::from_secs(60);
 const MAX_RATE_LIMIT_WAIT: Duration = Duration::from_secs(60 * 60);
 
-/// The result of one sync: keyring, then push, then pull.
+/// The result of one sync: keyring, then rosters and unfinished invitations,
+/// then push, then pull.
 #[derive(Debug, Default)]
 pub struct SyncOutcome {
     /// What adopting the account changed, on the sync that adopted it.
     pub adoption: Option<tracker_core::Adoption>,
+    #[cfg(feature = "sharing")]
+    pub sharing: crate::SharingReport,
     pub push: PushReport,
     pub pull: PullReport,
 }
@@ -60,10 +63,14 @@ fn sync<T: Transport + ?Sized>(
     engine.resume_session(*session);
     let result = (|| {
         let adoption = engine.sync_keyring(random)?;
+        #[cfg(feature = "sharing")]
+        let sharing = engine.sync_sharing(random, now)?;
         let push = engine.push(random)?;
         let pull = engine.pull(now)?;
         Ok(SyncOutcome {
             adoption,
+            #[cfg(feature = "sharing")]
+            sharing,
             push,
             pull,
         })
@@ -80,6 +87,11 @@ fn record(
 ) -> Result<(), SyncError> {
     // Being offline, or another sync running, is normal and not a failure.
     match result {
+        #[cfg(feature = "sharing")]
+        Ok(outcome) if !outcome.sharing.faults.is_empty() => {
+            let (project, fault) = &outcome.sharing.faults[0];
+            store.record_sync_failure(&format!("roster of project {project}: {fault}"))?;
+        }
         Ok(outcome) => match outcome.pull.faults.first() {
             None => {
                 store.record_sync_success(now)?;

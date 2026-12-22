@@ -58,6 +58,35 @@ pub enum SharingError {
     /// device stored for the same device ID.
     #[error("the relay returned another key for a device that this device already verified")]
     DeviceConflict,
+    /// Sharing needs the display name that the invitation and the owner's
+    /// `member.set` carry.
+    #[error("no display name is set; set one before sharing")]
+    NoDisplayName,
+    #[error("the display name is not valid: {0}")]
+    InvalidDisplayName(String),
+    #[error("no such project")]
+    ProjectNotFound,
+    /// Another account owns it; only its owner can invite.
+    #[error("the project is shared with this account by its owner; only the owner can invite")]
+    NotOwnProject,
+    /// The invitee's person ID is the actor of an op in the project, so the
+    /// invitee could claim that history (docs/sync-encryption.md, "Roster").
+    #[error(
+        "that person's ID is already the actor of changes in this project, so they cannot be invited"
+    )]
+    PersonIsActor,
+    /// The roster lists the invitee's person ID under another account, or it
+    /// is the owner's.
+    #[error("the roster already lists that person under another account")]
+    PersonOnRoster,
+    /// The relay is at fault with the project's roster.
+    #[error(transparent)]
+    Roster(#[from] crate::RosterFault),
+    #[error("the invitation cannot be sealed: {0}")]
+    Invitation(tracker_crypto::InvitationError),
+    /// A local op could not be built.
+    #[error(transparent)]
+    Op(tracker_core::Error),
     #[error(transparent)]
     Sync(#[from] SyncError),
 }
@@ -227,7 +256,7 @@ impl RelayedBundle {
 impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// Fails unless the relay reports that it serves the sharing routes. Call
     /// it before any sharing request.
-    fn require_sharing(&self) -> Result<(), SharingError> {
+    pub(super) fn require_sharing(&self) -> Result<(), SharingError> {
         let info: Info = self.relay.get("/v1/info", None)?;
         if info.sharing {
             Ok(())

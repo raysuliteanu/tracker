@@ -1215,3 +1215,29 @@ fn identifiers_and_keys_have_their_lengths() {
         assert!(raw(&store, sql).is_err(), "{sql}");
     }
 }
+
+#[test]
+fn the_actors_of_a_projects_ops_are_found_by_project() {
+    let (_home, mut store) = store();
+    let mut write = store.begin_write().expect("write");
+    write.append(&project_create(), 1).expect("project");
+    write
+        .append(&member_set(2, "Dana", None), 1)
+        .expect("member.set");
+    write.commit().expect("commit");
+
+    assert!(store.project_has_actor(PROJECT, RAY).expect("read"));
+    assert!(store.project_has_actor(PROJECT, DANA).expect("read"));
+    assert!(
+        !store
+            .project_has_actor(ProjectId::from_bytes([8; 16]), DANA)
+            .expect("read"),
+        "another project"
+    );
+    assert!(
+        !store
+            .project_has_actor(PROJECT, AccountId::from_bytes([9; 16]))
+            .expect("read"),
+        "another person"
+    );
+}

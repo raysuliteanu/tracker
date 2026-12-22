@@ -33,8 +33,7 @@ pub struct InProcess {
     runtime: std::sync::Arc<tokio::runtime::Runtime>,
     router: Router,
     storage: SqliteStorage,
-    /// Whether `Info` reports sharing; see `with_sharing`.
-    sharing: bool,
+    config: Config,
 }
 
 impl InProcess {
@@ -60,17 +59,17 @@ impl InProcess {
         let storage = runtime.block_on(async { SqliteStorage::open(path).await.expect("storage") });
         Self {
             runtime: std::sync::Arc::new(runtime),
-            router: router(storage.clone(), config),
+            router: router(storage.clone(), config.clone()),
             storage,
-            sharing: false,
+            config,
         }
     }
 
-    /// The same relay, reporting `sharing: true` in `Info`. The relay serves
-    /// the key bundle routes already, but reports sharing only once every
-    /// sharing route is served (TRK-210), so tests turn it on here.
+    /// The same relay with sharing turned on in its configuration, so that
+    /// `Info` reports it. Call it before `rate_limited`, which it would undo.
     pub fn with_sharing(mut self) -> Self {
-        self.sharing = true;
+        self.config.sharing = true;
+        self.router = router(self.storage.clone(), self.config.clone());
         self
     }
 
@@ -122,8 +121,6 @@ impl Transport for InProcess {
             }
             None => Body::empty(),
         };
-        let info = request.path == "/v1/info";
-        let sharing = self.sharing;
         let http_request = builder.body(body).expect("request");
         let router = self.router.clone();
         self.runtime.block_on(async move {
@@ -138,15 +135,10 @@ impl Transport for InProcess {
                 .get("x-request-id")
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
-            let mut body = to_bytes(response.into_body(), usize::MAX)
+            let body = to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("body")
                 .to_vec();
-            if info && sharing && status == 200 {
-                let mut json: serde_json::Value = serde_json::from_slice(&body).expect("Info");
-                json["sharing"] = serde_json::Value::Bool(true);
-                body = serde_json::to_vec(&json).expect("Info");
-            }
             Ok(Response {
                 status,
                 body,

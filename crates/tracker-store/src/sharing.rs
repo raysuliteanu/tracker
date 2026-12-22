@@ -561,6 +561,17 @@ impl Store {
         device_from(self.connection(), account, device)
     }
 
+    /// Whether an op of the project in the log, which holds the outbox's ops
+    /// too, has `actor` as its actor. An owner refuses to invite such a
+    /// person (docs/sync-encryption.md, "Roster").
+    pub fn project_has_actor(&self, project: ProjectId, actor: AccountId) -> Result<bool, Error> {
+        Ok(self.connection().query_row(
+            "SELECT EXISTS (SELECT 1 FROM ops WHERE project = ?1 AND actor = ?2)",
+            params![project.to_string(), actor.to_string()],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Records the intent to invite, the first step.
     pub fn record_invitation_intent(&self, invitation: &OutgoingInvitation) -> Result<(), Error> {
         if invitation.step != InvitationStep::Intended
