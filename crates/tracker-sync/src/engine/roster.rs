@@ -67,6 +67,19 @@ pub(super) struct RosterTarget {
 }
 
 impl RosterTarget {
+    /// The roster of an invitation not yet accepted. Its project and owner
+    /// key are not known until the invitation is opened and the roster
+    /// read, so they are left empty: read it with `pull_roster` and no owner
+    /// key, and without storing it.
+    pub fn invitation(owner: SyncAccountId, stream: StreamId) -> Self {
+        Self {
+            project: [0; 16],
+            owner,
+            stream,
+            owner_key: AccountKey::from_bytes([0; 32]),
+        }
+    }
+
     fn path(&self) -> String {
         format!("/v1/accounts/{}/streams/{}/roster", self.owner, self.stream)
     }
@@ -135,6 +148,174 @@ impl From<RosterError> for SharingError {
 }
 
 impl<T: Transport + ?Sized> SyncEngine<'_, T> {
+    /// The roster of a shared project, own (type `07`) or joined (type
+    /// `04`), whether or not this account left it.
+    pub(super) fn roster_target(&self, project: &[u8; 16]) -> Option<RosterTarget> {
+        if self.keyring.has_roster(project) {
+            return self.own_roster_target(project);
+        }
+        let (_, joined) = self
+            .keyring
+            .joined()
+            .find(|(joined, _)| *joined == project)?;
+        Some(RosterTarget {
+            project: *project,
+            owner: SyncAccountId::from_bytes(joined.owner),
+            stream: StreamId::from_bytes(joined.stream),
+            owner_key: AccountKey::from_bytes(joined.owner_key),
+        })
+    }
+
+    /// The rosters that sync: every one this account reads, except those
+    /// of projects it left.
+    pub(super) fn synced_roster_targets(&self) -> Vec<RosterTarget> {
+        self.roster_targets()
+            .into_iter()
+            .filter(|target| !self.keyring.has_left(&target.project))
+            .collect()
+    }
+
+    /// Finds who signed an envelope of a shared stream (rule 1 of
+    /// "Authorship"): the roster accounts with a certified device of the
+    /// envelope's device ID whose key verifies its signature. If none
+    /// qualifies, the roster is refreshed once and the devices that were
+    /// missing are asked for again. Returns the signer if exactly one
+    /// qualifies; several are decided after decrypting, by TRK-217's rules.
+    /// A roster with no verified entry is an own project not shared yet,
+    /// whose envelopes are this account's.
+    pub(super) fn roster_signer(
+        &mut self,
+        target: &RosterTarget,
+        envelope: &tracker_proto::Envelope,
+        header: &tracker_proto::EnvelopeHeader,
+    ) -> Result<Option<tracker_store::Signer>, SyncError> {
+        let frame = header.signature_frame(&envelope.ciphertext);
+        for refresh in [false, true] {
+            if refresh {
+                self.roster_devices
+                    .borrow_mut()
+                    .retain(|_, known| known.is_some());
+                match self.sync_roster(target) {
+                    Ok(_) => {}
+                    Err(RosterError::Fault(fault)) => {
+                        return Err(SyncError::RelayFault(fault.to_string()));
+                    }
+                    Err(RosterError::Sync(error)) => return Err(error),
+                }
+            }
+            let chain = self.stored_chain(target)?;
+            if chain.head().get() == 0 {
+                if target.owner != self.account_id {
+                    continue;
+                }
+                self.verify_envelope(envelope, target.stream, false)?;
+                return Ok(None);
+            }
+            let mut signers = Vec::new();
+            for account in chain.accounts() {
+                let Some(key) = self.roster_device_key(
+                    account.account_id,
+                    &account.account_key,
+                    envelope.device,
+                )?
+                else {
+                    continue;
+                };
+                if verify_signature(key.as_bytes(), &frame, envelope.sig.as_bytes()).is_ok() {
+                    signers.push(account.account_id);
+                }
+            }
+            match signers.as_slice() {
+                [] => {}
+                [account] => {
+                    return Ok(Some(tracker_store::Signer {
+                        account: tracker_core::SyncAccountId::from_bytes(*account.as_bytes()),
+                        device: tracker_core::DeviceId::from_bytes(*envelope.device.as_bytes()),
+                    }));
+                }
+                _ => return Ok(None),
+            }
+        }
+        Err(SyncError::RelayFault(
+            "an envelope's signer is not a certified device of any account on the roster"
+                .to_owned(),
+        ))
+    }
+
+    /// The key of a device of a roster account, its certificate checked
+    /// under the account key the roster holds. `None` if the relay holds no
+    /// such device. Results are kept by account and device ID.
+    pub(super) fn roster_device_key(
+        &self,
+        account: SyncAccountId,
+        account_key: &AccountKey,
+        device: DeviceId,
+    ) -> Result<Option<DeviceKey>, SyncError> {
+        if let Some(known) = self.roster_devices.borrow().get(&(account, device)) {
+            return Ok(*known);
+        }
+        let core_account = tracker_core::SyncAccountId::from_bytes(*account.as_bytes());
+        let core_device = tracker_core::DeviceId::from_bytes(*device.as_bytes());
+        let certified = |key: &DeviceKey, certificate: &Certificate| {
+            verify_signature(
+                account_key.as_bytes(),
+                &device_certificate_frame(account, device, *key),
+                certificate.as_bytes(),
+            )
+            .is_ok()
+        };
+        let key = if account == self.account_id {
+            match self.device_key(device) {
+                Ok(key) => Some(key),
+                Err(SyncError::RelayFault(_)) => None,
+                Err(error) => return Err(error),
+            }
+        } else if let Some(stored) = self.store.device_record(core_account, core_device)? {
+            let key = DeviceKey::from_bytes(stored.device_key);
+            certified(&key, &Certificate::from_bytes(stored.certificate)).then_some(key)
+        } else {
+            let path = format!("/v1/accounts/{account}/devices/{device}");
+            match self.authorized(|token| self.relay.get::<Device>(&path, Some(token))) {
+                Ok(listed) if listed.device_id == device => {
+                    if !certified(&listed.device_key, &listed.certificate) {
+                        return Err(SyncError::RelayFault(
+                            "a device certificate of a roster account is invalid".to_owned(),
+                        ));
+                    }
+                    match self.store.store_device(&DeviceRecord {
+                        account: core_account,
+                        device: core_device,
+                        device_key: *listed.device_key.as_bytes(),
+                        certificate: *listed.certificate.as_bytes(),
+                    }) {
+                        Err(tracker_store::Error::DeviceConflict) => {
+                            return Err(SyncError::RelayFault(
+                                "the relay returned another key for a device that this device stored"
+                                    .to_owned(),
+                            ));
+                        }
+                        result => result?,
+                    }
+                    Some(listed.device_key)
+                }
+                Ok(_) => {
+                    return Err(SyncError::RelayFault(
+                        "the relay returned another device".to_owned(),
+                    ));
+                }
+                Err(SyncError::Rejected {
+                    code: ErrorCode::NotFound,
+                    ..
+                }) => None,
+                Err(error) => return Err(error),
+            }
+        };
+        self.roster_devices
+            .borrow_mut()
+            .insert((account, device), key);
+        Ok(key)
+    }
+
     /// The rosters this account reads, from the confirmed keyring.
     pub(super) fn roster_targets(&self) -> Vec<RosterTarget> {
         let own_key = AccountKey::from_bytes(self.enrollment.account_key);
@@ -229,6 +410,18 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         &mut self,
         target: &RosterTarget,
     ) -> Result<RosterChain, RosterError> {
+        self.pull_roster(target, Some(&target.owner_key), true)
+    }
+
+    /// As `sync_roster`. Entry 1 must name `owner_key` if one is given; with
+    /// `commit` false nothing is stored, as for an invitation not yet
+    /// accepted, and `target.project` is not read.
+    pub(super) fn pull_roster(
+        &mut self,
+        target: &RosterTarget,
+        owner_key: Option<&AccountKey>,
+        commit: bool,
+    ) -> Result<RosterChain, RosterError> {
         let mut chain = self.stored_chain(target)?;
         let verified = chain.head().get();
         loop {
@@ -266,7 +459,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             for entry in &pull.entries {
                 match chain.append(entry, &signers) {
                     Ok(account) => {
-                        if account.index.get() == 1 && account.account_key != target.owner_key {
+                        if account.index.get() == 1
+                            && owner_key.is_some_and(|key| account.account_key != *key)
+                        {
                             fault = Some(RosterFault::OwnerKey);
                             break;
                         }
@@ -290,7 +485,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             if fault == Some(RosterFault::OwnerKey) {
                 records.clear();
             }
-            self.commit_roster(target, &signers, &records)?;
+            if commit {
+                self.commit_roster(target, &signers, &records)?;
+            }
             if let Some(fault) = fault {
                 return Err(RosterError::Fault(fault));
             }

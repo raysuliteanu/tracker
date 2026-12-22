@@ -21,6 +21,9 @@ use tracker_sync::{
     FileSecretStore, Method, OsRandom, Request, Response, SecretBackend, Transport, TransportError,
 };
 
+#[cfg(feature = "sharing")]
+pub mod sharing;
+
 pub const ORIGIN: &str = "https://relay.example";
 
 pub fn origin() -> Origin {
@@ -106,6 +109,7 @@ impl Transport for InProcess {
                 Method::Get => "GET",
                 Method::Post => "POST",
                 Method::Put => "PUT",
+                Method::Delete => "DELETE",
             })
             .uri(&request.path);
         if let Some(token) = request.token {

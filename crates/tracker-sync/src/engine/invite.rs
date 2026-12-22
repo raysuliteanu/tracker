@@ -99,6 +99,19 @@ pub struct SharingReport {
     pub unfinished: Vec<([u8; 32], SharingError)>,
     /// The relay does not report sharing, so no sharing request was sent.
     pub relay_without_sharing: bool,
+    /// Invitations seen in the mailbox for the first time. None is
+    /// accepted until the person accepts it.
+    pub new_invitations: Vec<crate::InvitationRef>,
+    /// Mailbox items, or a mailbox page, that are malformed: skipped.
+    pub malformed_invitations: Vec<String>,
+    /// Interrupted acceptances that this sync finished: the keyring held
+    /// their record, and the invitation is now marked and deleted.
+    pub acceptances_finished: usize,
+    /// Shared projects that do not say this person's name yet, as after an
+    /// acceptance interrupted before it; accepting again says it.
+    pub names_unsaid: Vec<ProjectId>,
+    /// Keyring records kept and not applied: an upgrade may be needed.
+    pub skipped_records: Vec<crate::SkippedRecord>,
 }
 
 impl<T: Transport + ?Sized> SyncEngine<'_, T> {
@@ -125,11 +138,6 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         let name = owner_name.ok_or(SharingError::NoDisplayName)?;
         validate_display_name(name)
             .map_err(|error| SharingError::InvalidDisplayName(error.to_string()))?;
-        if name.chars().any(char::is_control) {
-            return Err(SharingError::InvalidDisplayName(
-                "a display name must not contain control characters".to_owned(),
-            ));
-        }
         let recipient = code.account();
         if recipient == self.account_id {
             return Err(SharingError::OwnShareCode);
@@ -232,16 +240,21 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         random: &mut impl SecureRandom,
         now: u64,
     ) -> Result<SharingReport, SyncError> {
-        let mut report = SharingReport::default();
+        let mut report = SharingReport {
+            skipped_records: self.keyring.skipped().to_vec(),
+            ..SharingReport::default()
+        };
         self.replace_shared_projects()?;
-        let targets = self.roster_targets();
+        let targets = self.synced_roster_targets();
+        let mailbox = self.keyring.encryption_seed(KemAlgorithm::XWing).is_some();
         let unfinished: Vec<OutgoingInvitation> = self
             .store
             .outgoing_invitations()?
             .into_iter()
             .filter(|invitation| invitation.step < InvitationStep::Posted)
             .collect();
-        if targets.is_empty() && unfinished.is_empty() {
+        // Only an account with an encryption key can have been invited.
+        if targets.is_empty() && unfinished.is_empty() && !mailbox {
             return Ok(report);
         }
         match self.require_sharing() {
@@ -273,6 +286,10 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 Err(error) => report.unfinished.push((invitation.invite_id, error)),
             }
         }
+        if mailbox {
+            self.sync_mailbox(&mut report, now)?;
+        }
+        report.names_unsaid = self.names_unsaid()?;
         Ok(report)
     }
 
@@ -341,8 +358,8 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     }
 
     /// Rewrites the store's image of the shared projects from the verified
-    /// keyring. Left and rejoined (type `06`) are read with acceptance.
-    fn replace_shared_projects(&self) -> Result<(), SyncError> {
+    /// keyring, with the latest type `06` state of each joined project.
+    pub(super) fn replace_shared_projects(&self) -> Result<(), SyncError> {
         let own_key = self.enrollment.account_key;
         let owner = tracker_core::SyncAccountId::from_bytes(*self.account_id.as_bytes());
         let mut projects: Vec<SharedProject> = self
@@ -367,7 +384,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                     stream: joined.stream,
                     owner: tracker_core::SyncAccountId::from_bytes(joined.owner),
                     owner_key: joined.owner_key,
-                    role: SharedRole::Joined { left: false },
+                    role: SharedRole::Joined {
+                        left: self.keyring.has_left(project),
+                    },
                 }),
         );
         self.store.replace_shared_projects(&projects)?;
@@ -532,7 +551,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
 
     /// Proposes a keyring record of a sharing type, unless the same record
     /// waits already, as after an interrupted operation.
-    fn propose_sharing_record(
+    pub(super) fn propose_sharing_record(
         &mut self,
         record: &SharingRecord,
         random: &mut impl SecureRandom,
@@ -561,7 +580,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
 
     /// Emits the owner's `member.set` with its display name for the project,
     /// unless the project already says that name for this person.
-    fn emit_own_name(
+    pub(super) fn emit_own_name(
         &mut self,
         project: ProjectId,
         name: &str,
@@ -722,7 +741,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
 }
 
 /// The meta of a new local op by `person`, on this store's device and clock.
-fn op_meta(
+pub(super) fn op_meta(
     write: &WriteTransaction<'_>,
     person: AccountId,
     now: u64,

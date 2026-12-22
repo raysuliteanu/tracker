@@ -16,14 +16,17 @@ mod transport;
 pub use daemon::{DaemonSettings, SyncOutcome, run_daemon, run_daemon_with_wake, sync_once};
 #[cfg(feature = "sharing")]
 pub use engine::{
-    BundleError, InvitationOutcome, PendingInvitation, ProjectRoster, PublishedBundle, RosterFault,
-    RosterPerson, SharingError, SharingReport, VerifiedBundle,
+    AcceptError, Accepted, BundleError, InvitationOutcome, InvitationRef, InvitationSummary, Left,
+    PendingInvitation, ProjectRoster, PublishedBundle, ReceivedInvitation, RosterFault,
+    RosterPerson, SenderCheck, SharingError, SharingReport, VerifiedBundle,
 };
 pub use engine::{PullReport, PushReport, SyncEngine, TooLarge};
 pub use enroll::{Enroll, create_account, join_account};
 pub use error::SyncError;
 pub use http::HttpTransport;
 pub use ipc::{IpcServer, Wake, ask_daemon_to_stop, daemon_version, wake_daemon};
+#[cfg(feature = "sharing")]
+pub use keyring::SkippedRecord;
 pub use lock::{DaemonLock, daemon_pid, signal_daemon_stop};
 // Types the CLI needs, which may depend only on core, store and sync.
 pub use keyring::KeyringConflict;
@@ -37,5 +40,5 @@ pub use tracker_crypto::RecoveryPhrase;
 pub use tracker_proto::{InvalidRosterEntry, InvalidShareCode, ShareCode};
 pub use tracker_proto::{InviteCode, Origin};
 #[cfg(feature = "sharing")]
-pub use tracker_store::InvitationStep;
+pub use tracker_store::{IncomingState, InvitationStep};
 pub use transport::{Method, Request, Response, Transport, TransportError};

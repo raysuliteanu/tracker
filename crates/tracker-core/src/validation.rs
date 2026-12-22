@@ -69,7 +69,8 @@ pub fn validate_label(label: &str) -> Result<(), Error> {
 }
 
 /// A person's display name in a project (sharing design §6.7). Commands match
-/// people by name, so it is trimmed text on one line.
+/// people by name, so it is trimmed text on one line with no control
+/// characters (Unicode category Cc).
 pub fn validate_display_name(name: &str) -> Result<(), Error> {
     let length = name.chars().count();
     if length == 0 || length > DISPLAY_NAME_MAX_CHARS {
@@ -80,6 +81,12 @@ pub fn validate_display_name(name: &str) -> Result<(), Error> {
     }
     if is_multiline(name) {
         return Err(invalid("display name", "must be on one line"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(invalid(
+            "display name",
+            "must not contain control characters",
+        ));
     }
     if name.trim() != name {
         return Err(invalid(
@@ -230,6 +237,22 @@ mod tests {
             );
         }
         for name in ["", " Dana", "Dana ", "Da\nna", "Da\rna", &"é".repeat(51)] {
+            assert!(
+                validate_display_name(name).is_err(),
+                "name {name:?} should be invalid"
+            );
+        }
+    }
+
+    #[test]
+    fn display_names_hold_no_control_characters() {
+        for name in [
+            "Da\tna",
+            "Da\u{0}na",
+            "Da\u{7f}na",
+            "Da\u{85}na",
+            "Da\u{9b}na",
+        ] {
             assert!(
                 validate_display_name(name).is_err(),
                 "name {name:?} should be invalid"

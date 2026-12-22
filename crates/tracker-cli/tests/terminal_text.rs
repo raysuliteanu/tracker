@@ -132,14 +132,25 @@ fn hostile_store() -> (tempfile::TempDir, String, String) {
         )
         .expect("invite")
     });
+    // Written by hand, as a hostile client could: `set_member_name` refuses
+    // control characters.
     commit(home, |view, meta, wall_ms| {
-        tracker_core::set_member_name(
-            view,
-            project_id(view, &project),
-            person.clone(),
-            meta(EVE, wall_ms),
-        )
-        .expect("member name")
+        let meta = meta(EVE, wall_ms);
+        Op {
+            id: meta.id,
+            device: meta.device,
+            actor: meta.actor,
+            hlc: meta.hlc,
+            project: project_id(view, &project),
+            kind: OpKind::MemberSet,
+            kind_ver: 1,
+            body: tracker_core::encode_body(&tracker_core::MemberSet {
+                person: EVE,
+                name: Some(person.clone()),
+                left: None,
+            })
+            .expect("body"),
+        }
     });
     let notes = format!("first\tline {HOSTILE}\nsecond line");
     let label = format!("label{HOSTILE}");

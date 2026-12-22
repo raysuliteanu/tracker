@@ -160,3 +160,28 @@ fn a_certificate_from_an_unknown_authority_is_refused() {
     );
     server.join().expect("server");
 }
+
+#[test]
+fn a_delete_reaches_the_relay_as_a_delete() {
+    let (_runtime, address) = relay();
+    let transport = HttpTransport::new(&format!("http://{address}")).expect("loopback is allowed");
+    let path = format!("/v1/mailbox/{}", "A".repeat(43));
+    let send = |method| {
+        transport
+            .send(Request {
+                method,
+                path: path.clone(),
+                body: None,
+                token: None,
+            })
+            .expect("an answer")
+            .status
+    };
+
+    let deleted = send(Method::Delete);
+    let fetched = send(Method::Get);
+
+    assert_eq!(fetched, 405, "the route serves only DELETE");
+    assert_ne!(deleted, 405, "{deleted}");
+    assert_eq!(deleted, 401, "a DELETE without a session");
+}

@@ -9,6 +9,7 @@ pub enum Method {
     Get,
     Post,
     Put,
+    Delete,
 }
 
 /// One protocol request. `path` includes the query; the transport adds the

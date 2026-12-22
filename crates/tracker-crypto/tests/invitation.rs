@@ -201,6 +201,26 @@ fn an_invitation_opens_with_the_recipients_seed() {
 }
 
 #[test]
+fn an_invitation_can_be_shown_before_its_roster_is_read() {
+    let (seed, _) = recipient();
+    let sealed = sealed();
+
+    let shown = sealed.open_unchecked_epochs(&seed).expect("open");
+
+    expect_content(&shown, 2);
+    assert_eq!(
+        sealed.open(&seed, epoch(1)).err(),
+        Some(InvitationError::RosterEpoch),
+        "accepting still checks the roster epoch"
+    );
+    let other = KemSeed::from_bytes(X_WING, &[0x12; 32]).expect("32 bytes");
+    assert_eq!(
+        sealed.open_unchecked_epochs(&other).err(),
+        Some(InvitationError::Open)
+    );
+}
+
+#[test]
 fn the_plaintext_has_the_specified_layout() {
     let encoded = content(2).encode().expect("valid names");
     let mut expected = vec![0x01];

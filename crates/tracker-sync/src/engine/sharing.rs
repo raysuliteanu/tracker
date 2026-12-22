@@ -66,6 +66,13 @@ pub enum SharingError {
     InvalidDisplayName(String),
     #[error("no such project")]
     ProjectNotFound,
+    /// Leaving and rejoining are for projects shared with this account.
+    #[error("this account owns that project; only a member can leave or rejoin it")]
+    OwnProject,
+    #[error("no such invitation; sync first")]
+    InvitationNotFound,
+    #[error("that invitation was accepted already")]
+    InvitationAccepted,
     /// Another account owns it; only its owner can invite.
     #[error("the project is shared with this account by its owner; only the owner can invite")]
     NotOwnProject,

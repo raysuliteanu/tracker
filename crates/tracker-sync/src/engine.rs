@@ -12,7 +12,8 @@ use tracker_core::{
     default_project, reassign_tasks,
 };
 use tracker_crypto::{
-    KeyEpoch, KeyringRecord, ProjectKey, SecureRandom, random_bytes, verify_signature,
+    KeyEpoch, KeyringRecord, ProjectKey, ProjectOpIdKey, SecureRandom, random_bytes,
+    verify_signature,
 };
 use tracker_proto::{
     Action, AuthProof, ChallengeRequest, ChallengeResponse, Ciphertext, Device, DeviceId,
@@ -21,7 +22,7 @@ use tracker_proto::{
     SyncAccountId, WireOpId, device_certificate_frame, from_json,
 };
 use tracker_store::{
-    Enrollment, EnrollmentState, KeyringEntry, Pulled, PulledRecord, Store, StreamCursor,
+    Enrollment, EnrollmentState, KeyringEntry, Pulled, PulledRecord, Signer, Store, StreamCursor,
     StreamKind,
 };
 
@@ -33,6 +34,8 @@ use crate::{
 #[cfg(feature = "sharing")]
 mod invite;
 #[cfg(feature = "sharing")]
+mod membership;
+#[cfg(feature = "sharing")]
 mod roster;
 #[cfg(feature = "sharing")]
 mod sharing;
@@ -40,6 +43,10 @@ mod sharing;
 #[cfg(feature = "sharing")]
 pub use invite::{
     InvitationOutcome, PendingInvitation, ProjectRoster, RosterPerson, SharingReport,
+};
+#[cfg(feature = "sharing")]
+pub use membership::{
+    AcceptError, Accepted, InvitationRef, InvitationSummary, Left, ReceivedInvitation, SenderCheck,
 };
 #[cfg(feature = "sharing")]
 pub use roster::RosterFault;
@@ -107,6 +114,10 @@ pub struct SyncEngine<'a, T: ?Sized> {
     keyring: KeyringState,
     /// Device keys whose certificates were checked against the account key.
     devices: RefCell<HashMap<DeviceId, DeviceKey>>,
+    /// Devices of roster accounts, by account and device ID, never by
+    /// device ID alone; `None` for one the relay does not hold.
+    #[cfg(feature = "sharing")]
+    roster_devices: RefCell<HashMap<(SyncAccountId, DeviceId), Option<DeviceKey>>>,
     session: RefCell<Option<SessionToken>>,
     _lock: SyncLock,
 }
@@ -157,6 +168,8 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             secrets,
             keyring,
             devices: RefCell::new(devices),
+            #[cfg(feature = "sharing")]
+            roster_devices: RefCell::new(HashMap::new()),
             session: RefCell::new(None),
             _lock: lock,
         })
@@ -464,18 +477,84 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         self.keyring.identity()
     }
 
-    /// A project's stream and its key at `epoch`, once confirmed.
+    /// A project's stream and its key at `epoch`, once confirmed: an own
+    /// project, or one shared with this account.
     pub fn project_key(
         &self,
         project: &[u8; 16],
         epoch: KeyEpoch,
     ) -> Option<([u8; 32], &ProjectKey)> {
-        let (stream, _, _) = self.keyring.latest(project)?;
+        let (stream, _, _) = self.mapped(project)?;
         Some((stream, self.keyring.key(project, epoch)?))
     }
 
     pub fn latest_epoch(&self, project: &[u8; 16]) -> Option<KeyEpoch> {
-        self.keyring.latest(project).map(|(_, epoch, _)| epoch)
+        self.mapped(project).map(|(_, epoch, _)| epoch)
+    }
+
+    /// The stream, latest epoch and key that the keyring maps for a project,
+    /// own or shared with this account, whether or not it syncs.
+    fn mapped(&self, project: &[u8; 16]) -> Option<([u8; 32], KeyEpoch, &ProjectKey)> {
+        let own = self.keyring.latest(project);
+        #[cfg(feature = "sharing")]
+        let own = own.or_else(|| self.keyring.joined_latest(project));
+        own
+    }
+
+    /// Where a project syncs: an own project on this account's route, or a
+    /// project shared with this account, while it has not left, on its
+    /// owner's. `None` for a project that does not sync.
+    fn route(&self, project: &[u8; 16]) -> Option<Route> {
+        if let Some((stream, _, _)) = self.keyring.latest(project) {
+            return Some(Route {
+                owner: self.account_id,
+                stream: StreamId::from_bytes(stream),
+                joined: false,
+            });
+        }
+        #[cfg(feature = "sharing")]
+        if let Some((stream, _, _)) = self.keyring.joined_latest(project)
+            && !self.keyring.has_left(project)
+        {
+            let owner = self
+                .keyring
+                .joined()
+                .find(|(joined, _)| *joined == project)
+                .map(|(_, joined)| joined.owner)?;
+            return Some(Route {
+                owner: SyncAccountId::from_bytes(owner),
+                stream: StreamId::from_bytes(stream),
+                joined: true,
+            });
+        }
+        None
+    }
+
+    /// The projects that sync: own ones, then shared ones not left.
+    fn synced_projects(&self) -> Vec<[u8; 16]> {
+        let own = self.keyring.projects().copied();
+        #[cfg(feature = "sharing")]
+        let own = own.chain(
+            self.keyring
+                .joined()
+                .map(|(project, _)| *project)
+                .filter(|project| !self.keyring.has_left(project)),
+        );
+        own.collect()
+    }
+
+    /// The op-ID key of a project's stream: derived for an own project, from
+    /// the type `04` record for a shared one.
+    fn project_op_id_key(&self, project: &[u8; 16], route: &Route) -> Option<ProjectOpIdKey> {
+        if !route.joined {
+            return Some(self.secrets.op_id_key.for_stream(route.stream.as_bytes()));
+        }
+        #[cfg(feature = "sharing")]
+        if let Some(key) = self.keyring.joined_op_id_key(project) {
+            return Some(ProjectOpIdKey::from_bytes(*key.expose()));
+        }
+        let _ = project;
+        None
     }
 
     /// Uploads the outbox. Ops wait until the keyring confirms the account
@@ -488,17 +567,29 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         }
         let info: Info = self.relay.get("/v1/info", None)?;
         report.limit = info.max_ciphertext_bytes;
-        let mut streams: BTreeMap<StreamId, Vec<(Op, Envelope)>> = BTreeMap::new();
+        let (person, _) = self.keyring.identity().unwrap_or_default();
+        let mut streams: BTreeMap<StreamId, (Route, Vec<(Op, Envelope)>)> = BTreeMap::new();
         for entry in self.store.outbox()? {
-            let Some((stream, epoch, key)) = self.keyring.latest(entry.op.project.as_bytes())
+            let project = *entry.op.project.as_bytes();
+            let (Some(route), Some((_, epoch, key))) =
+                (self.route(&project), self.mapped(&project))
             else {
                 continue;
             };
-            let stream = StreamId::from_bytes(stream);
+            // A member's device never seals another person's op; repair
+            // decides what happens to such an op (TRK-218).
+            if route.joined && *entry.op.actor.as_bytes() != person {
+                continue;
+            }
+            let stream = route.stream;
             let envelope = match entry.envelope {
                 Some(json) => parse_envelope(&json)?,
                 None => {
-                    let envelope = self.seal_op(&entry.op, stream, epoch, key, random)?;
+                    let op_id_key = self.project_op_id_key(&project, &route).ok_or_else(|| {
+                        SyncError::Keyring("a shared project's op-ID key is missing".to_owned())
+                    })?;
+                    let envelope =
+                        self.seal_op(&entry.op, &route, &op_id_key, epoch, key, random)?;
                     let json = serde_json::to_string(&envelope)
                         .map_err(|error| SyncError::Keyring(error.to_string()))?;
                     self.store.set_outbox_envelope(entry.op.id, &json)?;
@@ -515,16 +606,18 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             }
             streams
                 .entry(stream)
-                .or_default()
+                .or_insert_with(|| (route, Vec::new()))
+                .1
                 .push((entry.op, envelope));
         }
-        for (stream, items) in streams {
+        for (route, items) in streams.into_values() {
             for batch in batches(&items, &info) {
+                // Never `if_head`: other people append to a shared stream.
                 let push = Push {
                     envelopes: batch.iter().map(|(_, envelope)| envelope.clone()).collect(),
                     if_head: None,
                 };
-                let path = format!("/v1/streams/{stream}/ops");
+                let path = format!("{}/ops", self.stream_path(&route));
                 let result: PushResult =
                     self.authorized(|token| self.relay.post(&path, &push, Some(token)))?;
                 if result.entries.len() != batch.len() {
@@ -534,7 +627,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 }
                 let mut acknowledged = Vec::new();
                 for ((op, sent), entry) in batch.iter().zip(&result.entries) {
-                    if entry.envelope == *sent || self.holds_same_op(stream, op, &entry.envelope)? {
+                    if entry.envelope == *sent || self.holds_same_op(&route, op, &entry.envelope)? {
                         acknowledged.push(op.id);
                     } else {
                         self.store.mark_outbox_conflict(op.id)?;
@@ -557,8 +650,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             released: self.store.release_quarantine(now, SKEW_LIMIT_MS)?,
             ..PullReport::default()
         };
-        let projects: Vec<[u8; 16]> = self.keyring.projects().copied().collect();
-        for project in projects {
+        for project in self.synced_projects() {
             match self.pull_project(project, now, &mut report) {
                 Ok(()) => {}
                 Err(
@@ -566,10 +658,11 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     | SyncError::RelayBehind
                     | SyncError::Keyring(_)),
                 ) => {
-                    let stream = self.keyring.latest(&project).map(|(stream, _, _)| stream);
-                    report
-                        .faults
-                        .push((StreamId::from_bytes(stream.unwrap_or_default()), error));
+                    let stream = self.route(&project).map(|route| route.stream);
+                    report.faults.push((
+                        stream.unwrap_or_else(|| StreamId::from_bytes([0; 32])),
+                        error,
+                    ));
                 }
                 Err(error) => return Err(error),
             }
@@ -583,18 +676,19 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         now: u64,
         report: &mut PullReport,
     ) -> Result<(), SyncError> {
-        let Some((stream, _, _)) = self.keyring.latest(&project) else {
+        let Some(route) = self.route(&project) else {
             return Ok(());
         };
-        let stream = StreamId::from_bytes(stream);
+        let stream = route.stream;
         loop {
             let cursor = self.cursor(&stream)?;
-            let Some(pull) = self.fetch_page(&stream, &cursor)? else {
+            let Some(pull) = self.fetch_route_page(&route, &cursor)? else {
                 return Ok(());
             };
             let mut records = Vec::with_capacity(pull.entries.len());
             for entry in &pull.entries {
-                let content = match self.decode_entry(project, stream, &entry.envelope)? {
+                let (content, signer) = self.decode_entry(project, &route, &entry.envelope)?;
+                let content = match content {
                     Ok(op) if op.hlc.wall_ms() > now.saturating_add(SKEW_LIMIT_MS) => {
                         Pulled::Future(op)
                     }
@@ -606,7 +700,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     envelope: serde_json::to_string(&entry.envelope)
                         .map_err(|error| SyncError::InvalidResponse(error.to_string()))?,
                     content,
-                    signer: None,
+                    signer,
                 });
             }
             let Some(last) = pull.entries.last() else {
@@ -632,13 +726,26 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
     /// Opens an entry. An error stops the stream: the record is not authentic,
     /// or its key is missing. `Ok(Err(reason))` is an authentic record that
     /// cannot be applied, which every device rejects alike.
+    /// Returns the signer when the stream is shared and one roster account
+    /// qualifies.
     fn decode_entry(
         &mut self,
         project: [u8; 16],
-        stream: StreamId,
+        route: &Route,
         envelope: &Envelope,
+    ) -> Result<(Result<Op, String>, Option<Signer>), SyncError> {
+        let (header, signer) = self.verify_project_envelope(&project, route, envelope)?;
+        let decoded = self.decode_verified(project, route, envelope, &header)?;
+        Ok((decoded, signer))
+    }
+
+    fn decode_verified(
+        &mut self,
+        project: [u8; 16],
+        route: &Route,
+        envelope: &Envelope,
+        header: &EnvelopeHeader,
     ) -> Result<Result<Op, String>, SyncError> {
-        let header = self.verify_envelope(envelope, stream, false)?;
         let epoch = KeyEpoch::new(envelope.key_epoch)
             .ok_or_else(|| SyncError::RelayFault("a project envelope has epoch 0".to_owned()))?;
         if self.keyring.key(&project, epoch).is_none() {
@@ -664,7 +771,9 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         if *op.project.as_bytes() != project {
             return Ok(Err("it belongs to another project".to_owned()));
         }
-        let op_id_key = self.secrets.op_id_key.for_stream(stream.as_bytes());
+        let op_id_key = self.project_op_id_key(&project, route).ok_or_else(|| {
+            SyncError::Keyring("a shared project's op-ID key is missing".to_owned())
+        })?;
         if op_id_key.wire_op_id(op.id.as_bytes()) != *envelope.op_id.as_bytes() {
             return Ok(Err("its op ID does not match the op".to_owned()));
         }
@@ -674,12 +783,12 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
     /// Whether another device's envelope for an op's ID holds the same op, as
     /// when two devices upload one imported history.
     fn holds_same_op(
-        &self,
-        stream: StreamId,
+        &mut self,
+        route: &Route,
         op: &Op,
         envelope: &Envelope,
     ) -> Result<bool, SyncError> {
-        let header = self.verify_envelope(envelope, stream, false)?;
+        let (header, _) = self.verify_project_envelope(op.project.as_bytes(), route, envelope)?;
         let epoch = KeyEpoch::new(envelope.key_epoch)
             .ok_or_else(|| SyncError::RelayFault("a project envelope has epoch 0".to_owned()))?;
         let Some(key) = self.keyring.key(op.project.as_bytes(), epoch) else {
@@ -693,22 +802,21 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
 
     /// Seals an op for its project stream. The wire op ID hides the op's
     /// UUIDv7 time and is the same on every device and at every epoch.
+    /// In a shared stream the header names the owner's account, and the
+    /// op-ID key is the project's.
     fn seal_op(
         &self,
         op: &Op,
-        stream: StreamId,
+        route: &Route,
+        op_id_key: &ProjectOpIdKey,
         epoch: KeyEpoch,
         key: &ProjectKey,
         random: &mut impl SecureRandom,
     ) -> Result<Envelope, SyncError> {
-        let op_id = WireOpId::from_bytes(
-            self.secrets
-                .op_id_key
-                .for_stream(stream.as_bytes())
-                .wire_op_id(op.id.as_bytes()),
-        );
+        let stream = route.stream;
+        let op_id = WireOpId::from_bytes(op_id_key.wire_op_id(op.id.as_bytes()));
         let header = EnvelopeHeader {
-            account: self.account_id,
+            account: route.owner,
             stream,
             op_id,
             key_epoch: epoch.get(),
@@ -891,7 +999,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         }
         for project in view.projects.keys() {
             let project = *project.as_bytes();
-            let mapped = self.keyring.latest(&project).is_some();
+            let mapped = self.mapped(&project).is_some();
             let proposed = pending.iter().any(|record| {
                 matches!(record, KeyringRecord::ProjectKey { project_id, .. } if *project_id == project)
             });
@@ -1048,14 +1156,41 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             }))
     }
 
-    /// Fetches the page after `cursor`, checking that it continues the stream.
-    /// `None` means the stream does not exist on the relay yet.
+    /// The path of a project's stream: this account's own route, or the
+    /// owner-addressed one for a stream shared with it.
+    fn stream_path(&self, route: &Route) -> String {
+        if route.owner == self.account_id {
+            format!("/v1/streams/{}", route.stream)
+        } else {
+            format!("/v1/accounts/{}/streams/{}", route.owner, route.stream)
+        }
+    }
+
+    /// Fetches the page after `cursor` of one of this account's streams.
     fn fetch_page(
         &self,
         stream: &StreamId,
         cursor: &StreamCursor,
     ) -> Result<Option<Pull>, SyncError> {
-        let mut path = format!("/v1/streams/{stream}?after={}&limit={PAGE}", cursor.seq);
+        self.fetch_path_page(&format!("/v1/streams/{stream}"), cursor)
+    }
+
+    fn fetch_route_page(
+        &self,
+        route: &Route,
+        cursor: &StreamCursor,
+    ) -> Result<Option<Pull>, SyncError> {
+        self.fetch_path_page(&self.stream_path(route), cursor)
+    }
+
+    /// Fetches the page after `cursor`, checking that it continues the stream.
+    /// `None` means the stream does not exist on the relay yet.
+    fn fetch_path_page(
+        &self,
+        stream_path: &str,
+        cursor: &StreamCursor,
+    ) -> Result<Option<Pull>, SyncError> {
+        let mut path = format!("{stream_path}?after={}&limit={PAGE}", cursor.seq);
         if let Some(op) = cursor.op {
             path.push_str(&format!("&after_op={}", WireOpId::from_bytes(op)));
         }
@@ -1089,22 +1224,35 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         Ok(Some(pull))
     }
 
-    /// Checks a relayed envelope's version, place, epoch rule, signer
-    /// certificate and signature, and returns its header.
+    /// Checks a project envelope. In a shared stream the signer may be a
+    /// certified device of any account on the roster; the signer is
+    /// returned when exactly one account qualifies. The authorship rules
+    /// beyond the signer are TRK-217's.
+    fn verify_project_envelope(
+        &mut self,
+        project: &[u8; 16],
+        route: &Route,
+        envelope: &Envelope,
+    ) -> Result<(EnvelopeHeader, Option<Signer>), SyncError> {
+        #[cfg(feature = "sharing")]
+        if let Some(target) = self.roster_target(project) {
+            let header = place(envelope, route.owner, route.stream, false)?;
+            let signer = self.roster_signer(&target, envelope, &header)?;
+            return Ok((header, signer));
+        }
+        let _ = project;
+        Ok((self.verify_envelope(envelope, route.stream, false)?, None))
+    }
+
+    /// Checks a relayed envelope of this account's: version, place, epoch
+    /// rule, signer certificate and signature. Returns its header.
     fn verify_envelope(
         &self,
         envelope: &Envelope,
         stream: StreamId,
         keyring: bool,
     ) -> Result<EnvelopeHeader, SyncError> {
-        let header = envelope
-            .header(self.account_id)
-            .map_err(|error| SyncError::RelayFault(error.to_string()))?;
-        if envelope.stream != stream || (envelope.key_epoch == 0) != keyring {
-            return Err(SyncError::RelayFault(
-                "the envelope is in the wrong place".to_owned(),
-            ));
-        }
+        let header = place(envelope, self.account_id, stream, keyring)?;
         let signer = self.device_key(envelope.device)?;
         verify_signature(
             signer.as_bytes(),
@@ -1260,6 +1408,34 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         *self.session.borrow_mut() = Some(session.token);
         Ok(session.token)
     }
+}
+
+/// Where a project's stream is: the owning account, the stream, and whether
+/// it is shared with this account by its owner (type `04`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Route {
+    pub owner: SyncAccountId,
+    pub stream: StreamId,
+    pub joined: bool,
+}
+
+/// An envelope's header for `account`, once its version, stream and epoch
+/// rule match where it was read.
+fn place(
+    envelope: &Envelope,
+    account: SyncAccountId,
+    stream: StreamId,
+    keyring: bool,
+) -> Result<EnvelopeHeader, SyncError> {
+    let header = envelope
+        .header(account)
+        .map_err(|error| SyncError::RelayFault(error.to_string()))?;
+    if envelope.stream != stream || (envelope.key_epoch == 0) != keyring {
+        return Err(SyncError::RelayFault(
+            "the envelope is in the wrong place".to_owned(),
+        ));
+    }
+    Ok(header)
 }
 
 fn parse_envelope(json: &str) -> Result<Envelope, SyncError> {

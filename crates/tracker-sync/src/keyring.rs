@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use thiserror::Error;
 #[cfg(feature = "sharing")]
-use tracker_crypto::{KemAlgorithm, KemSeed, SharingRecord};
+use tracker_crypto::{KemAlgorithm, KemSeed, MembershipState, ProjectOpIdKey, SharingRecord};
 use tracker_crypto::{KeyEpoch, KeyringRecord, ProjectKey};
 #[cfg(feature = "sharing")]
 use zeroize::Zeroizing;
@@ -44,16 +44,47 @@ pub enum KeyringConflict {
     #[cfg(feature = "sharing")]
     #[error("a shared project's record conflicts with another record")]
     SharedProjectChanged,
+    /// A type `05` or `06` record for a project that no type `04` record
+    /// maps.
+    #[cfg(feature = "sharing")]
+    #[error("a shared project's later key or membership record has no shared project")]
+    SharedRecordWithoutProject,
+}
+
+/// A confirmed keyring record that this version keeps but does not apply,
+/// so that a front end can say an upgrade may be needed.
+#[cfg(feature = "sharing")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkippedRecord {
+    /// Type `05`: a later content key. This version writes none and seals
+    /// at the epochs of the type `04` record.
+    LaterContentKey { project: [u8; 16], epoch: u32 },
+    /// Type `06` with a state other than left or rejoined. The latest known
+    /// state still decides.
+    UnknownMembershipState { project: [u8; 16], state: u8 },
 }
 
 /// The mapping of a project shared with this account, from its type `04`
-/// record. Its keys are read by the code that accepts invitations.
+/// record.
 #[cfg(feature = "sharing")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct JoinedProject {
     pub stream: [u8; 32],
     pub owner: [u8; 32],
     pub owner_key: [u8; 32],
+}
+
+/// A type `04` record as applied: the mapping, the record's encoding, which a
+/// repeat must equal, its keys, and the latest type `06` state. The keys live
+/// only here and in the encrypted keyring image, like an own project's.
+#[cfg(feature = "sharing")]
+struct Joined {
+    project: JoinedProject,
+    encoded: Zeroizing<Vec<u8>>,
+    op_id_key: ProjectOpIdKey,
+    /// The key for epoch `n` is at `n - 1`.
+    keys: Vec<ProjectKey>,
+    left: bool,
 }
 
 struct ProjectKeys {
@@ -78,10 +109,12 @@ pub(crate) struct KeyringState {
     /// Type `07`: this account's own projects that have a roster.
     #[cfg(feature = "sharing")]
     rosters: BTreeSet<[u8; 16]>,
-    /// Type `04`: projects shared with this account, with the record's
-    /// encoding, which a repeat must equal.
+    /// Type `04`: projects shared with this account, with type `06` applied.
     #[cfg(feature = "sharing")]
-    joined: BTreeMap<[u8; 16], (JoinedProject, Zeroizing<Vec<u8>>)>,
+    joined: BTreeMap<[u8; 16], Joined>,
+    /// Records kept and not applied, in keyring order.
+    #[cfg(feature = "sharing")]
+    skipped: Vec<SkippedRecord>,
 }
 
 impl KeyringState {
@@ -99,6 +132,8 @@ impl KeyringState {
             rosters: BTreeSet::new(),
             #[cfg(feature = "sharing")]
             joined: BTreeMap::new(),
+            #[cfg(feature = "sharing")]
+            skipped: Vec::new(),
         }
     }
 
@@ -137,9 +172,11 @@ impl KeyringState {
     /// Applies the sharing types that this version reads. A second `03` with
     /// the same bytes is harmless; one with the same `alg` that differs is a
     /// conflict. A `07` needs its project's `01`, and repeats are harmless.
-    /// A `04` is recorded as a mapping, which must not differ from an
-    /// earlier `04` or share a project or stream with a `01`. `05` and `06`
-    /// stay skipped until the code that reads them.
+    /// A `04` is recorded with its keys, and must not differ from an earlier
+    /// `04` or share a project or stream with a `01`. A `05` or `06` needs its
+    /// `04`. A `06` sets the project's state, the latest deciding; one of an
+    /// unknown state, and every `05`, is kept, skipped and reported, since
+    /// this version writes no `05`.
     #[cfg(feature = "sharing")]
     fn apply_sharing_record(
         &mut self,
@@ -174,58 +211,107 @@ impl KeyringState {
                 self.rosters.insert(project_id);
                 Ok(())
             }
-            Ok(Some(
-                record @ SharingRecord::SharedProject {
-                    project_id,
-                    project_stream,
-                    owner_account,
-                    owner_account_key,
-                    ..
-                },
-            )) => {
-                if project_stream == self.keyring_stream {
-                    return Err(KeyringConflict::KeyringStream);
+            Ok(Some(record @ SharingRecord::SharedProject { .. })) => {
+                self.apply_shared_project(record)
+            }
+            Ok(Some(SharingRecord::SharedProjectKey {
+                project_id, epoch, ..
+            })) => {
+                if !self.joined.contains_key(&project_id) {
+                    return Err(KeyringConflict::SharedRecordWithoutProject);
                 }
-                let encoded = record.encode();
-                if let Some((_, known)) = self.joined.get(&project_id) {
-                    return if **known == *encoded {
-                        Ok(())
-                    } else {
-                        Err(KeyringConflict::SharedProjectChanged)
-                    };
-                }
-                let stream_taken = self.streams.contains_key(&project_stream)
-                    || self
-                        .joined
-                        .values()
-                        .any(|(joined, _)| joined.stream == project_stream);
-                if self.projects.contains_key(&project_id) || stream_taken {
-                    return Err(KeyringConflict::SharedProjectChanged);
-                }
-                self.joined.insert(
-                    project_id,
-                    (
-                        JoinedProject {
-                            stream: project_stream,
-                            owner: owner_account,
-                            owner_key: owner_account_key,
-                        },
-                        encoded,
-                    ),
-                );
+                self.skipped.push(SkippedRecord::LaterContentKey {
+                    project: project_id,
+                    epoch: epoch.get(),
+                });
                 Ok(())
             }
-            // Types `05` and `06` are read by later versions of this client.
-            Ok(Some(_) | None) => Ok(()),
+            Ok(Some(SharingRecord::Membership { project_id, state })) => {
+                let joined = self
+                    .joined
+                    .get_mut(&project_id)
+                    .ok_or(KeyringConflict::SharedRecordWithoutProject)?;
+                match state {
+                    MembershipState::Left => joined.left = true,
+                    MembershipState::Rejoined => joined.left = false,
+                    MembershipState::Unknown(state) => {
+                        self.skipped.push(SkippedRecord::UnknownMembershipState {
+                            project: project_id,
+                            state,
+                        });
+                    }
+                }
+                Ok(())
+            }
+            Ok(None) => Ok(()),
             Err(_) => Err(KeyringConflict::Malformed),
         }
+    }
+
+    #[cfg(feature = "sharing")]
+    fn apply_shared_project(&mut self, record: SharingRecord) -> Result<(), KeyringConflict> {
+        let encoded = record.encode();
+        let SharingRecord::SharedProject {
+            project_id,
+            project_stream,
+            owner_account,
+            owner_account_key,
+            op_id_key,
+            keys,
+        } = record
+        else {
+            return Err(KeyringConflict::Malformed);
+        };
+        if project_stream == self.keyring_stream {
+            return Err(KeyringConflict::KeyringStream);
+        }
+        if let Some(known) = self.joined.get(&project_id) {
+            return if *known.encoded == *encoded {
+                Ok(())
+            } else {
+                Err(KeyringConflict::SharedProjectChanged)
+            };
+        }
+        if self.projects.contains_key(&project_id) || self.stream_taken(&project_stream) {
+            return Err(KeyringConflict::SharedProjectChanged);
+        }
+        self.joined.insert(
+            project_id,
+            Joined {
+                project: JoinedProject {
+                    stream: project_stream,
+                    owner: owner_account,
+                    owner_key: owner_account_key,
+                },
+                encoded,
+                op_id_key,
+                keys: keys
+                    .iter()
+                    .map(|(_, key)| ProjectKey::from_bytes(*key.expose()))
+                    .collect(),
+                left: false,
+            },
+        );
+        Ok(())
+    }
+
+    /// Whether a type `01` or `04` record maps the stream.
+    #[cfg(feature = "sharing")]
+    fn stream_taken(&self, stream: &[u8; 32]) -> bool {
+        self.streams.contains_key(stream)
+            || self
+                .joined
+                .values()
+                .any(|joined| joined.project.stream == *stream)
     }
 
     /// Whether the confirmed keyring makes a waiting proposal of a type that
     /// `KeyringRecord` does not know unnecessary. A type `03` proposal is
     /// settled once a seed for its `alg` is confirmed, as after another device
-    /// won the race, and a type `07` once its project has one; any other is
-    /// dropped, as before.
+    /// won the race, a type `07` once its project has one, a type `04` once
+    /// any record maps its project or stream, and a type `06` once the
+    /// project is in its state (or has no `04`); any other is dropped, as
+    /// before.
     pub fn settles_unknown(&self, record_type: u8, body: &[u8]) -> bool {
         #[cfg(feature = "sharing")]
         match SharingRecord::decode(record_type, body) {
@@ -234,6 +320,25 @@ impl KeyringState {
             }
             Ok(Some(SharingRecord::Roster { project_id })) => {
                 return self.rosters.contains(&project_id);
+            }
+            // Settled by the same record, and dropped if any other record
+            // maps its project or stream: appending it then would break the
+            // keyring (step 6 of accepting an invitation, evaluated again).
+            Ok(Some(SharingRecord::SharedProject {
+                project_id,
+                project_stream,
+                ..
+            })) => {
+                return project_stream == self.keyring_stream
+                    || self.joined.contains_key(&project_id)
+                    || self.projects.contains_key(&project_id)
+                    || self.stream_taken(&project_stream);
+            }
+            Ok(Some(SharingRecord::Membership { project_id, state })) => {
+                return self
+                    .joined
+                    .get(&project_id)
+                    .is_none_or(|joined| joined.left == (state == MembershipState::Left));
             }
             _ => {}
         }
@@ -277,7 +382,44 @@ impl KeyringState {
     pub fn joined(&self) -> impl Iterator<Item = (&[u8; 16], &JoinedProject)> {
         self.joined
             .iter()
-            .map(|(project, (joined, _))| (project, joined))
+            .map(|(project, joined)| (project, &joined.project))
+    }
+
+    /// The type `04` record of a shared project, as encoded, to compare with
+    /// the one an invitation yields.
+    #[cfg(feature = "sharing")]
+    pub fn joined_record(&self, project: &[u8; 16]) -> Option<&[u8]> {
+        self.joined
+            .get(project)
+            .map(|joined| joined.encoded.as_slice())
+    }
+
+    /// Whether the latest type `06` record says this account left the
+    /// project. A project with none is joined.
+    #[cfg(feature = "sharing")]
+    pub fn has_left(&self, project: &[u8; 16]) -> bool {
+        self.joined.get(project).is_some_and(|joined| joined.left)
+    }
+
+    /// A shared project's stream, latest epoch and its key, for new uploads.
+    #[cfg(feature = "sharing")]
+    pub fn joined_latest(&self, project: &[u8; 16]) -> Option<([u8; 32], KeyEpoch, &ProjectKey)> {
+        let joined = self.joined.get(project)?;
+        let key = joined.keys.last()?;
+        let epoch = KeyEpoch::new(u32::try_from(joined.keys.len()).ok()?)?;
+        Some((joined.project.stream, epoch, key))
+    }
+
+    /// A shared project's op-ID key, from its type `04` record.
+    #[cfg(feature = "sharing")]
+    pub fn joined_op_id_key(&self, project: &[u8; 16]) -> Option<&ProjectOpIdKey> {
+        self.joined.get(project).map(|joined| &joined.op_id_key)
+    }
+
+    /// Confirmed records kept and not applied, in keyring order.
+    #[cfg(feature = "sharing")]
+    pub fn skipped(&self) -> &[SkippedRecord] {
+        &self.skipped
     }
 
     fn apply_project_key(
@@ -295,7 +437,7 @@ impl KeyringState {
             || self
                 .joined
                 .values()
-                .any(|(joined, _)| joined.stream == stream)
+                .any(|joined| joined.project.stream == stream)
         {
             return Err(KeyringConflict::SharedProjectChanged);
         }
@@ -350,12 +492,15 @@ impl KeyringState {
         self.projects.keys()
     }
 
-    /// The key for one epoch, to open historical records.
+    /// The key for one epoch, of an own or a shared project, to open
+    /// historical records.
     pub fn key(&self, project: &[u8; 16], epoch: KeyEpoch) -> Option<&ProjectKey> {
-        self.projects
-            .get(project)?
-            .keys
-            .get((epoch.get() - 1) as usize)
+        let index = (epoch.get() - 1) as usize;
+        #[cfg(feature = "sharing")]
+        if let Some(joined) = self.joined.get(project) {
+            return joined.keys.get(index);
+        }
+        self.projects.get(project)?.keys.get(index)
     }
 }
 
@@ -587,6 +732,130 @@ mod tests {
         assert_eq!(
             state.apply(shared(4, 99, 8)),
             Err(KeyringConflict::KeyringStream)
+        );
+    }
+
+    #[cfg(feature = "sharing")]
+    fn membership(project: u8, state: u8) -> KeyringRecord {
+        KeyringRecord::Unknown {
+            record_type: 6,
+            body: [vec![project; 16], vec![state]].concat().into(),
+        }
+    }
+
+    #[cfg(feature = "sharing")]
+    fn later_key(project: u8, epoch: u32) -> KeyringRecord {
+        KeyringRecord::Unknown {
+            record_type: 5,
+            body: [vec![project; 16], epoch.to_be_bytes().to_vec(), vec![9; 32]]
+                .concat()
+                .into(),
+        }
+    }
+
+    #[cfg(feature = "sharing")]
+    #[test]
+    fn a_shared_project_keeps_its_keys_and_op_id_key() {
+        let state = state(vec![shared(2, 20, 8)]);
+
+        let (stream, epoch, key) = state.joined_latest(&[2; 16]).expect("joined");
+        assert_eq!((stream, epoch.get(), key.expose()), ([20; 32], 1, &[7; 32]));
+        let first = state.key(&[2; 16], KeyEpoch::FIRST).expect("epoch 1");
+        assert_eq!(first.expose(), &[7; 32]);
+        assert!(state.key(&[2; 16], KeyEpoch::new(2).expect("2")).is_none());
+        assert_eq!(
+            state.joined_op_id_key(&[2; 16]).map(|key| *key.expose()),
+            Some([6; 32])
+        );
+        assert!(state.latest(&[2; 16]).is_none(), "not an own project");
+        assert!(!state.has_left(&[2; 16]));
+    }
+
+    #[cfg(feature = "sharing")]
+    #[test]
+    fn the_latest_membership_record_decides() {
+        let mut state = state(vec![shared(2, 20, 8)]);
+
+        state.apply(membership(2, 1)).expect("left");
+        assert!(state.has_left(&[2; 16]));
+        assert!(state.settles_unknown(6, &[vec![2; 16], vec![1]].concat()));
+        assert!(!state.settles_unknown(6, &[vec![2; 16], vec![2]].concat()));
+        state.apply(membership(2, 2)).expect("rejoined");
+        assert!(!state.has_left(&[2; 16]));
+        state.apply(membership(2, 1)).expect("left again");
+        assert!(state.has_left(&[2; 16]));
+        assert!(state.skipped().is_empty());
+    }
+
+    #[cfg(feature = "sharing")]
+    #[test]
+    fn an_unknown_membership_state_is_kept_skipped_and_reported() {
+        let mut state = state(vec![shared(2, 20, 8), membership(2, 1)]);
+
+        assert_eq!(state.apply(membership(2, 9)), Ok(()));
+
+        assert!(state.has_left(&[2; 16]), "skipped: the left record decides");
+        assert_eq!(
+            state.skipped(),
+            &[super::SkippedRecord::UnknownMembershipState {
+                project: [2; 16],
+                state: 9
+            }]
+        );
+    }
+
+    #[cfg(feature = "sharing")]
+    #[test]
+    fn a_later_content_key_is_skipped_and_reported() {
+        let mut state = state(vec![shared(2, 20, 8)]);
+
+        assert_eq!(state.apply(later_key(2, 2)), Ok(()));
+
+        let (_, epoch, _) = state.joined_latest(&[2; 16]).expect("joined");
+        assert_eq!(epoch.get(), 1, "this version writes and applies no 05");
+        assert_eq!(
+            state.skipped(),
+            &[super::SkippedRecord::LaterContentKey {
+                project: [2; 16],
+                epoch: 2
+            }]
+        );
+    }
+
+    #[cfg(feature = "sharing")]
+    #[test]
+    fn a_membership_or_later_key_without_its_shared_project_is_an_error() {
+        let mut state = state(vec![project_key(1, 10, 1, 7)]);
+        assert_eq!(
+            state.apply(membership(1, 1)),
+            Err(KeyringConflict::SharedRecordWithoutProject)
+        );
+        assert_eq!(
+            state.apply(later_key(3, 2)),
+            Err(KeyringConflict::SharedRecordWithoutProject)
+        );
+    }
+
+    #[cfg(feature = "sharing")]
+    #[test]
+    fn a_shared_project_proposal_is_settled_by_any_record_for_its_project_or_stream() {
+        let state = state(vec![project_key(1, 10, 1, 7), shared(2, 20, 8)]);
+        let body = |record: KeyringRecord| match record {
+            KeyringRecord::Unknown { body, .. } => body.to_vec(),
+            _ => unreachable!("a sharing record"),
+        };
+
+        assert!(!state.settles_unknown(4, &body(shared(3, 30, 8))));
+        assert!(
+            state.settles_unknown(4, &body(shared(2, 20, 8))),
+            "the same"
+        );
+        assert!(state.settles_unknown(4, &body(shared(2, 21, 8))), "differs");
+        assert!(state.settles_unknown(4, &body(shared(1, 31, 8))), "own");
+        assert!(state.settles_unknown(4, &body(shared(3, 10, 8))), "stream");
+        assert!(
+            state.settles_unknown(6, &[vec![3; 16], vec![1]].concat()),
+            "a membership record without its project is never appended"
         );
     }
 }

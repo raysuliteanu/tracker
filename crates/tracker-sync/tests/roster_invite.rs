@@ -7,562 +7,27 @@
 
 mod support;
 
+use support::sharing::*;
+
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicUsize, Ordering},
 };
 
-use support::{BACKEND, Counting, InProcess, add_project, origin, phrase, random, secrets, store};
+use support::{Counting, InProcess, phrase, random, secrets, store};
 use tracker_core::{AccountId, OpKind, ProjectId};
 use tracker_crypto::{
-    InvitationContent, KemAlgorithm, KemSeed, KeyEpoch, KeyringRecord, ProjectKey,
-    SealedInvitation, SharingRecord,
+    InvitationContent, KemAlgorithm, KemSeed, KeyEpoch, KeyringRecord, ProjectKey, SharingRecord,
 };
 use tracker_proto::{
-    Action, AuthProof, ChallengeRequest, ChallengeResponse, DeviceId, DeviceKey, Envelope,
-    EnvelopeHeader, EnvelopeSignature, Invitation, Mailbox, Proof, Pull, Push, PushResult,
-    RosterEntry, RosterPull, RosterRecord, RosterRecordBytes, RosterSignature, Sequence, Session,
-    SessionRequest, SessionToken, StreamId, SyncAccountId, WireOpId, from_json,
+    DeviceId, Invitation, RosterEntry, RosterRecord, RosterRecordBytes, RosterSignature, Sequence,
+    StreamId, SyncAccountId, from_json,
 };
 use tracker_store::{InvitationStep, SharedRole, Store};
 use tracker_sync::{
-    Enroll, InvalidRosterEntry, InvitationOutcome, Method, Request, Response, RosterFault,
-    SecretStore, ShareCode, SharingError, SyncEngine, SyncError, SyncOutcome, Transport,
-    TransportError, create_account, join_account, sync_once,
+    InvalidRosterEntry, Method, Response, RosterFault, SecretStore, ShareCode, SharingError,
+    SyncError, SyncOutcome, join_account,
 };
-
-const INBOX: [u8; 16] = [1; 16];
-const PROJECT: [u8; 16] = [2; 16];
-const PROJECT_NAME: &str = "YouTube channel";
-
-fn now() -> u64 {
-    u64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("time")
-            .as_millis(),
-    )
-    .expect("ms")
-}
-
-fn project() -> ProjectId {
-    ProjectId::from_bytes(PROJECT)
-}
-
-/// An enrolled device.
-struct Device {
-    home: tempfile::TempDir,
-    store: Store,
-}
-
-impl Device {
-    fn engine<'a, T: Transport + ?Sized>(&'a mut self, relay: &'a T) -> SyncEngine<'a, T> {
-        SyncEngine::open(&mut self.store, relay, &secrets(self.home.path())).expect("engine")
-    }
-
-    fn invite(
-        &mut self,
-        relay: &(impl Transport + ?Sized),
-        code: &ShareCode,
-    ) -> Result<InvitationOutcome, SharingError> {
-        self.invite_named(relay, code, Some("Ray"))
-    }
-
-    fn invite_named(
-        &mut self,
-        relay: &(impl Transport + ?Sized),
-        code: &ShareCode,
-        name: Option<&str>,
-    ) -> Result<InvitationOutcome, SharingError> {
-        self.engine(relay)
-            .invite(project(), code, name, &mut random(), now())
-    }
-
-    fn sync(&mut self, relay: &(impl Transport + ?Sized)) -> SyncOutcome {
-        sync_once(
-            &mut self.store,
-            relay,
-            &secrets(self.home.path()),
-            &mut random(),
-            now(),
-        )
-        .expect("sync")
-    }
-
-    fn account(&self) -> SyncAccountId {
-        SyncAccountId::from_bytes(
-            self.store
-                .enrollment()
-                .expect("read")
-                .expect("enrolled")
-                .account_id,
-        )
-    }
-
-    fn code(&self) -> ShareCode {
-        ShareCode::from(self.account())
-    }
-
-    fn person(&self) -> AccountId {
-        self.store
-            .local_identity()
-            .expect("read")
-            .expect("identity")
-            .0
-    }
-
-    fn device_key(&self) -> [u8; 32] {
-        self.store
-            .enrollment()
-            .expect("read")
-            .expect("enrolled")
-            .device_key
-    }
-
-    fn stream(&mut self, relay: &(impl Transport + ?Sized)) -> StreamId {
-        let engine = self.engine(relay);
-        let (stream, _) = engine
-            .project_key(&PROJECT, KeyEpoch::FIRST)
-            .expect("mapped");
-        StreamId::from_bytes(stream)
-    }
-
-    fn count_ops(&self, kind: OpKind) -> usize {
-        self.store
-            .all_ops()
-            .expect("ops")
-            .iter()
-            .filter(|op| op.kind == kind)
-            .count()
-    }
-
-    /// The record types of the confirmed keyring, in order.
-    fn keyring_types(&self) -> Vec<u8> {
-        let keys = secrets(self.home.path())
-            .load()
-            .expect("load")
-            .expect("secrets");
-        let mut entries = self.store.keyring_entries().expect("entries");
-        entries.sort_by_key(|entry| entry.seq);
-        entries
-            .iter()
-            .filter(|entry| entry.seq.is_some())
-            .map(|entry| {
-                let envelope: Envelope = from_json(entry.envelope.as_bytes()).expect("envelope");
-                let header = envelope.header(self.account()).expect("header");
-                KeyringRecord::open(
-                    &keys.keyring_key,
-                    &header.aad(),
-                    envelope.ciphertext.as_bytes(),
-                )
-                .expect("record")
-                .encode()[0]
-            })
-            .collect()
-    }
-
-    /// This account's encryption key seed, from its keyring.
-    fn seed(&self) -> KemSeed {
-        let keys = secrets(self.home.path())
-            .load()
-            .expect("load")
-            .expect("secrets");
-        self.store
-            .keyring_entries()
-            .expect("entries")
-            .iter()
-            .find_map(|entry| {
-                let envelope: Envelope = from_json(entry.envelope.as_bytes()).expect("envelope");
-                let header = envelope.header(self.account()).expect("header");
-                let record = KeyringRecord::open(
-                    &keys.keyring_key,
-                    &header.aad(),
-                    envelope.ciphertext.as_bytes(),
-                )
-                .expect("record");
-                let KeyringRecord::Unknown { record_type, body } = record else {
-                    return None;
-                };
-                match SharingRecord::decode(record_type, &body) {
-                    Ok(Some(SharingRecord::EncryptionSeed(seed))) => Some(seed),
-                    _ => None,
-                }
-            })
-            .expect("a seed")
-    }
-}
-
-fn enroll<'a>(
-    phrase: &'a tracker_crypto::RecoveryPhrase,
-    file: &'a tracker_sync::FileSecretStore,
-) -> Enroll<'a> {
-    Enroll {
-        relay: origin(),
-        phrase,
-        invite_code: None,
-        secrets: file,
-        backend: BACKEND,
-    }
-}
-
-/// The first device of a new account, holding its Inbox and `PROJECT`, with
-/// its keyring synced and its key bundle published if the relay shares.
-fn account(relay: &impl Transport, seed: u8) -> Device {
-    account_as(relay, seed, None, true)
-}
-
-/// As `account`, without `PROJECT`: someone to invite to it.
-fn invitee(relay: &impl Transport, seed: u8) -> Device {
-    account_as(relay, seed, None, false)
-}
-
-/// As `account`, with the local person ID `person` before enrolling, so
-/// that the account's person ID is that one, and `PROJECT` if `owner`.
-fn account_as(relay: &impl Transport, seed: u8, person: Option<AccountId>, owner: bool) -> Device {
-    let home = tempfile::tempdir().expect("home");
-    let mut store = store(home.path());
-    if let Some(person) = person {
-        let write = store.begin_write().expect("write");
-        write
-            .ensure_identity(person, tracker_core::DeviceId::from_bytes([seed; 16]))
-            .expect("identity");
-        write.commit().expect("commit");
-    }
-    add_project(&mut store, INBOX, "Inbox");
-    if owner {
-        add_project(&mut store, PROJECT, PROJECT_NAME);
-    }
-    let phrase = phrase(seed);
-    let file = secrets(home.path());
-    create_account(&mut store, relay, &mut random(), enroll(&phrase, &file)).expect("create");
-    let mut device = Device { home, store };
-    device.sync(relay);
-    let mut engine = device.engine(relay);
-    match engine.publish_key_bundle(&mut random()) {
-        Ok(_) | Err(SharingError::RelayWithoutSharing) => {}
-        Err(error) => panic!("publish: {error}"),
-    }
-    drop(engine);
-    device
-}
-
-/// Another device of the account of `seed`, synced once.
-fn second_device(relay: &impl Transport, seed: u8) -> Device {
-    let home = tempfile::tempdir().expect("home");
-    let mut store = store(home.path());
-    let phrase = phrase(seed);
-    let file = secrets(home.path());
-    join_account(&mut store, relay, &mut random(), enroll(&phrase, &file)).expect("join");
-    let mut device = Device { home, store };
-    device.sync(relay);
-    device
-}
-
-fn sharing_relay() -> InProcess {
-    InProcess::new().with_sharing()
-}
-
-/// Signs in as a device directly, to read what the relay holds.
-fn sign_in(relay: &(impl Transport + ?Sized), device: &Device) -> SessionToken {
-    let enrollment = device.store.enrollment().expect("read").expect("enrolled");
-    let (_, device_id) = device
-        .store
-        .local_identity()
-        .expect("read")
-        .expect("identity");
-    let keys = secrets(device.home.path())
-        .load()
-        .expect("load")
-        .expect("secrets");
-    let account_id = SyncAccountId::from_bytes(enrollment.account_id);
-    let device_id = DeviceId::from_bytes(*device_id.as_bytes());
-    let device_key = DeviceKey::from_bytes(enrollment.device_key);
-    let challenge: ChallengeResponse = call(
-        relay,
-        Method::Post,
-        "/v1/challenges",
-        Some(serde_json::to_vec(&ChallengeRequest {
-            action: Action::Session,
-            account_id,
-            device_id,
-            device_key,
-        })),
-        None,
-    )
-    .expect("challenge");
-    let proof = Proof::from_bytes(
-        keys.device.sign(
-            &AuthProof {
-                action: Action::Session,
-                origin: &origin(),
-                account: account_id,
-                device: device_id,
-                device_key,
-                challenge: challenge.challenge,
-            }
-            .frame(),
-        ),
-    );
-    let session: Session = call(
-        relay,
-        Method::Post,
-        "/v1/sessions",
-        Some(serde_json::to_vec(&SessionRequest {
-            challenge: challenge.challenge,
-            proof,
-        })),
-        None,
-    )
-    .expect("session");
-    session.token
-}
-
-fn call<R: serde::de::DeserializeOwned>(
-    relay: &(impl Transport + ?Sized),
-    method: Method,
-    path: &str,
-    body: Option<serde_json::Result<Vec<u8>>>,
-    token: Option<&SessionToken>,
-) -> Result<R, u16> {
-    let response = relay
-        .send(Request {
-            method,
-            path: path.to_owned(),
-            body: body.map(|body| body.expect("JSON")),
-            token,
-        })
-        .expect("send");
-    if response.status == 200 {
-        Ok(from_json(&response.body).expect("response"))
-    } else {
-        Err(response.status)
-    }
-}
-
-/// The roster the relay holds for the owner's project, read by the owner.
-fn relay_roster(relay: &(impl Transport + ?Sized), owner: &mut Device) -> RosterPull {
-    let token = sign_in(relay, owner);
-    let stream = owner.stream(relay);
-    call(
-        relay,
-        Method::Get,
-        &format!(
-            "/v1/accounts/{}/streams/{stream}/roster?after=0&limit=256",
-            owner.account()
-        ),
-        None,
-        Some(&token),
-    )
-    .expect("roster")
-}
-
-fn mailbox(relay: &(impl Transport + ?Sized), device: &Device) -> Vec<Invitation> {
-    let token = sign_in(relay, device);
-    let mailbox: Mailbox =
-        call(relay, Method::Get, "/v1/mailbox", None, Some(&token)).expect("mailbox");
-    mailbox.invitations
-}
-
-/// Verifies and opens an invitation as its recipient would, against the
-/// sender's device key.
-fn open(
-    invitation: &Invitation,
-    recipient: &Device,
-    sender_device_key: [u8; 32],
-    epoch: u32,
-) -> InvitationContent {
-    let header = tracker_crypto::InvitationHeader {
-        sender_account: *invitation.from.as_bytes(),
-        recipient_account: *invitation.to.as_bytes(),
-        project_stream: *invitation.stream.as_bytes(),
-        invite_id: *invitation.id.as_bytes(),
-        alg: invitation.alg.get(),
-        device: *invitation.device.as_bytes(),
-    };
-    let sealed = SealedInvitation::new(
-        header,
-        invitation.kem_ct.as_bytes().to_vec(),
-        invitation.ciphertext.as_bytes().to_vec(),
-    )
-    .expect("lengths");
-    sealed
-        .verify_signature(&sender_device_key, invitation.sig.as_bytes())
-        .expect("signed by the sender's device");
-    sealed
-        .open(&recipient.seed(), KeyEpoch::new(epoch).expect("epoch"))
-        .expect("opens with the recipient's seed")
-}
-
-/// Appends a keyring record with this plaintext at the relay's head, as a
-/// device of the account could.
-fn append_keyring_record(relay: &(impl Transport + ?Sized), device: &Device, plaintext: &[u8]) {
-    let token = sign_in(relay, device);
-    let enrollment = device.store.enrollment().expect("read").expect("enrolled");
-    let (_, device_id) = device
-        .store
-        .local_identity()
-        .expect("read")
-        .expect("identity");
-    let keys = secrets(device.home.path())
-        .load()
-        .expect("load")
-        .expect("secrets");
-    let stream = StreamId::from_bytes(enrollment.keyring_stream);
-    let pull: Pull = call(
-        relay,
-        Method::Get,
-        &format!("/v1/streams/{stream}?after=0&limit=256"),
-        None,
-        Some(&token),
-    )
-    .expect("pull");
-    let mut record_id = [0; 32];
-    getrandom::fill(&mut record_id).expect("random");
-    let header = EnvelopeHeader {
-        account: SyncAccountId::from_bytes(enrollment.account_id),
-        stream,
-        op_id: WireOpId::from_bytes(record_id),
-        key_epoch: 0,
-        device: DeviceId::from_bytes(*device_id.as_bytes()),
-    };
-    let sealed = KeyringRecord::decode(plaintext)
-        .expect("record")
-        .seal(&keys.keyring_key, &header.aad(), &mut random())
-        .expect("seal");
-    let ciphertext = sealed.try_into().expect("ciphertext");
-    let sig = EnvelopeSignature::from_bytes(keys.device.sign(&header.signature_frame(&ciphertext)));
-    let push = Push {
-        envelopes: vec![Envelope {
-            v: tracker_proto::VERSION,
-            stream,
-            op_id: header.op_id,
-            key_epoch: 0,
-            device: header.device,
-            ciphertext,
-            sig,
-        }],
-        if_head: Sequence::new(pull.head.get()),
-    };
-    let _: PushResult = call(
-        relay,
-        Method::Post,
-        &format!("/v1/streams/{stream}/ops"),
-        Some(serde_json::to_vec(&push)),
-        Some(&token),
-    )
-    .expect("append");
-}
-
-/// Fails one request of `method` whose path contains `path`, after letting
-/// `skip` of them through, as if the connection dropped before the relay got
-/// it or, with `after_sending`, after the relay committed it.
-struct FailOnce<T> {
-    inner: T,
-    method: Method,
-    path: String,
-    skip: AtomicUsize,
-    after_sending: bool,
-    failed: AtomicBool,
-}
-
-impl<T: Transport> Transport for FailOnce<T> {
-    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
-        if request.method == self.method
-            && request.path.contains(&self.path)
-            && !self.failed.load(Ordering::SeqCst)
-        {
-            if self.skip.load(Ordering::SeqCst) > 0 {
-                self.skip.fetch_sub(1, Ordering::SeqCst);
-            } else {
-                self.failed.store(true, Ordering::SeqCst);
-                if self.after_sending {
-                    let _ = self.inner.send(request);
-                }
-                return Err(TransportError::Offline("connection dropped".to_owned()));
-            }
-        }
-        self.inner.send(request)
-    }
-}
-
-fn fail_once(
-    relay: &InProcess,
-    method: Method,
-    path: impl Into<String>,
-    skip: usize,
-    after_sending: bool,
-) -> FailOnce<InProcess> {
-    FailOnce {
-        inner: relay.clone(),
-        method,
-        path: path.into(),
-        skip: AtomicUsize::new(skip),
-        after_sending,
-        failed: AtomicBool::new(false),
-    }
-}
-
-/// Rewrites the relay's answer to each roster pull.
-struct RosterRewrite<T> {
-    inner: T,
-    rewrite: Box<dyn Fn(&mut Response)>,
-}
-
-impl<T: Transport> Transport for RosterRewrite<T> {
-    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
-        let pull = request.method == Method::Get && request.path.contains("/roster?");
-        let mut response = self.inner.send(request)?;
-        if pull {
-            (self.rewrite)(&mut response);
-        }
-        Ok(response)
-    }
-}
-
-fn rewriting(
-    relay: &InProcess,
-    rewrite: impl Fn(&mut Response) + 'static,
-) -> RosterRewrite<InProcess> {
-    RosterRewrite {
-        inner: relay.clone(),
-        rewrite: Box::new(rewrite),
-    }
-}
-
-/// Runs `hook` once, just before the first roster entry is posted.
-struct BeforeRosterPost<T> {
-    inner: Arc<T>,
-    hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-}
-
-impl<T: Transport> Transport for BeforeRosterPost<T> {
-    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
-        if request.method == Method::Post && request.path.ends_with("/roster") {
-            let hook = self.hook.lock().expect("hook").take();
-            if let Some(hook) = hook {
-                hook();
-            }
-        }
-        self.inner.as_ref().send(request)
-    }
-}
-
-fn records(pull: &RosterPull) -> Vec<RosterRecord> {
-    pull.entries
-        .iter()
-        .map(|entry| entry.record().expect("record"))
-        .collect()
-}
-
-fn member(device: &Device, epoch: u32) -> RosterRecord {
-    let enrollment = device.store.enrollment().expect("read").expect("enrolled");
-    RosterRecord::Member {
-        account_id: device.account(),
-        account_key: tracker_proto::AccountKey::from_bytes(enrollment.account_key),
-        person_id: tracker_proto::PersonId::from_bytes(*device.person().as_bytes()),
-        epoch,
-    }
-}
 
 #[test]
 fn sharing_a_project_creates_the_roster_and_posts_the_invitation() {
@@ -1231,27 +696,29 @@ fn only_an_own_project_in_the_store_can_be_shared() {
     ));
 }
 
-/// Alice invites Bob, and Bob's keyring gets the type `04` record that
-/// accepting writes. Returns Bob and the record's plaintext.
-fn joined(relay: &InProcess, alice: &mut Device, bob: Device) -> (Device, Vec<u8>) {
-    joined_with_key(relay, alice, bob, None)
+/// Alice invites Bob, and Bob accepts with her share code.
+fn joined(relay: &InProcess, alice: &mut Device, mut bob: Device) -> (Device, ()) {
+    alice.invite(relay, &bob.code()).expect("invite");
+    bob.accept_from(relay, &alice.code()).expect("accept");
+    (bob, ())
 }
 
+/// As `joined`, with a type `04` record written by hand, which accepting
+/// would never write: it names `owner_key` as the owner's account key.
 fn joined_with_key(
     relay: &InProcess,
     alice: &mut Device,
     mut bob: Device,
-    owner_key: Option<[u8; 32]>,
+    owner_key: [u8; 32],
 ) -> (Device, Vec<u8>) {
     alice.invite(relay, &bob.code()).expect("invite");
     let invitation = mailbox(relay, &bob).remove(0);
     let content = open(&invitation, &bob, alice.device_key(), 1);
-    let enrollment = alice.store.enrollment().expect("read").expect("enrolled");
     let record = SharingRecord::SharedProject {
         project_id: content.project_id,
         project_stream: *invitation.stream.as_bytes(),
         owner_account: *alice.account().as_bytes(),
-        owner_account_key: owner_key.unwrap_or(enrollment.account_key),
+        owner_account_key: owner_key,
         op_id_key: content.op_id_key,
         keys: content.keys,
     }
@@ -1297,7 +764,7 @@ fn a_roster_whose_owner_key_is_not_the_shared_projects_is_a_fault() {
     let mut alice = account(&relay, 1);
     let bob = invitee(&relay, 2);
 
-    let (mut bob, _) = joined_with_key(&relay, &mut alice, bob, Some([9; 32]));
+    let (mut bob, _) = joined_with_key(&relay, &mut alice, bob, [9; 32]);
 
     let synced = bob.sync(&relay);
     assert_eq!(

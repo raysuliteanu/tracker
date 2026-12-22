@@ -298,6 +298,21 @@ impl SealedInvitation {
         seed: &KemSeed,
         roster_epoch: KeyEpoch,
     ) -> Result<InvitationContent, InvitationError> {
+        let content = self.open_unchecked_epochs(seed)?;
+        if content.keys.latest() != roster_epoch {
+            return Err(InvitationError::RosterEpoch);
+        }
+        Ok(content)
+    }
+
+    /// Opens as [`open`](Self::open) does, without checking the epochs
+    /// against a roster, so that a front end can show what an invitation
+    /// says before its roster is read. Accepting uses `open`, after the
+    /// signature.
+    pub fn open_unchecked_epochs(
+        &self,
+        seed: &KemSeed,
+    ) -> Result<InvitationContent, InvitationError> {
         if seed.alg() != self.alg {
             return Err(InvitationError::WrongAlgorithm);
         }
@@ -307,11 +322,7 @@ impl SealedInvitation {
         let key = invite_key(shared.expose(), &self.header);
         let plaintext = aead::open(&key, &self.header.aad(&self.kem_ct), &self.ciphertext)
             .map_err(|_| InvitationError::Open)?;
-        let content = InvitationContent::decode(&plaintext)?;
-        if content.keys.latest() != roster_epoch {
-            return Err(InvitationError::RosterEpoch);
-        }
-        Ok(content)
+        InvitationContent::decode(&plaintext)
     }
 }
 

@@ -67,6 +67,13 @@ impl Transport for HttpTransport {
                 }
                 call.call()
             }
+            Method::Delete => {
+                let mut call = self.agent.delete(&url);
+                if let Some(token) = &token {
+                    call = call.header("Authorization", token);
+                }
+                call.call()
+            }
             Method::Post | Method::Put => {
                 let call = if request.method == Method::Put {
                     self.agent.put(&url)

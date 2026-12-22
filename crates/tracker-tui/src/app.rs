@@ -1310,10 +1310,23 @@ pub(crate) mod tests {
             let account = tracker_core::SyncAccountId::from_bytes([code; 32]);
             tracker_core::invite_member(view, project, person, account, meta).expect("invite")
         });
+        // Encoded by hand, as another person's client may have written it:
+        // `set_member_name` refuses the control characters some tests use.
         if let Some(name) = name {
-            commit_as(app, Some(person), |view, meta| {
-                tracker_core::set_member_name(view, project, name.to_owned(), meta)
-                    .expect("member name")
+            commit_as(app, Some(person), |_, meta| tracker_core::Op {
+                id: meta.id,
+                device: meta.device,
+                actor: meta.actor,
+                hlc: meta.hlc,
+                project,
+                kind: tracker_core::OpKind::MemberSet,
+                kind_ver: 1,
+                body: tracker_core::encode_body(&tracker_core::MemberSet {
+                    person,
+                    name: Some(name.to_owned()),
+                    left: None,
+                })
+                .expect("body"),
             });
         }
     }

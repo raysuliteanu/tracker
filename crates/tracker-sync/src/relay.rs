@@ -43,6 +43,15 @@ impl<T: Transport + ?Sized> Relay<'_, T> {
         self.call(Method::Put, path, Some(body), token)
     }
 
+    #[cfg(feature = "sharing")]
+    pub fn delete<R: DeserializeOwned>(
+        &self,
+        path: &str,
+        token: Option<&SessionToken>,
+    ) -> Result<R, SyncError> {
+        self.call(Method::Delete, path, None, token)
+    }
+
     fn call<R: DeserializeOwned>(
         &self,
         method: Method,

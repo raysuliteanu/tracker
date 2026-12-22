@@ -101,6 +101,13 @@ is the only proof of who wrote the op. Repair uploads it unchanged. In code:
 table `sync_kept_envelopes`. See
 [encryption specification](sync-encryption.md#kept-envelopes-and-repair).
 
+**Leave / rejoin** *(sharing)*. A member stops, or starts again, syncing a
+project shared with them, on all of their devices. It revokes nothing: the
+member stays on the roster and keeps the keys. In code: keyring record type
+`06`; `SyncEngine::leave` and `SyncEngine::rejoin`. See
+[sharing design §6.7](2026-12-21-sharing-design.md#67-people-names-and-assignment).
+Not: remove (Phase 2, by the owner).
+
 **Mailbox** *(sharing)*. A per-account queue on the relay where owners leave
 invitations. In code: tables `sync_outgoing_invitations` and
 `sync_incoming_invitations`.
