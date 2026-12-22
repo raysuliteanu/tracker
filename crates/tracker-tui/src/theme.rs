@@ -132,7 +132,8 @@ impl Theme {
         match (focused, self.mode) {
             (true, _) => Style::default().bg(self.palette.selected).fg(Color::White),
             (false, ThemeMode::Light) => Style::default().bg(Color::Gray).fg(Color::Black),
-            (false, _) => Style::default().bg(Color::DarkGray),
+            // White, or dim text would be dark grey on dark grey.
+            (false, _) => Style::default().bg(Color::DarkGray).fg(Color::White),
         }
     }
 

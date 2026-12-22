@@ -859,6 +859,39 @@ mod tests {
     }
 
     #[test]
+    fn the_unfocused_selected_row_has_no_text_the_colour_of_its_background() {
+        for mode in [
+            tracker_app::theme::ThemeMode::Dark,
+            tracker_app::theme::ThemeMode::Light,
+        ] {
+            let (_dir, mut app) = shared_app();
+            press(&mut app, KeyCode::Char('E'));
+            app.theme = Theme::new(true, mode, &std::collections::BTreeMap::new());
+            select(&mut app, "WK-2");
+            press(&mut app, KeyCode::Char('4'));
+            let area = Rect::new(0, 0, 180, 40);
+            let mut terminal =
+                Terminal::new(TestBackend::new(area.width, area.height)).expect("terminal");
+            terminal.draw(|frame| render(frame, &app)).expect("draw");
+            let buffer = terminal.backend().buffer();
+            let (_, tasks) = columns(main_area(area), false, app.focus)
+                .into_iter()
+                .find(|(column, _)| *column == Focus::Tasks)
+                .expect("tasks column");
+            let y = tasks.y + 1 + u16::try_from(app.row).expect("small");
+            let row: String = (tasks.x..tasks.right())
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            assert!(row.contains("@Dana"), "the selected row: {row}");
+            for x in tasks.x + 1..tasks.right() - 1 {
+                let cell = &buffer[(x, y)];
+                assert_ne!(cell.bg, ratatui::style::Color::Reset, "{mode:?}: {row}");
+                assert_ne!(cell.fg, cell.bg, "{mode:?} cell {x} of {row}");
+            }
+        }
+    }
+
+    #[test]
     fn each_state_has_its_own_one_cell_marker_and_pending_none() {
         use TaskStatus::*;
         let markers: Vec<char> = [Active, Waiting, Done, Cancelled]
