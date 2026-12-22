@@ -6,7 +6,7 @@ uses the same store, default project, date format, messages and errors as the
 command line, and it never blocks the editor.
 
 The full documentation is `:help tracker`. The plugin lives in the Tracker
-repository while it is new; it will move to its own repository (TRK-145).
+repository while it is new; it will move to its own repository.
 
 ## Requirements
 

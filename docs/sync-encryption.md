@@ -196,7 +196,7 @@ Classify each received project record:
 The envelope's `device` is the upload signer and need not be the device in the
 op's clock: a certified device may upload imported history, and `sync repair`
 uploads ops that other devices of the account created. An earlier version of
-this table rejected that case; the client never did (TRK-201). What binds an op
+this table rejected that case; the client never did. What binds an op
 to a person in a shared project is the [actor rule](#authorship).
 
 Rejection depends only on the record's content and confirmed keys, so every

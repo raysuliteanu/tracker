@@ -3,7 +3,14 @@
 ## Tracking work with Tracker
 
 This project tracks its own work in Tracker, in the `tracker` project, whose tasks
-are named `TRK-<number>`. Use these names in commit messages, docs and messages. Pass
+are named `TRK-<number>`. Use these names in commit messages, in messages, and in
+working papers: designs, plans, runbooks and ADRs. Keep them out of what users and
+reviewers read, since the project is private and the names mean nothing to them:
+the README, `USER_GUIDE.md`, `ARCHITECTURE.md`, `SECURITY.md`, `CONTRIBUTING.md`,
+the specifications (`docs/sync-encryption.md`, `docs/sync-wire-protocol.md`),
+`docs/glossary.md`, `docs/self-hosting.md`, `skills/` and `editors/`. There, say
+what is planned or missing in words. A name such as `TRK-12` as an example of a
+task name is fine anywhere. Pass
 `--project tracker` to the commands that choose or filter a project (`add`, `next`,
 `list`, `find`, `labels`): the default project is usually a different one. Commands
 that take a task name (`view`, `start`, `done`, `wait`, `edit`, `dep`, ...) need no
