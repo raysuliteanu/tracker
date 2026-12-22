@@ -12,6 +12,7 @@ mod json;
 mod message;
 mod origin;
 mod roster;
+mod roster_chain;
 mod sequence;
 mod share_code;
 
@@ -32,6 +33,7 @@ pub use message::{
 };
 pub use origin::{InvalidOrigin, Origin};
 pub use roster::{InvalidRosterRecord, RosterEntry, RosterPull, RosterPush, RosterRecord};
+pub use roster_chain::{InvalidRosterEntry, RosterAccount, RosterChain, RosterSigners};
 pub use sequence::{InvalidSequence, Sequence};
 pub use share_code::{InvalidShareCode, ShareCode};
 

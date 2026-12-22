@@ -27,8 +27,8 @@ pub use postgres::PostgresStorage;
 pub use settings::{Command, Database, ProxyNetwork, Settings, USAGE, wants_help};
 pub use sqlite::SqliteStorage;
 pub use storage::{
-    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage,
-    StorageError, StoredAccount, StreamPage,
+    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, RosterPage,
+    RosterQuota, Storage, StorageError, StoredAccount, StreamPage,
 };
 
 /// The relay's routes, serving `storage` as `config` describes.
@@ -66,6 +66,19 @@ pub fn router<S: Storage + Clone + 'static>(storage: S, config: Config) -> Route
         .route(
             "/v1/accounts/{account}/devices/{device}",
             get(api::account_device::<S>),
+        )
+        // The owner-addressed push, `POST .../streams/{stream}/ops`, comes
+        // with the shared-stream push rule (TRK-210); until then it is
+        // unmatched, as on a relay without sharing.
+        .route(
+            "/v1/accounts/{account}/streams/{stream}",
+            get(api::shared_pull::<S>),
+        )
+        .route(
+            "/v1/accounts/{account}/streams/{stream}/roster",
+            get(api::roster_pull::<S>)
+                .post(api::roster_push::<S>)
+                .layer(DefaultBodyLimit::max(api::MAX_ROSTER_PUSH_BYTES)),
         )
         .fallback(not_found)
         // Room for a full batch as base64 JSON.

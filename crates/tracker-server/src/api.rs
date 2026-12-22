@@ -1,6 +1,7 @@
 //! Enrollment, sessions, devices and streams (docs/sync-wire-protocol.md,
 //! "Enrollment and sessions" and "Streams and sequences"), and the sharing
-//! routes for key bundles and devices of other accounts ("Sharing").
+//! routes for key bundles, devices of other accounts, rosters and members'
+//! pulls of shared project streams ("Sharing").
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,16 +20,19 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use tracker_proto::{
-    Account, Action, AuthProof, Challenge, ChallengeRequest, ChallengeResponse, CreateAccount,
-    Device, DeviceId, DeviceList, DeviceRecord, ErrorCode, Info, JoinDevice, KeyBundle, Origin,
-    Pull, Push, PushResult, Sequence, Session, SessionRequest, SessionToken, StreamId, StreamList,
-    SyncAccountId, VERSION, WireOpId, device_certificate_frame, from_json,
+    Account, AccountKey, Action, AuthProof, Challenge, ChallengeRequest, ChallengeResponse,
+    CreateAccount, Device, DeviceId, DeviceKey, DeviceList, DeviceRecord, ErrorCode, Info,
+    InvalidRosterEntry, InvalidRosterRecord, JoinDevice, KeyBundle, Origin, Pull, Push, PushResult,
+    RosterChain, RosterEntry, RosterPull, RosterPush, RosterRecord, RosterSignature, RosterSigners,
+    Sequence, Session, SessionRequest, SessionToken, StreamId, StreamList, SyncAccountId, VERSION,
+    WireOpId, device_certificate_frame, from_json,
 };
 
 use crate::{
     limits::{RateLimits, SharingLimits},
     storage::{
-        ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Storage, StorageError,
+        ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, RosterQuota, Storage,
+        StorageError,
     },
 };
 
@@ -43,6 +47,9 @@ pub(crate) const MAX_KEY_BUNDLE_BYTES: usize = 48 * 1024;
 /// The largest `DeviceRecord` body read, checked before parsing. A valid one
 /// is about 200 bytes.
 pub(crate) const MAX_DEVICE_RECORD_BYTES: usize = 1024;
+/// The largest `RosterPush` body read, checked before parsing. A valid one,
+/// with a record of the most bytes, is under 900 bytes.
+pub(crate) const MAX_ROSTER_PUSH_BYTES: usize = 2 * 1024;
 
 /// How this relay is deployed.
 #[derive(Debug, Clone)]
@@ -582,6 +589,48 @@ pub(crate) async fn pull<S: Storage>(
 ) -> Result<Json<Pull>, ApiError> {
     let (account, _) = authenticate(&state, &headers).await?;
     let stream: StreamId = stream.parse().map_err(|_| invalid_request())?;
+    pull_stream(&state, &account, &stream, query).await
+}
+
+/// A member's pull of a shared project stream, addressed by its owner: as the
+/// owner's own pull, for a bearer that the stream's roster lists. To anyone
+/// else the stream looks exactly like one that does not exist.
+pub(crate) async fn shared_pull<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path((owner, stream)): Path<(String, String)>,
+    query: Result<Query<PullQuery>, QueryRejection>,
+) -> Result<Json<Pull>, ApiError> {
+    let (bearer, _) = authenticate(&state, &headers).await?;
+    let owner: SyncAccountId = owner.parse().map_err(|_| invalid_request())?;
+    let stream: StreamId = stream.parse().map_err(|_| invalid_request())?;
+    on_roster(&state, &owner, &stream, &bearer).await?;
+    pull_stream(&state, &owner, &stream, query).await
+}
+
+/// Refuses a bearer that `owner`'s roster for `stream` does not list, exactly
+/// as if neither the roster nor the stream existed.
+async fn on_roster<S: Storage>(
+    state: &AppState<S>,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+    bearer: &SyncAccountId,
+) -> Result<(), ApiError> {
+    if state.storage.roster_lists(owner, stream, bearer).await? {
+        return Ok(());
+    }
+    crate::logging::record_reason("no roster for the stream lists the bearer");
+    Err(not_found())
+}
+
+/// Entries of `account`'s `stream` after the query's cursor.
+async fn pull_stream<S: Storage>(
+    state: &AppState<S>,
+    account: &SyncAccountId,
+    stream: &StreamId,
+    query: Result<Query<PullQuery>, QueryRejection>,
+) -> Result<Json<Pull>, ApiError> {
+    let (account, stream) = (*account, *stream);
     let Query(query) = query.map_err(|_| invalid_request())?;
     let after: Sequence = query
         .after
@@ -959,4 +1008,235 @@ async fn register_record<S: Storage>(
             )
         })?;
     Ok(device)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RosterQuery {
+    after: Option<String>,
+    limit: Option<u32>,
+}
+
+/// A roster's entries after a cursor, for a bearer that it lists
+/// (docs/sync-wire-protocol.md, "Roster").
+pub(crate) async fn roster_pull<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path((owner, stream)): Path<(String, String)>,
+    query: Result<Query<RosterQuery>, QueryRejection>,
+) -> Result<Json<RosterPull>, ApiError> {
+    let (bearer, _) = authenticate(&state, &headers).await?;
+    let owner: SyncAccountId = owner.parse().map_err(|_| invalid_request())?;
+    let stream: StreamId = stream.parse().map_err(|_| invalid_request())?;
+    on_roster(&state, &owner, &stream, &bearer).await?;
+    let Query(query) = query.map_err(|_| invalid_request())?;
+    let after: Sequence = query
+        .after
+        .ok_or_else(invalid_request)?
+        .parse()
+        .map_err(|_| invalid_request())?;
+    let limit = page_limit(query.limit)?;
+    let page = state
+        .storage
+        .roster_page(&owner, &stream, after, limit)
+        .await?
+        .ok_or_else(not_found)?;
+    if after > page.head {
+        return Err(invalid_cursor());
+    }
+    Ok(Json(RosterPull {
+        head: page.head,
+        entries: page.entries,
+    }))
+}
+
+/// The roster signer as the relay knows it: the device that the entry names,
+/// enrolled under the owner's account, if its certificate verifies under the
+/// owner's key.
+struct EnrolledSigner(Option<Device>);
+
+impl RosterSigners for EnrolledSigner {
+    fn certified_key(
+        &self,
+        owner: SyncAccountId,
+        owner_key: &AccountKey,
+        device: DeviceId,
+    ) -> Option<DeviceKey> {
+        let enrolled = self
+            .0
+            .as_ref()
+            .filter(|enrolled| enrolled.device_id == device)?;
+        let frame = device_certificate_frame(owner, device, enrolled.device_key);
+        VerifyingKey::from_bytes(owner_key.as_bytes())
+            .and_then(|key| {
+                key.verify_strict(
+                    &frame,
+                    &Signature::from_bytes(enrolled.certificate.as_bytes()),
+                )
+            })
+            .ok()
+            .map(|()| enrolled.device_key)
+    }
+
+    fn verifies(&self, key: &DeviceKey, message: &[u8], sig: &RosterSignature) -> bool {
+        VerifyingKey::from_bytes(key.as_bytes())
+            .and_then(|key| key.verify_strict(message, &Signature::from_bytes(sig.as_bytes())))
+            .is_ok()
+    }
+}
+
+/// The answer to an entry that cannot follow the roster, with the reason for
+/// the log.
+fn invalid_roster_entry(error: InvalidRosterEntry) -> ApiError {
+    let reason = match error {
+        InvalidRosterEntry::Version(_) => "roster entry of an unsupported version",
+        InvalidRosterEntry::Record(InvalidRosterRecord::UnknownType(_)) => {
+            "roster record of a type this relay does not know"
+        }
+        InvalidRosterEntry::OtherRoster => "roster entry names another owner or stream",
+        InvalidRosterEntry::Index => "roster entry index is not the one after the head",
+        InvalidRosterEntry::Prev => "roster entry prev is not the hash of the head entry",
+        InvalidRosterEntry::Record(InvalidRosterRecord::Position) => {
+            "roster owner record is not exactly at index 1"
+        }
+        InvalidRosterEntry::Record(InvalidRosterRecord::Length) => {
+            "roster record has the wrong length for its type"
+        }
+        InvalidRosterEntry::Record(InvalidRosterRecord::AccountKey) => {
+            "roster record's account key does not hash to its account"
+        }
+        InvalidRosterEntry::Record(InvalidRosterRecord::Epoch) => "roster record's epoch is 0",
+        InvalidRosterEntry::Signer => {
+            "roster entry is not signed by an enrolled device of the owner"
+        }
+        InvalidRosterEntry::Signature => "roster entry signature does not verify",
+        InvalidRosterEntry::DuplicateAccount => "roster entry adds an account already on it",
+        InvalidRosterEntry::DuplicatePerson => "roster entry adds a person ID already on it",
+        InvalidRosterEntry::EpochDecreased => "roster entry epoch is below the roster epoch",
+    };
+    crate::logging::record_reason(reason);
+    if error.is_unknown_type() || matches!(error, InvalidRosterEntry::Version(_)) {
+        ApiError(StatusCode::BAD_REQUEST, ErrorCode::UnsupportedVersion, None)
+    } else {
+        invalid_request()
+    }
+}
+
+/// Appends the next entry of a roster, or creates the roster with entry 1
+/// (docs/sync-wire-protocol.md, "Roster").
+pub(crate) async fn roster_push<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path((owner, stream)): Path<(String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<RosterEntry>, Response> {
+    let (bearer, _) = authenticate(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    append_roster_entry(&state, &bearer, &owner, &stream, body).await
+}
+
+async fn append_roster_entry<S: Storage>(
+    state: &AppState<S>,
+    bearer: &SyncAccountId,
+    owner: &str,
+    stream: &str,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<RosterEntry>, Response> {
+    let refuse = IntoResponse::into_response;
+    let owner: SyncAccountId = owner.parse().map_err(|_| refuse(invalid_request()))?;
+    let stream: StreamId = stream.parse().map_err(|_| refuse(invalid_request()))?;
+    let RosterPush { entry, if_head } = parse(&bounded(body).map_err(refuse)?).map_err(refuse)?;
+    let storage = &state.storage;
+    let Some(account) = storage
+        .account(&owner)
+        .await
+        .map_err(|error| refuse(error.into()))?
+    else {
+        crate::logging::record_reason("no roster for the stream lists the bearer");
+        return Err(refuse(not_found()));
+    };
+    let stored = storage
+        .roster(&owner, &stream)
+        .await
+        .map_err(|error| refuse(error.into()))?;
+    let exists = stored.is_some();
+    let chain = stored.unwrap_or_else(|| RosterChain::new(owner, stream));
+    let signer = storage
+        .device(&owner, &entry.device)
+        .await
+        .map_err(|error| refuse(error.into()))?;
+    let verdict = chain.verify_next(&entry, &EnrolledSigner(signer));
+    let identical = storage
+        .roster_entry(&owner, &stream, entry.index)
+        .await
+        .map_err(|error| refuse(error.into()))?
+        .is_some_and(|stored| stored == entry);
+    // The owner and the accounts on the roster may append. So may the account
+    // that the entry adds, but only with an entry that proves itself, so that
+    // no one else learns whether the roster exists.
+    let adds_bearer = matches!(
+        entry.record(),
+        Ok(RosterRecord::Member { account_id, .. }) if account_id == *bearer
+    );
+    let in_scope = *bearer == owner
+        || chain.account(bearer).is_some()
+        || (adds_bearer && (identical || verdict.is_ok()));
+    if !in_scope {
+        crate::logging::record_reason("no roster for the stream lists the bearer");
+        return Err(refuse(not_found()));
+    }
+    if identical {
+        return Ok(Json(entry));
+    }
+    if !exists
+        && let Err(wait) = state
+            .limiter
+            .roster_creation(bearer.as_bytes(), state.config.sharing_limits)
+    {
+        crate::logging::record_reason("roster creations over the account's rate");
+        return Err(crate::limits::rate_limited(wait));
+    }
+    if entry.owner != owner || entry.stream != stream {
+        crate::logging::record_reason("roster entry names another owner or stream than the path");
+        return Err(refuse(invalid_request()));
+    }
+    if stream == account.keyring_stream {
+        crate::logging::record_reason("a roster's stream is never a keyring stream");
+        return Err(refuse(invalid_request()));
+    }
+    // Before the entry's own checks, so that the loser of a race is told to
+    // refresh rather than that its index is wrong.
+    if if_head != chain.head() {
+        crate::logging::record_reason("roster head is not the one the append expected");
+        return Err(refuse(ApiError(
+            StatusCode::CONFLICT,
+            ErrorCode::HeadChanged,
+            None,
+        )));
+    }
+    let added = verdict.map_err(|error| refuse(invalid_roster_entry(error)))?;
+    let limits = RosterQuota {
+        quota: state.config.quota,
+        max_rosters: state.config.sharing_limits.max_rosters,
+    };
+    let appended = storage
+        .append_roster(&entry, &added, limits)
+        .await
+        .map_err(|error| {
+            refuse(refused(
+                error,
+                &[
+                    (
+                        StorageError::HeadChanged,
+                        "roster head is not the one the append expected",
+                    ),
+                    (
+                        StorageError::QuotaExceeded,
+                        "owner has its most rosters or stored bytes",
+                    ),
+                ],
+            ))
+        })?;
+    Ok(Json(appended))
 }

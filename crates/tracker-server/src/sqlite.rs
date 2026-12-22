@@ -10,14 +10,16 @@ use std::{
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
-    Entry, Envelope, EnvelopeSignature, KeyBundle, Sequence, StreamId, SyncAccountId, WireOpId,
+    Entry, Envelope, EnvelopeSignature, KeyBundle, RosterAccount, RosterChain, RosterEntry,
+    Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
-    BundlePut, ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage,
-    StorageError, StoredAccount, StreamPage, Usage, action_from, action_name, backend, charge,
-    charge_bytes, check_unique_op_ids, count_from_db, fixed, from_db, kind_from, new_bytes,
-    plan_append, plan_bundle_put, stored_bundle, time_to_db, to_db,
+    BundlePut, ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered,
+    RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage, Usage, action_from,
+    action_name, backend, charge, charge_bytes, check_unique_op_ids, count_from_db, fixed, from_db,
+    kind_from, new_bytes, plan_append, plan_bundle_put, resumed_roster, roster_entry_bytes,
+    stored_bundle, stored_roster_account, stored_roster_entry, time_to_db, to_db,
 };
 
 /// Applied in order, by `PRAGMA user_version`, and never edited once released.
@@ -101,6 +103,44 @@ CREATE TABLE key_bundles (
     updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
 CREATE INDEX devices_key ON devices (device_key);
+"#,
+    r#"
+CREATE TABLE rosters (
+    owner_id BLOB NOT NULL REFERENCES accounts,
+    stream_id BLOB NOT NULL,
+    head INTEGER NOT NULL CHECK (head > 0),
+    head_hash BLOB NOT NULL,
+    epoch INTEGER NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (owner_id, stream_id)
+);
+CREATE TABLE roster_entries (
+    owner_id BLOB NOT NULL,
+    stream_id BLOB NOT NULL,
+    idx INTEGER NOT NULL CHECK (idx > 0),
+    v INTEGER NOT NULL,
+    prev BLOB NOT NULL,
+    device BLOB NOT NULL,
+    record BLOB NOT NULL,
+    sig BLOB NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (owner_id, stream_id, idx),
+    FOREIGN KEY (owner_id, stream_id) REFERENCES rosters
+);
+CREATE TABLE roster_members (
+    owner_id BLOB NOT NULL,
+    stream_id BLOB NOT NULL,
+    account_id BLOB NOT NULL,
+    account_key BLOB NOT NULL,
+    person_id BLOB NOT NULL,
+    epoch INTEGER NOT NULL,
+    idx INTEGER NOT NULL,
+    PRIMARY KEY (owner_id, stream_id, account_id),
+    UNIQUE (owner_id, stream_id, person_id),
+    UNIQUE (owner_id, stream_id, idx),
+    FOREIGN KEY (owner_id, stream_id, idx) REFERENCES roster_entries
+);
+CREATE INDEX roster_members_account ON roster_members (account_id);
 "#,
 ];
 
@@ -864,12 +904,301 @@ impl Storage for SqliteStorage {
 
     async fn are_co_members(
         &self,
-        _account: &SyncAccountId,
-        _other: &SyncAccountId,
+        account: &SyncAccountId,
+        other: &SyncAccountId,
     ) -> Result<bool, StorageError> {
-        // No rosters are stored yet (TRK-208).
-        Ok(false)
+        let (account, other) = (*account, *other);
+        self.run(move |connection| {
+            connection
+                .query_row(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM roster_members a JOIN roster_members b
+                            ON b.owner_id = a.owner_id AND b.stream_id = a.stream_id
+                        WHERE a.account_id = ?1 AND b.account_id = ?2
+                     )",
+                    params![account.as_bytes(), other.as_bytes()],
+                    |row| row.get(0),
+                )
+                .map_err(backend)
+        })
+        .await
     }
+
+    async fn roster(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+    ) -> Result<Option<RosterChain>, StorageError> {
+        let (owner, stream) = (*owner, *stream);
+        self.run(move |connection| {
+            // One read transaction, so the head and the accounts agree.
+            let transaction = connection.transaction().map_err(backend)?;
+            roster_from(&transaction, &owner, &stream)
+        })
+        .await
+    }
+
+    async fn roster_page(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        after: Sequence,
+        limit: u32,
+    ) -> Result<Option<RosterPage>, StorageError> {
+        let (owner, stream) = (*owner, *stream);
+        self.run(move |connection| {
+            let transaction = connection.transaction().map_err(backend)?;
+            let Some(head) = transaction
+                .query_row(
+                    "SELECT head FROM rosters WHERE owner_id = ?1 AND stream_id = ?2",
+                    params![owner.as_bytes(), stream.as_bytes()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(backend)?
+            else {
+                return Ok(None);
+            };
+            let mut statement = transaction
+                .prepare(
+                    "SELECT v, idx, prev, device, record, sig FROM roster_entries
+                     WHERE owner_id = ?1 AND stream_id = ?2 AND idx > ?3
+                     ORDER BY idx LIMIT ?4",
+                )
+                .map_err(backend)?;
+            let entries = statement
+                .query_map(
+                    params![owner.as_bytes(), stream.as_bytes(), to_db(after), limit],
+                    |row| Ok(roster_entry_from(row, owner, stream)),
+                )
+                .map_err(backend)?
+                .map(|row| row.map_err(backend)?)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Some(RosterPage {
+                head: from_db(head)?,
+                entries,
+            }))
+        })
+        .await
+    }
+
+    async fn roster_entry(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        index: Sequence,
+    ) -> Result<Option<RosterEntry>, StorageError> {
+        let (owner, stream) = (*owner, *stream);
+        self.run(move |connection| roster_entry_at(connection, &owner, &stream, index))
+            .await
+    }
+
+    async fn roster_lists(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        account: &SyncAccountId,
+    ) -> Result<bool, StorageError> {
+        let (owner, stream, account) = (*owner, *stream, *account);
+        self.run(move |connection| {
+            connection
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM roster_members
+                        WHERE owner_id = ?1 AND stream_id = ?2 AND account_id = ?3)",
+                    params![owner.as_bytes(), stream.as_bytes(), account.as_bytes()],
+                    |row| row.get(0),
+                )
+                .map_err(backend)
+        })
+        .await
+    }
+
+    async fn append_roster(
+        &self,
+        entry: &RosterEntry,
+        added: &RosterAccount,
+        limits: RosterQuota,
+    ) -> Result<RosterEntry, StorageError> {
+        let (entry, added) = (entry.clone(), *added);
+        let head_hash = entry.chain_hash().map_err(backend)?;
+        self.run(move |connection| {
+            // The write lock orders appends, and the cap on rosters, across
+            // processes.
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let (owner, stream) = (entry.owner, entry.stream);
+            if let Some(stored) = roster_entry_at(&transaction, &owner, &stream, entry.index)? {
+                return if stored == entry {
+                    Ok(stored)
+                } else {
+                    Err(StorageError::HeadChanged)
+                };
+            }
+            let head: i64 = transaction
+                .query_row(
+                    "SELECT head FROM rosters WHERE owner_id = ?1 AND stream_id = ?2",
+                    params![owner.as_bytes(), stream.as_bytes()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(backend)?
+                .unwrap_or(0);
+            if from_db(head)?.next() != Some(entry.index) {
+                return Err(StorageError::HeadChanged);
+            }
+            let (stored_bytes, rosters): (i64, i64) = transaction
+                .query_row(
+                    "SELECT stored_bytes,
+                        (SELECT COUNT(*) FROM rosters WHERE owner_id = ?1)
+                     FROM accounts WHERE account_id = ?1",
+                    [owner.as_bytes()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(backend)?
+                .ok_or(StorageError::NotFound)?;
+            if head == 0 && count_from_db(rosters) >= u64::from(limits.max_rosters) {
+                return Err(StorageError::QuotaExceeded);
+            }
+            let stored_bytes = charge_bytes(
+                count_from_db(stored_bytes),
+                roster_entry_bytes(&entry),
+                limits.quota,
+            )?;
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = ?2 WHERE account_id = ?1",
+                    params![owner.as_bytes(), time_to_db(stored_bytes)],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "INSERT INTO rosters (owner_id, stream_id, head, head_hash, epoch)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT (owner_id, stream_id) DO UPDATE SET
+                        head = excluded.head,
+                        head_hash = excluded.head_hash,
+                        epoch = max(epoch, excluded.epoch)",
+                    params![
+                        owner.as_bytes(),
+                        stream.as_bytes(),
+                        to_db(entry.index),
+                        head_hash.as_bytes(),
+                        added.epoch,
+                    ],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "INSERT INTO roster_entries
+                        (owner_id, stream_id, idx, v, prev, device, record, sig)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        owner.as_bytes(),
+                        stream.as_bytes(),
+                        to_db(entry.index),
+                        entry.v,
+                        entry.prev.as_bytes(),
+                        entry.device.as_bytes(),
+                        entry.record.as_bytes(),
+                        entry.sig.as_bytes(),
+                    ],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "INSERT INTO roster_members
+                        (owner_id, stream_id, account_id, account_key, person_id, epoch, idx)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        owner.as_bytes(),
+                        stream.as_bytes(),
+                        added.account_id.as_bytes(),
+                        added.account_key.as_bytes(),
+                        added.person_id.as_bytes(),
+                        added.epoch,
+                        to_db(added.index),
+                    ],
+                )
+                .map_err(backend)?;
+            transaction.commit().map_err(backend)?;
+            Ok(entry)
+        })
+        .await
+    }
+}
+
+fn roster_from(
+    connection: &Connection,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+) -> Result<Option<RosterChain>, StorageError> {
+    let Some((head, head_hash)) = connection
+        .query_row(
+            "SELECT head, head_hash FROM rosters WHERE owner_id = ?1 AND stream_id = ?2",
+            params![owner.as_bytes(), stream.as_bytes()],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        )
+        .optional()
+        .map_err(backend)?
+    else {
+        return Ok(None);
+    };
+    let mut statement = connection
+        .prepare(
+            "SELECT epoch, idx, account_id, account_key, person_id FROM roster_members
+             WHERE owner_id = ?1 AND stream_id = ?2 ORDER BY idx",
+        )
+        .map_err(backend)?;
+    let accounts = statement
+        .query_map(params![owner.as_bytes(), stream.as_bytes()], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                [row.get(2)?, row.get(3)?, row.get(4)?],
+            ))
+        })
+        .map_err(backend)?
+        .map(|row| {
+            let (epoch, index, columns) = row.map_err(backend)?;
+            stored_roster_account(epoch, index, columns)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    resumed_roster(*owner, *stream, head, head_hash, accounts).map(Some)
+}
+
+fn roster_entry_at(
+    connection: &Connection,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+    index: Sequence,
+) -> Result<Option<RosterEntry>, StorageError> {
+    connection
+        .query_row(
+            "SELECT v, idx, prev, device, record, sig FROM roster_entries
+             WHERE owner_id = ?1 AND stream_id = ?2 AND idx = ?3",
+            params![owner.as_bytes(), stream.as_bytes(), to_db(index)],
+            |row| Ok(roster_entry_from(row, *owner, *stream)),
+        )
+        .optional()
+        .map_err(backend)?
+        .transpose()
+}
+
+fn roster_entry_from(
+    row: &Row<'_>,
+    owner: SyncAccountId,
+    stream: StreamId,
+) -> Result<RosterEntry, StorageError> {
+    let get = |index| row.get::<_, Vec<u8>>(index).map_err(backend);
+    stored_roster_entry(
+        owner,
+        stream,
+        row.get(0).map_err(backend)?,
+        row.get(1).map_err(backend)?,
+        [get(2)?, get(3)?, get(4)?, get(5)?],
+    )
 }
 
 /// Uses up a challenge, so it authorizes this transaction and no other.

@@ -6,23 +6,14 @@
 
 mod support;
 
-use std::{
-    future::Future,
-    sync::{Arc, Mutex},
-};
-
 use axum::{Router, http::StatusCode};
 use ed25519_dalek::SigningKey;
 use serde_json::{Value, json};
-use support::client::{Client, ORIGIN, app, app_with, call, call_text, code};
+use support::client::{Client, ORIGIN, app, app_with, call, call_text, code, share};
 use tracker_proto::{
-    AccountKey, Challenge, ChallengeRequest, Device, DeviceId, Entry, Envelope, KemPublicKey,
-    KeyBundle, PersonId, Sequence, StreamId, SyncAccountId, WireOpId,
+    AccountKey, Device, DeviceId, KemPublicKey, KeyBundle, PersonId, StreamId, SyncAccountId,
 };
-use tracker_server::{
-    ChallengeUse, Config, IssuedChallenge, NewAccount, NewSession, Quota, Registered,
-    SharingLimits, SqliteStorage, Storage, StorageError, StoredAccount, StreamPage, router,
-};
+use tracker_server::{Config, Quota, SharingLimits};
 
 const X_WING: usize = 1216;
 
@@ -579,201 +570,23 @@ async fn device_registrations_are_limited_in_rate_and_number() {
     );
 }
 
-/// SQLite storage in which chosen accounts are co-members, standing in for the
-/// rosters that TRK-208 adds.
-#[derive(Clone)]
-struct CoMembers {
-    inner: SqliteStorage,
-    pairs: Arc<Mutex<Vec<(SyncAccountId, SyncAccountId)>>>,
-}
-
-impl CoMembers {
-    async fn app() -> (Router, Self) {
-        let storage = Self {
-            inner: SqliteStorage::open(":memory:").await.expect("storage"),
-            pairs: Arc::default(),
-        };
-        let config = Config::new(ORIGIN.parse().expect("origin"));
-        (router(storage.clone(), config), storage)
-    }
-
-    fn share(&self, owner: SyncAccountId, member: SyncAccountId) {
-        self.pairs.lock().expect("pairs").push((owner, member));
-    }
-}
-
-impl Storage for CoMembers {
-    fn put_challenge(
-        &self,
-        challenge: &IssuedChallenge,
-        now: u64,
-    ) -> impl Future<Output = Result<(), StorageError>> + Send {
-        self.inner.put_challenge(challenge, now)
-    }
-
-    fn challenge(
-        &self,
-        challenge: &Challenge,
-        now: u64,
-    ) -> impl Future<Output = Result<Option<ChallengeRequest>, StorageError>> + Send {
-        self.inner.challenge(challenge, now)
-    }
-
-    fn create_account(
-        &self,
-        account: &NewAccount,
-        invite: Option<&[u8; 32]>,
-        authorization: &ChallengeUse,
-    ) -> impl Future<Output = Result<Registered, StorageError>> + Send {
-        self.inner.create_account(account, invite, authorization)
-    }
-
-    fn add_invite(
-        &self,
-        digest: &[u8; 32],
-    ) -> impl Future<Output = Result<(), StorageError>> + Send {
-        self.inner.add_invite(digest)
-    }
-
-    fn account(
-        &self,
-        account: &SyncAccountId,
-    ) -> impl Future<Output = Result<Option<StoredAccount>, StorageError>> + Send {
-        self.inner.account(account)
-    }
-
-    fn register_device(
-        &self,
-        account: &SyncAccountId,
-        device: &Device,
-        authorization: &ChallengeUse,
-    ) -> impl Future<Output = Result<Registered, StorageError>> + Send {
-        self.inner.register_device(account, device, authorization)
-    }
-
-    fn list_devices(
-        &self,
-        account: &SyncAccountId,
-        after: Option<&DeviceId>,
-        limit: u32,
-    ) -> impl Future<Output = Result<Vec<Device>, StorageError>> + Send {
-        self.inner.list_devices(account, after, limit)
-    }
-
-    fn create_session(
-        &self,
-        session: &NewSession,
-        authorization: &ChallengeUse,
-    ) -> impl Future<Output = Result<(), StorageError>> + Send {
-        self.inner.create_session(session, authorization)
-    }
-
-    fn session(
-        &self,
-        token_digest: &[u8; 32],
-        now: u64,
-    ) -> impl Future<Output = Result<Option<(SyncAccountId, DeviceId)>, StorageError>> + Send {
-        self.inner.session(token_digest, now)
-    }
-
-    fn device(
-        &self,
-        account: &SyncAccountId,
-        device: &DeviceId,
-    ) -> impl Future<Output = Result<Option<Device>, StorageError>> + Send {
-        self.inner.device(account, device)
-    }
-
-    fn append(
-        &self,
-        account: &SyncAccountId,
-        stream: &StreamId,
-        envelopes: &[Envelope],
-        if_head: Option<Sequence>,
-        quota: Quota,
-        now: u64,
-    ) -> impl Future<Output = Result<Vec<Entry>, StorageError>> + Send {
-        self.inner
-            .append(account, stream, envelopes, if_head, quota, now)
-    }
-
-    fn list_streams(
-        &self,
-        account: &SyncAccountId,
-        after: Option<&StreamId>,
-        limit: u32,
-    ) -> impl Future<Output = Result<Vec<tracker_proto::Stream>, StorageError>> + Send {
-        self.inner.list_streams(account, after, limit)
-    }
-
-    fn op_at(
-        &self,
-        account: &SyncAccountId,
-        stream: &StreamId,
-        seq: Sequence,
-    ) -> impl Future<Output = Result<Option<WireOpId>, StorageError>> + Send {
-        self.inner.op_at(account, stream, seq)
-    }
-
-    fn read(
-        &self,
-        account: &SyncAccountId,
-        stream: &StreamId,
-        after: Sequence,
-        limit: u32,
-    ) -> impl Future<Output = Result<Option<StreamPage>, StorageError>> + Send {
-        self.inner.read(account, stream, after, limit)
-    }
-
-    fn put_key_bundle(
-        &self,
-        bundle: &KeyBundle,
-        quota: Quota,
-    ) -> impl Future<Output = Result<KeyBundle, StorageError>> + Send {
-        self.inner.put_key_bundle(bundle, quota)
-    }
-
-    fn key_bundle(
-        &self,
-        account: &SyncAccountId,
-    ) -> impl Future<Output = Result<Option<KeyBundle>, StorageError>> + Send {
-        self.inner.key_bundle(account)
-    }
-
-    fn register_device_record(
-        &self,
-        account: &SyncAccountId,
-        device: &Device,
-        max_devices: u32,
-    ) -> impl Future<Output = Result<Registered, StorageError>> + Send {
-        self.inner
-            .register_device_record(account, device, max_devices)
-    }
-
-    async fn are_co_members(
-        &self,
-        account: &SyncAccountId,
-        other: &SyncAccountId,
-    ) -> Result<bool, StorageError> {
-        Ok(self
-            .pairs
-            .lock()
-            .expect("pairs")
-            .iter()
-            .any(|&(a, b)| (a == *account && b == *other) || (a == *other && b == *account)))
-    }
-}
-
 #[tokio::test]
 async fn a_co_member_reads_and_registers_devices_and_a_stranger_cannot() {
-    let (app, storage) = CoMembers::app().await;
+    let (app, _) = app(false).await;
     let owner = Client::new(1, 11);
     let member = Client::new(2, 21);
     let stranger = Client::new(3, 31);
     let owners = enroll(&app, &owner).await;
     let members = enroll(&app, &member).await;
     let strangers = enroll(&app, &stranger).await;
-    storage.share(owner.account_id(), member.account_id());
+    share(
+        &app,
+        &owners,
+        &owner,
+        StreamId::from_bytes([200; 32]),
+        &[&member],
+    )
+    .await;
     let forgotten = Client::new(1, 13).device_record();
 
     // The member returns the owner's device that the relay forgot, and the
@@ -814,6 +627,35 @@ async fn a_co_member_reads_and_registers_devices_and_a_stranger_cannot() {
     )
     .await;
     assert_eq!(refused(&refused_registration), NOT_FOUND);
+
+    // On another of the owner's rosters, the stranger becomes the owner's
+    // co-member, and still not the member's.
+    share(
+        &app,
+        &owners,
+        &owner,
+        StreamId::from_bytes([201; 32]),
+        &[&stranger],
+    )
+    .await;
+    let (status, _) = call(
+        &app,
+        "GET",
+        &device_uri(owner.account_id(), [13; 16]),
+        None,
+        Some(&strangers),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let members_device_to_stranger = call(
+        &app,
+        "GET",
+        &device_uri(member.account_id(), [22; 16]),
+        None,
+        Some(&strangers),
+    )
+    .await;
+    assert_eq!(refused(&members_device_to_stranger), NOT_FOUND);
     // A co-member's bundle-signing device is no more the bearer's than any other.
     let mut bundle = owner.bundle(1, &[(1, 1, X_WING)]);
     bundle.device = member.device_record();

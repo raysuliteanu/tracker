@@ -310,6 +310,54 @@ fn the_roster_entry_frames_and_chain_match_the_vectors() {
     assert_eq!(member.record(), Ok(member_record()));
 }
 
+/// Accepts the vector signatures of the owner's device, which are fixed bytes,
+/// as the signatures of exactly the vector frames.
+struct VectorSigners;
+
+impl tracker_proto::RosterSigners for VectorSigners {
+    fn certified_key(
+        &self,
+        owner: SyncAccountId,
+        owner_key: &AccountKey,
+        device: DeviceId,
+    ) -> Option<DeviceKey> {
+        (owner_key.sync_account_id() == owner && device == DeviceId::from_bytes(input("device_id")))
+            .then(|| DeviceKey::from_bytes(input("device_key")))
+    }
+
+    fn verifies(&self, key: &DeviceKey, message: &[u8], sig: &RosterSignature) -> bool {
+        *key == DeviceKey::from_bytes(input("device_key"))
+            && [
+                ("roster_entry_owner", "owner_entry_sig"),
+                ("roster_entry_member", "member_entry_sig"),
+            ]
+            .iter()
+            .any(|(entry, signature)| {
+                message == frame(entry) && *sig == RosterSignature::from_bytes(input(signature))
+            })
+    }
+}
+
+#[test]
+fn the_vector_entries_verify_as_a_chain() {
+    let owner = roster_entry(1, RosterHash::ZERO, &owner_record(), "owner_entry_sig");
+    let owner_hash = owner.chain_hash().expect("version 1");
+    let member = roster_entry(2, owner_hash, &member_record(), "member_entry_sig");
+    let chain = tracker_proto::RosterChain::verify(
+        SyncAccountId::from_bytes(input("sync_account_id")),
+        StreamId::from_bytes(input("stream")),
+        &[owner, member],
+        &VectorSigners,
+    )
+    .expect("the vector roster verifies");
+    assert_eq!(
+        chain.head_hash().as_bytes().as_slice(),
+        frame("roster_entry_member_hash")
+    );
+    assert_eq!(chain.epoch(), epoch());
+    assert_eq!(chain.accounts().len(), 2);
+}
+
 #[test]
 fn a_roster_entry_of_another_version_has_no_frame() {
     for v in [0, 2] {

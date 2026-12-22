@@ -149,3 +149,40 @@ async fn two_instances_keep_one_key_bundle() {
     };
     assert_eq!(first.key_bundle(&account_id(1)).await, Ok(Some(winner)));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_instances_append_one_roster_entry_at_each_index() {
+    let directory = tempfile::tempdir().expect("temp directory");
+    let path = directory.path().join("relay.sqlite3");
+    let first = SqliteStorage::open(&path).await.expect("first instance");
+    let second = SqliteStorage::open(&path).await.expect("second instance");
+    support::create(&first, &support::sharing_account(1))
+        .await
+        .expect("create");
+    let stream = project(1);
+
+    for index in 1..=10 {
+        let (ours, our_account) = support::roster_entry(1, stream, index, index as u8, 1);
+        let (theirs, their_account) = support::roster_entry(1, stream, index, index as u8, 2);
+        let append = |storage: SqliteStorage, entry, account| async move {
+            storage
+                .append_roster(&entry, &account, support::NO_ROSTER_LIMITS)
+                .await
+        };
+        let (a, b) = tokio::join!(
+            tokio::spawn(append(first.clone(), ours, our_account)),
+            tokio::spawn(append(second.clone(), theirs, their_account))
+        );
+        match (a.expect("task"), b.expect("task")) {
+            (Ok(_), Err(StorageError::HeadChanged)) | (Err(StorageError::HeadChanged), Ok(_)) => {}
+            other => panic!("one append should win and one lose: {other:?}"),
+        }
+    }
+    let page = second
+        .roster_page(&support::sharing_id(1), &stream, Sequence::ZERO, 100)
+        .await
+        .expect("read")
+        .expect("roster");
+    assert_eq!(page.head.get(), 10);
+    assert_eq!(page.entries.len(), 10);
+}

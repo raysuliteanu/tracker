@@ -7,7 +7,8 @@ use std::{collections::HashMap, future::Future};
 use thiserror::Error;
 use tracker_proto::{
     AccountKey, BundleKeys, BundleSignature, Certificate, Challenge, ChallengeRequest, Device,
-    DeviceId, DeviceKey, Entry, Envelope, KeyBundle, PersonId, Sequence, StreamId, StreamKind,
+    DeviceId, DeviceKey, Entry, Envelope, KeyBundle, PersonId, RosterAccount, RosterChain,
+    RosterEntry, RosterHash, RosterRecordBytes, RosterSignature, Sequence, StreamId, StreamKind,
     SyncAccountId, WireOpId,
 };
 
@@ -69,6 +70,22 @@ pub struct StreamPage {
     pub entries: Vec<Entry>,
 }
 
+/// One consistent view of a roster: its head, and entries after a cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RosterPage {
+    pub head: Sequence,
+    pub entries: Vec<RosterEntry>,
+}
+
+/// The limits that a roster append is checked against, in its transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RosterQuota {
+    /// The owner's stored bytes, which roster entries count against.
+    pub quota: Quota,
+    /// The rosters an owner may have; creating one more is refused.
+    pub max_rosters: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum StorageError {
     /// A record with this ID exists with different keys, or a key bundle
@@ -79,8 +96,8 @@ pub enum StorageError {
     NotFound,
     #[error("the stream's head is not the one the append expected")]
     HeadChanged,
-    /// The account has used its stored bytes, its new ops for the hour, or
-    /// its devices.
+    /// The account has used its stored bytes, its new ops for the hour, its
+    /// devices or its rosters.
     #[error("the account has used its quota")]
     QuotaExceeded,
     #[error("the stream has used every sequence number")]
@@ -253,16 +270,128 @@ pub trait Storage: Send + Sync {
         max_devices: u32,
     ) -> impl Future<Output = Result<Registered, StorageError>> + Send;
 
-    /// Whether one roster lists both accounts, counting its owner. The device
-    /// routes of another account are open to co-members only.
-    ///
-    /// There are no rosters yet, so no two accounts are co-members; TRK-208
-    /// answers this from the rosters it stores.
+    /// Whether one roster lists both accounts, counting its owner, in either
+    /// direction. The device routes of another account are open to
+    /// co-members only.
     fn are_co_members(
         &self,
         account: &SyncAccountId,
         other: &SyncAccountId,
     ) -> impl Future<Output = Result<bool, StorageError>> + Send;
+
+    /// The verified state of `owner`'s roster for project `stream`, or `None`
+    /// if it has none.
+    fn roster(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+    ) -> impl Future<Output = Result<Option<RosterChain>, StorageError>> + Send;
+
+    /// Up to `limit` roster entries after index `after`, with the head they
+    /// were read with, or `None` if there is no roster.
+    fn roster_page(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        after: Sequence,
+        limit: u32,
+    ) -> impl Future<Output = Result<Option<RosterPage>, StorageError>> + Send;
+
+    /// The stored roster entry at `index`, as received.
+    fn roster_entry(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        index: Sequence,
+    ) -> impl Future<Output = Result<Option<RosterEntry>, StorageError>> + Send;
+
+    /// Whether `owner`'s roster for `stream` lists `account`; the owner is
+    /// listed once the roster exists.
+    fn roster_lists(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        account: &SyncAccountId,
+    ) -> impl Future<Output = Result<bool, StorageError>> + Send;
+
+    /// Appends `entry`, which the caller has verified against the roster at
+    /// head `entry.index - 1`, with the account it adds, and returns the entry
+    /// stored at its index. In one transaction: an entry byte-identical to
+    /// the stored one at its index changes nothing; otherwise the head must
+    /// still be `entry.index - 1` (`HeadChanged`). The entry's bytes are
+    /// charged to the owner's stored bytes, and entry 1 creates a roster only
+    /// within `limits.max_rosters` (`QuotaExceeded` for either).
+    fn append_roster(
+        &self,
+        entry: &RosterEntry,
+        added: &RosterAccount,
+        limits: RosterQuota,
+    ) -> impl Future<Output = Result<RosterEntry, StorageError>> + Send;
+}
+
+/// The bytes a stored roster entry counts against its owner: what is kept
+/// beside the owner and stream, which name the roster.
+pub(crate) fn roster_entry_bytes(entry: &RosterEntry) -> u64 {
+    // Index, prev, device, record and signature.
+    (8 + 32 + 16 + entry.record.as_bytes().len() + 64) as u64
+}
+
+/// A roster entry from its stored columns: `v`, index, prev, device, record
+/// and signature.
+pub(crate) fn stored_roster_entry(
+    owner: SyncAccountId,
+    stream: StreamId,
+    v: i64,
+    index: i64,
+    columns: [Vec<u8>; 4],
+) -> Result<RosterEntry, StorageError> {
+    let [prev, device, record, sig] = columns;
+    Ok(RosterEntry {
+        v: u32::try_from(v).map_err(backend)?,
+        owner,
+        stream,
+        index: from_db(index)?,
+        prev: RosterHash::from_bytes(fixed(prev)?),
+        device: DeviceId::from_bytes(fixed(device)?),
+        record: RosterRecordBytes::try_from(record).map_err(backend)?,
+        sig: RosterSignature::from_bytes(fixed(sig)?),
+    })
+}
+
+/// A roster account from its stored columns: epoch, index, account ID,
+/// account key and person ID.
+pub(crate) fn stored_roster_account(
+    epoch: i64,
+    index: i64,
+    columns: [Vec<u8>; 3],
+) -> Result<RosterAccount, StorageError> {
+    let [account, key, person] = columns;
+    Ok(RosterAccount {
+        account_id: SyncAccountId::from_bytes(fixed(account)?),
+        account_key: AccountKey::from_bytes(fixed(key)?),
+        person_id: PersonId::from_bytes(fixed(person)?),
+        epoch: u32::try_from(epoch).map_err(backend)?,
+        index: from_db(index)?,
+    })
+}
+
+/// The stored state of a roster, resumed; inconsistent state is a backend
+/// fault.
+pub(crate) fn resumed_roster(
+    owner: SyncAccountId,
+    stream: StreamId,
+    head: i64,
+    head_hash: Vec<u8>,
+    accounts: Vec<RosterAccount>,
+) -> Result<RosterChain, StorageError> {
+    RosterChain::resume(
+        owner,
+        stream,
+        from_db(head)?,
+        RosterHash::from_bytes(fixed(head_hash)?),
+        accounts,
+    )
+    .ok_or_else(|| backend("stored roster is inconsistent"))
 }
 
 /// What a key bundle put does, decided against the stored bundle.

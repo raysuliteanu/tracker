@@ -13,7 +13,8 @@ use tower::ServiceExt as _;
 use tracker_proto::{
     AccountKey, Action, AuthProof, BundleKey, BundleKeys, BundleSignature, Challenge, Ciphertext,
     Device, DeviceId, DeviceKey, Envelope, EnvelopeHeader, EnvelopeSignature, KemAlg, KemPublicKey,
-    KeyBundle, Origin, PersonId, StreamId, SyncAccountId, WireOpId, device_certificate_frame,
+    KeyBundle, Origin, PersonId, RosterEntry, RosterHash, RosterRecord, RosterSignature, Sequence,
+    StreamId, SyncAccountId, WireOpId, device_certificate_frame,
 };
 use tracker_server::{Config, SqliteStorage, router};
 
@@ -249,6 +250,108 @@ impl Client {
         bundle.sig =
             BundleSignature::from_bytes(self.device.sign(&bundle.signature_frame()).to_bytes());
     }
+}
+
+impl Client {
+    /// The type `01` record of this account, as a roster's owner.
+    pub fn owner_record(&self, person: u8, epoch: u32) -> RosterRecord {
+        RosterRecord::Owner {
+            account_key: AccountKey::from_bytes(self.account_key()),
+            person_id: PersonId::from_bytes([person; 16]),
+            epoch,
+        }
+    }
+
+    /// The type `02` record that adds this account to a roster.
+    pub fn member_record(&self, person: u8, epoch: u32) -> RosterRecord {
+        RosterRecord::Member {
+            account_id: self.account_id(),
+            account_key: AccountKey::from_bytes(self.account_key()),
+            person_id: PersonId::from_bytes([person; 16]),
+            epoch,
+        }
+    }
+
+    /// The entry at `index` of this account's roster for `stream`, signed by
+    /// this device.
+    pub fn roster_entry(
+        &self,
+        stream: StreamId,
+        index: u64,
+        prev: RosterHash,
+        record: &RosterRecord,
+    ) -> RosterEntry {
+        let mut entry = RosterEntry {
+            v: 1,
+            owner: self.account_id(),
+            stream,
+            index: Sequence::new(index).expect("index"),
+            prev,
+            device: DeviceId::from_bytes(self.device_id),
+            record: record.encode(),
+            sig: RosterSignature::from_bytes([0; 64]),
+        };
+        self.sign_roster(&mut entry);
+        entry
+    }
+
+    /// Signs `entry` again with this device, as it stands but for `device`.
+    pub fn sign_roster(&self, entry: &mut RosterEntry) {
+        entry.device = DeviceId::from_bytes(self.device_id);
+        let frame = entry.signature_frame().expect("version 1");
+        entry.sig = RosterSignature::from_bytes(self.device.sign(&frame).to_bytes());
+    }
+}
+
+pub fn roster_uri(owner: SyncAccountId, stream: StreamId) -> String {
+    format!("/v1/accounts/{owner}/streams/{stream}/roster")
+}
+
+/// Posts `entry` to its roster, after head `if_head`.
+pub async fn post_roster(
+    app: &Router,
+    token: &str,
+    entry: &RosterEntry,
+    if_head: u64,
+) -> (StatusCode, Value) {
+    let body = json!({ "entry": entry, "if_head": if_head.to_string() });
+    call(
+        app,
+        "POST",
+        &roster_uri(entry.owner, entry.stream),
+        Some(body),
+        Some(token),
+    )
+    .await
+}
+
+/// Shares `owner`'s project `stream`: creates its roster with `owner` as
+/// person 1 and adds each member as the next person, at epoch 1. Returns the
+/// entries.
+pub async fn share(
+    app: &Router,
+    owner_token: &str,
+    owner: &Client,
+    stream: StreamId,
+    members: &[&Client],
+) -> Vec<RosterEntry> {
+    let mut entries =
+        vec![owner.roster_entry(stream, 1, RosterHash::ZERO, &owner.owner_record(1, 1))];
+    for (at, member) in members.iter().enumerate() {
+        let prev = entries[at].chain_hash().expect("version 1");
+        let person = u8::try_from(at + 2).expect("few members");
+        entries.push(owner.roster_entry(
+            stream,
+            at as u64 + 2,
+            prev,
+            &member.member_record(person, 1),
+        ));
+    }
+    for (head, entry) in entries.iter().enumerate() {
+        let (status, body) = post_roster(app, owner_token, entry, head as u64).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    entries
 }
 
 pub fn b64(bytes: &[u8]) -> String {

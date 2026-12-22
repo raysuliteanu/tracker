@@ -201,3 +201,47 @@ where
     }
     outputs
 }
+
+#[tokio::test]
+async fn two_instances_append_one_roster_entry_at_each_index() {
+    let Some(config) = fresh_database().await else {
+        return;
+    };
+    let (first, second) = tokio::join!(
+        PostgresStorage::connect(config.clone()),
+        PostgresStorage::connect(config)
+    );
+    let (first, second) = (
+        first.expect("first instance"),
+        second.expect("second instance"),
+    );
+    support::create(&first, &support::sharing_account(1))
+        .await
+        .expect("create");
+    let stream = project(1);
+
+    for index in 1..=10 {
+        let (ours, our_account) = support::roster_entry(1, stream, index, index as u8, 1);
+        let (theirs, their_account) = support::roster_entry(1, stream, index, index as u8, 2);
+        let append = |storage: PostgresStorage, entry, account| async move {
+            storage
+                .append_roster(&entry, &account, support::NO_ROSTER_LIMITS)
+                .await
+        };
+        let (a, b) = tokio::join!(
+            tokio::spawn(append(first.clone(), ours, our_account)),
+            tokio::spawn(append(second.clone(), theirs, their_account))
+        );
+        match (a.expect("task"), b.expect("task")) {
+            (Ok(_), Err(StorageError::HeadChanged)) | (Err(StorageError::HeadChanged), Ok(_)) => {}
+            other => panic!("one append should win and one lose: {other:?}"),
+        }
+    }
+    let page = second
+        .roster_page(&support::sharing_id(1), &stream, Sequence::ZERO, 100)
+        .await
+        .expect("read")
+        .expect("roster");
+    assert_eq!(page.head.get(), 10);
+    assert_eq!(page.entries.len(), 10);
+}

@@ -359,3 +359,105 @@ fn sharing_refusals_name_the_bearer_and_never_the_other_account() {
         );
     }
 }
+
+#[test]
+fn roster_lines_name_the_bearer_and_never_both_owner_and_member() {
+    let relay = Relay::start(&[]);
+    let alice = Client::new(1, 11);
+    let bob = Client::new(2, 21);
+    let carol = Client::new(3, 31);
+    let alices = relay.enroll(&alice);
+    let bobs = relay.enroll(&bob);
+    let carols = relay.enroll(&carol);
+    let bearer = |token: &str| format!("Authorization: Bearer {token}\r\n");
+    let stream = tracker_proto::StreamId::from_bytes([200; 32]);
+    let roster = format!(
+        "/v1/accounts/{}/streams/{stream}/roster",
+        alice.account_id()
+    );
+    let post = |token: &str, entry: &tracker_proto::RosterEntry, if_head: &str| {
+        let body = json!({ "entry": entry, "if_head": if_head }).to_string();
+        relay.send("POST", &roster, &body, &bearer(token))
+    };
+
+    let first = alice.roster_entry(
+        stream,
+        1,
+        tracker_proto::RosterHash::ZERO,
+        &alice.owner_record(1, 1),
+    );
+    let second = alice.roster_entry(
+        stream,
+        2,
+        first.chain_hash().expect("version 1"),
+        &bob.member_record(2, 1),
+    );
+    for (entry, head) in [(&first, "0"), (&second, "1")] {
+        let response = post(&alices, entry, head);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    }
+    let read = relay.send("GET", &format!("{roster}?after=0"), "", &bearer(&bobs));
+    assert!(read.starts_with("HTTP/1.1 200"), "{read}");
+    let shared = format!(
+        "/v1/accounts/{}/streams/{stream}?after=0",
+        alice.account_id()
+    );
+    let pulled = relay.send("GET", &shared, "", &bearer(&bobs));
+    assert!(pulled.starts_with("HTTP/1.1 404"), "{pulled}");
+    let hidden = relay.send("GET", &format!("{roster}?after=0"), "", &bearer(&carols));
+    assert!(hidden.starts_with("HTTP/1.1 404"), "{hidden}");
+    let mut forged = alice.roster_entry(
+        stream,
+        3,
+        second.chain_hash().expect("version 1"),
+        &carol.member_record(3, 1),
+    );
+    bob.sign_roster(&mut forged);
+    let refused = post(&bobs, &forged, "2");
+    assert!(refused.starts_with("HTTP/1.1 400"), "{refused}");
+    let (hidden, refused) = (request_id(&hidden), request_id(&refused));
+    let logs = relay.logs();
+    let line = |id: &str| {
+        logs.lines()
+            .find(|line| line.contains(id) && line.contains(" request "))
+            .unwrap_or_else(|| panic!("no request line for {id} in\n{logs}"))
+            .to_owned()
+    };
+
+    let hidden = line(&hidden);
+    for expected in [
+        "status=404",
+        "no roster for the stream lists the bearer",
+        &format!("account=\"{}\"", hex(&carol, 4)),
+        "route=\"/v1/accounts/{account}/streams/{stream}/roster\"",
+    ] {
+        assert!(hidden.contains(expected), "{expected}: {hidden}");
+    }
+    let refused = line(&refused);
+    for expected in [
+        "status=400",
+        "roster entry is not signed by an enrolled device of the owner",
+        &format!("account=\"{}\"", hex(&bob, 4)),
+    ] {
+        assert!(refused.contains(expected), "{expected}: {refused}");
+    }
+    assert!(
+        logs.contains("route=\"/v1/accounts/{account}/streams/{stream}\""),
+        "{logs}"
+    );
+    for line in logs.lines() {
+        for (owner, member) in [(&alice, &bob), (&alice, &carol)] {
+            assert!(
+                !(line.contains(&hex(owner, 4)) && line.contains(&hex(member, 4))),
+                "a line names both an owner and a member: {line}"
+            );
+        }
+        for client in [&alice, &bob, &carol] {
+            assert!(
+                !line.contains(&hex(client, 32))
+                    && !line.contains(&client.account_id().to_string()),
+                "a full account ID: {line}"
+            );
+        }
+    }
+}

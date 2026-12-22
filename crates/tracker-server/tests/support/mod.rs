@@ -7,10 +7,12 @@ pub mod client;
 use tracker_proto::{
     AccountKey, Action, BundleKey, BundleKeys, BundleSignature, Certificate, Challenge,
     ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey, Envelope, EnvelopeSignature, KemAlg,
-    KemPublicKey, KeyBundle, PersonId, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
+    KemPublicKey, KeyBundle, PersonId, RosterAccount, RosterEntry, RosterHash, RosterRecord,
+    RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
 };
 use tracker_server::{
-    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage, StorageError,
+    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, RosterPage,
+    RosterQuota, Storage, StorageError,
 };
 
 pub fn account_id(n: u8) -> SyncAccountId {
@@ -967,17 +969,353 @@ pub async fn a_device_record_registers_without_a_challenge(storage: &impl Storag
     );
 }
 
-pub async fn no_accounts_are_co_members_without_rosters(storage: &impl Storage) {
-    create(storage, &new_account(1)).await.expect("create");
-    create(storage, &new_account(2)).await.expect("create");
+/// An account whose ID is its key's hash, as a roster's accounts must be.
+pub fn sharing_account(n: u8) -> NewAccount {
+    let account_key = AccountKey::from_bytes([n; 32]);
+    NewAccount {
+        account_id: account_key.sync_account_id(),
+        account_key,
+        keyring_stream: keyring(n),
+        first_device: device(n, n),
+    }
+}
+
+pub fn sharing_id(n: u8) -> SyncAccountId {
+    sharing_account(n).account_id
+}
+
+/// The entry at `index` of `owner`'s roster for `stream`, adding `added` (the
+/// owner at index 1) as person `added` from `epoch`, with the account it adds.
+/// Storage checks no signature or hash, so `prev` and `sig` only differ.
+pub fn roster_entry(
+    owner: u8,
+    stream: StreamId,
+    index: u64,
+    added: u8,
+    epoch: u32,
+) -> (RosterEntry, RosterAccount) {
+    let account = sharing_account(added);
+    let person_id = PersonId::from_bytes([added; 16]);
+    let record = if index == 1 {
+        RosterRecord::Owner {
+            account_key: account.account_key,
+            person_id,
+            epoch,
+        }
+    } else {
+        RosterRecord::Member {
+            account_id: account.account_id,
+            account_key: account.account_key,
+            person_id,
+            epoch,
+        }
+    };
+    let index = seq(index);
+    let entry = RosterEntry {
+        v: 1,
+        owner: sharing_id(owner),
+        stream,
+        index,
+        prev: RosterHash::from_bytes([index.get() as u8 - 1; 32]),
+        device: device(owner, owner).device_id,
+        record: record.encode(),
+        sig: RosterSignature::from_bytes([index.get() as u8; 64]),
+    };
+    let added = RosterAccount {
+        account_id: account.account_id,
+        account_key: account.account_key,
+        person_id,
+        epoch,
+        index,
+    };
+    (entry, added)
+}
+
+pub const NO_ROSTER_LIMITS: RosterQuota = RosterQuota {
+    quota: Quota::UNLIMITED,
+    max_rosters: u32::MAX,
+};
+
+/// Appends `owner`'s roster entries for `stream`, from index 1, adding each
+/// account in turn.
+pub async fn roster(storage: &impl Storage, owner: u8, stream: StreamId, members: &[u8]) {
+    let accounts = std::iter::once(owner).chain(members.iter().copied());
+    for (at, added) in accounts.enumerate() {
+        let (entry, account) = roster_entry(owner, stream, at as u64 + 1, added, 1);
+        storage
+            .append_roster(&entry, &account, NO_ROSTER_LIMITS)
+            .await
+            .expect("roster append");
+    }
+}
+
+pub async fn a_roster_is_appended_in_order_and_read_back(storage: &impl Storage) {
+    create(storage, &sharing_account(1)).await.expect("create");
+    let stream = project(1);
+    assert_eq!(storage.roster(&sharing_id(1), &stream).await, Ok(None));
     assert_eq!(
-        storage.are_co_members(&account_id(1), &account_id(2)).await,
-        Ok(false)
+        storage
+            .roster_page(&sharing_id(1), &stream, Sequence::ZERO, 10)
+            .await,
+        Ok(None)
+    );
+    let (first, owner) = roster_entry(1, stream, 1, 1, 1);
+    let (second, member) = roster_entry(1, stream, 2, 2, 3);
+
+    assert_eq!(
+        storage
+            .append_roster(&first, &owner, NO_ROSTER_LIMITS)
+            .await,
+        Ok(first.clone())
     );
     assert_eq!(
-        storage.are_co_members(&account_id(2), &account_id(1)).await,
+        storage
+            .append_roster(&second, &member, NO_ROSTER_LIMITS)
+            .await,
+        Ok(second.clone())
+    );
+
+    let chain = storage
+        .roster(&sharing_id(1), &stream)
+        .await
+        .expect("read")
+        .expect("roster");
+    assert_eq!(chain.head(), seq(2));
+    assert_eq!(chain.head_hash(), second.chain_hash().expect("version 1"));
+    assert_eq!(chain.accounts(), [owner, member]);
+    assert_eq!(chain.epoch(), 3);
+    assert_eq!(
+        storage
+            .roster_page(&sharing_id(1), &stream, Sequence::ZERO, 10)
+            .await,
+        Ok(Some(RosterPage {
+            head: seq(2),
+            entries: vec![first.clone(), second.clone()]
+        }))
+    );
+    assert_eq!(
+        storage
+            .roster_page(&sharing_id(1), &stream, seq(1), 10)
+            .await,
+        Ok(Some(RosterPage {
+            head: seq(2),
+            entries: vec![second.clone()]
+        }))
+    );
+    assert_eq!(
+        storage
+            .roster_page(&sharing_id(1), &stream, Sequence::ZERO, 1)
+            .await
+            .map(|page| page.map(|page| page.entries)),
+        Ok(Some(vec![first.clone()]))
+    );
+    assert_eq!(
+        storage.roster_entry(&sharing_id(1), &stream, seq(2)).await,
+        Ok(Some(second))
+    );
+    assert_eq!(
+        storage.roster_entry(&sharing_id(1), &stream, seq(3)).await,
+        Ok(None)
+    );
+    for (account, listed) in [(1, true), (2, true), (3, false)] {
+        assert_eq!(
+            storage
+                .roster_lists(&sharing_id(1), &stream, &sharing_id(account))
+                .await,
+            Ok(listed),
+            "account {account}"
+        );
+    }
+    // Rosters are scoped to their owner and stream.
+    assert_eq!(storage.roster(&sharing_id(1), &project(2)).await, Ok(None));
+    assert_eq!(
+        storage
+            .roster_lists(&sharing_id(2), &stream, &sharing_id(2))
+            .await,
         Ok(false)
     );
+}
+
+pub async fn a_roster_append_checks_the_head(storage: &impl Storage) {
+    create(storage, &sharing_account(1)).await.expect("create");
+    let stream = project(1);
+    let (second, member) = roster_entry(1, stream, 2, 2, 1);
+    assert_eq!(
+        storage
+            .append_roster(&second, &member, NO_ROSTER_LIMITS)
+            .await,
+        Err(StorageError::HeadChanged),
+        "entry 2 before entry 1"
+    );
+    let (first, owner) = roster_entry(1, stream, 1, 1, 1);
+    storage
+        .append_roster(&first, &owner, NO_ROSTER_LIMITS)
+        .await
+        .expect("entry 1");
+
+    assert_eq!(
+        storage
+            .append_roster(&first, &owner, NO_ROSTER_LIMITS)
+            .await,
+        Ok(first.clone()),
+        "the same entry again"
+    );
+    let (other_first, other_owner) = roster_entry(1, stream, 1, 1, 2);
+    assert_eq!(
+        storage
+            .append_roster(&other_first, &other_owner, NO_ROSTER_LIMITS)
+            .await,
+        Err(StorageError::HeadChanged),
+        "another entry 1"
+    );
+    let (third, account) = roster_entry(1, stream, 3, 3, 1);
+    assert_eq!(
+        storage
+            .append_roster(&third, &account, NO_ROSTER_LIMITS)
+            .await,
+        Err(StorageError::HeadChanged),
+        "a gap"
+    );
+    let page = storage
+        .roster_page(&sharing_id(1), &stream, Sequence::ZERO, 10)
+        .await
+        .expect("read")
+        .expect("roster");
+    assert_eq!((page.head, page.entries), (seq(1), vec![first]));
+    let (orphan, orphan_owner) = roster_entry(9, stream, 1, 9, 1);
+    assert_eq!(
+        storage
+            .append_roster(&orphan, &orphan_owner, NO_ROSTER_LIMITS)
+            .await,
+        Err(StorageError::NotFound),
+        "the owner must exist"
+    );
+}
+
+pub async fn concurrent_roster_appends_keep_one(storage: &impl Storage) {
+    create(storage, &sharing_account(1)).await.expect("create");
+    let stream = project(1);
+    let (ours, our_owner) = roster_entry(1, stream, 1, 1, 1);
+    let (theirs, their_owner) = roster_entry(1, stream, 1, 1, 2);
+
+    let (a, b) = tokio::join!(
+        storage.append_roster(&ours, &our_owner, NO_ROSTER_LIMITS),
+        storage.append_roster(&theirs, &their_owner, NO_ROSTER_LIMITS)
+    );
+
+    let winner = match (a, b) {
+        (Ok(won), Err(StorageError::HeadChanged)) | (Err(StorageError::HeadChanged), Ok(won)) => {
+            won
+        }
+        other => panic!("one append should win and one lose: {other:?}"),
+    };
+    assert_eq!(
+        storage
+            .roster_page(&sharing_id(1), &stream, Sequence::ZERO, 10)
+            .await
+            .map(|page| page.map(|page| page.entries)),
+        Ok(Some(vec![winner]))
+    );
+}
+
+pub async fn accounts_on_one_roster_are_co_members(storage: &impl Storage) {
+    for n in 1..=5 {
+        create(storage, &sharing_account(n)).await.expect("create");
+    }
+    let co_members = |a: u8, b: u8| async move {
+        storage
+            .are_co_members(&sharing_id(a), &sharing_id(b))
+            .await
+            .expect("query")
+    };
+    assert!(!co_members(1, 2).await, "no rosters");
+
+    // Account 1 shares one project with 2 and 3, and another with 4.
+    roster(storage, 1, project(1), &[2, 3]).await;
+    roster(storage, 1, project(2), &[4]).await;
+
+    for (a, b) in [(1, 2), (1, 3), (2, 3), (1, 4)] {
+        assert!(co_members(a, b).await, "{a} and {b}");
+        assert!(co_members(b, a).await, "{b} and {a}");
+    }
+    for (a, b) in [(2, 4), (3, 4), (1, 5), (5, 2)] {
+        assert!(!co_members(a, b).await, "{a} and {b}");
+        assert!(!co_members(b, a).await, "{b} and {a}");
+    }
+    // A roster of the owner alone makes no one a co-member.
+    roster(storage, 5, project(1), &[]).await;
+    assert!(!co_members(5, 1).await);
+}
+
+pub async fn roster_entries_count_against_the_owner_and_rosters_are_capped(storage: &impl Storage) {
+    create(storage, &sharing_account(1)).await.expect("create");
+    create(storage, &sharing_account(2)).await.expect("create");
+    // Entry 1 counts 173 bytes, a member's entry 205, and each test op 40.
+    let limits = RosterQuota {
+        quota: Quota {
+            max_bytes: 173 + 205 + 40,
+            max_ops_per_hour: 100,
+        },
+        max_rosters: 1,
+    };
+    let (first, owner) = roster_entry(1, project(1), 1, 1, 1);
+    let (second, member) = roster_entry(1, project(1), 2, 2, 1);
+    let (third, other) = roster_entry(1, project(1), 3, 3, 1);
+    storage
+        .append_roster(&first, &owner, limits)
+        .await
+        .expect("entry 1");
+    let (elsewhere, elsewhere_owner) = roster_entry(1, project(2), 1, 1, 1);
+    assert_eq!(
+        storage
+            .append_roster(&elsewhere, &elsewhere_owner, limits)
+            .await,
+        Err(StorageError::QuotaExceeded),
+        "a second roster"
+    );
+    storage
+        .append_roster(&second, &member, limits)
+        .await
+        .expect("an existing roster grows past the cap on rosters");
+    storage
+        .append(
+            &sharing_id(1),
+            &project(1),
+            &[envelope(project(1), 1)],
+            None,
+            limits.quota,
+            NOW,
+        )
+        .await
+        .expect("40 bytes fit beside the roster");
+    assert_eq!(
+        storage.append_roster(&third, &other, limits).await,
+        Err(StorageError::QuotaExceeded),
+        "the owner's bytes are used"
+    );
+    assert_eq!(
+        storage
+            .roster(&sharing_id(1), &project(1))
+            .await
+            .map(|chain| chain.map(|c| c.head())),
+        Ok(Some(seq(2)))
+    );
+    assert_eq!(storage.roster(&sharing_id(1), &project(2)).await, Ok(None));
+    // The member's account was not charged.
+    storage
+        .append(
+            &sharing_id(2),
+            &project(2),
+            &[envelope(project(2), 1)],
+            None,
+            Quota {
+                max_bytes: 40,
+                max_ops_per_hour: 1,
+            },
+            NOW,
+        )
+        .await
+        .expect("the member's own bytes are untouched");
 }
 
 /// Runs every case, each against a fresh, empty store.
@@ -1006,7 +1344,11 @@ macro_rules! storage_suite {
             a_key_bundle_counts_against_stored_bytes,
             concurrent_key_bundle_puts_keep_one,
             a_device_record_registers_without_a_challenge,
-            no_accounts_are_co_members_without_rosters,
+            a_roster_is_appended_in_order_and_read_back,
+            a_roster_append_checks_the_head,
+            concurrent_roster_appends_keep_one,
+            accounts_on_one_roster_are_co_members,
+            roster_entries_count_against_the_owner_and_rosters_are_capped,
         );
     };
     ($fresh:expr; $($case:ident,)*) => {$(

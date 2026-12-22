@@ -6,14 +6,16 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use tokio_postgres::{NoTls, Row, error::SqlState};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
-    Entry, Envelope, EnvelopeSignature, KeyBundle, Sequence, StreamId, SyncAccountId, WireOpId,
+    Entry, Envelope, EnvelopeSignature, KeyBundle, RosterAccount, RosterChain, RosterEntry,
+    Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
-    BundlePut, ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage,
-    StorageError, StoredAccount, StreamPage, Usage, action_from, action_name, backend, charge,
-    charge_bytes, check_unique_op_ids, count_from_db, fixed, from_db, kind_from, new_bytes,
-    plan_append, plan_bundle_put, stored_bundle, time_to_db, to_db,
+    BundlePut, ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered,
+    RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage, Usage, action_from,
+    action_name, backend, charge, charge_bytes, check_unique_op_ids, count_from_db, fixed, from_db,
+    kind_from, new_bytes, plan_append, plan_bundle_put, resumed_roster, roster_entry_bytes,
+    stored_bundle, stored_roster_account, stored_roster_entry, time_to_db, to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
@@ -105,6 +107,44 @@ CREATE TABLE key_bundles (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX devices_key ON devices (device_key);
+"#,
+    r#"
+CREATE TABLE rosters (
+    owner_id BYTEA NOT NULL REFERENCES accounts,
+    stream_id BYTEA NOT NULL,
+    head BIGINT NOT NULL CHECK (head > 0),
+    head_hash BYTEA NOT NULL,
+    epoch BIGINT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (owner_id, stream_id)
+);
+CREATE TABLE roster_entries (
+    owner_id BYTEA NOT NULL,
+    stream_id BYTEA NOT NULL,
+    idx BIGINT NOT NULL CHECK (idx > 0),
+    v BIGINT NOT NULL,
+    prev BYTEA NOT NULL,
+    device BYTEA NOT NULL,
+    record BYTEA NOT NULL,
+    sig BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (owner_id, stream_id, idx),
+    FOREIGN KEY (owner_id, stream_id) REFERENCES rosters
+);
+CREATE TABLE roster_members (
+    owner_id BYTEA NOT NULL,
+    stream_id BYTEA NOT NULL,
+    account_id BYTEA NOT NULL,
+    account_key BYTEA NOT NULL,
+    person_id BYTEA NOT NULL,
+    epoch BIGINT NOT NULL,
+    idx BIGINT NOT NULL,
+    PRIMARY KEY (owner_id, stream_id, account_id),
+    UNIQUE (owner_id, stream_id, person_id),
+    UNIQUE (owner_id, stream_id, idx),
+    FOREIGN KEY (owner_id, stream_id, idx) REFERENCES roster_entries
+);
+CREATE INDEX roster_members_account ON roster_members (account_id);
 "#,
 ];
 
@@ -812,12 +852,314 @@ impl Storage for PostgresStorage {
 
     async fn are_co_members(
         &self,
-        _account: &SyncAccountId,
-        _other: &SyncAccountId,
+        account: &SyncAccountId,
+        other: &SyncAccountId,
     ) -> Result<bool, StorageError> {
-        // No rosters are stored yet (TRK-208).
-        Ok(false)
+        let client = self.pool.get().await.map_err(backend)?;
+        Ok(client
+            .query_one(
+                "SELECT EXISTS (
+                    SELECT 1 FROM roster_members a JOIN roster_members b
+                        ON b.owner_id = a.owner_id AND b.stream_id = a.stream_id
+                    WHERE a.account_id = $1 AND b.account_id = $2
+                 )",
+                &[&account.as_bytes().as_slice(), &other.as_bytes().as_slice()],
+            )
+            .await
+            .map_err(backend)?
+            .get(0))
     }
+
+    async fn roster(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+    ) -> Result<Option<RosterChain>, StorageError> {
+        let mut client = self.pool.get().await.map_err(backend)?;
+        // One snapshot, so the head and the accounts agree.
+        let transaction = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await
+            .map_err(backend)?;
+        let roster = roster_from(&transaction, owner, stream).await?;
+        transaction.commit().await.map_err(backend)?;
+        Ok(roster)
+    }
+
+    async fn roster_page(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        after: Sequence,
+        limit: u32,
+    ) -> Result<Option<RosterPage>, StorageError> {
+        let (owner_bytes, stream_bytes) =
+            (owner.as_bytes().as_slice(), stream.as_bytes().as_slice());
+        let client = self.pool.get().await.map_err(backend)?;
+        let Some(row) = client
+            .query_opt(
+                "SELECT head FROM rosters WHERE owner_id = $1 AND stream_id = $2",
+                &[&owner_bytes, &stream_bytes],
+            )
+            .await
+            .map_err(backend)?
+        else {
+            return Ok(None);
+        };
+        let head: i64 = row.get(0);
+        // Entries up to the head read above were committed with it, so the
+        // page and the head agree even while another append commits.
+        let entries = client
+            .query(
+                "SELECT v, idx, prev, device, record, sig FROM roster_entries
+                 WHERE owner_id = $1 AND stream_id = $2 AND idx > $3 AND idx <= $4
+                 ORDER BY idx LIMIT $5",
+                &[
+                    &owner_bytes,
+                    &stream_bytes,
+                    &to_db(after),
+                    &head,
+                    &i64::from(limit),
+                ],
+            )
+            .await
+            .map_err(backend)?
+            .iter()
+            .map(|row| roster_entry_from(row, *owner, *stream))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(RosterPage {
+            head: from_db(head)?,
+            entries,
+        }))
+    }
+
+    async fn roster_entry(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        index: Sequence,
+    ) -> Result<Option<RosterEntry>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        roster_entry_at(&client, owner, stream, index).await
+    }
+
+    async fn roster_lists(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        account: &SyncAccountId,
+    ) -> Result<bool, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        Ok(client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM roster_members
+                    WHERE owner_id = $1 AND stream_id = $2 AND account_id = $3)",
+                &[
+                    &owner.as_bytes().as_slice(),
+                    &stream.as_bytes().as_slice(),
+                    &account.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(backend)?
+            .get(0))
+    }
+
+    async fn append_roster(
+        &self,
+        entry: &RosterEntry,
+        added: &RosterAccount,
+        limits: RosterQuota,
+    ) -> Result<RosterEntry, StorageError> {
+        let head_hash = entry.chain_hash().map_err(backend)?;
+        let (owner, stream) = (&entry.owner, &entry.stream);
+        let (owner_bytes, stream_bytes) =
+            (owner.as_bytes().as_slice(), stream.as_bytes().as_slice());
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        // The owner's row lock orders every roster append of the owner across
+        // instances: for the head of each roster, the cap on rosters and the
+        // stored bytes. Each statement below then reads what the previous
+        // holder committed.
+        let stored_bytes: i64 = transaction
+            .query_opt(
+                "SELECT stored_bytes FROM accounts WHERE account_id = $1 FOR UPDATE",
+                &[&owner_bytes],
+            )
+            .await
+            .map_err(backend)?
+            .ok_or(StorageError::NotFound)?
+            .get(0);
+        if let Some(stored) = roster_entry_at(&transaction, owner, stream, entry.index).await? {
+            return if stored == *entry {
+                Ok(stored)
+            } else {
+                Err(StorageError::HeadChanged)
+            };
+        }
+        let head: i64 = transaction
+            .query_opt(
+                "SELECT head FROM rosters WHERE owner_id = $1 AND stream_id = $2",
+                &[&owner_bytes, &stream_bytes],
+            )
+            .await
+            .map_err(backend)?
+            .map_or(0, |row| row.get(0));
+        if from_db(head)?.next() != Some(entry.index) {
+            return Err(StorageError::HeadChanged);
+        }
+        if head == 0 {
+            let rosters: i64 = transaction
+                .query_one(
+                    "SELECT COUNT(*) FROM rosters WHERE owner_id = $1",
+                    &[&owner_bytes],
+                )
+                .await
+                .map_err(backend)?
+                .get(0);
+            if count_from_db(rosters) >= u64::from(limits.max_rosters) {
+                return Err(StorageError::QuotaExceeded);
+            }
+        }
+        let stored_bytes = charge_bytes(
+            count_from_db(stored_bytes),
+            roster_entry_bytes(entry),
+            limits.quota,
+        )?;
+        transaction
+            .execute(
+                "UPDATE accounts SET stored_bytes = $2 WHERE account_id = $1",
+                &[&owner_bytes, &time_to_db(stored_bytes)],
+            )
+            .await
+            .map_err(backend)?;
+        transaction
+            .execute(
+                "INSERT INTO rosters (owner_id, stream_id, head, head_hash, epoch)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (owner_id, stream_id) DO UPDATE SET
+                    head = excluded.head,
+                    head_hash = excluded.head_hash,
+                    epoch = GREATEST(rosters.epoch, excluded.epoch)",
+                &[
+                    &owner_bytes,
+                    &stream_bytes,
+                    &to_db(entry.index),
+                    &head_hash.as_bytes().as_slice(),
+                    &i64::from(added.epoch),
+                ],
+            )
+            .await
+            .map_err(backend)?;
+        transaction
+            .execute(
+                "INSERT INTO roster_entries
+                    (owner_id, stream_id, idx, v, prev, device, record, sig)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                &[
+                    &owner_bytes,
+                    &stream_bytes,
+                    &to_db(entry.index),
+                    &i64::from(entry.v),
+                    &entry.prev.as_bytes().as_slice(),
+                    &entry.device.as_bytes().as_slice(),
+                    &entry.record.as_bytes(),
+                    &entry.sig.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(backend)?;
+        transaction
+            .execute(
+                "INSERT INTO roster_members
+                    (owner_id, stream_id, account_id, account_key, person_id, epoch, idx)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                &[
+                    &owner_bytes,
+                    &stream_bytes,
+                    &added.account_id.as_bytes().as_slice(),
+                    &added.account_key.as_bytes().as_slice(),
+                    &added.person_id.as_bytes().as_slice(),
+                    &i64::from(added.epoch),
+                    &to_db(added.index),
+                ],
+            )
+            .await
+            .map_err(backend)?;
+        transaction.commit().await.map_err(backend)?;
+        Ok(entry.clone())
+    }
+}
+
+async fn roster_from(
+    client: &impl deadpool_postgres::GenericClient,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+) -> Result<Option<RosterChain>, StorageError> {
+    let (owner_bytes, stream_bytes) = (owner.as_bytes().as_slice(), stream.as_bytes().as_slice());
+    let Some(row) = client
+        .query_opt(
+            "SELECT head, head_hash FROM rosters WHERE owner_id = $1 AND stream_id = $2",
+            &[&owner_bytes, &stream_bytes],
+        )
+        .await
+        .map_err(backend)?
+    else {
+        return Ok(None);
+    };
+    let accounts = client
+        .query(
+            "SELECT epoch, idx, account_id, account_key, person_id FROM roster_members
+             WHERE owner_id = $1 AND stream_id = $2 ORDER BY idx",
+            &[&owner_bytes, &stream_bytes],
+        )
+        .await
+        .map_err(backend)?
+        .iter()
+        .map(|row| {
+            stored_roster_account(row.get(0), row.get(1), [row.get(2), row.get(3), row.get(4)])
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    resumed_roster(*owner, *stream, row.get(0), row.get(1), accounts).map(Some)
+}
+
+async fn roster_entry_at(
+    client: &impl deadpool_postgres::GenericClient,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+    index: Sequence,
+) -> Result<Option<RosterEntry>, StorageError> {
+    client
+        .query_opt(
+            "SELECT v, idx, prev, device, record, sig FROM roster_entries
+             WHERE owner_id = $1 AND stream_id = $2 AND idx = $3",
+            &[
+                &owner.as_bytes().as_slice(),
+                &stream.as_bytes().as_slice(),
+                &to_db(index),
+            ],
+        )
+        .await
+        .map_err(backend)?
+        .map(|row| roster_entry_from(&row, *owner, *stream))
+        .transpose()
+}
+
+fn roster_entry_from(
+    row: &Row,
+    owner: SyncAccountId,
+    stream: StreamId,
+) -> Result<RosterEntry, StorageError> {
+    stored_roster_entry(
+        owner,
+        stream,
+        row.get(0),
+        row.get(1),
+        [row.get(2), row.get(3), row.get(4), row.get(5)],
+    )
 }
 
 /// Uses up a challenge, so it authorizes this transaction and no other.

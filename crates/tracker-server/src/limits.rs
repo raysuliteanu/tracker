@@ -41,6 +41,10 @@ pub struct SharingLimits {
     /// The devices an account may have before one more is registered from a
     /// record.
     pub max_devices: u32,
+    /// Rosters that one account's devices try to create.
+    pub roster_creations_per_hour: u32,
+    /// The rosters an account may own.
+    pub max_rosters: u32,
 }
 
 impl Default for SharingLimits {
@@ -49,6 +53,8 @@ impl Default for SharingLimits {
             key_bundle_fetches_per_hour: 600,
             device_registrations_per_hour: 100,
             max_devices: 100,
+            roster_creations_per_hour: 100,
+            max_rosters: 1000,
         }
     }
 }
@@ -59,6 +65,7 @@ enum Kind {
     Challenge,
     KeyBundleFetch,
     DeviceRegistration,
+    RosterCreation,
 }
 
 /// Whose rate a bucket counts.
@@ -132,6 +139,20 @@ impl Limiter {
         self.take(
             (Subject::Account(*account), Kind::KeyBundleFetch),
             limits.key_bundle_fetches_per_hour,
+            HOUR,
+            Instant::now(),
+        )
+    }
+
+    /// Takes a roster creation for `account`.
+    pub(crate) fn roster_creation(
+        &self,
+        account: &[u8; 32],
+        limits: SharingLimits,
+    ) -> Result<(), Duration> {
+        self.take(
+            (Subject::Account(*account), Kind::RosterCreation),
+            limits.roster_creations_per_hour,
             HOUR,
             Instant::now(),
         )
