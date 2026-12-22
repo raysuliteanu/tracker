@@ -350,7 +350,9 @@ Verify the bundle's chain as the encryption specification orders: `account_key`
 is the stored key of the bearer's account, `device` is the bearer's enrolled
 device, and `sig` verifies. Check the form of `keys` and the length of a key
 whose `alg` the relay knows; the relay does not otherwise interpret a key, and
-stores one of an `alg` it does not know.
+stores one of an `alg` it does not know. A bundle with no key of an `alg`
+the relay knows, and one that fails any check here, is `400 invalid_request`;
+the relay's log has the reason.
 
 Store one bundle per account. A bundle only grows, as the encryption
 specification [defines](sync-encryption.md#account-encryption-key-and-key-bundle).
