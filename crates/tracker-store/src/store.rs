@@ -13,10 +13,13 @@ use crate::{
     log::LOG_SCHEMA,
     view::{
         DEPENDENCY_SCHEMA, ENTITY_SCHEMA, FTS_SCHEMA, NAMES_SCHEMA, OCCURRENCE_SCHEMA,
-        RECURRENCE_SCHEMA, VIEW_SCHEMA,
+        PEOPLE_SCHEMA, RECURRENCE_SCHEMA, VIEW_SCHEMA,
     },
 };
 
+// Version 21 adds the state of sharing: rosters, shared projects, kept
+// envelopes, signers, key bundles, other accounts' devices, invitations,
+// project aliases, and the people view.
 // Version 20 refolds for task.set version 3 and the clears restored from
 // older task.set ops (ADR 0013).
 // Version 19 records sync results.
@@ -31,7 +34,30 @@ use crate::{
 // Opening an older store refolds its whole log. Nothing else does, so increase
 // this whenever the fold changes its result for ops that a store may already
 // hold, including when it starts to support a kind or version that it skipped.
-const SCHEMA_VERSION: u32 = 20;
+const SCHEMA_VERSION: u32 = 21;
+
+/// The DDL that brings a store to each version, in order. A store below a
+/// version runs its steps. Versions with no step only refold. Never edit a
+/// released step; add a version.
+const MIGRATIONS: &[(u32, &str)] = &[
+    (2, LOG_SCHEMA),
+    (3, VIEW_SCHEMA),
+    (4, FTS_SCHEMA),
+    (5, DEPENDENCY_SCHEMA),
+    (6, RECURRENCE_SCHEMA),
+    (7, OCCURRENCE_SCHEMA),
+    (11, NAMES_SCHEMA),
+    (12, ENTITY_SCHEMA),
+    (13, crate::sync::SYNC_SCHEMA),
+    (14, crate::sync::KEYRING_SCHEMA),
+    (15, crate::sync::OUTBOX_SCHEMA),
+    (16, crate::sync::REJECTED_SCHEMA),
+    (17, crate::sync::INBOX_SCHEMA),
+    (18, crate::sync::QUARANTINE_SCHEMA),
+    (19, crate::sync::STATUS_SCHEMA),
+    (21, PEOPLE_SCHEMA),
+    (21, crate::sharing::SHARING_SCHEMA),
+];
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
@@ -146,50 +172,10 @@ fn migrate(connection: &mut Connection) -> Result<(), Error> {
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version = schema_version(&transaction)?;
-    if version < 2 {
-        transaction.execute_batch(LOG_SCHEMA)?;
-    }
-    if version < 3 {
-        transaction.execute_batch(VIEW_SCHEMA)?;
-    }
-    if version < 4 {
-        transaction.execute_batch(FTS_SCHEMA)?;
-    }
-    if version < 5 {
-        transaction.execute_batch(DEPENDENCY_SCHEMA)?;
-    }
-    if version < 6 {
-        transaction.execute_batch(RECURRENCE_SCHEMA)?;
-    }
-    if version < 7 {
-        transaction.execute_batch(OCCURRENCE_SCHEMA)?;
-    }
-    if version < 11 {
-        transaction.execute_batch(NAMES_SCHEMA)?;
-    }
-    if version < 12 {
-        transaction.execute_batch(ENTITY_SCHEMA)?;
-    }
-    if version < 13 {
-        transaction.execute_batch(crate::sync::SYNC_SCHEMA)?;
-    }
-    if version < 14 {
-        transaction.execute_batch(crate::sync::KEYRING_SCHEMA)?;
-    }
-    if version < 15 {
-        transaction.execute_batch(crate::sync::OUTBOX_SCHEMA)?;
-    }
-    if version < 16 {
-        transaction.execute_batch(crate::sync::REJECTED_SCHEMA)?;
-    }
-    if version < 17 {
-        transaction.execute_batch(crate::sync::INBOX_SCHEMA)?;
-    }
-    if version < 18 {
-        transaction.execute_batch(crate::sync::QUARANTINE_SCHEMA)?;
-    }
-    if version < 19 {
-        transaction.execute_batch(crate::sync::STATUS_SCHEMA)?;
+    for (target, schema) in MIGRATIONS {
+        if version < *target {
+            transaction.execute_batch(schema)?;
+        }
     }
     if version < SCHEMA_VERSION {
         // The fold writes the current view layout, so all DDL must run first.
@@ -204,7 +190,286 @@ fn migrate(connection: &mut Connection) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Store, StorePaths};
+    use std::collections::BTreeSet;
+
+    use rusqlite::{Connection, params};
+    use tracker_core::{
+        AccountId, ActorId, DeviceId, Hlc, MemberInvite, MemberSet, Op, OpId, OpKind,
+        ProjectCreate, ProjectId, SyncAccountId, TaskCreate, TaskId, TaskStatus, encode_body, fold,
+    };
+
+    use super::{MIGRATIONS, SCHEMA_VERSION};
+    use crate::{Error, Store, StorePaths};
+
+    fn op(index: u8, kind: OpKind, body: Vec<u8>) -> Op {
+        let device = DeviceId::from_bytes([1; 16]);
+        Op {
+            id: OpId::from_bytes([index; 16]),
+            device,
+            actor: ActorId::from_bytes([3; 16]),
+            hlc: Hlc::new(u64::from(index), 0, device),
+            project: ProjectId::from_bytes([7; 16]),
+            kind,
+            kind_ver: 1,
+            body,
+        }
+    }
+
+    /// A project with a task, an invited person who accepted, and a person
+    /// who was only invited.
+    fn history() -> Vec<Op> {
+        let person = AccountId::from_bytes([30; 16]);
+        vec![
+            op(
+                1,
+                OpKind::ProjectCreate,
+                encode_body(&ProjectCreate {
+                    name: "YouTube channel".to_owned(),
+                    owner: AccountId::from_bytes([3; 16]),
+                    key: Some("YT".to_owned()),
+                })
+                .expect("project should encode"),
+            ),
+            op(
+                2,
+                OpKind::TaskCreate,
+                encode_body(&TaskCreate {
+                    number: Some(1),
+                    task: TaskId::from_bytes([20; 16]),
+                    title: "Cut the trailer".to_owned(),
+                    notes: None,
+                    status: TaskStatus::Pending,
+                    due: None,
+                    priority: None,
+                    labels: BTreeSet::from(["video".to_owned()]),
+                    assignee: Some(person),
+                    created: 2,
+                    started: None,
+                    completed: None,
+                    explicit_position: None,
+                    recurrence: None,
+                })
+                .expect("task should encode"),
+            ),
+            op(
+                3,
+                OpKind::MemberInvite,
+                encode_body(&MemberInvite {
+                    person,
+                    account: SyncAccountId::from_bytes([31; 32]),
+                })
+                .expect("invite should encode"),
+            ),
+            op(
+                4,
+                OpKind::MemberSet,
+                encode_body(&MemberSet {
+                    person,
+                    name: Some("Dana".to_owned()),
+                    left: None,
+                })
+                .expect("member.set should encode"),
+            ),
+            op(
+                5,
+                OpKind::MemberInvite,
+                encode_body(&MemberInvite {
+                    person: AccountId::from_bytes([32; 16]),
+                    account: SyncAccountId::from_bytes([33; 32]),
+                })
+                .expect("invite should encode"),
+            ),
+        ]
+    }
+
+    /// Builds a store as `version` left it, with data in every table that
+    /// version had, through the same steps that `migrate` runs.
+    fn store_at(path: &std::path::Path, version: u32, ops: &[Op]) {
+        let connection = Connection::open(path).expect("open");
+        for (target, schema) in MIGRATIONS {
+            if *target <= version {
+                connection.execute_batch(schema).expect("schema step");
+            }
+        }
+        if version >= 2 {
+            for op in ops {
+                connection
+                    .execute(
+                        "INSERT INTO ops (id, device, actor, wall_ms, counter, project, kind,
+                                          kind_ver, body, received_at, origin)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 9, 'local')",
+                        params![
+                            op.id.to_string(),
+                            op.device.to_string(),
+                            op.actor.to_string(),
+                            i64::try_from(op.hlc.wall_ms()).expect("wall_ms"),
+                            op.hlc.counter(),
+                            op.project.to_string(),
+                            op.kind.as_str(),
+                            op.kind_ver,
+                            op.body,
+                        ],
+                    )
+                    .expect("op");
+            }
+            connection
+                .execute(
+                    "INSERT INTO outbox (op_id, created_at) VALUES (?1, 9)",
+                    [ops[4].id.to_string()],
+                )
+                .expect("outbox");
+        }
+        let at_least = |step: u32, sql: &str| {
+            if version >= step {
+                connection.execute_batch(sql).expect(sql);
+            }
+        };
+        at_least(
+            13,
+            "INSERT INTO sync_enrollment (singleton, relay, account_id, account_key,
+                keyring_stream, device_key, certificate, secret_backend, state)
+             VALUES (1, 'https://relay.example', zeroblob(32), zeroblob(32), zeroblob(32),
+                zeroblob(32), zeroblob(64), 'file', 'enrolled');
+             INSERT INTO sync_streams (stream, kind, cursor, cursor_op)
+             VALUES (zeroblob(32), 'keyring', 1, zeroblob(32));",
+        );
+        at_least(
+            14,
+            "INSERT INTO sync_keyring (record_id, seq, envelope) VALUES (zeroblob(32), 1, '{}');",
+        );
+        at_least(15, "UPDATE outbox SET envelope = '{\"sealed\":5}';");
+        at_least(
+            16,
+            "INSERT INTO sync_rejected (stream, seq, envelope, reason, received_at)
+             VALUES (zeroblob(32), 2, '{}', 'not applicable', 9);",
+        );
+        at_least(
+            17,
+            "UPDATE sync_enrollment SET inbox = '07070707-0707-0707-0707-070707070707';",
+        );
+        at_least(
+            18,
+            "INSERT INTO sync_quarantine (stream, seq, op_id, wall_ms, op)
+             VALUES (zeroblob(32), 3, 'future', 1, x'00');
+             INSERT INTO accepted_future (op_id) VALUES ('accepted');",
+        );
+        at_least(
+            19,
+            "INSERT INTO sync_status (singleton, last_success) VALUES (1, 9);",
+        );
+        connection
+            .pragma_update(None, "user_version", version)
+            .expect("version");
+    }
+
+    fn count(store: &Store, table: &str) -> i64 {
+        store
+            .connection()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("count")
+    }
+
+    #[test]
+    fn every_earlier_version_migrates_with_its_data() {
+        let ops = history();
+        let expected = fold(&ops).expect("history should fold");
+        assert_eq!(expected.people.len(), 2, "the history has two people");
+        for version in 0..SCHEMA_VERSION {
+            let temp = tempfile::tempdir().expect("temp directory");
+            let path = temp.path().join("tracker.sqlite3");
+            store_at(&path, version, &ops);
+
+            let store = Store::open(&path)
+                .unwrap_or_else(|error| panic!("version {version} should migrate: {error}"));
+
+            let migrated: u32 = store
+                .connection()
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .expect("version");
+            assert_eq!(migrated, SCHEMA_VERSION);
+            for table in [
+                "sync_shared_projects",
+                "sync_roster_entries",
+                "sync_roster_members",
+                "sync_roster_proposals",
+                "sync_kept_envelopes",
+                "sync_signers",
+                "sync_key_bundles",
+                "sync_key_bundle_keys",
+                "sync_devices",
+                "sync_outgoing_invitations",
+                "sync_incoming_invitations",
+                "project_aliases",
+            ] {
+                assert_eq!(count(&store, table), 0, "{table} starts empty");
+            }
+            if version < 2 {
+                assert!(store.all_ops().expect("ops").is_empty());
+                continue;
+            }
+            assert_eq!(store.all_ops().expect("ops"), ops, "version {version}");
+            assert_eq!(
+                store.load_view().expect("view"),
+                expected,
+                "version {version} refolds, people included"
+            );
+            assert_eq!(count(&store, "outbox"), 1, "version {version}");
+            let expected_rows = [
+                (13, "sync_enrollment"),
+                (13, "sync_streams"),
+                (14, "sync_keyring"),
+                (16, "sync_rejected"),
+                (18, "sync_quarantine"),
+                (18, "accepted_future"),
+                (19, "sync_status"),
+            ];
+            for (since, table) in expected_rows {
+                assert_eq!(
+                    count(&store, table),
+                    i64::from(version >= since),
+                    "{table} after version {version}"
+                );
+            }
+            if version >= 15 {
+                assert_eq!(
+                    store.outbox().expect("outbox")[0].envelope.as_deref(),
+                    Some("{\"sealed\":5}")
+                );
+            }
+            if version >= 17 {
+                assert_eq!(
+                    store.account_inbox().expect("inbox"),
+                    Some(ProjectId::from_bytes([7; 16]))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_store_newer_than_this_version_is_refused_and_left_alone() {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let path = temp.path().join("tracker.sqlite3");
+        drop(Store::open(&path).expect("store should open"));
+        let connection = Connection::open(&path).expect("open");
+        connection
+            .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .expect("version");
+        drop(connection);
+
+        match Store::open(&path) {
+            Err(Error::UnsupportedSchemaVersion { found, supported }) => {
+                assert_eq!((found, supported), (SCHEMA_VERSION + 1, SCHEMA_VERSION));
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        let connection = Connection::open(&path).expect("open");
+        let version: u32 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, SCHEMA_VERSION + 1);
+    }
 
     #[test]
     fn open_creates_database_with_wal_timeout_and_schema_version() {
@@ -228,7 +493,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 20);
+        assert_eq!(version, 21);
     }
 
     #[test]

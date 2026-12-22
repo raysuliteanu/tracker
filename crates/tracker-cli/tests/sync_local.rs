@@ -116,6 +116,7 @@ fn accept_future_title(home: &std::path::Path) -> String {
         seq: 1,
         envelope: "{}".to_owned(),
         content: Pulled::Future(op),
+        signer: None,
     };
     let cursor = StreamCursor {
         stream: [7; 32],
@@ -191,6 +192,7 @@ fn sync_accept_applies_held_ops_on_this_device() {
         seq: 1,
         envelope: "{}".to_owned(),
         content: Pulled::Future(op),
+        signer: None,
     };
     let cursor = StreamCursor {
         stream: [7; 32],

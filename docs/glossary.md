@@ -83,7 +83,8 @@ algorithm, with their person ID, signed as a whole by one of their devices and
 held by the relay. An owner verifies it against a share code before inviting.
 Unlike the prekey bundles of the Signal protocol, it holds a long-lived key and
 no one-time keys, so it gives no forward secrecy. In code: `KeyBundle`. Not:
-account card, certificate. See
+account card, certificate. Tables `sync_key_bundles` and `sync_key_bundle_keys`
+keep the bundles a device verified. See
 [encryption specification](sync-encryption.md#account-encryption-key-and-key-bundle).
 
 **Key epoch.** The number of a project's content key, from 1. A new epoch means
@@ -94,8 +95,15 @@ project keys, the person and Inbox, and with sharing the account's encryption
 key seed and the projects shared with it. In code: `KeyringRecord` in
 `tracker-crypto`; table `sync_keyring`.
 
+**Kept envelope** *(sharing)*. The exact envelope of an op in a shared
+project, which a device keeps after pulling or pushing it, since its signature
+is the only proof of who wrote the op. Repair uploads it unchanged. In code:
+table `sync_kept_envelopes`. See
+[encryption specification](sync-encryption.md#kept-envelopes-and-repair).
+
 **Mailbox** *(sharing)*. A per-account queue on the relay where owners leave
-invitations.
+invitations. In code: tables `sync_outgoing_invitations` and
+`sync_incoming_invitations`.
 
 **Member** *(sharing)*. A person on a project's roster other than its owner.
 User-facing text that says "members" includes the owner.
@@ -125,6 +133,10 @@ the split from the sync account ID). Not: user.
 **Project.** A group of tasks, and the unit of ownership, encryption and
 sharing. Each task belongs to exactly one.
 
+**Project alias** *(sharing)*. A project key that one store uses for a shared
+project whose owner's key is already taken there. Local, never synced. In code:
+table `project_aliases`. See [sharing design §6.9](2026-12-21-sharing-design.md#69-project-keys-and-task-numbers).
+
 **Project key.** The short name of a project, such as `TRK`, used in task
 names. Not a cryptographic key; that is a project's **content key**. See
 [ADR 0007](adr/0007-task-names.md).
@@ -149,13 +161,18 @@ history, or move to another relay. See
 [wire protocol](sync-wire-protocol.md#relay-restore-and-repair).
 
 **Roster** *(sharing)*. The owner-signed list of a project's member accounts,
-held by the relay in clear. The authority on membership. See
+held by the relay in clear. The authority on membership. In code: tables
+`sync_roster_entries` and `sync_roster_members`. See
 [ADR 0016](adr/0016-owner-signed-roster-and-envelope-authorship.md).
 
 **Share code** *(sharing)*. A person's sync account ID, encoded for copying,
 starting `tracker-share-1-`. Public. The invitee gives it to the owner. Not:
 invite code, invitation. See
 [ADR 0015](adr/0015-share-codes-identify-people.md).
+
+**Signer** *(sharing)*. The account and device whose signature an envelope
+carries: who uploaded an op, which need not be its actor. In code: table
+`sync_signers`. See [encryption specification](sync-encryption.md#authorship).
 
 **Store.** A device's local SQLite database. In code: `Store` in
 `tracker-store`. Not: database, in user-facing text.
@@ -173,7 +190,7 @@ is its ID; the name is what people type. See [ADR 0007](adr/0007-task-names.md).
 
 **View.** The tables of projects and tasks derived from the log. They can be
 dropped and rebuilt. In code: `View` in `tracker-core`; tables `projects`,
-`tasks`, `task_labels`, `task_deps`, `field_meta`.
+`tasks`, `task_labels`, `task_deps`, `field_meta`, `people`, `person_meta`.
 
 ## Technical terms
 

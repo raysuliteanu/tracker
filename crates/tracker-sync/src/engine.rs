@@ -590,6 +590,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     envelope: serde_json::to_string(&entry.envelope)
                         .map_err(|error| SyncError::InvalidResponse(error.to_string()))?,
                     content,
+                    signer: None,
                 });
             }
             let Some(last) = pull.entries.last() else {

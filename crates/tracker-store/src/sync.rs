@@ -354,10 +354,14 @@ impl Store {
         Ok(())
     }
 
-    /// Removes ops that the relay has stored.
+    /// Removes ops that the relay has stored. In a shared project the sealed
+    /// envelope is kept, with this device as its signer, since it is the
+    /// proof of who wrote the op.
     pub fn acknowledge(&self, ops: &[tracker_core::OpId]) -> Result<(), Error> {
         let transaction = self.connection().unchecked_transaction()?;
+        let signer = crate::sharing::own_signer(&transaction)?;
         for op in ops {
+            crate::sharing::keep_pushed(&transaction, *op, signer.as_ref())?;
             transaction.execute("DELETE FROM outbox WHERE op_id = ?1", [op.to_string()])?;
         }
         transaction.commit()?;
@@ -390,6 +394,9 @@ pub struct PulledRecord {
     /// version can evaluate it again.
     pub envelope: String,
     pub content: Pulled,
+    /// The account and device that signed the envelope. Stored with the op,
+    /// so a shared project can show who uploaded it; `None` stores nothing.
+    pub signer: Option<crate::Signer>,
 }
 
 /// What one pulled page did to the store.
@@ -424,7 +431,9 @@ impl Store {
     /// transaction. New ops are appended and folded into the view. An op
     /// already in the log is skipped if it is identical; a different one is
     /// kept as rejected, and the local op is no longer uploaded. Rejected
-    /// records are kept with their reason.
+    /// records are kept with their reason. Each op's signer is stored, and in
+    /// a shared project its envelope too, replacing any kept before: the
+    /// relay's copy is the one that others hold.
     pub fn apply_pulled(
         &mut self,
         records: &[PulledRecord],
@@ -436,6 +445,7 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut changed = std::collections::BTreeSet::new();
         let mut page = PulledPage::default();
+        let shared = crate::sharing::is_shared_stream(&transaction, &cursor.stream)?;
         {
             let mut existing = transaction.prepare(
                 "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body,
@@ -450,6 +460,13 @@ impl Store {
                 let reason = match &record.content {
                     Pulled::Rejected(reason) => reason.clone(),
                     Pulled::Future(op) => {
+                        crate::sharing::keep_pulled(
+                            &transaction,
+                            op.id,
+                            record,
+                            shared,
+                            &cursor.stream,
+                        )?;
                         page.quarantined += transaction.execute(
                             "INSERT OR IGNORE INTO sync_quarantine (stream, seq, op_id, wall_ms, op)
                              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -465,7 +482,16 @@ impl Store {
                     }
                     Pulled::Op(op) => {
                         match crate::log::read_ops(&mut existing, [op.id.to_string()])?.first() {
-                            Some(stored) if stored.op == *op => continue,
+                            Some(stored) if stored.op == *op => {
+                                crate::sharing::keep_pulled(
+                                    &transaction,
+                                    op.id,
+                                    record,
+                                    shared,
+                                    &cursor.stream,
+                                )?;
+                                continue;
+                            }
                             Some(_) => {
                                 transaction.execute(
                                     "UPDATE outbox SET conflict = 1 WHERE op_id = ?1",
@@ -480,6 +506,13 @@ impl Store {
                                     op,
                                     crate::Origin::Remote,
                                     received_at,
+                                )?;
+                                crate::sharing::keep_pulled(
+                                    &transaction,
+                                    op.id,
+                                    record,
+                                    shared,
+                                    &cursor.stream,
                                 )?;
                                 changed.extend(tracker_core::affected_entities(op));
                                 page.appended += 1;
@@ -740,7 +773,7 @@ fn enrollment_from(connection: &Connection) -> Result<Option<Enrollment>, Error>
         .transpose()
 }
 
-fn fixed<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], Error> {
+pub(crate) fn fixed<const N: usize>(bytes: Vec<u8>) -> Result<[u8; N], Error> {
     bytes
         .try_into()
         .map_err(|_| Error::InvalidViewValue("sync identifier length"))

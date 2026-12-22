@@ -99,6 +99,22 @@ impl WriteTransaction<'_> {
         Ok(())
     }
 
+    /// Records an invitation's `member.invite` op in the transaction that
+    /// appends it, so an interrupted invitation never emits a second one.
+    pub fn mark_invitation_emitted(
+        &self,
+        invite_id: &[u8; 32],
+        op: tracker_core::OpId,
+    ) -> Result<(), Error> {
+        crate::sharing::advance_invitation(
+            &self.transaction,
+            invite_id,
+            crate::InvitationStep::InviteEmitted,
+            Some(op),
+            None,
+        )
+    }
+
     pub fn commit(self) -> Result<(), Error> {
         refold_affected(&self.transaction, self.changed)?;
         self.transaction.commit()?;

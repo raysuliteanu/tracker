@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
 use tracker_core::{
-    AccountId, DependencyRegister, Entity, FieldMeta, LabelRegister, Op, Priority, Project,
-    ProjectField, ProjectId, RankingMode, Task, TaskField, TaskId, TaskStatus, View,
-    affected_entities, fold, parse_due_date,
+    AccountId, DependencyRegister, Entity, FieldMeta, Invitation, LabelRegister, Op, Person,
+    PersonField, Priority, Project, ProjectField, ProjectId, RankingMode, Stamp, SyncAccountId,
+    Task, TaskField, TaskId, TaskStatus, View, affected_entities, fold, parse_due_date,
 };
 use uuid::Uuid;
 
@@ -37,7 +37,7 @@ impl Store {
     pub fn rebuild(&mut self) -> Result<(), Error> {
         let transaction = self.connection_mut().transaction()?;
         transaction.execute_batch(
-            "DROP TABLE task_fts; DROP TABLE task_deps; DROP TABLE task_labels; DROP TABLE field_meta; DROP TABLE tasks; DROP TABLE projects; DROP TABLE former_names; DROP TABLE op_entities;",
+            "DROP TABLE task_fts; DROP TABLE task_deps; DROP TABLE task_labels; DROP TABLE field_meta; DROP TABLE tasks; DROP TABLE projects; DROP TABLE former_names; DROP TABLE op_entities; DROP TABLE people; DROP TABLE person_meta;",
         )?;
         transaction.execute_batch(VIEW_SCHEMA)?;
         transaction.execute_batch(RECURRENCE_SCHEMA)?;
@@ -46,6 +46,7 @@ impl Store {
         transaction.execute_batch(FTS_SCHEMA)?;
         transaction.execute_batch(NAMES_SCHEMA)?;
         transaction.execute_batch(ENTITY_SCHEMA)?;
+        transaction.execute_batch(PEOPLE_SCHEMA)?;
         reindex_and_refold_all(&transaction)?;
         transaction.commit()?;
         Ok(())
@@ -55,7 +56,7 @@ impl Store {
 /// Replaces the whole view. The entity index must be complete.
 pub(crate) fn refold_all(connection: &Connection) -> Result<(), Error> {
     connection.execute_batch(
-        "DELETE FROM task_fts; DELETE FROM task_deps; DELETE FROM task_labels; DELETE FROM field_meta; DELETE FROM tasks; DELETE FROM projects; DELETE FROM former_names;",
+        "DELETE FROM task_fts; DELETE FROM task_deps; DELETE FROM task_labels; DELETE FROM field_meta; DELETE FROM tasks; DELETE FROM projects; DELETE FROM former_names; DELETE FROM people; DELETE FROM person_meta;",
     )?;
     insert_view(connection, &fold(&all_ops_from(connection)?)?)
 }
@@ -133,6 +134,9 @@ fn delete_entities(connection: &Connection, entities: &BTreeSet<Entity>) -> Resu
         connection.prepare("DELETE FROM field_meta WHERE entity_kind = ?1 AND entity_id = ?2")?;
     let mut names =
         connection.prepare("DELETE FROM former_names WHERE entity_kind = ?1 AND entity_id = ?2")?;
+    // People belong to their project's state, so they go with it.
+    let mut people = connection.prepare("DELETE FROM people WHERE project = ?1")?;
+    let mut person_meta = connection.prepare("DELETE FROM person_meta WHERE project = ?1")?;
     let mut indexed_tasks = Vec::new();
     for entity in entities {
         let (kind, id) = entity_key(*entity);
@@ -141,6 +145,8 @@ fn delete_entities(connection: &Connection, entities: &BTreeSet<Entity>) -> Resu
         match entity {
             Entity::Project(_) => {
                 project.execute([&id])?;
+                people.execute([&id])?;
+                person_meta.execute([&id])?;
             }
             Entity::Task(_) => {
                 labels.execute([&id])?;
@@ -280,6 +286,44 @@ fn insert_view(connection: &Connection, view: &View) -> Result<(), Error> {
             serde_json::to_string(meta)?,
         ])?;
     }
+    insert_people(connection, view)
+}
+
+fn insert_people(connection: &Connection, view: &View) -> Result<(), Error> {
+    let mut person_statement = connection.prepare(
+        "INSERT INTO people (project, person, name, has_left, invited_account, invited, accepted)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    for person in view.people.values() {
+        person_statement.execute(rusqlite::params![
+            person.project.to_string(),
+            person.id.to_string(),
+            person.name,
+            person.left,
+            person
+                .invited
+                .map(|invited| invited.account.as_bytes().to_vec()),
+            person
+                .invited
+                .map(|invited| serde_json::to_string(&invited.stamp))
+                .transpose()?,
+            person
+                .accepted
+                .map(|stamp| serde_json::to_string(&stamp))
+                .transpose()?,
+        ])?;
+    }
+    let mut meta_statement = connection.prepare(
+        "INSERT INTO person_meta (project, person, field, meta_json) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for ((project, person, field), meta) in &view.person_meta {
+        meta_statement.execute(rusqlite::params![
+            project.to_string(),
+            person.to_string(),
+            serde_json::to_string(field)?,
+            serde_json::to_string(meta)?,
+        ])?;
+    }
     Ok(())
 }
 
@@ -287,6 +331,7 @@ pub(crate) fn load_view(connection: &Connection, include_meta: bool) -> Result<V
     let mut view = View {
         projects: load_projects(connection)?,
         tasks: load_tasks(connection)?,
+        people: load_people(connection)?,
         ..View::default()
     };
     let mut statement = connection
@@ -332,8 +377,83 @@ pub(crate) fn load_view(connection: &Connection, include_meta: bool) -> Result<V
     load_former_names(connection, &mut view)?;
     if include_meta {
         load_meta(connection, &mut view)?;
+        load_person_meta(connection, &mut view)?;
     }
     Ok(view)
+}
+
+fn load_people(connection: &Connection) -> Result<BTreeMap<(ProjectId, AccountId), Person>, Error> {
+    let mut statement = connection.prepare(
+        "SELECT project, person, name, has_left, invited_account, invited, accepted FROM people",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, bool>(3)?,
+            row.get::<_, Option<Vec<u8>>>(4)?,
+            row.get::<_, Option<String>>(5)?,
+            row.get::<_, Option<String>>(6)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (project, id, name, left, account, invited, accepted) = row?;
+        let project = ProjectId::from(Uuid::parse_str(&project)?);
+        let id = AccountId::from(Uuid::parse_str(&id)?);
+        let invited = match (account, invited) {
+            (Some(account), Some(stamp)) => Some(Invitation {
+                account: SyncAccountId::from_bytes(
+                    account
+                        .try_into()
+                        .map_err(|_| Error::InvalidViewValue("invited account"))?,
+                ),
+                stamp: serde_json::from_str(&stamp)?,
+            }),
+            (None, None) => None,
+            _ => return Err(Error::InvalidViewValue("invitation")),
+        };
+        let accepted = accepted
+            .map(|stamp| serde_json::from_str::<Stamp>(&stamp))
+            .transpose()?;
+        Ok((
+            (project, id),
+            Person {
+                project,
+                id,
+                name,
+                left,
+                invited,
+                accepted,
+            },
+        ))
+    })
+    .collect()
+}
+
+fn load_person_meta(connection: &Connection, view: &mut View) -> Result<(), Error> {
+    let mut statement =
+        connection.prepare("SELECT project, person, field, meta_json FROM person_meta")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (project, person, field, meta) = row?;
+        view.person_meta.insert(
+            (
+                ProjectId::from(Uuid::parse_str(&project)?),
+                AccountId::from(Uuid::parse_str(&person)?),
+                serde_json::from_str::<PersonField>(&field)?,
+            ),
+            serde_json::from_str(&meta)?,
+        );
+    }
+    Ok(())
 }
 
 fn load_projects(connection: &Connection) -> Result<BTreeMap<ProjectId, Project>, Error> {
@@ -568,6 +688,29 @@ CREATE TABLE op_entities (
     entity_id TEXT NOT NULL,
     op_id TEXT NOT NULL REFERENCES ops(id),
     PRIMARY KEY (entity_kind, entity_id, op_id)
+) WITHOUT ROWID;
+"#;
+
+/// What each project's ops say about people (sharing design §6.7). A view
+/// table: the fold writes it with the project, and a rebuild recreates it.
+pub(super) const PEOPLE_SCHEMA: &str = r#"
+CREATE TABLE people (
+    project TEXT NOT NULL,
+    person TEXT NOT NULL,
+    name TEXT,
+    has_left INTEGER NOT NULL CHECK (has_left IN (0, 1)),
+    invited_account BLOB CHECK (length(invited_account) = 32),
+    invited TEXT,
+    accepted TEXT,
+    CHECK ((invited_account IS NULL) = (invited IS NULL)),
+    PRIMARY KEY (project, person)
+) WITHOUT ROWID;
+CREATE TABLE person_meta (
+    project TEXT NOT NULL,
+    person TEXT NOT NULL,
+    field TEXT NOT NULL,
+    meta_json TEXT NOT NULL,
+    PRIMARY KEY (project, person, field)
 ) WITHOUT ROWID;
 "#;
 

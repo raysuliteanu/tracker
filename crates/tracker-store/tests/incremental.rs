@@ -216,6 +216,8 @@ fn derived_rows(store: &Store) -> Vec<(String, Vec<Vec<Value>>)> {
         "former_names",
         "task_fts",
         "op_entities",
+        "people",
+        "person_meta",
     ]
     .into_iter()
     .map(|table| {
@@ -316,6 +318,20 @@ fn a_store_from_before_the_entity_index_is_indexed_when_it_opens() {
              DROP TABLE sync_quarantine;
              DROP TABLE accepted_future;
              DROP TABLE sync_status;
+             DROP TABLE people;
+             DROP TABLE person_meta;
+             DROP TABLE sync_shared_projects;
+             DROP TABLE sync_roster_members;
+             DROP TABLE sync_roster_entries;
+             DROP TABLE sync_roster_proposals;
+             DROP TABLE sync_kept_envelopes;
+             DROP TABLE sync_signers;
+             DROP TABLE sync_key_bundle_keys;
+             DROP TABLE sync_key_bundles;
+             DROP TABLE sync_devices;
+             DROP TABLE sync_outgoing_invitations;
+             DROP TABLE sync_incoming_invitations;
+             DROP TABLE project_aliases;
              CREATE TABLE sync_state (stream TEXT PRIMARY KEY);
              CREATE TABLE outbox_old AS SELECT op_id, created_at FROM outbox;
              DROP TABLE outbox;

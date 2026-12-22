@@ -6,6 +6,7 @@ mod log;
 mod path;
 mod query;
 mod search;
+mod sharing;
 mod store;
 mod sync;
 mod view;
@@ -15,6 +16,11 @@ pub use activity::{ActivityChange, ActivityEntity, ActivityRecord};
 pub use log::{Origin, StoredOp};
 pub use path::StorePaths;
 pub use query::ListFilter;
+pub use sharing::{
+    DeviceRecord, IncomingInvitation, IncomingState, InvitationStep, KeyBundleRecord,
+    OutgoingInvitation, RosterEntryRecord, RosterMember, RosterRecord, SharedProject, SharedRole,
+    Signer,
+};
 pub use store::Store;
 pub use sync::{
     Enrollment, EnrollmentState, KeyringEntry, OutboxEntry, Pulled, PulledPage, PulledRecord,
@@ -50,6 +56,18 @@ pub enum Error {
     OpConflict(tracker_core::OpId),
     #[error("this store is not enrolled in sync")]
     NotEnrolled,
+    #[error("roster entry {0} differs from the verified entry at that index")]
+    RosterConflict(u64),
+    #[error("roster entry {found} does not follow the verified head; expected {expected}")]
+    RosterGap { expected: u64, found: u64 },
+    #[error("the key bundle does not extend the one this store verified")]
+    KeyBundleNotExtended,
+    #[error("the device is already stored with another key")]
+    DeviceConflict,
+    #[error("no such outgoing invitation")]
+    InvitationNotFound,
+    #[error("an invitation cannot go back to an earlier step")]
+    InvitationStep,
     #[error("unsupported schema version {found}; latest supported version is {supported}")]
     UnsupportedSchemaVersion { found: u32, supported: u32 },
 }
