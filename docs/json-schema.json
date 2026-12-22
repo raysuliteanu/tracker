@@ -510,8 +510,19 @@
     "BlockerJson": {
       "type": "object",
       "properties": {
+        "assigned_to_me": {
+          "description": "As in a task.",
+          "type": "boolean"
+        },
         "assignee": {
           "description": "The person ID the blocker is assigned to, as in a task's `assignee`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assignee_name": {
+          "description": "As in a task.",
           "type": [
             "string",
             "null"
@@ -532,7 +543,8 @@
       },
       "required": [
         "id",
-        "title"
+        "title",
+        "assigned_to_me"
       ]
     },
     "DependencyJson": {
@@ -789,6 +801,13 @@
       "description": "`share members`: the people of a shared project, the owner first. Empty\nfor a project that is not shared.",
       "type": "object",
       "properties": {
+        "me": {
+          "description": "Your person ID, as in a task's `assignee`; null before this store's\nfirst change.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "people": {
           "type": "array",
           "items": {
@@ -811,7 +830,18 @@
     "MovedTaskJson": {
       "type": "object",
       "properties": {
+        "assigned_to_me": {
+          "description": "True when the task is assigned to you, whatever your display name.",
+          "type": "boolean"
+        },
         "assignee": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assignee_name": {
+          "description": "The assignee as lists name people: `me`, a display name, the start of\na share code, or an unknown person; null when unassigned.",
           "type": [
             "string",
             "null"
@@ -915,6 +945,7 @@
         "title",
         "status",
         "labels",
+        "assigned_to_me",
         "created"
       ]
     },
@@ -976,8 +1007,22 @@
             "null"
           ]
         },
+        "people": {
+          "description": "How many people the project's roster lists, you included: 1 for a\nproject that is not shared. It counts those invited and not accepted\nyet, and those who left, who can rejoin.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
         "ranking": {
           "type": "string"
+        },
+        "role": {
+          "description": "`member` for a project shared with you by its owner, else `owner`.",
+          "type": "string"
+        },
+        "shared": {
+          "description": "True when the project has other people: you shared it, or it is\nshared with you. As this device last synced.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -985,7 +1030,10 @@
         "name",
         "owner",
         "ranking",
-        "archived"
+        "archived",
+        "shared",
+        "role",
+        "people"
       ]
     },
     "ProjectSummaryJson": {
@@ -1032,8 +1080,22 @@
             "null"
           ]
         },
+        "people": {
+          "description": "How many people the project's roster lists, you included: 1 for a\nproject that is not shared. It counts those invited and not accepted\nyet, and those who left, who can rejoin.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
         "ranking": {
           "type": "string"
+        },
+        "role": {
+          "description": "`member` for a project shared with you by its owner, else `owner`.",
+          "type": "string"
+        },
+        "shared": {
+          "description": "True when the project has other people: you shared it, or it is\nshared with you. As this device last synced.",
+          "type": "boolean"
         },
         "tasks": {
           "description": "Tasks in any status.",
@@ -1048,6 +1110,9 @@
         "owner",
         "ranking",
         "archived",
+        "shared",
+        "role",
+        "people",
         "default",
         "open_tasks",
         "tasks"
@@ -1056,7 +1121,18 @@
     "RankedTaskJson": {
       "type": "object",
       "properties": {
+        "assigned_to_me": {
+          "description": "True when the task is assigned to you, whatever your display name.",
+          "type": "boolean"
+        },
         "assignee": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assignee_name": {
+          "description": "The assignee as lists name people: `me`, a display name, the start of\na share code, or an unknown person; null when unassigned.",
           "type": [
             "string",
             "null"
@@ -1174,6 +1250,7 @@
         "title",
         "status",
         "labels",
+        "assigned_to_me",
         "created"
       ]
     },
@@ -2059,7 +2136,18 @@
     "TaskDetailsJson": {
       "type": "object",
       "properties": {
+        "assigned_to_me": {
+          "description": "True when the task is assigned to you, whatever your display name.",
+          "type": "boolean"
+        },
         "assignee": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assignee_name": {
+          "description": "The assignee as lists name people: `me`, a display name, the start of\na share code, or an unknown person; null when unassigned.",
           "type": [
             "string",
             "null"
@@ -2180,6 +2268,7 @@
         "title",
         "status",
         "labels",
+        "assigned_to_me",
         "created",
         "project_name",
         "dependencies",
@@ -2189,7 +2278,18 @@
     "TaskJson": {
       "type": "object",
       "properties": {
+        "assigned_to_me": {
+          "description": "True when the task is assigned to you, whatever your display name.",
+          "type": "boolean"
+        },
         "assignee": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assignee_name": {
+          "description": "The assignee as lists name people: `me`, a display name, the start of\na share code, or an unknown person; null when unassigned.",
           "type": [
             "string",
             "null"
@@ -2288,6 +2388,7 @@
         "title",
         "status",
         "labels",
+        "assigned_to_me",
         "created"
       ]
     }

@@ -154,7 +154,7 @@ return {
 
   assign_choices_are_escaped_and_the_name_is_one_argument = function(h)
     local calls = h.fake({
-      { args = "--json view YT-3", stdout = json("task_details", { id = "3", name = "YT-3", project = PROJECT, title = "x" }) },
+      { args = "--json view -- YT-3", stdout = json("task_details", { id = "3", name = "YT-3", project = PROJECT, title = "x" }) },
       { args = "share members", stdout = members("--everyone \27") },
       { args = "assign", stdout = "assigned YT-3 to --everyone \\u{1b}" },
     })
@@ -188,12 +188,12 @@ return {
 
   made_by_is_escaped = function(h)
     h.fake({
-      { args = "--json activity YT-3", stdout = json("activity", {
+      { args = "--json activity -- YT-3", stdout = json("activity", {
         project = PROJECT,
         entries = { { actor = EVE, actor_name = HOSTILE, changes = { { change = "task_created" } } } },
       }) },
       { args = "share members", stdout = members() },
-      { args = "view YT-3", stdout = "x\nAssigned to:        none\n" },
+      { args = "view -- YT-3", stdout = "x\nAssigned to:        none\n" },
     })
     local shown
     require("tracker.float").show = function(_, lines)
@@ -419,7 +419,141 @@ return {
     save_with_title(template(h), "In the session project")
     wait_shown(h, shown)
     h.ok(shown.prompt:find("^" .. vim.pesc(SHOWN) .. " is shared with 1 other person,"), shown.prompt)
-    h.eq(table.concat(find_call(calls(), "members"), "|"), "--json|share|members|YouTube channel")
+    h.eq(table.concat(find_call(calls(), "members"), "|"), "--json|share|members|--|YouTube channel")
+    vim.cmd("bwipeout!")
+  end,
+
+  -- What the CLI says about sharing, and values that look like options.
+
+  a_project_name_starting_with_a_dash_is_never_an_option = function(h)
+    h.home()
+    local calls = h.fake({ { args = "share members", stdout = members() } })
+    tracker().session_project = "--help"
+    local shown = stub_select()
+    select_lines(a_file(), 1, 1)
+    tracker().add_selection()
+    save_with_title(template(h), "In a project named like an option")
+    wait_shown(h, shown)
+    for _, call in ipairs(calls()) do
+      for i, arg in ipairs(call) do
+        if arg == "--help" then
+          h.eq(call[i - 1], "--", "after -- in " .. table.concat(call, "|"))
+        end
+      end
+    end
+    h.ok(find_call(calls(), "members"), vim.inspect(calls()))
+    vim.cmd("bwipeout!")
+  end,
+
+  task_names_are_passed_after_a_double_dash = function(h)
+    h.home()
+    local calls = h.fake({
+      { args = "activity", stdout = json("activity", { project = PROJECT, entries = {} }) },
+      { args = "start", stdout = "active YT-3\n" },
+      { args = "done", stdout = "done YT-3\n" },
+      { args = "view", stdout = "x\n" },
+    })
+    local viewed = false
+    require("tracker.float").show = function()
+      viewed = true
+    end
+    -- One at a time: the fake's log lines of concurrent calls can mix.
+    tracker().view("YT-3")
+    h.wait(function()
+      return viewed
+    end, vim.inspect(calls()))
+    local function notified(message)
+      return function()
+        return vim.tbl_contains(vim.tbl_map(function(n)
+          return n.msg
+        end, h.notifications), message)
+      end
+    end
+    tracker().start("YT-3")
+    h.wait(notified("active YT-3"), vim.inspect(h.notifications))
+    tracker().done("YT-3")
+    h.wait(notified("done YT-3"), vim.inspect(h.notifications))
+    package.loaded["tracker.float"] = nil
+    for _, call in ipairs(calls()) do
+      h.eq(call[#call - 1], "--", vim.inspect(calls()))
+    end
+  end,
+
+  capture_decides_from_the_project_s_shared_field = function(h)
+    h.home()
+    local project = { id = PROJECT, key = "YT", name = HOSTILE, shared = true, role = "member", people = 3 }
+    local calls = h.fake({ { args = "--json project", stdout = json("project", project) } })
+    local shown = stub_select()
+    select_lines(a_file(), 1, 1)
+    tracker().add_selection()
+    save_with_title(template(h), "Shared")
+    wait_shown(h, shown)
+    h.ok(shown.prompt:find("^" .. vim.pesc(SHOWN) .. " is shared with 2 other people,"), shown.prompt)
+    h.eq(find_call(calls(), "members"), nil, "no need for share members")
+    vim.cmd("bwipeout!")
+
+    project.shared, project.people, project.name = false, 1, "Mine"
+    calls = h.fake({ { args = "--json project", stdout = json("project", project) }, { args = "add", stdout = "added YT-1" } })
+    shown = stub_select()
+    select_lines(a_file(), 1, 1)
+    tracker().add_selection()
+    save_with_title(template(h), "Not shared")
+    h.wait(function()
+      return h.last() ~= nil and h.last().msg == "added YT-1"
+    end, vim.inspect(h.notifications))
+    h.eq(shown.texts, nil, "nothing to ask")
+    h.eq(find_call(calls(), "members"), nil)
+    vim.cmd("bwipeout!")
+  end,
+
+  the_session_project_s_sharing_comes_from_project_json = function(h)
+    h.home()
+    local calls = h.fake({
+      {
+        args = "project key",
+        stdout = json("project", { id = PROJECT, key = "YT", name = "YouTube channel", shared = true, role = "owner", people = 2 }),
+      },
+    })
+    tracker().session_project = "YT"
+    local shown = stub_select()
+    select_lines(a_file(), 1, 1)
+    tracker().add_selection()
+    save_with_title(template(h), "Session")
+    wait_shown(h, shown)
+    h.ok(shown.prompt:find("^YouTube channel is shared with 1 other person,"), shown.prompt)
+    h.eq(table.concat(find_call(calls(), "key"), "|"), "--json|project|key|--|YT")
+    h.eq(find_call(calls(), "members"), nil)
+    vim.cmd("bwipeout!")
+  end,
+
+  a_failure_other_than_sync_not_enabled_still_asks = function(h)
+    h.home()
+    h.fake({
+      { args = "--json project", stdout = json("project", { id = PROJECT, key = "YT", name = "YouTube channel" }) },
+      { args = "share members", stderr = "error: unexpected argument '--x' found\n", code = 2 },
+    })
+    local shown = stub_select()
+    select_lines(a_file(), 1, 1)
+    tracker().add_selection()
+    save_with_title(template(h), "Unknown")
+    wait_shown(h, shown)
+    h.ok(shown.prompt:find("^Could not tell whether the project is shared"), shown.prompt)
+    vim.cmd("bwipeout!")
+
+    -- An older CLI without sync: nothing is shared.
+    local calls = h.fake({
+      { args = "--json project", stdout = json("project", { id = PROJECT, key = "YT", name = "YouTube channel" }) },
+      { args = "share members", stderr = "error: sync is not enabled; run tracker sync enable\n", code = 2 },
+      { args = "add", stdout = "added YT-1" },
+    })
+    shown = stub_select()
+    select_lines(a_file(), 1, 1)
+    tracker().add_selection()
+    save_with_title(template(h), "Not shared")
+    h.wait(function()
+      return find_call(calls(), "add") ~= nil
+    end, vim.inspect(calls()))
+    h.eq(shown.texts, nil)
     vim.cmd("bwipeout!")
   end,
 }

@@ -225,10 +225,14 @@ same name, the plugin names the one you chose by their share code.
 
 The view of a task in a shared project also says who made it ("Made by:").
 
-`tracker share members` gives the people. It syncs before it answers, so
-the plugin asks once per project in a Neovim session, the first time a list
-shows a task assigned in it; `:Tracker assign` asks again. Assignment needs
-tracker 0.3.0 or later (|tracker-health|).
+Lists name people as `tracker` names them, the task view and capture ask
+`tracker --json project` whether a project is shared, and `:Tracker assign`
+asks `tracker share members` for the people. They read your store, as of its
+last sync, and never wait for the relay. With an older `tracker`, whose JSON
+does not say these, the plugin asks `share members`, which synced first
+there, once per project in a Neovim session, the first time a list shows a
+task assigned in it. Assignment needs tracker 0.3.0 or later
+(|tracker-health|).
 
 ==============================================================================
 9. SETUP                                                       *tracker-setup*

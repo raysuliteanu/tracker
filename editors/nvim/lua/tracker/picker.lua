@@ -87,7 +87,7 @@ local function snacks_pick(snacks, title, tasks, actions, refresh)
         return
       end
       ctx.preview:set_lines({ "…" })
-      require("tracker.cli").run({ "view", name }, {}, function(r)
+      require("tracker.cli").run({ "view", "--", name }, {}, function(r)
         previews[name] = r.ok and split(r.stdout) or { escape(r.error) }
         -- Only if the picker still shows this task.
         local ok, shown = pcall(function()

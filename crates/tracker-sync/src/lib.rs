@@ -44,3 +44,12 @@ pub use tracker_proto::{InviteCode, Origin};
 #[cfg(feature = "sharing")]
 pub use tracker_store::{IncomingState, InvitationStep};
 pub use transport::{Method, Request, Response, Transport, TransportError};
+
+/// The share code of an account as the store records it, for commands that
+/// read a roster from the store.
+#[cfg(feature = "sharing")]
+pub fn share_code(account: tracker_core::SyncAccountId) -> ShareCode {
+    ShareCode::from(tracker_proto::SyncAccountId::from_bytes(
+        *account.as_bytes(),
+    ))
+}

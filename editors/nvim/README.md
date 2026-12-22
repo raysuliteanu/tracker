@@ -103,9 +103,12 @@ only, without changing either; see `:help tracker-project`.
 A person is `me`, a display name or a share code prefix, as for `tracker
 assign`. In a project you have not shared, the only person is you. In a
 shared project, lists name who each task is assigned to, `:Tracker assign`
-offers the project's people, and the task view says who made the task. The
-people come from `tracker share members`, which syncs first, so the plugin
-asks once per project in a Neovim session. Sharing itself (share codes,
+offers the project's people, and the task view says who made the task. Lists
+name people as `tracker` does, and whether a project is shared comes from
+`tracker --json project`; `:Tracker assign` asks `tracker share members`.
+All of them read what your store has, as of its last sync. With an older
+`tracker`, the plugin asks `share members`, which synced first there, once
+per project in a Neovim session. Sharing itself (share codes,
 invitations, leaving) stays in `tracker share` and the terminal UI. See
 `:help tracker-people`.
 

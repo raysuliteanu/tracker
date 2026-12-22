@@ -1,6 +1,7 @@
 //! `tracker share`: inviting a person to a project, answering invitations,
 //! the people of a shared project, and leaving and rejoining one (sharing
-//! design §6.2). Every command talks to the relay, except `members`.
+//! design §6.2). Every command talks to the relay, except `members` and
+//! `alias`, which read only the store.
 
 use anyhow::Context as _;
 use tracker_core::ProjectId;
@@ -49,7 +50,6 @@ struct Session {
     context: Context,
     transport: HttpTransport,
     secrets: Box<dyn SecretStore>,
-    account: tracker_core::SyncAccountId,
 }
 
 impl Session {
@@ -65,7 +65,6 @@ impl Session {
             context,
             transport,
             secrets,
-            account: tracker_core::SyncAccountId::from_bytes(enrollment.account_id),
         })
     }
 
@@ -549,38 +548,55 @@ fn decline(number: usize, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Reads only the store, as this device last synced: no relay, no secrets,
+/// and no wait for a running sync. `sync now` or the daemon refreshes it.
 fn members(project: &str, json: bool) -> anyhow::Result<()> {
-    let mut session = Session::open()?;
-    let project = session.project(project)?;
-    let roster = session.engine(|engine| engine.roster(project).map_err(sharing_error))?;
-    let (project_name, key) = session.project_name(project)?;
-    let account = session.account;
-    let people: Vec<MemberJson> = roster
-        .map(|roster| roster.people)
-        .unwrap_or_default()
+    let context = Context::open()?;
+    let account =
+        tracker_core::SyncAccountId::from_bytes(crate::sync::enrolled(&context)?.account_id);
+    let project = context.project(Some(project))?;
+    let view = context.view()?;
+    let aliases = context.aliases()?;
+    let (project_name, key) = view.projects.get(&project).map_or_else(
+        || (project.to_string(), None),
+        |found| {
+            (
+                found.name.clone(),
+                tracker_app::ids::shown_key(found, &aliases).map(str::to_owned),
+            )
+        },
+    );
+    let people: Vec<MemberJson> = context
+        .store
+        .shared_people()?
         .into_iter()
-        .map(|person| MemberJson {
-            person: person.person.to_string(),
-            name: person.name,
-            share_code: person.share_code.to_string(),
-            me: person.account == account,
-            owner: person.is_owner,
-            state: if person.is_owner {
-                "owner"
-            } else if person.left {
-                "left"
-            } else if person.accepted {
-                "accepted"
-            } else {
-                "invited"
+        .filter(|person| person.project == project)
+        .map(|person| {
+            let said = view.people.get(&(project, person.person));
+            MemberJson {
+                person: person.person.to_string(),
+                name: said.and_then(|said| said.name.clone()),
+                share_code: tracker_sync::share_code(person.account).to_string(),
+                me: person.account == account,
+                owner: person.is_owner,
+                state: if person.is_owner {
+                    "owner"
+                } else if said.is_some_and(|said| said.left) {
+                    "left"
+                } else if said.is_some_and(|said| said.accepted.is_some()) {
+                    "accepted"
+                } else {
+                    "invited"
+                }
+                .to_owned(),
             }
-            .to_owned(),
         })
         .collect();
     if json {
         return print_json(ResultData::Members(MembersJson {
             project: project.to_string(),
             project_name,
+            me: context.me()?.map(|me| me.to_string()),
             people,
         }));
     }

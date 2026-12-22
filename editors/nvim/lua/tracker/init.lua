@@ -150,32 +150,32 @@ local function confirm_shared(dir, proceed)
       end
     end)
   end
-  local function check(project)
-    people.of(project, function(found, failed)
-      if found == false then
-        return proceed()
-      elseif found == nil then
-        return ask("Could not tell whether the project is shared (" .. failed.error .. "). Add the task there?")
-      end
-      local others = #vim.tbl_filter(function(person)
-        return not person.me
-      end, found)
-      ask(string.format(
-        "%s is shared with %d other %s, who will read this task's notes: the file, its lines and any link. Add it there?",
-        people.names[project] or "The project",
-        others,
-        others == 1 and "person" or "people"
-      ))
-    end, true)
+  local function decide(sharing, failed)
+    if sharing == nil then
+      return ask("Could not tell whether the project is shared (" .. failed.error .. "). Add the task there?")
+    elseif not sharing.shared then
+      return proceed()
+    end
+    ask(string.format(
+      "%s is shared with %d other %s, who will read this task's notes: the file, its lines and any link. Add it there?",
+      sharing.name or "The project",
+      sharing.others,
+      sharing.others == 1 and "person" or "people"
+    ))
   end
   if M.session_project then
-    return check(M.session_project)
+    return people.sharing(M.session_project, decide)
   end
   run({ "project" }, { json = true, cwd = dir }, function(r)
     if not r.ok then
-      return ask("Could not tell whether the project is shared (" .. r.error .. "). Add the task there?")
+      return decide(nil, r)
     end
-    check(r.data.result.data.id)
+    local project = r.data.result.data
+    local said = people.from_project(project)
+    if said then
+      return decide(said)
+    end
+    people.sharing(project.id, decide)
   end)
 end
 
@@ -202,13 +202,13 @@ end
 --- Calls `callback` with who made task `name` when its project is shared,
 --- from the activity log, since task JSON does not say; else with nil.
 local function made_by(name, callback)
-  cli.run({ "activity", name }, { json = true }, function(r)
+  cli.run({ "activity", "--", name }, { json = true }, function(r)
     if not r.ok then
       return callback(nil)
     end
     local log = r.data.result.data
-    require("tracker.people").of(log.project, function(people)
-      if not people then
+    require("tracker.people").sharing(log.project, function(sharing)
+      if not (sharing and sharing.shared) then
         return callback(nil)
       end
       for _, entry in ipairs(log.entries) do
@@ -226,7 +226,7 @@ end
 ---@param task string|nil
 function M.view(task)
   with_task(task, "view", function(name)
-    run({ "view", name }, {}, function(r)
+    run({ "view", "--", name }, {}, function(r)
       if not r.ok then
         return notify_error(r.error)
       end
@@ -251,7 +251,7 @@ end
 ---@param after fun()|nil called once tracker succeeds
 function M.start(task, after)
   with_task(task, "start", function(name)
-    run_and_notify({ "start", name }, after)
+    run_and_notify({ "start", "--", name }, after)
   end)
 end
 
@@ -259,7 +259,7 @@ end
 ---@param after fun()|nil called once tracker succeeds
 function M.done(task, after)
   with_task(task, "finish", function(name)
-    run_and_notify({ "done", name }, after)
+    run_and_notify({ "done", "--", name }, after)
   end)
 end
 
@@ -267,7 +267,7 @@ end
 --- `callback` with how to name the one chosen to tracker assign.
 local function choose_person(name, callback)
   local people = require("tracker.people")
-  run({ "view", name }, { json = true }, function(r)
+  run({ "view", "--", name }, { json = true }, function(r)
     if not r.ok then
       return notify_error(r.error)
     end
@@ -396,11 +396,11 @@ end
 ---@param text string|nil asked for when nil
 function M.find(text)
   if text and text ~= "" then
-    return pick_from({ "find", text }, "Tracker: find " .. text)
+    return pick_from({ "find", "--", text }, "Tracker: find " .. text)
   end
   vim.ui.input({ prompt = "Find: " }, function(input)
     if input and input ~= "" then
-      pick_from({ "find", input }, "Tracker: find " .. input)
+      pick_from({ "find", "--", input }, "Tracker: find " .. input)
     end
   end)
 end

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
-use tracker_core::{Project, RankedTask, RecurrenceRule, Task, TaskNames};
+use tracker_core::{AccountId, Project, ProjectId, RankedTask, RecurrenceRule, Task, TaskNames};
 
 const SCHEMA_VERSION: u32 = 1;
 
@@ -247,6 +247,9 @@ pub struct JoinedJson {
 pub struct MembersJson {
     pub project: String,
     pub project_name: String,
+    /// Your person ID, as in a task's `assignee`; null before this store's
+    /// first change.
+    pub me: Option<String>,
     pub people: Vec<MemberJson>,
 }
 
@@ -276,6 +279,11 @@ pub struct TaskJson {
     pub priority: Option<String>,
     pub labels: Vec<String>,
     pub assignee: Option<String>,
+    /// The assignee as lists name people: `me`, a display name, the start of
+    /// a share code, or an unknown person; null when unassigned.
+    pub assignee_name: Option<String>,
+    /// True when the task is assigned to you, whatever your display name.
+    pub assigned_to_me: bool,
     pub created: u64,
     pub started: Option<u64>,
     pub completed: Option<u64>,
@@ -284,11 +292,31 @@ pub struct TaskJson {
     pub occurrence_created: Option<String>,
 }
 
+/// How a person is named in JSON: as lists name them, and whether it is me.
+pub type PersonNamer<'a> = dyn Fn(ProjectId, AccountId) -> (String, bool) + 'a;
+
+/// How task JSON names tasks, by their names here, and people.
+pub struct Names<'a> {
+    pub tasks: TaskNames,
+    pub person: Box<PersonNamer<'a>>,
+}
+
+impl Names<'_> {
+    /// The assignee's `assignee_name` and `assigned_to_me`.
+    fn assignee(&self, task: &Task) -> (Option<String>, bool) {
+        task.assignee.map_or((None, false), |id| {
+            let (name, me) = (self.person)(task.project, id);
+            (Some(name), me)
+        })
+    }
+}
+
 impl TaskJson {
-    pub fn new(task: &Task, names: &TaskNames) -> Self {
+    pub fn new(task: &Task, names: &Names<'_>) -> Self {
+        let (assignee_name, assigned_to_me) = names.assignee(task);
         Self {
             id: task.id.to_string(),
-            name: names.name(task.id),
+            name: names.tasks.name(task.id),
             project: task.project.to_string(),
             title: task.title.clone(),
             notes: task.notes.clone(),
@@ -297,6 +325,8 @@ impl TaskJson {
             priority: task.priority.map(|priority| priority.as_str().to_owned()),
             labels: task.labels.iter().cloned().collect(),
             assignee: task.assignee.map(|id| id.to_string()),
+            assignee_name,
+            assigned_to_me,
             created: task.created,
             started: task.started,
             completed: task.completed,
@@ -348,15 +378,22 @@ pub struct BlockerJson {
     pub title: String,
     /// The person ID the blocker is assigned to, as in a task's `assignee`.
     pub assignee: Option<String>,
+    /// As in a task.
+    pub assignee_name: Option<String>,
+    /// As in a task.
+    pub assigned_to_me: bool,
 }
 
 impl BlockerJson {
-    pub fn new(task: &Task, names: &TaskNames) -> Self {
+    pub fn new(task: &Task, names: &Names<'_>) -> Self {
+        let (assignee_name, assigned_to_me) = names.assignee(task);
         Self {
             id: task.id.to_string(),
-            name: names.name(task.id),
+            name: names.tasks.name(task.id),
             title: task.title.clone(),
             assignee: task.assignee.map(|id| id.to_string()),
+            assignee_name,
+            assigned_to_me,
         }
     }
 }
@@ -394,7 +431,7 @@ pub struct RankedTaskJson {
 }
 
 impl RankedTaskJson {
-    pub fn plain(task: &Task, names: &TaskNames) -> Self {
+    pub fn plain(task: &Task, names: &Names<'_>) -> Self {
         Self {
             task: TaskJson::new(task, names),
             score: None,
@@ -403,7 +440,7 @@ impl RankedTaskJson {
         }
     }
 
-    pub fn ranked(task: &RankedTask<'_>, names: &TaskNames) -> Self {
+    pub fn ranked(task: &RankedTask<'_>, names: &Names<'_>) -> Self {
         Self {
             task: TaskJson::new(task.task, names),
             score: Some(task.score),
@@ -446,6 +483,32 @@ pub struct ProjectJson {
     pub owner: String,
     pub ranking: String,
     pub archived: bool,
+    /// True when the project has other people: you shared it, or it is
+    /// shared with you. As this device last synced.
+    pub shared: bool,
+    /// `member` for a project shared with you by its owner, else `owner`.
+    pub role: String,
+    /// How many people the project's roster lists, you included: 1 for a
+    /// project that is not shared. It counts those invited and not accepted
+    /// yet, and those who left, who can rejoin.
+    pub people: u64,
+}
+
+/// How a project is shared here, as this device last synced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProjectSharing {
+    pub shared: bool,
+    /// Shared with this account by its owner.
+    pub member: bool,
+    pub people: u64,
+}
+
+impl ProjectSharing {
+    pub const NOT_SHARED: Self = Self {
+        shared: false,
+        member: false,
+        people: 1,
+    };
 }
 
 impl ProjectJson {
@@ -453,20 +516,19 @@ impl ProjectJson {
     pub fn here(
         project: &Project,
         aliases: &std::collections::BTreeMap<tracker_core::ProjectId, String>,
+        sharing: ProjectSharing,
     ) -> Self {
         match aliases.get(&project.id) {
             Some(alias) => Self {
                 key: Some(alias.clone()),
                 owner_key: project.key.clone(),
-                ..Self::from(project)
+                ..Self::new(project, sharing)
             },
-            None => Self::from(project),
+            None => Self::new(project, sharing),
         }
     }
-}
 
-impl From<&Project> for ProjectJson {
-    fn from(project: &Project) -> Self {
+    pub fn new(project: &Project, sharing: ProjectSharing) -> Self {
         Self {
             id: project.id.to_string(),
             key: project.key.clone(),
@@ -478,6 +540,9 @@ impl From<&Project> for ProjectJson {
                 tracker_core::RankingMode::Explicit => "explicit".to_owned(),
             },
             archived: project.archived,
+            shared: sharing.shared,
+            role: if sharing.member { "member" } else { "owner" }.to_owned(),
+            people: sharing.people,
         }
     }
 }

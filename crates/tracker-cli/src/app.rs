@@ -20,8 +20,8 @@ use crate::{
     context::{Context, find_project},
     dates::{format_date, format_timestamp, parse_due},
     output::{
-        BlockerJson, DependencyJson, JsonResult, MovedTaskJson, PathsJson, ProjectJson,
-        RankedTaskJson, ResultData, TaskDetailsJson, TaskJson,
+        BlockerJson, DependencyJson, JsonResult, MovedTaskJson, Names, PathsJson, ProjectJson,
+        ProjectSharing, RankedTaskJson, ResultData, TaskDetailsJson, TaskJson,
     },
     people::{self, Me},
     projects::{self, ProjectChange},
@@ -229,8 +229,9 @@ fn assign(tasks: Vec<String>, person: Option<String>, json: bool) -> anyhow::Res
     let mut context = Context::open()?;
     let assigned = tasks::assign_tasks(&mut context, &tasks, person.as_deref())?;
     let view = context.view()?;
+    let me = context.identity()?;
     if json {
-        let names = TaskNames::new(&view, &context.aliases()?);
+        let names = json_names(&view, &context.aliases()?, &me);
         return print_json(ResultData::Tasks(
             assigned
                 .iter()
@@ -238,7 +239,6 @@ fn assign(tasks: Vec<String>, person: Option<String>, json: bool) -> anyhow::Res
                 .collect(),
         ));
     }
-    let me = context.identity()?;
     let display_ids = crate::ids::DisplayIds::new(&view, &context.aliases()?);
     for task in assigned {
         let task = &view.tasks[&task];
@@ -351,8 +351,9 @@ fn move_to_project(args: MoveArgs, json: bool) -> anyhow::Result<()> {
     }
     let view = context.view()?;
     let title = |task: &TaskId| view.tasks[task].title.as_str();
-    let names = TaskNames::new(&view, &context.aliases()?);
     if json {
+        let me = context.identity()?;
+        let names = json_names(&view, &context.aliases()?, &me);
         return print_json(ResultData::Moved(
             result
                 .moved
@@ -446,7 +447,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
         ranked.retain(|task| !left.contains(&task.task.project));
     }
     if json {
-        let names = TaskNames::new(&view, &context.aliases()?);
+        let names = json_names(&view, &context.aliases()?, &me);
         return print_json(ResultData::Tasks(
             ranked
                 .iter()
@@ -522,7 +523,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
         tasks.retain(|task| !left.contains(&task.project));
     }
     if json {
-        let names = TaskNames::new(&view, &context.aliases()?);
+        let names = json_names(&view, &context.aliases()?, &me);
         return print_json(ResultData::Tasks(
             tasks
                 .iter()
@@ -556,13 +557,20 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
 fn list_projects(all: bool, json: bool) -> anyhow::Result<()> {
     let context = Context::open()?;
     let left = projects::left_projects(&context)?;
+    let sharing = project_sharing(&context)?;
     let projects: Vec<_> = projects::project_summaries(&context, all)?
         .into_iter()
         .map(|summary| crate::output::ProjectSummaryJson {
             left: left.contains(&summary.project.id),
             project: ProjectJson {
                 owner_key: summary.owner_key.clone(),
-                ..ProjectJson::from(&summary.project)
+                ..ProjectJson::new(
+                    &summary.project,
+                    sharing
+                        .get(&summary.project.id)
+                        .copied()
+                        .unwrap_or(ProjectSharing::NOT_SHARED),
+                )
             },
             default: summary.default,
             open_tasks: summary.open_tasks,
@@ -645,7 +653,8 @@ fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
         args.reverse,
     )?;
     if json {
-        let names = TaskNames::new(&view, &context.aliases()?);
+        let me = context.identity()?;
+        let names = json_names(&view, &context.aliases()?, &me);
         return print_json(ResultData::Tasks(
             tasks
                 .iter()
@@ -884,7 +893,12 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
     let task = context.task(&args.id)?;
     let view = context.view()?;
     if json {
-        return print_json(task_details_data(&view, &context.aliases()?, task)?);
+        return print_json(task_details_data(
+            &view,
+            &context.aliases()?,
+            &context.identity()?,
+            task,
+        )?);
     }
 
     let task = view.tasks.get(&task).context("task should exist")?;
@@ -1015,6 +1029,7 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
 fn task_details_data(
     view: &tracker_core::View,
     aliases: &tracker_app::ids::Aliases,
+    me: &Me,
     task: TaskId,
 ) -> anyhow::Result<ResultData> {
     let current = view.tasks.get(&task).context("task should exist")?;
@@ -1022,7 +1037,7 @@ fn task_details_data(
         .projects
         .get(&current.project)
         .context("task project should exist")?;
-    let names = TaskNames::new(view, aliases);
+    let names = json_names(view, aliases, me);
     Ok(ResultData::TaskDetails(Box::new(TaskDetailsJson {
         task: TaskJson::new(current, &names),
         project_name: project.name.clone(),
@@ -1366,10 +1381,52 @@ fn print_task(context: &Context, task: TaskId) -> anyhow::Result<()> {
         .tasks
         .get(&task)
         .context("task should exist after commit")?;
+    let me = context.identity()?;
     print_json(ResultData::Task(Box::new(TaskJson::new(
         task,
-        &TaskNames::new(&view, &context.aliases()?),
+        &json_names(&view, &context.aliases()?, &me),
     ))))
+}
+
+/// Names tasks and people in task JSON.
+fn json_names<'a>(
+    view: &'a tracker_core::View,
+    aliases: &tracker_app::ids::Aliases,
+    me: &'a Me,
+) -> Names<'a> {
+    Names {
+        tasks: TaskNames::new(view, aliases),
+        person: Box::new(move |project, id| {
+            (people::person_name(view, me, project, id), me.is_me(id))
+        }),
+    }
+}
+
+/// How each shared project is shared here, from the store: as this device
+/// last synced. Projects not listed are not shared.
+fn project_sharing(
+    context: &Context,
+) -> anyhow::Result<std::collections::BTreeMap<ProjectId, ProjectSharing>> {
+    let people = context.store.shared_people()?;
+    context
+        .store
+        .shared_projects()?
+        .into_iter()
+        .map(|shared| {
+            let count = people
+                .iter()
+                .filter(|person| person.project == shared.project)
+                .count();
+            Ok((
+                shared.project,
+                ProjectSharing {
+                    shared: true,
+                    member: matches!(shared.role, tracker_store::SharedRole::Joined { .. }),
+                    people: u64::try_from(count.max(1)).context("count the people")?,
+                },
+            ))
+        })
+        .collect()
 }
 
 /// The project `add` would use here: `.tracker.toml`, then `default_project`,
@@ -1422,9 +1479,13 @@ fn print_project(context: &Context, project: ProjectId) -> anyhow::Result<()> {
         .projects
         .get(&project)
         .context("project should exist after commit")?;
+    let sharing = project_sharing(context)?
+        .remove(&project.id)
+        .unwrap_or(ProjectSharing::NOT_SHARED);
     print_json(ResultData::Project(ProjectJson::here(
         project,
         &context.aliases()?,
+        sharing,
     )))
 }
 

@@ -1025,3 +1025,108 @@ fn every_person_of_a_shared_project_is_named_by_share_code_in_every_store() {
         "the owner with their code: {members}"
     );
 }
+
+/// Ray shares `PROJECT` (YT) with Dana, who has accepted, and both stores
+/// have synced.
+fn shared(url: &str) -> (Person, Person) {
+    let (ray, ray_code, dana, _) = invited(url);
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+    ray.sync();
+    dana.sync();
+    (ray, dana)
+}
+
+#[test]
+fn share_members_reads_the_store_without_waiting_for_a_running_sync() {
+    let (_runtime, url) = relay();
+    let (ray, _) = shared(&url);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(ray.home().join("tracker.sqlite3.sync-lock"))
+        .expect("lock file");
+    lock.lock()
+        .expect("hold the sync lock, as a running sync does");
+
+    let started = std::time::Instant::now();
+    let members = ray.json(&["share", "members", "YT"]);
+
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "waited {:?} for the sync",
+        started.elapsed()
+    );
+    let data = &members["result"]["data"];
+    assert_eq!(data["people"].as_array().map(Vec::len), Some(2));
+    assert_eq!(data["me"], person_of(&ray).to_string());
+    assert_eq!(data["people"][0]["me"], true);
+    assert_eq!(data["people"][1]["name"], "Dana");
+}
+
+/// The task named `name` in a JSON task list.
+fn task_named<'a>(tasks: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    tasks
+        .as_array()
+        .expect("tasks")
+        .iter()
+        .find(|task| task["name"] == name)
+        .unwrap_or_else(|| panic!("{name} in {tasks}"))
+}
+
+#[test]
+fn task_and_project_json_name_people_and_say_how_a_project_is_shared() {
+    let (_runtime, url) = relay();
+    let (ray, dana) = shared(&url);
+    ray.ok(&["add", "Cut the trailer", "--project", "YT", "--for", "dana"]);
+    ray.ok(&["add", "Publish", "--project", "YT"]);
+    ray.ok(&["assign", "YT-1", "me"]);
+    ray.ok(&["dep", "add", "YT-2", "YT-1"]);
+    ray.sync();
+    dana.sync();
+
+    let tasks = dana.json(&["next", "--everyone"])["result"]["data"].clone();
+    let rays = task_named(&tasks, "YT-1");
+    assert_eq!(rays["assignee"], person_of(&ray).to_string());
+    assert_eq!(rays["assignee_name"], "Ray");
+    assert_eq!(rays["assigned_to_me"], false);
+    let unassigned = task_named(&tasks, "YT-3");
+    assert_eq!(unassigned["assignee_name"], serde_json::Value::Null);
+    assert_eq!(unassigned["assigned_to_me"], false);
+    let all = dana.json(&["list"])["result"]["data"].clone();
+    let mine = task_named(&all, "YT-2");
+    assert_eq!(mine["assignee_name"], "me");
+    assert_eq!(mine["assigned_to_me"], true);
+    let view = dana.json(&["view", "YT-2"])["result"]["data"].clone();
+    assert_eq!(view["assignee_name"], "me");
+    assert_eq!(view["blocked_by"][0]["assignee_name"], "Ray");
+    assert_eq!(view["blocked_by"][0]["assigned_to_me"], false);
+    let ray_view = ray.json(&["view", "YT-2"])["result"]["data"].clone();
+    assert_eq!(ray_view["assignee_name"], "Dana");
+    assert_eq!(ray_view["blocked_by"][0]["assignee_name"], "me");
+    assert_eq!(ray_view["blocked_by"][0]["assigned_to_me"], true);
+
+    let project = |person: &Person, key: &str| {
+        person.json(&["project", "list"])["result"]["data"]
+            .as_array()
+            .expect("projects")
+            .iter()
+            .find(|project| project["key"] == key)
+            .unwrap_or_else(|| panic!("{key}"))
+            .clone()
+    };
+    for (person, role) in [(&ray, "owner"), (&dana, "member")] {
+        let yt = project(person, "YT");
+        assert_eq!(yt["shared"], true, "{yt}");
+        assert_eq!(yt["role"], role, "{yt}");
+        assert_eq!(yt["people"], 2, "{yt}");
+        let inbox = project(person, "INBOX");
+        assert_eq!(inbox["shared"], false, "{inbox}");
+        assert_eq!(inbox["role"], "owner", "{inbox}");
+        assert_eq!(inbox["people"], 1, "{inbox}");
+    }
+    let shown = dana.json(&["project", "key", "YT"])["result"]["data"].clone();
+    assert_eq!(shown["shared"], true, "{shown}");
+    assert_eq!(shown["role"], "member", "{shown}");
+    assert_eq!(shown["people"], 2, "{shown}");
+}

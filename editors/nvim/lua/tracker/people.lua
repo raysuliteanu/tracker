@@ -1,12 +1,15 @@
 --- The people of a project, from `tracker share members`, and how lists name
---- them. Task JSON gives an assignee only as a person ID.
+--- them. A current tracker names assignees in task JSON (`assignee_name`) and
+--- says in project JSON whether a project is `shared`; with an older one,
+--- whose task JSON gives an assignee only as a person ID, the plugin asks
+--- share members instead.
 local cli = require("tracker.cli")
 
 local M = {}
 
---- The people of each project ID for this Neovim session, as share members
---- lists them, or false for a project that is not shared. share members syncs
---- first, so each project is asked for once until assign asks again.
+--- For an older tracker: the people of each project ID for this Neovim
+--- session, as share members lists them, or false for a project that is not
+--- shared. Its share members synced first, so lists ask once per project.
 M.cache = {}
 
 --- The name of each project in `cache`, as share members gives it.
@@ -31,18 +34,52 @@ function M.of(project, callback, fresh)
   if not fresh and M.cache[project] ~= nil then
     return callback(M.cache[project])
   end
-  cli.run({ "share", "members", project }, { json = true }, function(r)
+  cli.run({ "share", "members", "--", project }, { json = true }, function(r)
     if r.ok then
       local people = r.data.result.data.people
       M.cache[project] = #people > 0 and people or false
       M.names[project] = r.data.result.data.project_name
-    elseif r.code == 2 then
-      -- Sync is not enabled, so nothing is shared.
+    elseif r.code == 2 and (r.error or ""):find("^sync is not enabled") then
+      -- Without sync nothing is shared. Another usage error, such as an
+      -- argument this tracker does not take, says nothing about sharing.
       M.cache[project] = false
     else
       return callback(nil, r)
     end
     callback(M.cache[project])
+  end)
+end
+
+--- How a project object (`tracker --json project`) says it is shared, or nil
+--- from a tracker too old to say.
+---@return { shared: boolean, others: integer, name: string }|nil
+function M.from_project(project)
+  if type(project.shared) ~= "boolean" then
+    return nil
+  end
+  local people = type(project.people) == "number" and project.people or 1
+  return { shared = project.shared, others = math.max(people - 1, 0), name = project.name }
+end
+
+--- Calls `callback(sharing)` with how `project` is shared, as `from_project`
+--- gives it, or nil and the failed result when it cannot tell: from project
+--- JSON, else, with an older tracker, from share members.
+---@param project string a project ID, name or key
+function M.sharing(project, callback)
+  cli.run({ "project", "key", "--", project }, { json = true }, function(r)
+    local said = r.ok and M.from_project(r.data.result.data)
+    if said then
+      return callback(said)
+    end
+    M.of(project, function(people, failed)
+      if people == nil then
+        return callback(nil, failed)
+      end
+      local others = #vim.tbl_filter(function(person)
+        return not person.me
+      end, people or {})
+      callback({ shared = people ~= false, others = others, name = M.names[project] })
+    end, true)
   end)
 end
 
@@ -109,15 +146,30 @@ function M.argument(people, person)
   return person.share_code
 end
 
+--- Whether `task` has an assignee that its JSON does not name, as from an
+--- older tracker.
+local function unnamed(task)
+  return type(task.assignee) == "string" and type(task.assignee_name) ~= "string"
+end
+
+--- The `assigned_to` of `task`, which has an assignee: as tracker names them,
+--- else from `people`.
+local function assigned_to(task, people)
+  if type(task.assignee_name) == "string" then
+    return cli.escape(task.assignee_name)
+  end
+  return M.label(people, task.assignee)
+end
+
 --- Adds `assigned_to` to each of `tasks` and their blockers that has an
---- assignee, asking for the people of each project once, one at a time, since
---- share members syncs; then calls `done(tasks)`.
+--- assignee, then calls `done(tasks)`. With an older tracker, it asks for the
+--- people of each project once, one at a time, since its share members syncs.
 function M.annotate(tasks, done)
   local projects, seen = {}, {}
   for _, task in ipairs(tasks) do
-    local assigned = type(task.assignee) == "string"
+    local assigned = unnamed(task)
     for _, blocker in ipairs(task.blocked_by or {}) do
-      assigned = assigned or type(blocker.assignee) == "string"
+      assigned = assigned or unnamed(blocker)
     end
     if assigned and not seen[task.project] then
       seen[task.project] = true
@@ -128,11 +180,11 @@ function M.annotate(tasks, done)
   local function label_all()
     for _, task in ipairs(tasks) do
       if type(task.assignee) == "string" then
-        task.assigned_to = M.label(found[task.project], task.assignee)
+        task.assigned_to = assigned_to(task, found[task.project])
       end
       for _, blocker in ipairs(task.blocked_by or {}) do
         if type(blocker.assignee) == "string" then
-          blocker.assigned_to = M.label(found[task.project], blocker.assignee)
+          blocker.assigned_to = assigned_to(blocker, found[task.project])
         end
       end
     end

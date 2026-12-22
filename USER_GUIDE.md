@@ -314,7 +314,9 @@ person, which their activity shows as an ordinary change.
 
 `view` shows who has a task, as `Assigned to:`; `list` adds `assigned=<person>`
 to an assigned task, and `next` adds `[assigned to <person>]`. With
-`--json`, `assignee` is the person's ID. `assign` and `unassign` print one line
+`--json`, `assignee` is the person's ID, `assignee_name` names them as lists
+do, and `assigned_to_me` is true for your own tasks, whatever your display
+name; blockers have the same three. `assign` and `unassign` print one line
 per task, or with `--json` return `kind: "tasks"`.
 
 ### Finding work
@@ -930,7 +932,12 @@ instead of asking for a new value. To name its tasks by another key on this
 device only, give it an alias with `tracker share alias` (above).
 
 `tracker share members youtube` lists the project's people: the owner, who has
-not accepted yet, and who left.
+not accepted yet, and who left. Like the people that lists and `assign` name,
+it reads only your store, as this device last synced: it never contacts the
+relay or waits for a sync. `tracker sync now`, or the sync daemon, brings in
+whoever accepted since. With `--json`, `project` and `project list` say of each
+project whether it is `shared`, your `role` (`owner` or `member`) and how many
+`people` its roster lists, you included.
 
 ```text
 Ray (me, owner)  tracker-share-1-9d0c1-a2b3c…  owner

@@ -94,7 +94,7 @@ return {
           task("YT-6", "waits", vim.NIL, { blocked_by = { { id = "x", name = "YT-3", title = "Dana's", assignee = DANA } } }),
         }),
       },
-      { args = "share members " .. PROJECT, stdout = members() },
+      { args = "share members -- " .. PROJECT, stdout = members() },
     })
     local shown = stub_select()
     tracker().next()
@@ -110,7 +110,7 @@ return {
   people_are_asked_for_once_a_session = function(h)
     local calls = h.fake({
       { args = "--json next", stdout = json("tasks", { task("YT-3", "Dana's", DANA) }) },
-      { args = "share members " .. PROJECT, stdout = members() },
+      { args = "share members -- " .. PROJECT, stdout = members() },
     })
     for _ = 1, 2 do
       local shown = stub_select()
@@ -217,8 +217,8 @@ return {
 
   without_a_person_assign_offers_the_project_s_people = function(h)
     local calls = h.fake({
-      { args = "--json view YT-3", stdout = json("task_details", task("YT-3", "Dana's")) },
-      { args = "share members " .. PROJECT, stdout = members() },
+      { args = "--json view -- YT-3", stdout = json("task_details", task("YT-3", "Dana's")) },
+      { args = "share members -- " .. PROJECT, stdout = members() },
       { args = "assign", stdout = "assigned YT-3 to Dana" },
     })
     local shown = stub_select(function(texts)
@@ -239,9 +239,9 @@ return {
 
   a_name_two_people_share_is_passed_as_a_share_code = function(h)
     local calls = h.fake({
-      { args = "--json view YT-3", stdout = json("task_details", task("YT-3", "x")) },
+      { args = "--json view -- YT-3", stdout = json("task_details", task("YT-3", "x")) },
       {
-        args = "share members " .. PROJECT,
+        args = "share members -- " .. PROJECT,
         stdout = members({
           person(ME, "Ray", "tracker-share-1-9d0c1-aaaaa", "owner", true),
           person(DANA, "Dana", DANA_CODE, "accepted"),
@@ -271,7 +271,7 @@ return {
 
   the_view_says_who_made_a_task_in_a_shared_project = function(h)
     h.fake({
-      { args = "--json activity YT-3", stdout = json("activity", {
+      { args = "--json activity -- YT-3", stdout = json("activity", {
         project = PROJECT,
         task = "YT-3-id",
         entries = {
@@ -279,8 +279,8 @@ return {
           { actor = ME, actor_name = "me", op_kind = "task.set", changes = { { change = "task_field", task = "YT-3-id" } } },
         },
       }) },
-      { args = "share members " .. PROJECT, stdout = members() },
-      { args = "view YT-3", stdout = "Dana's\nName:               YT-3\nAssigned to:        me\nNotes:              none\n" },
+      { args = "share members -- " .. PROJECT, stdout = members() },
+      { args = "view -- YT-3", stdout = "Dana's\nName:               YT-3\nAssigned to:        me\nNotes:              none\n" },
     })
     local shown = {}
     require("tracker.float").show = function(title, lines)
@@ -315,5 +315,53 @@ return {
     h.eq(table.concat(vim.fn.getcompletion("Tracker next --", "cmdline"), " "), "--everyone --for")
     local help = table.concat(vim.fn.readfile(h.root .. "/doc/tracker.txt"), "\n")
     h.ok(help:find("*:Tracker-assign*", 1, true), "help tag :Tracker-assign")
+  end,
+
+  rows_use_the_names_the_cli_gives_without_asking_for_people = function(h)
+    local calls = h.fake({
+      {
+        args = "--json next",
+        stdout = json("tasks", {
+          task("YT-2", "mine", ME, { assignee_name = "me", assigned_to_me = true }),
+          task("YT-3", "Dana's", DANA, { assignee_name = "Dana", assigned_to_me = false }),
+          task("YT-6", "waits", vim.NIL, {
+            assignee_name = vim.NIL,
+            assigned_to_me = false,
+            blocked_by = { { id = "x", name = "YT-3", title = "Dana's", assignee = DANA, assignee_name = "Dana", assigned_to_me = false } },
+          }),
+        }),
+      },
+      { args = "share members", stdout = members() },
+    })
+    local shown = stub_select()
+    tracker().next()
+    wait_shown(h, shown)
+    h.eq(shown.texts[1], "YT-2 mine [assigned to me]")
+    h.eq(shown.texts[2], "YT-3 Dana's [assigned to Dana]")
+    h.eq(shown.texts[3], "YT-6 waits [blocked by: Dana's (Dana)]")
+    h.eq(find_call(calls(), "members"), nil, vim.inspect(calls()))
+  end,
+
+  made_by_asks_the_project_whether_it_is_shared = function(h)
+    local calls = h.fake({
+      { args = "--json activity", stdout = json("activity", {
+        project = PROJECT,
+        task = "YT-3-id",
+        entries = { { actor = DANA, actor_name = "Dana", changes = { { change = "task_created" } } } },
+      }) },
+      { args = "project key", stdout = json("project", { id = PROJECT, key = "YT", name = "YouTube channel", shared = true, role = "owner", people = 2 }) },
+      { args = "view", stdout = "Dana's\nAssigned to:        me\n" },
+    })
+    local shown
+    require("tracker.float").show = function(_, lines)
+      shown = lines
+    end
+    tracker().view("YT-3")
+    h.wait(function()
+      return shown ~= nil
+    end)
+    package.loaded["tracker.float"] = nil
+    h.eq(shown[3], "Made by:            Dana")
+    h.eq(find_call(calls(), "members"), nil, vim.inspect(calls()))
   end,
 }
