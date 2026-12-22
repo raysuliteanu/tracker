@@ -297,6 +297,44 @@ impl Store {
         Ok(())
     }
 
+    /// As `requeue_log`, for the ops of projects that are not shared. A
+    /// shared project's ops go back to the relay as their kept envelopes, or
+    /// through `requeue_ops`, since no device seals another person's op.
+    pub fn requeue_unshared_log(&self) -> Result<(), Error> {
+        self.connection().execute(
+            "INSERT OR IGNORE INTO outbox (op_id, created_at)
+             SELECT id, received_at FROM ops
+             WHERE project NOT IN (SELECT project FROM sync_shared_projects)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Queues these logged ops for upload again.
+    pub fn requeue_ops(&self, ops: &[tracker_core::OpId]) -> Result<(), Error> {
+        let transaction = self.connection().unchecked_transaction()?;
+        for op in ops {
+            transaction.execute(
+                "INSERT OR IGNORE INTO outbox (op_id, created_at)
+                 SELECT id, received_at FROM ops WHERE id = ?1",
+                [op.to_string()],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Takes ops out of the outbox without uploading them or keeping their
+    /// envelope, as for another account's ops that an earlier repair queued.
+    pub fn drop_from_outbox(&self, ops: &[tracker_core::OpId]) -> Result<(), Error> {
+        let transaction = self.connection().unchecked_transaction()?;
+        for op in ops {
+            transaction.execute("DELETE FROM outbox WHERE op_id = ?1", [op.to_string()])?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Points the enrollment at another relay, once a repair there succeeded.
     pub fn set_enrollment_relay(&self, relay: &str) -> Result<(), Error> {
         let changed = self

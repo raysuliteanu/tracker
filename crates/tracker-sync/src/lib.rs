@@ -16,9 +16,11 @@ mod transport;
 pub use daemon::{DaemonSettings, SyncOutcome, run_daemon, run_daemon_with_wake, sync_once};
 #[cfg(feature = "sharing")]
 pub use engine::{
-    AcceptError, Accepted, BundleError, InvitationOutcome, InvitationRef, InvitationSummary, Left,
-    PendingInvitation, ProjectRoster, PublishedBundle, ReceivedInvitation, RosterFault,
-    RosterPerson, SenderCheck, SharingError, SharingReport, VerifiedBundle,
+    AcceptError, Accepted, BundleError, DisplacedOp, InvitationOutcome, InvitationRef,
+    InvitationSummary, Left, PendingInvitation, ProjectRoster, PublishedBundle, ReceivedInvitation,
+    RegisteredDevice, RepairReport, RosterFault, RosterPerson, SenderCheck, SharedRepair,
+    SharedRepairOutcome, SharingError, SharingReport, UnrecoverableOp, VerifiedBundle,
+    WaitingAccount,
 };
 pub use engine::{PullReport, PushReport, SyncEngine, TooLarge};
 pub use enroll::{Enroll, create_account, join_account};

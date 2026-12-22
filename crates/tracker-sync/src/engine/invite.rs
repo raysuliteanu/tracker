@@ -719,7 +719,10 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     }
 
     /// Posts the persisted sealed invitation, the same bytes every time.
-    fn post_invitation(&self, invitation: &OutgoingInvitation) -> Result<(), SharingError> {
+    pub(super) fn post_invitation(
+        &self,
+        invitation: &OutgoingInvitation,
+    ) -> Result<(), SharingError> {
         let json = invitation
             .invitation
             .as_deref()

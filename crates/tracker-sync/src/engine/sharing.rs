@@ -432,7 +432,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     }
 
     /// Fetches and verifies an account's key bundle.
-    fn get_bundle(&self, account: SyncAccountId) -> Result<KeyBundle, SharingError> {
+    pub(super) fn get_bundle(&self, account: SyncAccountId) -> Result<KeyBundle, SharingError> {
         let path = format!("/v1/accounts/{account}/keys");
         let relayed: RelayedBundle =
             match self.authorized(|token| self.relay.get(&path, Some(token))) {

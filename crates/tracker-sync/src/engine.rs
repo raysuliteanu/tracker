@@ -38,6 +38,8 @@ mod invite;
 #[cfg(feature = "sharing")]
 mod membership;
 #[cfg(feature = "sharing")]
+mod repair;
+#[cfg(feature = "sharing")]
 mod roster;
 #[cfg(feature = "sharing")]
 mod sharing;
@@ -49,6 +51,11 @@ pub use invite::{
 #[cfg(feature = "sharing")]
 pub use membership::{
     AcceptError, Accepted, InvitationRef, InvitationSummary, Left, ReceivedInvitation, SenderCheck,
+};
+#[cfg(feature = "sharing")]
+pub use repair::{
+    DisplacedOp, RegisteredDevice, RepairReport, SharedRepair, SharedRepairOutcome,
+    UnrecoverableOp, WaitingAccount,
 };
 #[cfg(feature = "sharing")]
 pub use roster::RosterFault;
@@ -227,6 +234,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
     /// op in the local log. Each step is idempotent, so an interrupted repair
     /// can run again. Local history is never deleted. On success, a store
     /// opened with `open_at` switches to the new relay.
+    #[cfg(not(feature = "sharing"))]
     pub fn repair(
         &mut self,
         invite: Option<tracker_proto::InviteCode>,
@@ -585,17 +593,36 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         report.limit = info.max_ciphertext_bytes;
         let (person, _) = self.keyring.identity().unwrap_or_default();
         let mut streams: BTreeMap<StreamId, (Route, Vec<(Op, Envelope)>)> = BTreeMap::new();
+        #[cfg(feature = "sharing")]
+        let mut others = Vec::new();
         for entry in self.store.outbox()? {
             let project = *entry.op.project.as_bytes();
             let Some(route) = self.route(&project) else {
                 continue;
             };
+            #[cfg(feature = "sharing")]
+            let mut entry = entry;
             // Before sealing, whatever wrote the op: a member's device never
             // seals another person's op, and no device uploads an op that
-            // others would reject. What happens to such an op is repair's
-            // (TRK-218).
+            // others would reject.
             #[cfg(feature = "sharing")]
             if self.roster_target(&project).is_some() {
+                // Another account signed it, so it came from the relay, and
+                // only an earlier repair queued it. It is never sealed here;
+                // repair uploads its kept envelope instead.
+                if self
+                    .store
+                    .op_signer(entry.op.id)?
+                    .is_some_and(|signer| *signer.account.as_bytes() != *self.account_id.as_bytes())
+                {
+                    others.push(entry.op.id);
+                    continue;
+                }
+                // An op already uploaded goes again as the envelope kept for
+                // it, unchanged.
+                if entry.envelope.is_none() {
+                    entry.envelope = self.store.kept_envelope(entry.op.id)?;
+                }
                 match self.roster_gate(&project) {
                     Ok(()) => {}
                     Err(SyncError::RelayFault(_)) => {
@@ -647,6 +674,8 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 .1
                 .push((entry.op, envelope));
         }
+        #[cfg(feature = "sharing")]
+        self.store.drop_from_outbox(&others)?;
         for (route, items) in streams.into_values() {
             for batch in batches(&items, &info) {
                 // Never `if_head`: other people append to a shared stream.
@@ -691,7 +720,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         #[cfg(feature = "sharing")]
         self.replace_shared_projects()?;
         for project in self.synced_projects() {
-            match self.pull_project(project, now, &mut report) {
+            match self.pull_project(project, now, &mut report, None) {
                 Ok(()) => {}
                 Err(
                     error @ (SyncError::RelayFault(_)
@@ -710,11 +739,15 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         Ok(report)
     }
 
+    /// Pulls one project's stream after its cursor. `seen`, if given,
+    /// collects the wire op IDs the relay returned and the conflicts with
+    /// the signer of the relay's envelope, as repair needs.
     fn pull_project(
         &mut self,
         project: [u8; 16],
         now: u64,
         report: &mut PullReport,
+        mut seen: Option<&mut Seen>,
     ) -> Result<(), SyncError> {
         let Some(route) = self.route(&project) else {
             return Ok(());
@@ -755,6 +788,22 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 op: Some(*last.envelope.op_id.as_bytes()),
             };
             let page = self.store.apply_pulled(&records, now, &next)?;
+            if let Some(seen) = seen.as_deref_mut() {
+                seen.ops.extend(
+                    pull.entries
+                        .iter()
+                        .map(|entry| *entry.envelope.op_id.as_bytes()),
+                );
+                for conflict in &page.conflicts {
+                    let by = records.iter().find_map(|record| match &record.content {
+                        Pulled::Op(op) | Pulled::Future(op) if op.id == *conflict => {
+                            Some(record.signer.map(|signer| signer.account))
+                        }
+                        _ => None,
+                    });
+                    seen.conflicts.push((*conflict, by.flatten()));
+                }
+            }
             report.applied += page.appended;
             report.rejected += page.rejected;
             report.quarantined += page.quarantined;
@@ -1355,6 +1404,23 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 "the relay returned another device".to_owned(),
             ));
         }
+        // Kept so that repair can register the device again if a relay
+        // forgets it, and return the envelopes it signed.
+        #[cfg(feature = "sharing")]
+        match self.store.store_device(&tracker_store::DeviceRecord {
+            account: tracker_core::SyncAccountId::from_bytes(*self.account_id.as_bytes()),
+            device: tracker_core::DeviceId::from_bytes(*device.as_bytes()),
+            device_key: *listed.device_key.as_bytes(),
+            certificate: *listed.certificate.as_bytes(),
+        }) {
+            Err(tracker_store::Error::DeviceConflict) => {
+                return Err(SyncError::RelayFault(
+                    "the relay returned another key for a device that this device stored"
+                        .to_owned(),
+                ));
+            }
+            result => result?,
+        }
         self.devices.borrow_mut().insert(device, listed.device_key);
         Ok(listed.device_key)
     }
@@ -1473,6 +1539,16 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
     }
 }
 
+/// What a pull from the start of a stream found on the relay: every wire op
+/// ID, and each op held here that the relay holds otherwise, with the
+/// account that signed the relay's envelope, if known.
+#[derive(Debug, Default)]
+#[cfg_attr(not(feature = "sharing"), allow(dead_code))]
+pub(crate) struct Seen {
+    pub ops: std::collections::HashSet<[u8; 32]>,
+    pub conflicts: Vec<(OpId, Option<tracker_core::SyncAccountId>)>,
+}
+
 /// Where a project's stream is: the owning account, the stream, and whether
 /// it is shared with this account by its owner (type `04`).
 #[derive(Debug, Clone, Copy)]
@@ -1526,7 +1602,7 @@ fn open_keyring_entry(
 }
 
 /// Splits a stream's envelopes into pushes within the relay's limits.
-fn batches<'b>(items: &'b [(Op, Envelope)], info: &Info) -> Vec<&'b [(Op, Envelope)]> {
+fn batches<'b, X>(items: &'b [(X, Envelope)], info: &Info) -> Vec<&'b [(X, Envelope)]> {
     let mut batches = Vec::new();
     let mut start = 0;
     let mut bytes = 0;

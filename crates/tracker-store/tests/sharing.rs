@@ -1342,3 +1342,47 @@ fn the_actors_of_a_projects_ops_are_found_by_project() {
         "another person"
     );
 }
+
+#[test]
+fn repair_requeues_unshared_ops_alone_and_chosen_ops_and_drops_others() {
+    let (_home, mut store) = store();
+    let personal = ProjectId::from_bytes([8; 16]);
+    let mut personal_op = op(9, OpKind::ProjectCreate, Vec::new());
+    personal_op.project = personal;
+    personal_op.body = encode_body(&ProjectCreate {
+        name: "Inbox".to_owned(),
+        owner: RAY,
+        key: Some("IN".to_owned()),
+    })
+    .expect("project");
+    let ops = [project_create(), task_create(2), personal_op];
+    for op in &ops {
+        store.commit_local(op, 1).expect("commit");
+    }
+    store
+        .acknowledge(&ops.iter().map(|op| op.id).collect::<Vec<_>>())
+        .expect("acknowledge");
+    store
+        .replace_shared_projects(&[shared(SharedRole::Own)])
+        .expect("shared");
+    let queued = |store: &Store| {
+        store
+            .outbox()
+            .expect("outbox")
+            .into_iter()
+            .map(|entry| entry.op.id)
+            .collect::<Vec<_>>()
+    };
+
+    store.requeue_unshared_log().expect("requeue");
+    assert_eq!(queued(&store), [ops[2].id], "only the personal project's");
+
+    store.requeue_ops(&[ops[1].id]).expect("requeue");
+    store.requeue_ops(&[ops[1].id]).expect("again is harmless");
+    assert_eq!(queued(&store), [ops[1].id, ops[2].id]);
+
+    store.drop_from_outbox(&[ops[1].id]).expect("drop");
+    assert_eq!(queued(&store), [ops[2].id]);
+    assert_eq!(store.kept_envelopes(&STREAM).expect("kept"), []);
+    assert_eq!(store.op_signer(ops[1].id).expect("signer"), None);
+}

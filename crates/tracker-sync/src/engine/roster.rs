@@ -98,11 +98,11 @@ impl RosterTarget {
         }
     }
 
-    fn path(&self) -> String {
+    pub(super) fn path(&self) -> String {
         format!("/v1/accounts/{}/streams/{}/roster", self.owner, self.stream)
     }
 
-    fn core_owner(&self) -> tracker_core::SyncAccountId {
+    pub(super) fn core_owner(&self) -> tracker_core::SyncAccountId {
         tracker_core::SyncAccountId::from_bytes(*self.owner.as_bytes())
     }
 

@@ -332,7 +332,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         self.delete_from_mailbox(&stored.invite_id)?;
         let mut pull = PullReport::default();
         if self.route(&project).is_some() {
-            match self.pull_project(project, now, &mut pull) {
+            match self.pull_project(project, now, &mut pull, None) {
                 Ok(()) => {}
                 Err(
                     error @ (SyncError::RelayFault(_)
@@ -457,7 +457,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         }
         self.append_membership(raw, MembershipState::Rejoined, random)?;
         self.replace_shared_projects()?;
-        match self.pull_project(raw, now, &mut pull) {
+        match self.pull_project(raw, now, &mut pull, None) {
             Ok(()) => {}
             Err(
                 error @ (SyncError::RelayFault(_) | SyncError::RelayBehind | SyncError::Keyring(_)),

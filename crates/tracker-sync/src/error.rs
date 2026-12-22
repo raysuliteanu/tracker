@@ -66,6 +66,28 @@ pub enum SyncError {
     Keyring(String),
     #[error("another sync is running for this store")]
     Busy,
+    /// `tracker sync repair` restored what it could and skipped these shared
+    /// projects: each waits for its owner's repair or stopped on a relay
+    /// fault. Its report says which.
+    #[cfg(feature = "sharing")]
+    #[error(
+        "repair skipped shared projects {}: a project waits for its owner's repair, or the relay is at fault with it; run tracker sync repair again once the owner has",
+        ids(projects)
+    )]
+    RepairIncomplete {
+        projects: Vec<tracker_core::ProjectId>,
+    },
+    /// `tracker sync repair --relay` is refused while the store holds a
+    /// shared project, as owner or member: the other people would be left
+    /// on this relay. Nothing was sent.
+    #[cfg(feature = "sharing")]
+    #[error(
+        "tracker sync repair --relay is refused while this store holds shared projects ({}); the other people would be left on the current relay",
+        ids(projects)
+    )]
+    MoveRefused {
+        projects: Vec<tracker_core::ProjectId>,
+    },
     #[error(transparent)]
     Store(#[from] tracker_store::Error),
     #[error(transparent)]
@@ -74,6 +96,15 @@ pub enum SyncError {
     Entropy(#[from] EntropyError),
     #[error("could not use the sync lock: {0}")]
     Lock(#[from] std::io::Error),
+}
+
+#[cfg(feature = "sharing")]
+fn ids(projects: &[tracker_core::ProjectId]) -> String {
+    projects
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl From<TransportError> for SyncError {
