@@ -23,12 +23,23 @@ cover:
 | `clock-ahead` | Changes from a device whose clock is days ahead held until `tracker sync accept` |
 | `devices-inbox` | `sync devices` on three devices (AC-39); a used Inbox renamed on join (AC-35) |
 
-Sharing has no container scenario yet; TRK-225 adds two people with two
-devices each, a non-member and an older client, with relay restores. Until
-then, sharing is tested in process against the relay's own code: invitation and
-acceptance, authorship, leave and rejoin, and repair in each order
+Sharing has nine scenarios of its own, with two people on two devices each, a
+person who is not a member, and a released 0.2.0 client:
+
+| Scenario | Covers |
+| --- | --- |
+| `share-invite` | Inviting and accepting, a second invitation for the same project, and a person who is not a member seeing nothing (AC-48) |
+| `share-edits` | Offline edits by two people merging on every device (AC-47); assigning, unassigning and the next list (AC-50, AC-51) |
+| `share-leave` | Leaving on one device, the other following, and rejoining |
+| `share-old-client` | A 0.2.0 device stalling on a member's change, keeping its store, and catching up after the upgrade |
+| `share-repair-owner-first`, `share-repair-member-first` | The relay restored from an older copy, repaired in each order; a move to another relay refused |
+| `share-repair-total-loss` | Every account lost, and each device repairing |
+| `share-repair-partial` | A member restoring a shorter roster and later changes alone |
+| `share-repair-mailbox` | The owner's repair posting a lost invitation again |
+
+The finer cases stay in process against the relay's own code
 (`crates/tracker-sync/tests/`, `crates/tracker-server/tests/`), and the
-`share` commands end to end (`crates/tracker-cli/tests/share.rs`).
+`share` commands end to end are in `crates/tracker-cli/tests/share.rs`.
 
 ## What still needs a person
 
