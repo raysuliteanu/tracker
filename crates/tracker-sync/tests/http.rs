@@ -193,3 +193,112 @@ fn a_delete_reaches_the_relay_as_a_delete() {
     assert_ne!(deleted, 405, "{deleted}");
     assert_eq!(deleted, 401, "a DELETE without a session");
 }
+
+/// A TCP proxy to `upstream` whose `change_network` stands in for a device
+/// that moves to another network address: a connection opened before it is
+/// black-holed, neither answered nor reset, as when replies go to the old
+/// address, while new connections work.
+struct Network {
+    address: SocketAddr,
+    generation: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Network {
+    fn new(upstream: SocketAddr) -> Self {
+        use std::sync::{Arc, atomic::AtomicUsize};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        let generation = Arc::new(AtomicUsize::new(0));
+        let current = Arc::clone(&generation);
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let Ok(client) = client else { return };
+                let server = std::net::TcpStream::connect(upstream).expect("upstream");
+                let opened = current.load(std::sync::atomic::Ordering::SeqCst);
+                for (from, to) in [
+                    (
+                        client.try_clone().expect("clone"),
+                        server.try_clone().expect("clone"),
+                    ),
+                    (server, client),
+                ] {
+                    let current = Arc::clone(&current);
+                    std::thread::spawn(move || forward(from, to, &current, opened));
+                }
+            }
+        });
+        Self {
+            address,
+            generation,
+        }
+    }
+
+    fn change_network(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn forward(
+    mut from: std::net::TcpStream,
+    mut to: std::net::TcpStream,
+    current: &std::sync::atomic::AtomicUsize,
+    opened: usize,
+) {
+    use std::io::{Read as _, Write as _};
+
+    let mut buffer = [0; 16 * 1024];
+    loop {
+        let read = match from.read(&mut buffer) {
+            Ok(0) | Err(_) => return,
+            Ok(read) => read,
+        };
+        // Sent from the old address: lost, and nothing says so.
+        if current.load(std::sync::atomic::Ordering::SeqCst) != opened {
+            continue;
+        }
+        if to.write_all(&buffer[..read]).is_err() {
+            return;
+        }
+    }
+}
+
+/// A connection kept open from an earlier sync may be dead after the device
+/// changed networks; reusing it would hold the sync lock for a whole request
+/// timeout. Each sync starts on new connections.
+#[test]
+fn a_sync_after_a_network_change_does_not_reuse_an_earlier_connection() {
+    let (_runtime, address) = relay();
+    let network = Network::new(address);
+    let transport =
+        HttpTransport::new(&format!("http://{}", network.address)).expect("loopback is allowed");
+    let home = tempfile::tempdir().expect("home");
+    let mut store = store(home.path());
+    add_project(&mut store, [1; 16], "Inbox");
+    let file = secrets(home.path());
+    let phrase = phrase(1);
+    let enroll = Enroll {
+        relay: origin(),
+        phrase: &phrase,
+        invite_code: None,
+        secrets: &file,
+        backend: BACKEND,
+    };
+    create_account(&mut store, &transport, &mut random(), enroll).expect("create");
+    sync_once(&mut store, &transport, &file, &mut random(), NOW, None).expect("first sync");
+    network.change_network();
+    add_task(&mut store, [1; 16], "after moving");
+
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = sync_once(&mut store, &transport, &file, &mut random(), NOW, None);
+        let _ = done.send(result.map(|outcome| outcome.push.pushed));
+    });
+
+    let pushed = finished
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the sync after the network change finishes in time, not after a request timeout")
+        .expect("the sync succeeds");
+    assert_eq!(pushed, 1);
+}

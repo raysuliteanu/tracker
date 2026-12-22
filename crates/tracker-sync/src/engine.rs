@@ -170,6 +170,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         secrets: &dyn SecretStore,
     ) -> Result<Self, SyncError> {
         let lock = SyncLock::acquire(store.path())?;
+        transport.close_idle_connections();
         let enrollment = store
             .enrollment()?
             .filter(|enrollment| enrollment.state == EnrollmentState::Enrolled)

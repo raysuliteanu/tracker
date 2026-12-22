@@ -15,6 +15,10 @@ up for debugging, for example:
     docker compose -f tests/system/compose.yaml logs relay
     docker compose -f tests/system/compose.yaml down -v
 
+When a scenario fails, the relay's, Caddy's and every device daemon's logs
+are saved to a directory in the system's temporary directory, which the
+failure names.
+
 Recovery phrases and invite codes are made at run time, kept in variables,
 and never printed.
 
@@ -263,6 +267,20 @@ class Stack:
         ])
         self.compose("start", "relay")
         self.wait_for_relay()
+
+    def save_logs(self, scenario):
+        """Writes the relay's, Caddy's and every daemon's log to a new
+        directory under the system temporary directory, and returns it."""
+        directory = Path(tempfile.mkdtemp(prefix=f"tracker-system-{scenario}-"))
+        for service in sorted(SERVICES):
+            logs = self.compose("logs", "--no-color", "--timestamps", service, check_exit=False)
+            (directory / f"{service}.log").write_text(logs.stdout + logs.stderr)
+        for name in self.devices:
+            log = self.compose("exec", "-T", name, "sh", "-c",
+                               'cat "$TRACKER_HOME/daemon.log" 2>/dev/null', check_exit=False)
+            if log.stdout:
+                (directory / f"{name}-daemon.log").write_text(log.stdout)
+        return directory
 
     def snapshot_relay(self, name):
         self.relay_volumes(f"rm -rf /snapshots/{name} && mkdir /snapshots/{name} && cp -a /data/. /snapshots/{name}/")
@@ -1052,6 +1070,7 @@ def main():
                 failed.append(name)
                 print(f"FAIL {name}, at step \"{current['step']}\":\n  "
                       + str(error).replace("\n", "\n  "), flush=True)
+                print(f"  logs: {stack.save_logs(name)}", flush=True)
             else:
                 print(f"ok {name} ({time.monotonic() - started:.0f}s)", flush=True)
     finally:

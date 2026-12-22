@@ -1,10 +1,16 @@
 //! The HTTPS transport to a relay (M2-D.13): blocking, trusting the operating
 //! system's certificate authorities through rustls with the ring provider.
 
-use std::{io::Read as _, net::IpAddr, sync::Arc, time::Duration};
+use std::{
+    io::Read as _,
+    net::IpAddr,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use ureq::{
     Agent,
+    config::Config,
     tls::{RootCerts, TlsConfig, TlsProvider},
 };
 
@@ -17,7 +23,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 
 pub struct HttpTransport {
-    agent: Agent,
+    config: Config,
+    /// Replaced, with its idle connections, by `close_idle_connections`.
+    agent: Mutex<Agent>,
     base: String,
 }
 
@@ -37,17 +45,17 @@ impl HttpTransport {
             .root_certs(RootCerts::PlatformVerifier)
             .unversioned_rustls_crypto_provider(provider)
             .build();
-        let agent = Agent::config_builder()
+        let config = Agent::config_builder()
             .tls_config(tls)
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_global(Some(REQUEST_TIMEOUT))
             .user_agent(concat!("tracker/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into();
+            .build();
         Ok(Self {
-            agent,
+            agent: Mutex::new(Agent::new_with_config(config.clone())),
+            config,
             base: base.to_owned(),
         })
     }
@@ -55,20 +63,26 @@ impl HttpTransport {
 
 impl Transport for HttpTransport {
     fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        // A clone shares the pool; the lock is not held during the request.
+        let agent = self
+            .agent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let url = format!("{}{}", self.base, request.path);
         let token = request
             .token
             .map(|token| format!("Bearer {}", token.to_base64url()));
         let result = match request.method {
             Method::Get => {
-                let mut call = self.agent.get(&url);
+                let mut call = agent.get(&url);
                 if let Some(token) = &token {
                     call = call.header("Authorization", token);
                 }
                 call.call()
             }
             Method::Delete => {
-                let mut call = self.agent.delete(&url);
+                let mut call = agent.delete(&url);
                 if let Some(token) = &token {
                     call = call.header("Authorization", token);
                 }
@@ -76,9 +90,9 @@ impl Transport for HttpTransport {
             }
             Method::Post | Method::Put => {
                 let call = if request.method == Method::Put {
-                    self.agent.put(&url)
+                    agent.put(&url)
                 } else {
-                    self.agent.post(&url)
+                    agent.post(&url)
                 };
                 let mut call = call.header("Content-Type", "application/json");
                 if let Some(token) = &token {
@@ -114,6 +128,14 @@ impl Transport for HttpTransport {
             retry_after,
             request_id,
         })
+    }
+
+    /// A new agent has an empty pool; the old one's connections close when
+    /// it drops. ureq resolves the host before it looks in the pool, so a
+    /// pooled connection survives an offline spell and is reused after it.
+    fn close_idle_connections(&self) {
+        *self.agent.lock().unwrap_or_else(PoisonError::into_inner) =
+            Agent::new_with_config(self.config.clone());
     }
 }
 

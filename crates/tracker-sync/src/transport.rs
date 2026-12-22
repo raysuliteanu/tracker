@@ -46,4 +46,11 @@ pub enum TransportError {
 /// How requests reach the relay. Tests use the relay in process.
 pub trait Transport {
     fn send(&self, request: Request<'_>) -> Result<Response, TransportError>;
+
+    /// Called as each sync engine opens. A transport that keeps connections
+    /// open between requests closes the idle ones, so that each sync starts
+    /// on new connections: one kept from an earlier sync may have died with
+    /// a network change, such as a new address, and a request on it would
+    /// wait for the whole request timeout while the sync lock is held.
+    fn close_idle_connections(&self) {}
 }
