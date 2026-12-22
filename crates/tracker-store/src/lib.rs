@@ -19,7 +19,7 @@ pub use query::ListFilter;
 pub use sharing::{
     DeviceRecord, IncomingInvitation, IncomingState, InvitationStep, KeyBundleRecord,
     OutgoingInvitation, RosterEntryRecord, RosterMember, RosterRecord, SharedProject, SharedRole,
-    Signer,
+    Signer, Uploader,
 };
 pub use store::Store;
 pub use sync::{
@@ -64,6 +64,8 @@ pub enum Error {
     KeyBundleNotExtended,
     #[error("the device is already stored with another key")]
     DeviceConflict,
+    #[error("a pulled op of a shared project has no signer")]
+    UnsignedSharedOp,
     #[error("no such outgoing invitation")]
     InvitationNotFound,
     #[error("an invitation cannot go back to an earlier step")]

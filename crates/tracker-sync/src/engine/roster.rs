@@ -54,6 +54,24 @@ pub enum RosterFault {
     OwnerKey,
 }
 
+/// Who may have signed an envelope of a shared stream (rule 1).
+pub(super) enum Signers {
+    /// An own project with no verified roster entry yet: one of this
+    /// account's devices, verified as for a project that is not shared.
+    Own,
+    /// The roster accounts whose device with the envelope's device ID
+    /// verifies it, at least one, in roster order, and the roster read.
+    Roster {
+        accounts: Vec<RosterAccount>,
+        chain: RosterChain,
+    },
+}
+
+/// A roster fault, as the error that stops a project's stream.
+pub(super) fn roster_fault(fault: RosterFault) -> SyncError {
+    SyncError::RelayFault(format!("the project's roster: {fault}"))
+}
+
 /// A roster this account reads: one of its own projects with a type `07`
 /// record, or a project shared with it by a type `04` record.
 #[derive(Debug, Clone, Copy)]
@@ -175,12 +193,14 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             .collect()
     }
 
-    /// Finds who signed an envelope of a shared stream (rule 1 of
+    /// Finds who may have signed an envelope of a shared stream (rule 1 of
     /// "Authorship"): the roster accounts with a certified device of the
     /// envelope's device ID whose key verifies its signature. If none
     /// qualifies, the roster is refreshed once and the devices that were
-    /// missing are asked for again. Returns the signer if exactly one
-    /// qualifies; several are decided after decrypting, by TRK-217's rules.
+    /// missing are asked for again; if still none does, the envelope is not
+    /// authentic, which also covers an envelope whose roster entry this
+    /// device has not verified yet: its stream waits. Several accounts are
+    /// decided after decrypting, by the op's actor.
     /// A roster with no verified entry is an own project not shared yet,
     /// whose envelopes are this account's.
     pub(super) fn roster_signer(
@@ -188,30 +208,25 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         target: &RosterTarget,
         envelope: &tracker_proto::Envelope,
         header: &tracker_proto::EnvelopeHeader,
-    ) -> Result<Option<tracker_store::Signer>, SyncError> {
+    ) -> Result<Signers, SyncError> {
         let frame = header.signature_frame(&envelope.ciphertext);
         for refresh in [false, true] {
-            if refresh {
+            let chain = if refresh {
                 self.roster_devices
                     .borrow_mut()
                     .retain(|_, known| known.is_some());
-                match self.sync_roster(target) {
-                    Ok(_) => {}
-                    Err(RosterError::Fault(fault)) => {
-                        return Err(SyncError::RelayFault(fault.to_string()));
-                    }
-                    Err(RosterError::Sync(error)) => return Err(error),
-                }
-            }
-            let chain = self.stored_chain(target)?;
+                self.refresh_roster(target)?
+            } else {
+                self.stored_chain(target)?
+            };
             if chain.head().get() == 0 {
                 if target.owner != self.account_id {
                     continue;
                 }
                 self.verify_envelope(envelope, target.stream, false)?;
-                return Ok(None);
+                return Ok(Signers::Own);
             }
-            let mut signers = Vec::new();
+            let mut accounts = Vec::new();
             for account in chain.accounts() {
                 let Some(key) = self.roster_device_key(
                     account.account_id,
@@ -222,24 +237,48 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                     continue;
                 };
                 if verify_signature(key.as_bytes(), &frame, envelope.sig.as_bytes()).is_ok() {
-                    signers.push(account.account_id);
+                    accounts.push(*account);
                 }
             }
-            match signers.as_slice() {
-                [] => {}
-                [account] => {
-                    return Ok(Some(tracker_store::Signer {
-                        account: tracker_core::SyncAccountId::from_bytes(*account.as_bytes()),
-                        device: tracker_core::DeviceId::from_bytes(*envelope.device.as_bytes()),
-                    }));
-                }
-                _ => return Ok(None),
+            if !accounts.is_empty() {
+                return Ok(Signers::Roster { accounts, chain });
             }
         }
         Err(SyncError::RelayFault(
             "an envelope's signer is not a certified device of any account on the roster"
                 .to_owned(),
         ))
+    }
+
+    /// Pulls a roster again, as the authorship rules do before a verdict
+    /// that a longer roster could change. A fault stops the stream.
+    pub(super) fn refresh_roster(
+        &mut self,
+        target: &RosterTarget,
+    ) -> Result<RosterChain, SyncError> {
+        match self.sync_roster(target) {
+            Ok(chain) => Ok(chain),
+            Err(RosterError::Fault(fault)) => Err(roster_fault(fault)),
+            Err(RosterError::Sync(error)) => Err(error),
+        }
+    }
+
+    /// Whether a shared project's roster verifies, read once per engine
+    /// unless a sync already read it. A roster fault stops the project's
+    /// stream, push and pull, while other projects go on.
+    pub(super) fn roster_gate(&mut self, project: &[u8; 16]) -> Result<(), SyncError> {
+        let Some(target) = self.roster_target(project) else {
+            return Ok(());
+        };
+        let fault = match self.roster_checks.get(project) {
+            Some(checked) => *checked,
+            None => match self.sync_roster(&target) {
+                Ok(_) => None,
+                Err(RosterError::Fault(fault)) => Some(fault),
+                Err(RosterError::Sync(error)) => return Err(error),
+            },
+        };
+        fault.map_or(Ok(()), |fault| Err(roster_fault(fault)))
     }
 
     /// The key of a device of a roster account, its certificate checked
@@ -406,11 +445,22 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// entries of it, or a head below the verified one, is at fault, as is
     /// an entry that fails verification. Nothing is restored here: that is
     /// `tracker sync repair`'s, from the stored signed entries.
+    /// The result is kept for `roster_gate`.
     pub(super) fn sync_roster(
         &mut self,
         target: &RosterTarget,
     ) -> Result<RosterChain, RosterError> {
-        self.pull_roster(target, Some(&target.owner_key), true)
+        let result = self.pull_roster(target, Some(&target.owner_key), true);
+        match &result {
+            Ok(_) => {
+                self.roster_checks.insert(target.project, None);
+            }
+            Err(RosterError::Fault(fault)) => {
+                self.roster_checks.insert(target.project, Some(*fault));
+            }
+            Err(RosterError::Sync(_)) => {}
+        }
+        result
     }
 
     /// As `sync_roster`. Entry 1 must name `owner_key` if one is given; with

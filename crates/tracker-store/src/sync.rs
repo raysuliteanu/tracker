@@ -395,7 +395,8 @@ pub struct PulledRecord {
     pub envelope: String,
     pub content: Pulled,
     /// The account and device that signed the envelope. Stored with the op,
-    /// so a shared project can show who uploaded it; `None` stores nothing.
+    /// so a shared project can show who uploaded it. Required for an op of a
+    /// shared stream; elsewhere `None` stores nothing.
     pub signer: Option<crate::Signer>,
 }
 
@@ -436,7 +437,9 @@ impl Store {
     /// stored, and in a shared project its envelope too, replacing any kept
     /// before on the same stream and by the same account: the relay's copy is
     /// the one that others hold. Another account's envelope for a kept op is
-    /// a conflict.
+    /// a conflict. An op of a shared stream without a signer is refused,
+    /// before anything is written: the signer is what the authorship rules
+    /// decided, and the kept envelope and the activity log need it.
     pub fn apply_pulled(
         &mut self,
         records: &[PulledRecord],
@@ -449,6 +452,13 @@ impl Store {
         let mut changed = std::collections::BTreeSet::new();
         let mut page = PulledPage::default();
         let shared = crate::sharing::is_shared_stream(&transaction, &cursor.stream)?;
+        if shared
+            && records.iter().any(|record| {
+                record.signer.is_none() && !matches!(record.content, Pulled::Rejected(_))
+            })
+        {
+            return Err(Error::UnsignedSharedOp);
+        }
         {
             let mut existing = transaction.prepare(
                 "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body,

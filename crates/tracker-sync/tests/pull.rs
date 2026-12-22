@@ -94,6 +94,31 @@ fn a_new_device_receives_and_decrypts_all_history() {
 }
 
 #[test]
+fn every_op_pulled_from_a_personal_stream_has_the_account_and_device_as_signer() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let (_first_home, first) = first_device(&relay, &phrase, 2);
+    let enrollment = first.enrollment().expect("read").expect("enrolled");
+    let (_, first_device) = first.local_identity().expect("read").expect("identity");
+    let (home, mut second) = joined_device(&relay, &phrase);
+
+    sync(home.path(), &mut second, &relay).expect("pull");
+
+    let ops = second.all_ops().expect("ops");
+    assert_eq!(ops.len(), 4);
+    for op in ops {
+        assert_eq!(
+            second.op_signer(op.id).expect("signer"),
+            Some(tracker_store::Signer {
+                account: tracker_core::SyncAccountId::from_bytes(enrollment.account_id),
+                device: first_device,
+            })
+        );
+        assert_eq!(second.kept_envelope(op.id).expect("kept"), None);
+    }
+}
+
+#[test]
 fn a_device_pulling_its_own_ops_changes_nothing() {
     let relay = InProcess::new();
     let phrase = phrase(1);

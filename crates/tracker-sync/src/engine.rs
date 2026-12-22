@@ -32,6 +32,8 @@ use crate::{
 };
 
 #[cfg(feature = "sharing")]
+mod authorship;
+#[cfg(feature = "sharing")]
 mod invite;
 #[cfg(feature = "sharing")]
 mod membership;
@@ -64,6 +66,12 @@ pub struct PushReport {
     /// The relay's `max_ciphertext_bytes`, or 0 if push did not ask.
     pub limit: u64,
     pub conflicts: Vec<OpId>,
+    /// Ops of a shared project that this account may not write: another
+    /// person's actor in a project it joined, a kind only the owner writes,
+    /// or a `member.set` for another person. They stay in the outbox, unsent.
+    pub refused: Vec<OpId>,
+    /// Shared project streams not pushed because their roster has a fault.
+    pub stopped: Vec<StreamId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +126,10 @@ pub struct SyncEngine<'a, T: ?Sized> {
     /// device ID alone; `None` for one the relay does not hold.
     #[cfg(feature = "sharing")]
     roster_devices: RefCell<HashMap<(SyncAccountId, DeviceId), Option<DeviceKey>>>,
+    /// Each shared project's roster as this engine read it: `None` if it
+    /// verified, else its fault, which stops the project's stream.
+    #[cfg(feature = "sharing")]
+    roster_checks: HashMap<[u8; 16], Option<RosterFault>>,
     session: RefCell<Option<SessionToken>>,
     _lock: SyncLock,
 }
@@ -170,6 +182,8 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             devices: RefCell::new(devices),
             #[cfg(feature = "sharing")]
             roster_devices: RefCell::new(HashMap::new()),
+            #[cfg(feature = "sharing")]
+            roster_checks: HashMap::new(),
             session: RefCell::new(None),
             _lock: lock,
         })
@@ -387,6 +401,8 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     relayed.into_iter().map(|(entry, _)| entry).collect();
                 self.store.replace_keyring(&entries, &cursor)?;
                 self.keyring = state;
+                #[cfg(feature = "sharing")]
+                self.replace_shared_projects()?;
                 return Ok(());
             }
             let mut head = head;
@@ -571,16 +587,37 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         let mut streams: BTreeMap<StreamId, (Route, Vec<(Op, Envelope)>)> = BTreeMap::new();
         for entry in self.store.outbox()? {
             let project = *entry.op.project.as_bytes();
-            let (Some(route), Some((_, epoch, key))) =
-                (self.route(&project), self.mapped(&project))
-            else {
+            let Some(route) = self.route(&project) else {
                 continue;
             };
-            // A member's device never seals another person's op; repair
-            // decides what happens to such an op (TRK-218).
+            // Before sealing, whatever wrote the op: a member's device never
+            // seals another person's op, and no device uploads an op that
+            // others would reject. What happens to such an op is repair's
+            // (TRK-218).
+            #[cfg(feature = "sharing")]
+            if self.roster_target(&project).is_some() {
+                match self.roster_gate(&project) {
+                    Ok(()) => {}
+                    Err(SyncError::RelayFault(_)) => {
+                        if !report.stopped.contains(&route.stream) {
+                            report.stopped.push(route.stream);
+                        }
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+                if !self.may_upload(&entry.op, &route) {
+                    report.refused.push(entry.op.id);
+                    continue;
+                }
+            }
             if route.joined && *entry.op.actor.as_bytes() != person {
+                report.refused.push(entry.op.id);
                 continue;
             }
+            let Some((_, epoch, key)) = self.mapped(&project) else {
+                continue;
+            };
             let stream = route.stream;
             let envelope = match entry.envelope {
                 Some(json) => parse_envelope(&json)?,
@@ -650,6 +687,9 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             released: self.store.release_quarantine(now, SKEW_LIMIT_MS)?,
             ..PullReport::default()
         };
+        // The store decides from this which pulled envelopes to keep.
+        #[cfg(feature = "sharing")]
+        self.replace_shared_projects()?;
         for project in self.synced_projects() {
             match self.pull_project(project, now, &mut report) {
                 Ok(()) => {}
@@ -679,6 +719,8 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         let Some(route) = self.route(&project) else {
             return Ok(());
         };
+        #[cfg(feature = "sharing")]
+        self.roster_gate(&project)?;
         let stream = route.stream;
         loop {
             let cursor = self.cursor(&stream)?;
@@ -725,18 +767,32 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
 
     /// Opens an entry. An error stops the stream: the record is not authentic,
     /// or its key is missing. `Ok(Err(reason))` is an authentic record that
-    /// cannot be applied, which every device rejects alike.
-    /// Returns the signer when the stream is shared and one roster account
-    /// qualifies.
+    /// cannot be applied, which every device rejects alike. Returns the
+    /// signer: in a stream that is not shared, this account and the
+    /// envelope's device; in a shared one, the account the authorship rules
+    /// chose, `None` only for a rejected record whose signer they could not
+    /// choose.
     fn decode_entry(
         &mut self,
         project: [u8; 16],
         route: &Route,
         envelope: &Envelope,
     ) -> Result<(Result<Op, String>, Option<Signer>), SyncError> {
-        let (header, signer) = self.verify_project_envelope(&project, route, envelope)?;
+        #[cfg(feature = "sharing")]
+        if let Some(target) = self.roster_target(&project) {
+            return self.decode_shared(project, route, &target, envelope);
+        }
+        let header = self.verify_envelope(envelope, route.stream, false)?;
         let decoded = self.decode_verified(project, route, envelope, &header)?;
-        Ok((decoded, signer))
+        Ok((decoded, Some(self.own_signer(envelope))))
+    }
+
+    /// This account's device that signed an envelope it verified.
+    fn own_signer(&self, envelope: &Envelope) -> Signer {
+        Signer {
+            account: tracker_core::SyncAccountId::from_bytes(*self.account_id.as_bytes()),
+            device: tracker_core::DeviceId::from_bytes(*envelope.device.as_bytes()),
+        }
     }
 
     fn decode_verified(
@@ -788,7 +844,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         op: &Op,
         envelope: &Envelope,
     ) -> Result<bool, SyncError> {
-        let (header, _) = self.verify_project_envelope(op.project.as_bytes(), route, envelope)?;
+        let header = self.verify_project_envelope(op.project.as_bytes(), route, envelope)?;
         let epoch = KeyEpoch::new(envelope.key_epoch)
             .ok_or_else(|| SyncError::RelayFault("a project envelope has epoch 0".to_owned()))?;
         let Some(key) = self.keyring.key(op.project.as_bytes(), epoch) else {
@@ -1079,8 +1135,16 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
     }
 
     /// Pulls keyring records after the cursor, verifies them and stores each
-    /// page with the cursor. Any invalid record stops the pull.
+    /// page with the cursor. Any invalid record stops the pull. Then the
+    /// store's image of the shared projects follows the verified keyring.
     fn pull_keyring(&mut self) -> Result<(), SyncError> {
+        self.pull_keyring_pages()?;
+        #[cfg(feature = "sharing")]
+        self.replace_shared_projects()?;
+        Ok(())
+    }
+
+    fn pull_keyring_pages(&mut self) -> Result<(), SyncError> {
         let stream = self.keyring_stream;
         loop {
             let cursor = self.cursor(&stream)?;
@@ -1224,24 +1288,23 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         Ok(Some(pull))
     }
 
-    /// Checks a project envelope. In a shared stream the signer may be a
-    /// certified device of any account on the roster; the signer is
-    /// returned when exactly one account qualifies. The authorship rules
-    /// beyond the signer are TRK-217's.
+    /// Checks a project envelope's signer. In a shared stream it may be a
+    /// certified device of any account on the roster (rule 1 of
+    /// "Authorship").
     fn verify_project_envelope(
         &mut self,
         project: &[u8; 16],
         route: &Route,
         envelope: &Envelope,
-    ) -> Result<(EnvelopeHeader, Option<Signer>), SyncError> {
+    ) -> Result<EnvelopeHeader, SyncError> {
         #[cfg(feature = "sharing")]
         if let Some(target) = self.roster_target(project) {
             let header = place(envelope, route.owner, route.stream, false)?;
-            let signer = self.roster_signer(&target, envelope, &header)?;
-            return Ok((header, signer));
+            self.roster_signer(&target, envelope, &header)?;
+            return Ok(header);
         }
         let _ = project;
-        Ok((self.verify_envelope(envelope, route.stream, false)?, None))
+        self.verify_envelope(envelope, route.stream, false)
     }
 
     /// Checks a relayed envelope of this account's: version, place, epoch

@@ -24,6 +24,17 @@ pub struct Signer {
     pub device: DeviceId,
 }
 
+/// Who uploaded an op, for the activity log: "Dana, uploaded by Ray".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Uploader {
+    pub signer: Signer,
+    /// The signer account's person on the roster of the op's project, if the
+    /// project is shared and the roster lists the account.
+    pub person: Option<AccountId>,
+    /// Whether that person is not the op's actor, so the log names both.
+    pub other_than_actor: bool,
+}
+
 /// A record of a roster entry, as the caller decoded and verified it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterRecord {
@@ -481,6 +492,46 @@ impl Store {
                 })
             })
             .transpose()
+    }
+
+    /// Who uploaded an op: its signer, the signer's person on the roster of
+    /// the op's shared project, and whether that person is not the actor.
+    /// `None` for an op with no stored signer.
+    pub fn op_uploader(&self, op: OpId) -> Result<Option<Uploader>, Error> {
+        let Some(signer) = self.op_signer(op)? else {
+            return Ok(None);
+        };
+        let row: Option<(String, Option<String>)> = self
+            .connection()
+            .query_row(
+                "SELECT ops.actor, members.person
+                 FROM ops
+                 LEFT JOIN sync_shared_projects shared ON shared.project = ops.project
+                 LEFT JOIN sync_roster_members members
+                   ON members.owner = shared.owner AND members.stream = shared.stream
+                  AND members.account = ?2
+                 WHERE ops.id = ?1",
+                params![op.to_string(), signer.account.as_bytes()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let (actor, person) = match row {
+            Some((actor, person)) => (
+                Some(Uuid::parse_str(&actor)?),
+                person
+                    .map(|person| Uuid::parse_str(&person).map(AccountId::from))
+                    .transpose()?,
+            ),
+            None => (None, None),
+        };
+        Ok(Some(Uploader {
+            signer,
+            person,
+            other_than_actor: match (person, actor) {
+                (Some(person), Some(actor)) => person.into_uuid() != actor,
+                _ => false,
+            },
+        }))
     }
 
     /// Stores a verified key bundle. A bundle only grows: one that does not

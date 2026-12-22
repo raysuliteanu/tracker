@@ -487,7 +487,7 @@ fn pulled_ops_keep_their_signer_and_in_a_shared_project_their_envelope() {
         .apply_pulled(
             &[
                 pulled(1, project_create(), Some(signer)),
-                pulled(2, task_create(2), None),
+                pulled(2, task_create(2), Some(signer)),
                 PulledRecord {
                     seq: 3,
                     envelope: r#"{"seq":3}"#.to_owned(),
@@ -516,10 +516,53 @@ fn pulled_ops_keep_their_signer_and_in_a_shared_project_their_envelope() {
     );
     assert_eq!(
         store.op_signer(task_create(2).id).expect("signer"),
-        None,
-        "an op without a signer stores none"
+        Some(signer)
     );
     assert_eq!(store.op_signer(future.id).expect("signer"), Some(signer));
+}
+
+#[test]
+fn a_pulled_op_without_a_signer_cannot_reach_a_shared_stream() {
+    let (_home, mut store) = store();
+    store
+        .replace_shared_projects(&[shared(SharedRole::Joined { left: false })])
+        .expect("shared");
+    let mut future = task_create(3);
+    future.hlc = Hlc::new(u64::MAX >> 2, 0, future.device);
+    for content in [Pulled::Op(project_create()), Pulled::Future(future)] {
+        let record = PulledRecord {
+            seq: 1,
+            envelope: r#"{"seq":1}"#.to_owned(),
+            content,
+            signer: None,
+        };
+        let error = store
+            .apply_pulled(&[record], 1, &cursor(1))
+            .expect_err("refused");
+        assert!(matches!(error, Error::UnsignedSharedOp), "{error}");
+    }
+    assert!(store.all_ops().expect("ops").is_empty());
+    assert!(store.quarantined().expect("held").is_empty());
+    assert_eq!(store.stream_cursor(&STREAM).expect("cursor"), None);
+
+    // A rejected record has no op to attribute, and a personal stream
+    // needs no signer from the store.
+    let rejected = PulledRecord {
+        seq: 1,
+        envelope: r#"{"seq":1}"#.to_owned(),
+        content: Pulled::Rejected("not applicable".to_owned()),
+        signer: None,
+    };
+    store
+        .apply_pulled(&[rejected], 1, &cursor(1))
+        .expect("rejected");
+    let personal = StreamCursor {
+        stream: [63; 32],
+        ..cursor(1)
+    };
+    store
+        .apply_pulled(&[pulled(1, project_create(), None)], 1, &personal)
+        .expect("personal");
 }
 
 #[test]
@@ -563,7 +606,18 @@ fn pushed_ops_of_a_shared_project_keep_their_envelope_and_this_device_as_signer(
 
     // The relay's copy, pulled later, replaces the pushed one.
     store
-        .apply_pulled(&[pulled(1, ops[0].clone(), None)], 1, &cursor(1))
+        .apply_pulled(
+            &[pulled(
+                1,
+                ops[0].clone(),
+                Some(Signer {
+                    account: OWNER,
+                    device,
+                }),
+            )],
+            1,
+            &cursor(1),
+        )
         .expect("pull");
     assert_eq!(
         store.kept_envelope(ops[0].id).expect("kept").as_deref(),
