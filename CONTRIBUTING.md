@@ -6,6 +6,10 @@ Tracker is a Rust workspace. Start with [ARCHITECTURE.md](ARCHITECTURE.md) for a
 its own work in Tracker; [AGENTS.md](AGENTS.md) describes that workflow, for
 people and AI agents alike.
 
+## Source control
+
+Use plain git. The owner works with [jj](https://jj-vcs.github.io/jj/) on top of the same git repository, and the instructions for AI agents in `AGENTS.md` say `jj` for that reason, but nothing in the build, the tests or the review of a contribution needs it. Write commit messages as [conventional commits](https://www.conventionalcommits.org), since the changelog is generated from them.
+
 ## Build and test
 
 `just install` installs `tracker` and `tracker-tui` from the checkout, and `just completions zsh` (or `bash`, `fish`) then updates its shell completions.
@@ -52,7 +56,7 @@ scripts/release --release minor   # release; or patch (the default) or major
 
 The script bumps `tracker-cli` and `tracker-server` together, regenerates `CHANGELOG.md`, runs `just ci`, commits, pushes `main`, then tags the pushed commit `vX.Y.Z` and pushes the tag. It tags after the push because jj signs commits as it pushes them, which changes their git commit IDs, and it would push an already tagged commit unsigned, since tagged commits are immutable. The tag starts `.github/workflows/release.yml`, which builds both binaries on each platform and creates the GitHub release, using that version's changelog section as the notes. If anything fails before the push, the script rolls back, so running it again starts clean. It asks once before changing anything; `-y` skips the question.
 
-The script pushes with `jj-push`, which is not in this repository and must be on your `PATH`. It is two commands: `jj bookmark set <bookmark> -r @-`, then `jj git push --bookmark <bookmark>`, with `main` as the default bookmark.
+Only the project's owner makes releases, and the script assumes the owner's setup: it uses [jj](https://jj-vcs.github.io/jj/) and pushes with `jj-push`, a script of the owner's that is not in this repository. Contributors need neither.
 
 `dist plan` shows what a release would contain, and `dist build --artifacts=local` builds this machine's archives into `target/distrib`. After changing `dist-workspace.toml`, run `dist generate` to update the workflow.
 
