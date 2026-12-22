@@ -190,7 +190,7 @@ fn run(paths: &StorePaths) -> anyhow::Result<()> {
         }
         if Instant::now() > deadline {
             // Not an error, so a service manager does not keep restarting it.
-            eprintln!("the daemon is already running");
+            errln!("the daemon is already running");
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -222,7 +222,7 @@ fn run(paths: &StorePaths) -> anyhow::Result<()> {
         Err(error) => {
             // Without a socket the daemon cannot be woken or replaced, so it
             // runs one sync, as a short-lived worker, and exits (M2-E.6).
-            eprintln!("cannot listen for wake-ups ({error}); syncing once instead");
+            errln!("cannot listen for wake-ups ({error}); syncing once instead");
             let now = crate::context::now_ms()?;
             let mut random = tracker_sync::OsRandom;
             return tracker_sync::sync_once(
@@ -245,7 +245,7 @@ fn run(paths: &StorePaths) -> anyhow::Result<()> {
         &woken,
         |result| {
             if let Err(error) = result {
-                eprintln!("sync failed: {error}");
+                errln!("sync failed: {error}");
             }
         },
     )

@@ -5,9 +5,20 @@
 /// written as `\u{…}` escapes, so a value cannot move the cursor, change
 /// colours or reorder the rest of the line.
 pub fn for_terminal(text: &str) -> String {
+    escape(text, |_| false)
+}
+
+/// One line of text output, escaped as [`for_terminal`] does except for
+/// tabs, which are harmless and which notes use. A newline is escaped too:
+/// a command prints multi-line text, such as notes, one line at a time.
+pub fn line_for_terminal(text: &str) -> String {
+    escape(text, |character| character == '\t')
+}
+
+fn escape(text: &str, keep: fn(char) -> bool) -> String {
     let mut safe = String::with_capacity(text.len());
     for character in text.chars() {
-        if character.is_control() || is_bidi_control(character) {
+        if (character.is_control() || is_bidi_control(character)) && !keep(character) {
             safe.push_str(&format!("\\u{{{:x}}}", u32::from(character)));
         } else {
             safe.push(character);
@@ -16,7 +27,9 @@ pub fn for_terminal(text: &str) -> String {
     safe
 }
 
-fn is_bidi_control(character: char) -> bool {
+/// A character that changes the direction of the text after it, which
+/// terminals and the terminal UI would otherwise apply.
+pub fn is_bidi_control(character: char) -> bool {
     matches!(
         character,
         '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
@@ -34,7 +47,7 @@ pub fn clip(text: &str, max: usize) -> (&str, Option<usize>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{clip, for_terminal};
+    use super::{clip, for_terminal, line_for_terminal};
 
     #[test]
     fn control_and_bidi_characters_are_escaped() {
@@ -43,6 +56,15 @@ mod tests {
             "a\\u{1b}[31mred\\u{7}\\u{a}next\\u{202e}txt"
         );
         assert_eq!(for_terminal("plain, émoji 👍"), "plain, émoji 👍");
+    }
+
+    #[test]
+    fn a_line_keeps_its_tabs_but_not_newlines() {
+        assert_eq!(
+            line_for_terminal("a\tb\nc\r\u{1b}[2J\u{9b}\u{8}\u{2067}"),
+            "a\tb\\u{a}c\\u{d}\\u{1b}[2J\\u{9b}\\u{8}\\u{2067}"
+        );
+        assert_eq!(for_terminal("a\tb"), "a\\u{9}b");
     }
 
     #[test]

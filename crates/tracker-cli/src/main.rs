@@ -3,7 +3,7 @@
 
 use clap::Parser as _;
 use tracing::level_filters::LevelFilter;
-use tracker_cli::{Cli, error::AppError};
+use tracker_cli::{Cli, error::AppError, terminal_line};
 
 fn main() {
     init_tracing();
@@ -11,7 +11,7 @@ fn main() {
     let result = tracker_cli::run(Cli::parse());
     #[cfg(feature = "sync")]
     if let Some(warning) = tracker_cli::sync_warning() {
-        eprintln!("{warning}");
+        eprintln!("{}", terminal_line(&warning));
     }
     if let Err(error) = result {
         if is_broken_pipe(&error) {
@@ -22,13 +22,16 @@ fn main() {
         let code = AppError::exit_code(&error);
         if code == 1 {
             // A fault in Tracker or its environment: keep the context chain.
-            eprintln!("{:#}", error.context("run tracker command"));
+            let error = error.context("run tracker command");
+            eprintln!("{}", terminal_line(&format!("{error:#}")));
         } else {
             // A problem with what the user asked for, shown as clap shows its
             // own errors, with the command's usage when the input was invalid.
-            match tracker_cli::usage_error(&format!("{error:#}")).filter(|_| code == 2) {
+            // Escaped first: it can quote titles and names.
+            let message = terminal_line(&format!("{error:#}"));
+            match tracker_cli::usage_error(&message).filter(|_| code == 2) {
                 Some(rendered) => eprint!("{rendered}"),
-                None => eprintln!("error: {error:#}"),
+                None => eprintln!("error: {message}"),
             }
         }
         std::process::exit(code);

@@ -4,21 +4,26 @@
 //! feature it also holds the sync commands and the daemon process.
 
 /// `println!` that returns the write error, so a reader that closed the pipe
-/// ends the command quietly instead of panicking (see `main`).
+/// ends the command quietly instead of panicking (see `main`). It is the only
+/// way text output reaches stdout or the pager, and it escapes control and
+/// bidirectional formatting characters, so text that another account or
+/// device wrote cannot control the terminal. Print multi-line text, such as
+/// notes, a line at a time: a newline inside a line is escaped too.
 macro_rules! outln {
-    ($($arg:tt)*) => {{
-        use std::io::Write as _;
-        writeln!($crate::pager::out(), $($arg)*)
-    }};
+    () => {
+        $crate::pager::write_line(format_args!(""))
+    };
+    ($($arg:tt)*) => {
+        $crate::pager::write_line(format_args!($($arg)*))
+    };
 }
 
-/// `print!` that returns the write error; see `outln!`.
-#[allow(unused_macros)]
-macro_rules! out {
-    ($($arg:tt)*) => {{
-        use std::io::Write as _;
-        write!($crate::pager::out(), $($arg)*)
-    }};
+/// `eprintln!`, escaped as `outln!` is, for warnings and errors that can
+/// quote titles and names.
+macro_rules! errln {
+    ($($arg:tt)*) => {
+        eprintln!("{}", $crate::terminal_line(&format!($($arg)*)))
+    };
 }
 
 pub mod app;
@@ -40,6 +45,11 @@ pub use sync::warning as sync_warning;
 // before it moved.
 use tracker_app::{config, context, dates, ids, people, projects, recurrence, tasks};
 pub use tracker_app::{error, export};
+
+/// One line of text output made safe for a terminal; see `outln!`.
+pub fn terminal_line(text: &str) -> String {
+    tracker_app::text::line_for_terminal(text)
+}
 
 /// `message` as clap reports invalid input for the subcommand this process
 /// was invoked with: the error, the usage, and where to find help.

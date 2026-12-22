@@ -847,6 +847,12 @@ Text output is for people, but `add` always prints `added <name>` with the
 name as the second word, and any details after it in parentheses. For anything
 more, use `--json`.
 
+Titles, notes, labels and names can come from other people and devices, so
+text output, warnings and errors show control characters (a tab excepted)
+and characters that reverse the text direction as escapes such as `\u{1b}`;
+a title with a newline stays on its line. Notes keep their lines. `--json`
+and `export` give every value exactly as written.
+
 Results go to stdout, and warnings to stderr, so `--json` output stays valid
 when there are warnings. Errors are printed to stderr as `error: <message>`;
 when the input itself is invalid, the command's usage follows. Commands never

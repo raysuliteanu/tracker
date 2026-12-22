@@ -14,7 +14,10 @@ fn main() {
         .version(&*version.leak())
         .get_matches();
     if let Err(error) = tracker_cli::run_tui() {
-        eprintln!("error: {error:#}");
+        eprintln!(
+            "error: {}",
+            tracker_cli::terminal_line(&format!("{error:#}"))
+        );
         std::process::exit(AppError::exit_code(&error));
     }
 }

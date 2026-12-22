@@ -14,7 +14,7 @@ const DEFAULT_PAGER: &str = "less -FRX";
 static PAGER_INPUT: Mutex<Option<ChildStdin>> = Mutex::new(None);
 
 /// Where `outln!` writes.
-pub(crate) struct Out;
+struct Out;
 
 impl Write for Out {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -34,8 +34,12 @@ impl Write for Out {
     }
 }
 
-pub(crate) fn out() -> Out {
-    Out
+/// Writes one line of text output, escaped (see `outln!`), to the pager if
+/// one runs, else to stdout.
+pub(crate) fn write_line(line: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+    let mut line = crate::terminal_line(&line.to_string());
+    line.push('\n');
+    Out.write_all(line.as_bytes())
 }
 
 /// A running pager. Its input closes when it is finished.

@@ -114,7 +114,7 @@ fn run_command(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Admin(AdminCommand::Rebuild)) => {
             let mut store = tracker_store::Store::open_default().context("open Tracker store")?;
             if let Some(warning) = tracker_app::import::skipped_warning(&store.all_ops()?) {
-                eprintln!("warning: {warning}");
+                errln!("warning: {warning}");
             }
             store.rebuild().context("rebuild Tracker view")?;
             if json {
@@ -265,7 +265,7 @@ fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     let tasks::Changed { task, warnings } = tasks::set_status(&mut context, &args.id, status)?;
     for warning in warnings {
-        eprintln!("warning: {warning}");
+        errln!("warning: {warning}");
     }
     if json {
         print_task(&context, task)
@@ -344,7 +344,7 @@ fn move_to_project(args: MoveArgs, json: bool) -> anyhow::Result<()> {
         args.all_from.as_deref(),
     )?;
     for warning in &result.warnings {
-        eprintln!("warning: {warning}");
+        errln!("warning: {warning}");
     }
     let view = context.view()?;
     let title = |task: &TaskId| view.tasks[task].title.as_str();
@@ -1066,7 +1066,7 @@ fn import(path: &std::path::Path, json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     let imported = tracker_app::import::import(&mut context, document)?;
     for warning in imported.warnings {
-        eprintln!("warning: {warning}");
+        errln!("warning: {warning}");
     }
     let message = format!("imported {} operations", imported.operations);
     if json {

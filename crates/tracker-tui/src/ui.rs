@@ -19,6 +19,28 @@ use crate::{
 };
 
 pub fn render(frame: &mut Frame, app: &App) {
+    draw(frame, app);
+    drop_bidi_controls(frame.buffer_mut());
+}
+
+/// Ratatui drops control characters, but keeps a bidirectional formatting
+/// character that text another account wrote can hold, with the character
+/// before it, and the terminal would reorder the rest of the line.
+fn drop_bidi_controls(buffer: &mut ratatui::buffer::Buffer) {
+    use tracker_app::text::is_bidi_control;
+    for cell in &mut buffer.content {
+        if cell.symbol().chars().any(is_bidi_control) {
+            let kept: String = cell
+                .symbol()
+                .chars()
+                .filter(|&c| !is_bidi_control(c))
+                .collect();
+            cell.set_symbol(if kept.is_empty() { " " } else { &kept });
+        }
+    }
+}
+
+fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         render_too_small(frame, area);
@@ -599,7 +621,7 @@ mod tests {
     #[test]
     fn a_hostile_name_title_and_notes_draw_no_control_characters() {
         const EVE: tracker_core::AccountId = tracker_core::AccountId::from_bytes([30; 16]);
-        let hostile = "Eve\u{1b}]0;owned\u{7}\u{1b}[2J\u{9b}31m\u{8}x";
+        let hostile = "Eve\u{1b}]0;owned\u{7}\u{1b}[2J\u{9b}31m\u{8}x\u{202e}\u{2066}y";
         let (_dir, mut app) = shared_app();
         add_person(&mut app, "Work", EVE, 0x30, Some(hostile));
         tracker_app::tasks::add_task(
@@ -623,6 +645,10 @@ mod tests {
             let buffer = terminal.backend().buffer().clone();
             let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
             assert!(!text.chars().any(char::is_control), "{text:?}");
+            assert!(
+                !text.chars().any(tracker_app::text::is_bidi_control),
+                "{text:?}"
+            );
             assert!(text.contains("Eve"), "{text}");
         };
         for task in ["WK-6", "WK-1"] {
