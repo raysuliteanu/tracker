@@ -1,0 +1,198 @@
+# Sharing, Phase 2: removing a member
+
+**Status:** proposed on 2026-12-21, not yet reviewed by the owner. Nothing here is built. Tracked as TRK-228.
+
+**Inputs:** the [sharing design](2026-12-21-sharing-design.md) (§12 outlines this phase), the [encryption specification](sync-encryption.md#sharing), the [wire protocol](sync-wire-protocol.md#sharing), [PRD §10](prd.md#10-sharing-designed-in-v1-shipped-in-m4), ADRs 0014 to 0017, and what building Phase 1 taught.
+
+## 1. Intent
+
+Phase 1 lets an owner add people to a project and gives no way to take anyone out. The owner's only answer to a member who should no longer read a project is to move its tasks to a new project. Phase 2 gives the owner a real answer: remove the member, and from that moment the member can read nothing new and write nothing.
+
+The promise is forward-looking only. A removed member keeps every change they already received. No design can take that back, and the documents must keep saying so.
+
+## 2. Goals, non-goals and anti-goals
+
+**Goals**
+
+1. The owner removes a member of a project. The removed account can no longer pull, push or be invited again by accident.
+2. Changes written after the removal are sealed with a key the removed member never had.
+3. Every remaining device reaches the same verdict about every envelope, as in Phase 1, including envelopes the removed member wrote shortly before and after the removal.
+4. The owner withdraws an invitation that has not been accepted.
+5. A removed member's device says clearly what happened and keeps its local copy.
+6. A relay that cooperates with the removed member gains nothing beyond what that member already had.
+
+**Non-goals**
+
+- Removing one of a person's own devices. Section 9 explains why this is a separate design.
+- Making old changes secret again.
+- A member removing another member, or removing the owner. Only the owner removes.
+- Hiding that a removal happened. The relay sees it, and the remaining members see it.
+
+**Anti-goals**
+
+- A removal that leaves some devices accepting the removed member's later writes and others rejecting them.
+- A removal that can strand a remaining member with no way to get the new key.
+- A removal that the relay can undo by serving an older roster.
+
+## 3. What Phase 1 already provides
+
+- Roster records are typed, and a device stops a project's stream on a record type it does not know, with a report that an upgrade is needed. So a Phase 1 device cannot misread a roster that holds a removal: it stalls until upgraded. That is the designed behaviour.
+- Membership is tied to key epochs: authorship rule 2 already checks an envelope's epoch against the signer's first epoch.
+- Keyring record type `05` (a later content key of a shared project) is specified and parsed, and written by no one.
+- Own-project keyrings already support a new content key at epoch + 1.
+- Devices keep the signed envelopes of shared projects, and repair returns them unchanged.
+- A device refuses a roster whose head is below the one it verified, so the relay cannot roll a removal back for a device that has seen it.
+
+## 4. Approaches
+
+### A. Owner-signed removal with a signed cut (recommended)
+
+The owner appends a roster record that removes the account and raises the roster epoch. The relay then refuses the removed account and refuses any new envelope below the new epoch. The owner's device pulls the stream to its head and appends a second record, the **cut**, that states the last sequence number of the old epoch. Devices accept old-epoch envelopes up to the cut and reject them after it.
+
+- For: one authority, as in Phase 1. Every device decides from signed data, so a relay that cooperates with the removed member cannot extend the old epoch. It reuses the roster chain, the mailbox, record `05` and the authorship rules.
+- Against: two roster records per removal, and the owner must be online to finish it. A removal is not complete until the cut is written.
+
+### B. Removal without a cut; the relay alone enforces the epoch
+
+Only the removal record. Devices accept an old-epoch envelope from a remaining member wherever it appears, and reject every envelope of the removed account at or after the new epoch.
+
+- For: simpler, one record.
+- Against: the removed member still holds the old key. With a cooperating relay they can keep writing at the old epoch and have those envelopes served to devices as if they predated the removal. Devices cannot tell, because a relay sequence number proves no order against the roster. This breaks goal 6.
+
+### C. A group key agreement protocol (MLS)
+
+- Against, as in ADR 0014: it replaces the keyring and the envelope format, needs an ordering service the relay would have to be trusted for, and solves a problem (large, churning groups) that Tracker does not have.
+
+**Recommendation: A.** The second record is the price of not trusting the relay with order.
+
+## 5. How it works
+
+### 5.1 Roster records
+
+Two new record types, both signed by an owner's device like records `01` and `02`:
+
+| Type | Body | Meaning |
+| --- | --- | --- |
+| `03` remove | `account[32] \|\| new_epoch_be[4]` | The account's membership ends. The roster epoch becomes `new_epoch`, which must be the roster epoch + 1. Refused for the owner's own account and for an account not currently a member. |
+| `04` cut | `epoch_be[4] \|\| last_seq_be[8] \|\| digest[32]` | Epoch `epoch` ended at stream sequence `last_seq`. `epoch` must be an epoch closed by a `03` and not yet cut. `digest` is described in 5.4. |
+
+A member's membership becomes a list of intervals, since a removed person can be invited again: each `02` opens one at the roster epoch of that moment, and each `03` closes it.
+
+### 5.2 Removing
+
+`tracker share remove <project> <person>`, by the owner, in this order, each step saved before it is sent, as inviting does:
+
+1. Sync the project stream and the roster.
+2. Make a new content key for epoch N + 1 and write it to the owner's keyring with the conditional append, so the owner's other devices have it.
+3. Seal the new key to every remaining member's key bundle and post it to each mailbox as a **key update** (5.3).
+4. Append record `03`. From here the relay refuses the removed account on this stream and refuses envelopes below epoch N + 1.
+5. Pull the stream to its head, and append record `04` with that head.
+6. Emit `member.remove` in the project log at the new epoch, so the activity log shows who was removed, by whom and when.
+
+Posting key updates before the removal record means a remaining member can never see the removal without a key update waiting for it. An interrupted removal is finished by the owner's next sync from the step it reached. Until step 5 completes, devices accept old-epoch envelopes that arrive, and report the project as "removal in progress".
+
+### 5.3 Key updates
+
+A key update is an invitation of a second kind: the same sealing (X-Wing, HKDF, XChaCha20-Poly1305), the same signature and mailbox, and a header byte that says it carries one epoch key for a project the recipient has already joined. The recipient's device checks that the sender's device is certified by the roster's owner, that the roster it has verified holds the `03` that opens that epoch, and that the epoch is the next one it lacks. It then writes keyring record `05` with the conditional append and deletes the update. It needs no confirmation from the person: they are already a member, and the owner is the only account that can post one.
+
+A member who was offline for several removals receives one update per epoch and applies them in order. The owner's repair posts every key update a member has not yet used, as it does invitations.
+
+### 5.4 The cut, and what devices accept
+
+For each envelope pulled from the stream at sequence `s` and key epoch `e`, with the signer chosen by rule 1 as today:
+
+- If `e` is the current roster epoch: rule 2 as today, against the signer's intervals.
+- If `e` is a closed epoch with a cut: accepted only if `s <= last_seq` of that cut and the signer was a member during `e`. Otherwise rejected, with the same class on every device.
+- If `e` is a closed epoch with no cut yet: the envelope waits for the cut. The stream stalls at that envelope and no further.
+
+The `digest` in the cut is a hash over the hashes of the envelopes at sequences 1 to `last_seq` that carry the closed epoch, in sequence order. A device that has pulled the stream checks it against what it received, and treats a mismatch as a relay fault that stops the project. Without the digest, a relay cooperating with the removed member could serve a device that had not yet reached `last_seq` a different set of old-epoch envelopes than the owner saw. With it, a forged envelope under the cut is detected. The cost is one pass over the stream by the owner at each removal, and by each device when it verifies the cut.
+
+This needs each kept envelope to record the sequence it was received at. The store does not hold that today; it is an additive column.
+
+### 5.5 A device's own unsent changes
+
+A remaining member's device may hold changes sealed at the old epoch that it had not pushed when the removal happened. The relay refuses them. Once the device has the new key it seals its own unsent changes again at the new epoch and pushes those.
+
+This is the one case where a device seals an op twice. It is allowed only for an op that the device itself wrote, that the relay never accepted, and whose earlier envelope is below the roster epoch. The "send the exact envelope again" rule gains this exception, and the kept envelope is replaced. An op the relay did accept before the cut is never sealed again.
+
+### 5.6 The removed member
+
+- The relay keeps serving the roster to any account the roster has ever listed, so the removed device can read and verify the signed `03`. Without this it could not tell a removal from a relay fault.
+- The device marks the project **removed**, stops syncing it, keeps its tasks, and prints one line on the next command. `tracker share leave` remains the member's own choice and is a different state.
+- Changes it had not pushed stay local and are reported. They can never be sent.
+- The person's earlier changes stay in the project and in everyone's activity log. Tasks assigned to them stay assigned and show the person as removed; the owner reassigns them.
+- If they are invited again, a new `02` opens a new interval at the current epoch, and the invitation carries every epoch key, as today.
+
+### 5.7 Withdrawing an invitation
+
+An invited account is on the roster from the moment the invitation is sent, and the owner cannot know whether the invitation was fetched. So withdrawing is a removal with a new epoch, plus deleting the mailbox item, for which the sender gets a new route. `tracker share remove` does both; there is no separate command.
+
+### 5.8 The relay
+
+- Verifies records `03` and `04` with the shared roster verifier.
+- After a `03`: answers the removed account as it answers a non-member for the stream and for mailbox posts to it about that stream, except for reading the roster.
+- Refuses an envelope whose epoch is below the roster epoch.
+- Lets the sender delete an invitation or key update it posted.
+- Reports the new routes and records through a new field or version in `Info`, so a client refuses to remove a member on a relay that would not enforce it.
+
+### 5.9 Old clients
+
+A Phase 1 device stops the project's stream at record `03` and reports that an upgrade is needed. Everyone must upgrade before an owner removes anyone, and `share remove` says so, as `share invite` does today. The system tests gain a Phase 1 device in a project where a removal happens.
+
+## 6. Threat model changes
+
+| Threat | Result |
+| --- | --- |
+| The removed member reads changes written after removal | Prevented: they are sealed with a key delivered only to remaining members, and the relay refuses the account |
+| The removed member, with the relay's help, writes at the old epoch after removal | Rejected on every device after the cut; detected by the cut's digest before it |
+| The relay hides a removal from a member | That member keeps sealing at the old epoch and the relay, if honest, refuses it; a dishonest relay can keep the member on the old epoch, readable by the removed person. Not detected by that member until it sees the roster. Same class as the Phase 1 limit on withheld roster entries |
+| The relay serves an older roster to undo a removal | Refused by every device that has verified the removal |
+| The owner's device is lost between the removal and the cut | The removal stands; old-epoch envelopes wait. Another device of the owner finishes the cut. With no owner device, the project stalls at the first old-epoch envelope after the removal: a limit, since only the owner can sign roster records |
+| A remaining member never receives a key update | Their device reports that it waits for a key; the owner's sync and repair post it again |
+| The removed member keeps the op-ID key | They can recognise, with the relay's help, the wire IDs of changes they already knew. They learn nothing new. The op-ID key is not changed, because changing it would change the wire ID of every existing op |
+
+## 7. What changes for people
+
+```text
+tracker share remove <project> <person>
+#   Removed Dana from YouTube channel (YT).
+#   Dana keeps what they already received, and can read nothing written from now on.
+#   2 tasks are still assigned to Dana.
+tracker share members YT
+#   Ray (me, owner)   ...   owner
+#   Dana              ...   removed
+```
+
+On Dana's device: `warning: you were removed from YouTube channel by Ray; its tasks stay on this device and no longer sync`.
+
+The activity log gains "removed Dana from the project". The TUI and the Neovim plugin show removed people as they show people who left, and leave removing to the CLI.
+
+## 8. Verification
+
+- In-process tests for each row of the threat table and each rule of 5.4, with the same "honest devices end alike" test as Phase 1, now including a removal, a cut and a hostile removed member.
+- Interruption of a removal at each request, then completion by another device of the owner.
+- Property test of the interval rule against random sequences of add, remove and re-add.
+- Relay tests on both databases for every new refusal, and the no-plaintext test extended with a removal.
+- Container scenarios: remove while the member is offline; remove with a remaining member offline through two removals; a Phase 1 device in the project; repair after relay loss with a removal in the roster.
+
+## 9. Removing a device is a separate design
+
+The outline in the sharing design put device removal in this phase "by the same mechanism". It is not the same mechanism. Every device of an account holds the keyring key and the op-ID key, and both are derived from the recovery phrase. A removed device still holds them, and nothing can be re-derived to exclude it. Removing a device therefore needs one of:
+
+- keyring keys that are random and delivered to each remaining device under a per-device key, with the phrase kept only for recovery; or
+- a new account secret, which changes the account ID and so the share code and every roster the person is on.
+
+Both reach into the account model of the personal-sync release, not only into sharing. It deserves its own design, threat model and ADR. Recommended: do member removal first as Phase 2a, and design device removal as Phase 2b.
+
+## 10. Decisions for the owner
+
+1. Approach A, with two roster records, over the simpler B that trusts the relay with order?
+2. The digest in the cut: include it (stronger, one pass over the stream per removal) or leave it out (simpler, and a cooperating relay and removed member can then slip old-epoch envelopes under the cut for devices that have not yet pulled that far)? Recommended: include it.
+3. Split device removal into its own design (section 9)?
+4. Should the removed member's device be told at all? The design says yes, by a signed record it can verify.
+5. Withdrawing an invitation always changes the key. Accept that cost, or allow a cheap withdrawal that only deletes the mailbox item, with a warning that the invitee may already hold the keys?
+6. Should a removal offer to reassign the removed person's open tasks to the owner in the same command?
+
+## 11. Documents that change
+
+The encryption specification (roster records, authorship rule 2, key updates, the re-sealing exception, the threat table), the wire protocol (routes, refusals, `Info`), the glossary (removed, cut, key update), `SECURITY.md`, `PRIVACY.md`, the user guide, the plan, and a new ADR for the cut.
