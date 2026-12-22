@@ -76,8 +76,16 @@ without-features:
     fi
 
 # The API docs build without warnings (broken links, bare URLs).
-doc:
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+# `just doc open` also opens them in the browser.
+doc open="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{open}}" in
+        "") flag=() ;;
+        open) flag=(--open) ;;
+        *) echo "usage: just doc [open]" >&2; exit 2 ;;
+    esac
+    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps ${flag[@]+"${flag[@]}"}
 
 wasm-check:
     cargo check --target wasm32-unknown-unknown -p tracker-core -p tracker-crypto --features tracker-crypto/sharing
