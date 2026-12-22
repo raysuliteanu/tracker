@@ -15,11 +15,17 @@ impl Store {
     /// Every person ID this store has written ops as: its local account and
     /// each one it adopted since, which `adopt_account` keeps.
     pub fn accounts(&self) -> Result<std::collections::BTreeSet<AccountId>, Error> {
-        let mut statement = self.connection().prepare("SELECT id FROM account")?;
-        let ids = statement.query_map([], |row| row.get::<_, String>(0))?;
-        ids.map(|id| Ok(AccountId::from(Uuid::parse_str(&id?)?)))
-            .collect()
+        accounts_from(self.connection())
     }
+}
+
+pub(crate) fn accounts_from(
+    connection: &Connection,
+) -> Result<std::collections::BTreeSet<AccountId>, Error> {
+    let mut statement = connection.prepare("SELECT id FROM account")?;
+    let ids = statement.query_map([], |row| row.get::<_, String>(0))?;
+    ids.map(|id| Ok(AccountId::from(Uuid::parse_str(&id?)?)))
+        .collect()
 }
 
 pub(crate) fn local_identity_from(

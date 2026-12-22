@@ -355,8 +355,9 @@ fn in_a_personal_project_i_can_assign_to_myself() {
     assert_eq!(success(home, &["list", "--for", "me"]).lines().count(), 2);
 }
 
-// Enrolling adopts the account's person ID but rewrites no task (ADR 0005), so
-// a task assigned to the local account before stays mine.
+// Adopting an account in the store alone emits no op, so a task assigned to the
+// local account before stays mine by the store's set of former IDs. (Sync's
+// adoption also reassigns such tasks, for the account's other devices.)
 #[test]
 fn tasks_assigned_before_adopting_an_account_stay_mine() {
     let temp = tempfile::tempdir().expect("temp directory");

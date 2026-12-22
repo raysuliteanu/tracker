@@ -84,7 +84,7 @@ The first command creates an Inbox project and uses it as the fallback default. 
 
 Completing a recurring task creates its next occurrence, due after both today and the task's own due date. Completing early therefore skips to the following date, and completing late does not create the missed ones. `tracker view` on the completed task shows the new one under "Occurrence created".
 
-A person is `me`, a display name in the task's project (ignoring case), or a share code prefix of at least 4 letters. `next` shows tasks assigned to me and unassigned ones; `--for <person>` only that person's, `--everyone` all. `list` shows every task unless given `--for`. In a project that is not shared the only person is `me`. An unknown person exits with 3; a name that fits two people exits with 4 and lists them; either way nothing changes.
+A person is `me`, a display name in the task's project (ignoring case), or a share code prefix of at least 4 letters. `next` shows tasks assigned to me and unassigned ones; `--for <person>` only that person's, `--everyone` all. `list` shows every task unless given `--for`. In a project that is not shared the only person is `me`. Tasks assigned to `me` before joining a sync account are reassigned to the account's person, so they stay mine on every device. An unknown person exits with 3; a name that fits two people exits with 4 and lists them; either way nothing changes.
 
 `list` and `find` show tasks in name order (project key, then number) unless `--sort` is given. Use `next`, not `list`, to decide what to work on.
 

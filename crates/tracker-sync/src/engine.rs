@@ -9,7 +9,7 @@ use std::{
 
 use tracker_core::{
     AccountId, ActorId, Adoption, HlcClock, Op, OpId, OpMeta, ProjectId, adopt_account,
-    default_project,
+    default_project, reassign_tasks,
 };
 use tracker_crypto::{
     KeyEpoch, KeyringRecord, ProjectKey, SecureRandom, random_bytes, verify_signature,
@@ -807,10 +807,12 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         let Some((account, device)) = write.local_identity()? else {
             return Ok(None);
         };
-        if account == person {
-            return Ok(None);
+        let mut former = write.accounts()?;
+        former.remove(&person);
+        let adopting = account != person;
+        if adopting {
+            write.adopt_account(person)?;
         }
-        write.adopt_account(person)?;
         let now = now_ms();
         let mut clock = match write.last_hlc()? {
             Some(last) => HlcClock::resume(device, last),
@@ -824,18 +826,31 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 hlc: clock.tick(now)?,
             })
         };
-        let (ops, adoption) = adopt_account(
-            write.view(),
-            person,
-            ProjectId::from_bytes(inbox),
-            next_meta,
-        )
-        .map_err(|error| SyncError::Keyring(format!("adoption failed: {error}")))?;
+        let failed = |error| SyncError::Keyring(format!("adoption failed: {error}"));
+        let (ops, adoption) = if adopting {
+            let (ops, adoption) = adopt_account(
+                write.view(),
+                person,
+                &former,
+                ProjectId::from_bytes(inbox),
+                next_meta,
+            )
+            .map_err(failed)?;
+            (ops, Some(adoption))
+        } else {
+            // A store that adopted before adoption reassigned its tasks
+            // (TRK-241); none are left after this.
+            let ops = reassign_tasks(write.view(), person, &former, next_meta).map_err(failed)?;
+            if ops.is_empty() {
+                return Ok(None);
+            }
+            (ops, None)
+        };
         for op in &ops {
             write.append(op, now)?;
         }
         write.commit()?;
-        Ok(Some(adoption))
+        Ok(adoption)
     }
 
     /// Proposes the identity record and a key for each local project the

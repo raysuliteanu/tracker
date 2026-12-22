@@ -21,7 +21,7 @@ mod validation;
 mod view;
 
 pub use activity::{OpBody, decode_op};
-pub use adoption::{Adoption, adopt_account};
+pub use adoption::{Adoption, adopt_account, reassign_tasks};
 pub use clock::{Hlc, HlcClock};
 pub use commands::{
     AddTask, OpMeta, TaskPatch, add_project, add_project_with_key, add_task, archive_project,

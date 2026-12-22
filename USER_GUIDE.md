@@ -292,7 +292,9 @@ with exit code 4 and lists them with the start of their share codes; use a
 share code prefix instead. A person who is not among the project's people
 fails with exit code 3. In both cases nothing changes, for any of the tasks
 named. A project that is not shared has one person, me, so assigning to `me`
-works everywhere.
+works everywhere. Tasks assigned to `me` before sync was enabled stay mine on
+every device: a device that joins an account assigns them to the account's
+person, which their activity shows as an ordinary change.
 
 `view` shows who has a task, as `Assigned to:`; `list` adds `assigned=<person>`
 to an assigned task, and `next` adds `[assigned to <person>]`. With

@@ -75,6 +75,11 @@ impl WriteTransaction<'_> {
         crate::sync::account_inbox_from(&self.transaction)
     }
 
+    /// Every person ID this store has written ops as; see `Store::accounts`.
+    pub fn accounts(&self) -> Result<std::collections::BTreeSet<AccountId>, Error> {
+        crate::identity::accounts_from(&self.transaction)
+    }
+
     /// Replaces the local account ID with a sync account's person ID, so that
     /// new ops and projects use it. Existing ops keep their actor.
     pub fn adopt_account(&self, person: AccountId) -> Result<(), Error> {

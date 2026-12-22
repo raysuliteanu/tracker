@@ -1,9 +1,12 @@
 //! Adopting an account's person ID and Inbox when a device joins it
 //! (ADR 0005). Existing ops are never rewritten; the changes are new ops.
 
+use std::collections::BTreeSet;
+
 use crate::{
-    AccountId, Error, INBOX_NAME, Op, OpMeta, ProjectId, View, apply, archive_project,
+    AccountId, Error, INBOX_NAME, Op, OpMeta, ProjectId, TaskPatch, View, apply, archive_project,
     commands::set_project_owner, naming::derive_key, rename_project, set_project_key,
+    set_task_fields,
 };
 
 /// What adoption did to this device's own projects.
@@ -15,12 +18,15 @@ pub struct Adoption {
     pub archived: Vec<ProjectId>,
 }
 
-/// Returns the ops that make this device's projects belong to `person`, and
-/// that leave `inbox` as the only Inbox. No task moves. Each op is applied to
-/// a working view, so keys chosen for renamed Inboxes stay distinct.
+/// Returns the ops that make this device's projects belong to `person`, that
+/// assign to `person` the tasks assigned to one of `former`, the IDs this
+/// device wrote as before, and that leave `inbox` as the only Inbox. No task
+/// moves. Each op is applied to a working view, so keys chosen for renamed
+/// Inboxes stay distinct.
 pub fn adopt_account<E: From<Error>>(
     view: &View,
     person: AccountId,
+    former: &BTreeSet<AccountId>,
     inbox: ProjectId,
     mut next_meta: impl FnMut() -> Result<OpMeta, E>,
 ) -> Result<(Vec<Op>, Adoption), E> {
@@ -54,7 +60,33 @@ pub fn adopt_account<E: From<Error>>(
             adoption.archived.push(project.id);
         }
     }
+    ops.extend(reassign_tasks(&working, person, former, next_meta)?);
     Ok((ops, adoption))
+}
+
+/// Ops that assign to `person` every task, in any status, assigned to one of
+/// `former`. Other devices of the account never learn the former IDs, so
+/// without them such a task would be nobody's they know. None once done.
+pub fn reassign_tasks<E: From<Error>>(
+    view: &View,
+    person: AccountId,
+    former: &BTreeSet<AccountId>,
+    mut next_meta: impl FnMut() -> Result<OpMeta, E>,
+) -> Result<Vec<Op>, E> {
+    let mut ops = Vec::new();
+    for task in view.tasks.values() {
+        if task
+            .assignee
+            .is_some_and(|assignee| assignee != person && former.contains(&assignee))
+        {
+            let patch = TaskPatch {
+                assignee: Some(Some(person)),
+                ..TaskPatch::default()
+            };
+            ops.push(set_task_fields(view, task.id, patch, next_meta()?)?);
+        }
+    }
+    Ok(ops)
 }
 
 #[cfg(test)]
@@ -62,15 +94,16 @@ mod tests {
     use std::collections::BTreeSet;
 
     use crate::{
-        AccountId, ActorId, AddTask, DeviceId, Error, Hlc, OpId, OpMeta, ProjectId, TaskId,
-        add_project, add_task, fold,
+        AccountId, ActorId, AddTask, DeviceId, Error, Hlc, OpId, OpKind, OpMeta, ProjectId, TaskId,
+        TaskPatch, TaskStatus, add_project, add_task, change_status, fold, set_task_fields,
     };
 
-    use super::{Adoption, adopt_account};
+    use super::{Adoption, adopt_account, reassign_tasks};
 
     const OLD: AccountId = AccountId::from_bytes([1; 16]);
     const PERSON: AccountId = AccountId::from_bytes([2; 16]);
     const ACCOUNT_INBOX: ProjectId = ProjectId::from_bytes([3; 16]);
+    const OTHER: AccountId = AccountId::from_bytes([4; 16]);
 
     fn meter() -> impl FnMut() -> Result<OpMeta, Error> {
         let device = DeviceId::from_bytes([9; 16]);
@@ -127,11 +160,10 @@ mod tests {
         ops
     }
 
-    fn adopt(ops: &[crate::Op]) -> (crate::View, Adoption) {
-        let view = fold(ops).expect("fold");
+    fn adopter() -> impl FnMut() -> Result<OpMeta, Error> {
         let device = DeviceId::from_bytes([8; 16]);
         let mut counter = 0u8;
-        let next = || -> Result<OpMeta, Error> {
+        move || {
             counter += 1;
             let mut id = [200; 16];
             id[0] = counter;
@@ -141,10 +173,90 @@ mod tests {
                 actor: ActorId::from_bytes(*PERSON.as_bytes()),
                 hlc: Hlc::new(5_000 + u64::from(counter), 0, device),
             })
-        };
-        let (new_ops, adoption) = adopt_account(&view, PERSON, ACCOUNT_INBOX, next).expect("adopt");
-        let all: Vec<_> = ops.iter().cloned().chain(new_ops).collect();
+        }
+    }
+
+    fn adopt(ops: &[crate::Op]) -> (crate::View, Adoption) {
+        let (all, adoption) = adopt_ops(ops);
         (fold(&all).expect("fold"), adoption)
+    }
+
+    /// Every op, the adoption's last.
+    fn adopt_ops(ops: &[crate::Op]) -> (Vec<crate::Op>, Adoption) {
+        let view = fold(ops).expect("fold");
+        let (new_ops, adoption) = adopt_account(
+            &view,
+            PERSON,
+            &BTreeSet::from([OLD]),
+            ACCOUNT_INBOX,
+            adopter(),
+        )
+        .expect("adopt");
+        (ops.iter().cloned().chain(new_ops).collect(), adoption)
+    }
+
+    /// Assigns the `index`th task of project 5 to `person`.
+    fn assign(ops: &mut Vec<crate::Op>, index: u8, person: AccountId) {
+        let view = fold(ops).expect("fold");
+        let mut meta = meter();
+        for _ in 0..ops.len() {
+            meta().expect("meta");
+        }
+        let patch = TaskPatch {
+            assignee: Some(Some(person)),
+            ..TaskPatch::default()
+        };
+        ops.push(
+            set_task_fields(
+                &view,
+                TaskId::from_bytes([50 + index; 16]),
+                patch,
+                meta().expect("meta"),
+            )
+            .expect("assign"),
+        );
+    }
+
+    #[test]
+    fn tasks_assigned_to_the_former_id_are_reassigned_to_the_person() {
+        let mut ops = local(&[(5, "Work", 4)]);
+        assign(&mut ops, 0, OLD);
+        assign(&mut ops, 1, OLD);
+        assign(&mut ops, 2, OTHER);
+        let view = fold(&ops).expect("fold");
+        let mut meta = meter();
+        for _ in 0..ops.len() {
+            meta().expect("meta");
+        }
+        let done = TaskId::from_bytes([51; 16]);
+        ops.extend(
+            change_status(&view, done, TaskStatus::Done, 1, meta().expect("meta")).expect("done"),
+        );
+        let before = ops.len();
+
+        let (all, _) = adopt_ops(&ops);
+        let view = fold(&all).expect("fold");
+        let assignee = |index: u8| view.tasks[&TaskId::from_bytes([50 + index; 16])].assignee;
+        assert_eq!(assignee(0), Some(PERSON));
+        assert_eq!(assignee(1), Some(PERSON), "a done task too");
+        assert_eq!(assignee(2), Some(OTHER), "another person's task is left");
+        assert_eq!(assignee(3), None, "an unassigned task is left");
+        let reassigned: Vec<_> = all[before..]
+            .iter()
+            .filter(|op| op.kind == OpKind::TaskSet)
+            .collect();
+        assert_eq!(reassigned.len(), 2, "ordinary task.set ops, one per task");
+        assert!(
+            reassigned
+                .iter()
+                .all(|op| op.actor.as_bytes() == PERSON.as_bytes()
+                    && ops.iter().all(|earlier| earlier.hlc < op.hlc))
+        );
+        assert_eq!(
+            reassign_tasks(&view, PERSON, &BTreeSet::from([OLD]), adopter()).expect("again"),
+            Vec::new(),
+            "nothing is left to reassign"
+        );
     }
 
     #[test]
