@@ -80,7 +80,7 @@ doc:
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
 wasm-check:
-    cargo check --target wasm32-unknown-unknown -p tracker-core -p tracker-crypto
+    cargo check --target wasm32-unknown-unknown -p tracker-core -p tracker-crypto --features tracker-crypto/sharing
 
 # Enforce the crate dependency rules in docs/architecture.md §4.1.
 crate-deps:

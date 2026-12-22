@@ -24,6 +24,10 @@ ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-pro
 uuid = { version = "1.29.3", default-features = false, features = ["std", "v7"] }
 zeroize = "1.9.2"
 
+[features]
+# Sharing projects between accounts; it adds the key encapsulation.
+sharing = ["tracker-crypto/sharing"]
+
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7.0"
 

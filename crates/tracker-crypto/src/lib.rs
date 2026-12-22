@@ -2,12 +2,16 @@
 //! on no other workspace crate; see `docs/sync-encryption.md`.
 
 mod aead;
+#[cfg(feature = "sharing")]
+mod kem;
 mod keyring;
 mod keys;
 mod phrase;
 mod random;
 
 pub use aead::OpenError;
+#[cfg(feature = "sharing")]
+pub use kem::{Encapsulated, KemAlgorithm, KemError, KemPublicKey, KemSeed, KemSharedSecret};
 pub use keyring::{KeyringError, KeyringRecord};
 pub use keys::{
     AccountSecrets, DeviceSigningKey, EpochOverflow, InvalidSignature, KeyEpoch, KeyringKey,

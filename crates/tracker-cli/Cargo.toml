@@ -43,9 +43,11 @@ zeroize = { version = "1", optional = true }
 
 [features]
 # Sync, the daemon and their commands. Without it the binary is local-only
-# and has no crypto or network code. A future `sharing` feature implies it.
-default = ["sync", "tui"]
+# and has no crypto or network code.
+default = ["sharing", "sync", "tui"]
 sync = ["dep:tracker-sync", "dep:rpassword", "dep:zeroize"]
+# Sharing projects between accounts (docs/2026-12-21-sharing-design.md).
+sharing = ["sync", "tracker-sync/sharing"]
 # The terminal UI: `tracker tui` and the `tracker-tui` binary.
 tui = ["dep:tracker-tui"]
 

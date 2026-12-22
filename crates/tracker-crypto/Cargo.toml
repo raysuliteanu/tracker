@@ -17,8 +17,18 @@ hkdf = "0.13"
 hmac = "0.13"
 sha2 = "0.11"
 thiserror = "2.0.21"
+# Pinned: KEM algorithm 01 is X-Wing as revision 06 of the draft specifies,
+# which this version implements (docs/sync-encryption.md, "Key encapsulation").
+x-wing = { version = "=0.1.1", default-features = false, features = ["zeroize"], optional = true }
 zeroize = "1"
 
 [dev-dependencies]
+# The version x-wing uses, for the NIST ML-KEM-768 vectors.
+ml-kem = { version = "=0.3.8", default-features = false, features = ["hazmat"] }
 proptest = "1.12.0"
+serde_json = "1.0.157"
 tracker-proto = { path = "../tracker-proto" }
+
+[features]
+# The key encapsulation for sharing (docs/2026-12-21-sharing-design.md).
+sharing = ["dep:x-wing"]
