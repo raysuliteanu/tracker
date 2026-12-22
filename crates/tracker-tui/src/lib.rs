@@ -14,7 +14,7 @@ mod modal;
 mod theme;
 mod ui;
 
-use std::io::IsTerminal as _;
+use std::{io::IsTerminal as _, time::Instant};
 
 use ratatui::crossterm::{
     event::{self, DisableMouseCapture, EnableMouseCapture},
@@ -28,8 +28,8 @@ pub use app::App;
 pub const MIN_WIDTH: u16 = 100;
 pub const MIN_HEIGHT: u16 = 24;
 
-/// How long to wait for input before checking the store for outside changes.
-const POLL: std::time::Duration = std::time::Duration::from_millis(500);
+/// How often to check the store for outside changes, however busy input is.
+const REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Runs the TUI until the user quits. Refuses to start without a terminal,
 /// since scripts should use the CLI (AC-22).
@@ -51,6 +51,7 @@ pub fn run() -> anyhow::Result<()> {
     let mut terminal = ratatui::try_init()?;
     execute!(std::io::stdout(), EnableMouseCapture)?;
     let result = (|| -> anyhow::Result<()> {
+        let mut draw = true;
         while !app.should_quit() {
             if let Some(notes) = app.wants_editor() {
                 // The editor needs the terminal back; no write lock is held.
@@ -61,15 +62,14 @@ pub fn run() -> anyhow::Result<()> {
                 execute!(std::io::stdout(), EnableMouseCapture)?;
                 terminal.clear()?;
                 app.finish_editor(result);
+                draw = true;
             }
-            app.area = terminal.size()?.into();
-            terminal.draw(|frame| ui::render(frame, &app))?;
-            if event::poll(POLL)? {
-                app.handle(event::read()?)?;
-            } else if let Err(error) = app.refresh_if_changed() {
-                // Shown rather than fatal, so a busy store does not end the TUI.
-                app.message = Some(app::Message::Error(format!("{error:#}")));
+            if draw {
+                app.area = terminal.size()?.into();
+                terminal.draw(|frame| ui::render(frame, &app))?;
             }
+            draw = event::poll(app.until_check(Instant::now()))? && app.handle(event::read()?)?;
+            draw |= app.check_if_due(Instant::now());
         }
         Ok(())
     })();

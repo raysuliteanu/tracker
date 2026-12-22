@@ -177,6 +177,9 @@ pub struct App {
     /// The store's `data_version` when last read; another process's write
     /// changes it.
     data_version: i64,
+    /// When the store is next checked for outside changes; input does not
+    /// postpone it.
+    next_check: std::time::Instant,
     quit: bool,
 }
 
@@ -241,6 +244,7 @@ impl App {
             filters: Filters::default(),
             theme: crate::theme::Theme::default(),
             data_version: 0,
+            next_check: std::time::Instant::now() + crate::REFRESH_INTERVAL,
             quit: false,
         };
         app.reload()?;
@@ -396,6 +400,25 @@ impl App {
         Ok(true)
     }
 
+    /// How long the event loop may wait for input before the next check.
+    pub fn until_check(&self, now: std::time::Instant) -> std::time::Duration {
+        self.next_check.saturating_duration_since(now)
+    }
+
+    /// Checks for outside changes if the interval has passed since the last
+    /// check. Returns whether the screen needs drawing. An error is shown
+    /// rather than returned, so a busy store does not end the TUI.
+    pub fn check_if_due(&mut self, now: std::time::Instant) -> bool {
+        if now < self.next_check {
+            return false;
+        }
+        self.next_check = now + crate::REFRESH_INTERVAL;
+        self.refresh_if_changed().unwrap_or_else(|error| {
+            self.message = Some(Message::Error(format!("{error:#}")));
+            true
+        })
+    }
+
     pub fn selected_task(&self) -> Option<TaskId> {
         self.rows.get(self.row).map(|row| row.task)
     }
@@ -408,12 +431,27 @@ impl App {
         self.row = self.row.min(self.rows.len().saturating_sub(1));
     }
 
-    pub fn handle(&mut self, event: Event) -> anyhow::Result<()> {
+    /// Applies `event`. Returns whether the screen may have changed, so that
+    /// events it ignores, such as each movement of the pointer, draw nothing.
+    pub fn handle(&mut self, event: Event) -> anyhow::Result<bool> {
         match event {
-            Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key),
-            Event::Mouse(mouse) if self.modal.is_none() && !self.help => self.handle_mouse(mouse),
-            _ => Ok(()),
+            Event::Key(key) if key.kind == KeyEventKind::Press => self.handle_key(key)?,
+            Event::Mouse(mouse)
+                if self.modal.is_none()
+                    && !self.help
+                    && matches!(
+                        mouse.kind,
+                        MouseEventKind::Down(MouseButton::Left)
+                            | MouseEventKind::ScrollDown
+                            | MouseEventKind::ScrollUp
+                    ) =>
+            {
+                self.handle_mouse(mouse)?;
+            }
+            Event::Resize(..) => {}
+            _ => return Ok(false),
         }
+        Ok(true)
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> anyhow::Result<()> {
@@ -717,6 +755,65 @@ pub(crate) mod tests {
         .expect("add task");
         assert!(app.refresh_if_changed().expect("poll"));
         assert_eq!(app.rows.len(), 1);
+    }
+
+    #[test]
+    fn steady_input_does_not_postpone_the_check_for_outside_changes() {
+        let (dir, mut app) = app();
+        let start = std::time::Instant::now();
+        let store = tracker_store::Store::open(dir.path().join("tracker.db")).expect("store");
+        let mut other = Context::with_store(store);
+        tracker_app::tasks::add_task(
+            &mut other,
+            tracker_app::tasks::NewTask {
+                project: Some("Inbox".to_owned()),
+                title: "From the CLI".to_owned(),
+                ..Default::default()
+            },
+        )
+        .expect("add task");
+        // A key every 100 ms, faster than the interval, as a held key sends.
+        let step = std::time::Duration::from_millis(100);
+        let mut now = start;
+        assert!(!app.check_if_due(now), "not due yet");
+        while now < start + crate::REFRESH_INTERVAL {
+            assert!(app.until_check(now) <= crate::REFRESH_INTERVAL);
+            app.handle(Event::Key(KeyEvent::from(KeyCode::Char('j'))))
+                .expect("key");
+            now += step;
+            app.check_if_due(now);
+        }
+        assert_eq!(app.rows.len(), 1, "the outside change shows");
+        assert_eq!(app.until_check(now), crate::REFRESH_INTERVAL);
+    }
+
+    #[test]
+    fn only_events_that_may_change_the_screen_ask_for_a_draw() {
+        let (_dir, mut app) = app();
+        app.area = ratatui::layout::Rect::new(0, 0, 100, 24);
+        let mut mouse = |kind| {
+            app.handle(Event::Mouse(MouseEvent {
+                kind,
+                column: 40,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            }))
+            .expect("mouse")
+        };
+        assert!(!mouse(MouseEventKind::Moved), "pointer movement");
+        assert!(!mouse(MouseEventKind::Drag(MouseButton::Left)));
+        assert!(mouse(MouseEventKind::Down(MouseButton::Left)), "a click");
+        assert!(mouse(MouseEventKind::ScrollDown), "the wheel");
+        assert!(mouse(MouseEventKind::ScrollUp), "the wheel");
+        let mut release = KeyEvent::from(KeyCode::Char('j'));
+        release.kind = KeyEventKind::Release;
+        assert!(!app.handle(Event::Key(release)).expect("release"));
+        assert!(!app.handle(Event::FocusGained).expect("focus"));
+        assert!(
+            app.handle(Event::Key(KeyEvent::from(KeyCode::Char('j'))))
+                .expect("key")
+        );
+        assert!(app.handle(Event::Resize(120, 40)).expect("resize"));
     }
 
     fn type_text(app: &mut App, text: &str) {
