@@ -67,11 +67,13 @@ impl Transport for HttpTransport {
                 }
                 call.call()
             }
-            Method::Post => {
-                let mut call = self
-                    .agent
-                    .post(&url)
-                    .header("Content-Type", "application/json");
+            Method::Post | Method::Put => {
+                let call = if request.method == Method::Put {
+                    self.agent.put(&url)
+                } else {
+                    self.agent.post(&url)
+                };
+                let mut call = call.header("Content-Type", "application/json");
                 if let Some(token) = &token {
                     call = call.header("Authorization", token);
                 }

@@ -30,6 +30,19 @@ impl<T: Transport + ?Sized> Relay<'_, T> {
         self.call(Method::Post, path, Some(body), token)
     }
 
+    #[cfg(feature = "sharing")]
+    pub fn put<B: Serialize, R: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        token: Option<&SessionToken>,
+    ) -> Result<R, SyncError> {
+        let body = serde_json::to_vec(body).map_err(|error| {
+            SyncError::InvalidResponse(format!("cannot encode a request: {error}"))
+        })?;
+        self.call(Method::Put, path, Some(body), token)
+    }
+
     fn call<R: DeserializeOwned>(
         &self,
         method: Method,

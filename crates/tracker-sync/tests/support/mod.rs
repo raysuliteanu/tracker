@@ -33,6 +33,8 @@ pub struct InProcess {
     runtime: std::sync::Arc<tokio::runtime::Runtime>,
     router: Router,
     storage: SqliteStorage,
+    /// Whether `Info` reports sharing; see `with_sharing`.
+    sharing: bool,
 }
 
 impl InProcess {
@@ -60,7 +62,16 @@ impl InProcess {
             runtime: std::sync::Arc::new(runtime),
             router: router(storage.clone(), config),
             storage,
+            sharing: false,
         }
+    }
+
+    /// The same relay, reporting `sharing: true` in `Info`. The relay serves
+    /// the key bundle routes already, but reports sharing only once every
+    /// sharing route is served (TRK-210), so tests turn it on here.
+    pub fn with_sharing(mut self) -> Self {
+        self.sharing = true;
+        self
     }
 
     /// The same relay, seeing every request come from one address, so its
@@ -95,6 +106,7 @@ impl Transport for InProcess {
             .method(match request.method {
                 Method::Get => "GET",
                 Method::Post => "POST",
+                Method::Put => "PUT",
             })
             .uri(&request.path);
         if let Some(token) = request.token {
@@ -110,6 +122,8 @@ impl Transport for InProcess {
             }
             None => Body::empty(),
         };
+        let info = request.path == "/v1/info";
+        let sharing = self.sharing;
         let http_request = builder.body(body).expect("request");
         let router = self.router.clone();
         self.runtime.block_on(async move {
@@ -124,10 +138,15 @@ impl Transport for InProcess {
                 .get("x-request-id")
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
-            let body = to_bytes(response.into_body(), usize::MAX)
+            let mut body = to_bytes(response.into_body(), usize::MAX)
                 .await
                 .expect("body")
                 .to_vec();
+            if info && sharing && status == 200 {
+                let mut json: serde_json::Value = serde_json::from_slice(&body).expect("Info");
+                json["sharing"] = serde_json::Value::Bool(true);
+                body = serde_json::to_vec(&json).expect("Info");
+            }
             Ok(Response {
                 status,
                 body,

@@ -30,6 +30,12 @@ use crate::{
     relay::Relay,
 };
 
+#[cfg(feature = "sharing")]
+mod sharing;
+
+#[cfg(feature = "sharing")]
+pub use sharing::{BundleError, PublishedBundle, SharingError, VerifiedBundle};
+
 /// What a push did. Ops over the relay's size limit stay in the outbox, and
 /// ops in conflict are no longer retried.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -740,35 +746,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             if proposals.is_empty() {
                 return Ok(adoption);
             }
-            let mut head = self.cursor(&self.keyring_stream)?.seq;
-            for proposal in &proposals {
-                let envelope = parse_envelope(&proposal.envelope)?;
-                let push = Push {
-                    envelopes: vec![envelope],
-                    if_head: Some(
-                        Sequence::new(head)
-                            .ok_or(SyncError::Keyring("head out of range".to_owned()))?,
-                    ),
-                };
-                let path = format!("/v1/streams/{}/ops", self.keyring_stream);
-                match self
-                    .authorized(|token| self.relay.post::<_, PushResult>(&path, &push, Some(token)))
-                {
-                    Ok(result) => {
-                        if let Some(entry) = result.entries.first() {
-                            head = entry.seq.get();
-                        }
-                    }
-                    // Another device appended first; pull and look again.
-                    Err(SyncError::Rejected {
-                        code: ErrorCode::HeadChanged,
-                        ..
-                    }) => break,
-                    Err(error) => return Err(error),
-                }
-            }
-            // A proposal counts only once a pull confirms it.
-            self.pull_keyring()?;
+            self.append_proposals(&proposals)?;
         }
         self.drop_settled_proposals()?;
         if self
@@ -780,6 +758,41 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             return Err(SyncError::Busy);
         }
         Ok(adoption)
+    }
+
+    /// Appends proposals to the keyring, each on the head this device last
+    /// pulled, then pulls. A proposal counts only once a pull confirms it; one
+    /// that lost a race to another device is settled by the next
+    /// `drop_settled_proposals`.
+    fn append_proposals(&mut self, proposals: &[KeyringEntry]) -> Result<(), SyncError> {
+        let mut head = self.cursor(&self.keyring_stream)?.seq;
+        for proposal in proposals {
+            let envelope = parse_envelope(&proposal.envelope)?;
+            let push = Push {
+                envelopes: vec![envelope],
+                if_head: Some(
+                    Sequence::new(head)
+                        .ok_or(SyncError::Keyring("head out of range".to_owned()))?,
+                ),
+            };
+            let path = format!("/v1/streams/{}/ops", self.keyring_stream);
+            match self
+                .authorized(|token| self.relay.post::<_, PushResult>(&path, &push, Some(token)))
+            {
+                Ok(result) => {
+                    if let Some(entry) = result.entries.first() {
+                        head = entry.seq.get();
+                    }
+                }
+                // Another device appended first; pull and look again.
+                Err(SyncError::Rejected {
+                    code: ErrorCode::HeadChanged,
+                    ..
+                }) => break,
+                Err(error) => return Err(error),
+            }
+        }
+        self.pull_keyring()
     }
 
     /// Adopts the account's person ID and Inbox once the keyring confirms them,
@@ -889,7 +902,9 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     self.keyring.latest(&project_id).is_some()
                 }
                 KeyringRecord::AccountIdentity { .. } => self.keyring.identity().is_some(),
-                KeyringRecord::Unknown { .. } => true,
+                KeyringRecord::Unknown { record_type, body } => {
+                    self.keyring.settles_unknown(record_type, &body)
+                }
             };
             if settled {
                 self.store.drop_keyring_proposal(&entry.record_id)?;

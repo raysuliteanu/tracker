@@ -14,6 +14,8 @@ mod secrets;
 mod transport;
 
 pub use daemon::{DaemonSettings, SyncOutcome, run_daemon, run_daemon_with_wake, sync_once};
+#[cfg(feature = "sharing")]
+pub use engine::{BundleError, PublishedBundle, SharingError, VerifiedBundle};
 pub use engine::{PullReport, PushReport, SyncEngine, TooLarge};
 pub use enroll::{Enroll, create_account, join_account};
 pub use error::SyncError;
@@ -28,5 +30,7 @@ pub use secrets::{
     UnknownBackend,
 };
 pub use tracker_crypto::RecoveryPhrase;
+#[cfg(feature = "sharing")]
+pub use tracker_proto::{InvalidShareCode, ShareCode};
 pub use tracker_proto::{InviteCode, Origin};
 pub use transport::{Method, Request, Response, Transport, TransportError};

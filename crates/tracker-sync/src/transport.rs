@@ -8,6 +8,7 @@ use tracker_proto::SessionToken;
 pub enum Method {
     Get,
     Post,
+    Put,
 }
 
 /// One protocol request. `path` includes the query; the transport adds the

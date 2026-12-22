@@ -5,7 +5,11 @@
 use std::collections::BTreeMap;
 
 use thiserror::Error;
+#[cfg(feature = "sharing")]
+use tracker_crypto::{KemAlgorithm, KemSeed, SharingRecord};
 use tracker_crypto::{KeyEpoch, KeyringRecord, ProjectKey};
+#[cfg(feature = "sharing")]
+use zeroize::Zeroizing;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum KeyringConflict {
@@ -21,6 +25,14 @@ pub enum KeyringConflict {
     EpochGap,
     #[error("the account has two different identities")]
     IdentityChanged,
+    /// Two type `03` records with one `alg` and different seeds.
+    #[cfg(feature = "sharing")]
+    #[error("the account has two different encryption keys for one algorithm")]
+    EncryptionKeyChanged,
+    /// A record of a sharing type whose body is malformed.
+    #[cfg(feature = "sharing")]
+    #[error("a sharing record in the keyring is malformed")]
+    Malformed,
 }
 
 struct ProjectKeys {
@@ -35,6 +47,13 @@ pub(crate) struct KeyringState {
     projects: BTreeMap<[u8; 16], ProjectKeys>,
     streams: BTreeMap<[u8; 32], [u8; 16]>,
     identity: Option<([u8; 16], [u8; 16])>,
+    /// Type `03`: the account's encryption key seeds, one per `alg`.
+    #[cfg(feature = "sharing")]
+    encryption_seeds: BTreeMap<KemAlgorithm, KemSeed>,
+    /// Type `03` records of an `alg` this version does not support: kept,
+    /// skipped and reported.
+    #[cfg(feature = "sharing")]
+    unsupported_seeds: BTreeMap<u8, Zeroizing<Vec<u8>>>,
 }
 
 impl KeyringState {
@@ -44,6 +63,10 @@ impl KeyringState {
             projects: BTreeMap::new(),
             streams: BTreeMap::new(),
             identity: None,
+            #[cfg(feature = "sharing")]
+            encryption_seeds: BTreeMap::new(),
+            #[cfg(feature = "sharing")]
+            unsupported_seeds: BTreeMap::new(),
         }
     }
 
@@ -69,9 +92,84 @@ impl KeyringState {
                     Ok(())
                 }
             },
+            #[cfg(feature = "sharing")]
+            KeyringRecord::Unknown { record_type, body } => {
+                self.apply_sharing_record(record_type, &body)
+            }
             // Kept by the store, and skipped here until a version understands it.
+            #[cfg(not(feature = "sharing"))]
             KeyringRecord::Unknown { .. } => Ok(()),
         }
+    }
+
+    /// Applies the sharing types that this version reads: `03` so far. A
+    /// second `03` with the same bytes is harmless; one with the same `alg`
+    /// that differs is a conflict. Other types stay skipped.
+    #[cfg(feature = "sharing")]
+    fn apply_sharing_record(
+        &mut self,
+        record_type: u8,
+        body: &[u8],
+    ) -> Result<(), KeyringConflict> {
+        match SharingRecord::decode(record_type, body) {
+            Ok(Some(SharingRecord::EncryptionSeed(seed))) => {
+                match self.encryption_seeds.get(&seed.alg()) {
+                    Some(known) if known.expose() == seed.expose() => Ok(()),
+                    Some(_) => Err(KeyringConflict::EncryptionKeyChanged),
+                    None => {
+                        self.encryption_seeds.insert(seed.alg(), seed);
+                        Ok(())
+                    }
+                }
+            }
+            Ok(Some(SharingRecord::UnsupportedEncryptionSeed { alg, seed })) => {
+                match self.unsupported_seeds.get(&alg) {
+                    Some(known) if **known == *seed => Ok(()),
+                    Some(_) => Err(KeyringConflict::EncryptionKeyChanged),
+                    None => {
+                        self.unsupported_seeds.insert(alg, seed);
+                        Ok(())
+                    }
+                }
+            }
+            // Types `04` to `07` are read by later versions of this client.
+            Ok(Some(_) | None) => Ok(()),
+            Err(_) => Err(KeyringConflict::Malformed),
+        }
+    }
+
+    /// Whether the confirmed keyring makes a waiting proposal of a type that
+    /// `KeyringRecord` does not know unnecessary. A type `03` proposal is
+    /// settled once a seed for its `alg` is confirmed, as after another device
+    /// won the race; any other is dropped, as before.
+    pub fn settles_unknown(&self, record_type: u8, body: &[u8]) -> bool {
+        #[cfg(feature = "sharing")]
+        if let Ok(Some(SharingRecord::EncryptionSeed(seed))) =
+            SharingRecord::decode(record_type, body)
+        {
+            return self.encryption_seeds.contains_key(&seed.alg());
+        }
+        let _ = (record_type, body);
+        true
+    }
+
+    /// The account's confirmed encryption key seed for `alg`.
+    #[cfg(feature = "sharing")]
+    pub fn encryption_seed(&self, alg: KemAlgorithm) -> Option<&KemSeed> {
+        self.encryption_seeds.get(&alg)
+    }
+
+    /// Every confirmed seed of a supported `alg`, in ascending order of `alg`.
+    #[cfg(feature = "sharing")]
+    pub fn encryption_seeds(&self) -> impl Iterator<Item = &KemSeed> {
+        self.encryption_seeds.values()
+    }
+
+    /// The `alg` of each confirmed type `03` record that this version does
+    /// not support.
+    #[cfg(feature = "sharing")]
+    pub fn unsupported_seed_algs(&self) -> Vec<u8> {
+        self.unsupported_seeds.keys().copied().collect()
     }
 
     fn apply_project_key(
@@ -251,5 +349,46 @@ mod tests {
         );
         assert!(state.latest(&[1; 16]).is_none());
         assert_eq!(state.identity(), None);
+    }
+
+    #[cfg(feature = "sharing")]
+    fn seed(alg: u8, byte: u8, length: usize) -> KeyringRecord {
+        KeyringRecord::Unknown {
+            record_type: 3,
+            body: [vec![alg], vec![byte; length]].concat().into(),
+        }
+    }
+
+    #[cfg(feature = "sharing")]
+    #[test]
+    fn encryption_seeds_follow_the_type_03_rules() {
+        use tracker_crypto::KemAlgorithm;
+
+        let mut state = state(vec![seed(1, 7, 32), seed(9, 5, 40)]);
+        assert_eq!(state.apply(seed(1, 7, 32)), Ok(()), "a repeat is harmless");
+        assert_eq!(state.apply(seed(9, 5, 40)), Ok(()));
+        assert_eq!(
+            state
+                .encryption_seed(KemAlgorithm::XWing)
+                .map(|seed| seed.expose().to_vec()),
+            Some(vec![7; 32])
+        );
+        assert_eq!(state.unsupported_seed_algs(), vec![9], "kept and reported");
+        assert_eq!(
+            state.apply(seed(1, 8, 32)),
+            Err(KeyringConflict::EncryptionKeyChanged)
+        );
+        assert_eq!(state.apply(seed(1, 7, 31)), Err(KeyringConflict::Malformed));
+    }
+
+    #[cfg(feature = "sharing")]
+    #[test]
+    fn a_seed_proposal_is_settled_once_a_seed_for_its_alg_is_confirmed() {
+        let mut state = state(vec![]);
+        let body = [vec![1], vec![7; 32]].concat();
+        assert!(!state.settles_unknown(3, &body));
+        state.apply(seed(1, 8, 32)).expect("seed");
+        assert!(state.settles_unknown(3, &body), "another device won");
+        assert!(state.settles_unknown(9, &[1]), "other types are dropped");
     }
 }
