@@ -457,12 +457,20 @@ sender's stored bytes. `DELETE` of an unknown `id` succeeds.
 repaired is reported and skipped, and the others continue; the command exits
 non-zero if any was skipped. After the steps for the device's own account:
 
-1. **Owner and members.** For each shared project whose owning account exists
-   on the relay, pull the roster from 0. Append the verified entries that the
-   relay lacks, unchanged and in order, after registering the owner's devices
-   that signed them from their stored records. A verified entry that conflicts
-   with the relay's stops that project. Whoever holds the longest chain restores
-   it, so an owner's device with fewer entries cannot fork it.
+1. **Owner, and members the relay still lists.** For each shared project whose
+   owning account exists on the relay, pull the roster from 0 and compare it
+   with the verified entries, entry by entry; a relay entry that differs from a
+   verified one stops that project. Append the verified entries that the relay
+   lacks, unchanged and in order, with the compare-and-append condition, after
+   registering the owner's devices that signed them from their stored records.
+   Whoever holds the longest chain restores it, so an owner's device with fewer
+   entries cannot fork it. A member may register the owner's devices only while
+   the relay's roster lists it, and may append only while that roster lists it
+   or when the next entry is the one that adds it ([Access](#access)). So if the
+   relay lost the roster up to the member's own entry, lost it entirely, or
+   forgot an owner's device that signed the entries, the member restores
+   nothing: it reports that the project waits for its owner's repair, and skips
+   it. Once the owner's repair has run, the member's repair restores the rest.
 2. **Owner and members.** For each shared project whose roster and owning
    account exist on the relay: register the devices of co-members whose
    envelopes the device holds and that the relay has forgotten; pull the stream
@@ -470,12 +478,15 @@ non-zero if any was skipped. After the steps for the device's own account:
    owner's devices only, seal and push the account's own ops that have no kept
    envelope.
 3. **Member whose project is missing.** If the owning account is not on the
-   relay, report that the project waits for its owner's repair, and
-   skip it. A member's account that the relay has lost is created again by that
+   relay, or step 1 leaves a member nothing it may restore, report that the
+   project waits for its owner's repair, and skip it. A member's account that the relay has lost is created again by that
    member's own repair; until then others skip its envelopes and report them.
 
-The owner's repair also publishes the key bundle again and posts pending
-invitations again. Every step is idempotent, so the people involved can run
+The owner's repair also publishes the key bundle again if the relay has none, and
+posts pending invitations again. Only the device that sealed an invitation posts
+it again, since the relay requires the invitation's `device` to be the bearer's;
+an invitation the invitee declined comes back this way, because the sender
+cannot read the invitee's mailbox. Every step is idempotent, so the people involved can run
 repair in any order and again. `tracker sync repair --relay` is refused, before any request, while
 the store holds a shared project; the message names the projects.
 
