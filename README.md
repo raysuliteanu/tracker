@@ -80,6 +80,7 @@ number, such as `INBOX-1`.
 - [Architecture](ARCHITECTURE.md): how Tracker is built, with diagrams.
 - [Security](SECURITY.md): what is protected and from whom, for users and for
   reviewers, and how to report a vulnerability.
+- [Privacy](PRIVACY.md): what data exists, where, and who can see it.
 - [Glossary](docs/glossary.md): the project's terms and the standards behind
   them.
 - [Self-hosting a sync relay](docs/self-hosting.md).

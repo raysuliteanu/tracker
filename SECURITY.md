@@ -7,6 +7,8 @@ is specified, implemented and tested.
   software, but not cryptography.
 - [Part 2](#part-2-for-reviewers) is for people who want to check the design
   and the code.
+- [PRIVACY.md](PRIVACY.md) covers who can see what, including the people you
+  share a project with.
 - Terms are defined in the [glossary](docs/glossary.md), which also links to
   the standards behind them.
 
