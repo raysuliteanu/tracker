@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use tracker_proto::{Error, ErrorCode};
 
@@ -27,8 +27,8 @@ pub use postgres::PostgresStorage;
 pub use settings::{Command, Database, ProxyNetwork, Settings, USAGE, wants_help};
 pub use sqlite::SqliteStorage;
 pub use storage::{
-    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, RosterPage,
-    RosterQuota, Storage, StorageError, StoredAccount, StreamPage,
+    ChallengeUse, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota, Registered,
+    RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage,
 };
 
 /// The relay's routes, serving `storage` as `config` describes.
@@ -80,6 +80,12 @@ pub fn router<S: Storage + Clone + 'static>(storage: S, config: Config) -> Route
                 .post(api::roster_push::<S>)
                 .layer(DefaultBodyLimit::max(api::MAX_ROSTER_PUSH_BYTES)),
         )
+        .route(
+            "/v1/accounts/{account}/mailbox",
+            post(api::post_invitation::<S>).layer(DefaultBodyLimit::max(api::MAX_INVITATION_BYTES)),
+        )
+        .route("/v1/mailbox", get(api::mailbox::<S>))
+        .route("/v1/mailbox/{id}", delete(api::delete_invitation::<S>))
         .fallback(not_found)
         // Room for a full batch as base64 JSON.
         .layer(DefaultBodyLimit::max(body_limit))

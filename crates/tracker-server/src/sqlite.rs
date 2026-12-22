@@ -10,16 +10,17 @@ use std::{
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
-    Entry, Envelope, EnvelopeSignature, KeyBundle, RosterAccount, RosterChain, RosterEntry,
-    Sequence, StreamId, SyncAccountId, WireOpId,
+    Entry, Envelope, EnvelopeSignature, Invitation, InvitationId, KeyBundle, RosterAccount,
+    RosterChain, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
-    BundlePut, ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered,
-    RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage, Usage, action_from,
-    action_name, backend, charge, charge_bytes, check_unique_op_ids, count_from_db, fixed, from_db,
-    kind_from, new_bytes, plan_append, plan_bundle_put, resumed_roster, roster_entry_bytes,
-    stored_bundle, stored_roster_account, stored_roster_entry, time_to_db, to_db,
+    BundlePut, ChallengeUse, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota,
+    Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage, Usage,
+    action_from, action_name, backend, charge, charge_bytes, check_unique_op_ids, count_from_db,
+    fixed, from_db, invitation_bytes, kind_from, new_bytes, plan_append, plan_bundle_put,
+    recharge_bytes, resumed_roster, roster_entry_bytes, stored_bundle, stored_invitation,
+    stored_roster_account, stored_roster_entry, time_to_db, to_db,
 };
 
 /// Applied in order, by `PRAGMA user_version`, and never edited once released.
@@ -141,6 +142,23 @@ CREATE TABLE roster_members (
     FOREIGN KEY (owner_id, stream_id, idx) REFERENCES roster_entries
 );
 CREATE INDEX roster_members_account ON roster_members (account_id);
+"#,
+    r#"
+CREATE TABLE invitations (
+    sender_id BLOB NOT NULL REFERENCES accounts,
+    stream_id BLOB NOT NULL,
+    recipient_id BLOB NOT NULL REFERENCES accounts,
+    invitation_id BLOB NOT NULL,
+    v INTEGER NOT NULL,
+    alg INTEGER NOT NULL,
+    device BLOB NOT NULL,
+    kem_ct BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    sig BLOB NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (sender_id, stream_id, recipient_id),
+    UNIQUE (recipient_id, invitation_id)
+);
 "#,
 ];
 
@@ -1127,6 +1145,217 @@ impl Storage for SqliteStorage {
         })
         .await
     }
+
+    async fn post_invitation(
+        &self,
+        invitation: &Invitation,
+        limits: MailboxQuota,
+    ) -> Result<Invitation, StorageError> {
+        let invitation = invitation.clone();
+        self.run(move |connection| {
+            // The write lock orders posts, deletions and the checks below
+            // across processes.
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let (sender, recipient) = (invitation.from, invitation.to);
+            let (stored_bytes, sent): (i64, i64) = transaction
+                .query_row(
+                    "SELECT stored_bytes,
+                        (SELECT COUNT(*) FROM invitations WHERE sender_id = ?1)
+                     FROM accounts WHERE account_id = ?1",
+                    [sender.as_bytes()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(backend)?
+                .ok_or(StorageError::NotFound)?;
+            let stored = invitation_where(
+                &transaction,
+                "sender_id = ?1 AND stream_id = ?2 AND recipient_id = ?3",
+                params![
+                    sender.as_bytes(),
+                    invitation.stream.as_bytes(),
+                    recipient.as_bytes()
+                ],
+            )?;
+            if let Some(stored) = &stored
+                && stored.id == invitation.id
+            {
+                return Ok(stored.clone());
+            }
+            let held = invitation_where(
+                &transaction,
+                "recipient_id = ?1 AND invitation_id = ?2",
+                params![recipient.as_bytes(), invitation.id.as_bytes()],
+            )?;
+            if held.is_some() {
+                return Err(StorageError::IdentityConflict);
+            }
+            if stored.is_none() && count_from_db(sent) >= u64::from(limits.max_invitations) {
+                return Err(StorageError::QuotaExceeded);
+            }
+            let stored_bytes = recharge_bytes(
+                count_from_db(stored_bytes),
+                stored.as_ref().map_or(0, invitation_bytes),
+                invitation_bytes(&invitation),
+                limits.quota,
+            )?;
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = ?2 WHERE account_id = ?1",
+                    params![sender.as_bytes(), time_to_db(stored_bytes)],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "INSERT INTO invitations
+                        (sender_id, stream_id, recipient_id, invitation_id, v, alg, device,
+                         kem_ct, ciphertext, sig)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     ON CONFLICT (sender_id, stream_id, recipient_id) DO UPDATE SET
+                        invitation_id = excluded.invitation_id,
+                        v = excluded.v,
+                        alg = excluded.alg,
+                        device = excluded.device,
+                        kem_ct = excluded.kem_ct,
+                        ciphertext = excluded.ciphertext,
+                        sig = excluded.sig,
+                        created_at = unixepoch()",
+                    params![
+                        sender.as_bytes(),
+                        invitation.stream.as_bytes(),
+                        recipient.as_bytes(),
+                        invitation.id.as_bytes(),
+                        invitation.v,
+                        invitation.alg.get(),
+                        invitation.device.as_bytes(),
+                        invitation.kem_ct.as_bytes(),
+                        invitation.ciphertext.as_bytes(),
+                        invitation.sig.as_bytes(),
+                    ],
+                )
+                .map_err(|error| {
+                    if is_constraint(&error, rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY) {
+                        StorageError::NotFound
+                    } else {
+                        backend(error)
+                    }
+                })?;
+            transaction.commit().map_err(backend)?;
+            Ok(invitation)
+        })
+        .await
+    }
+
+    async fn mailbox(
+        &self,
+        account: &SyncAccountId,
+        after: Option<&InvitationId>,
+        limit: u32,
+    ) -> Result<Vec<Invitation>, StorageError> {
+        let (account, after) = (*account, after.copied());
+        self.run(move |connection| {
+            let mut statement = connection
+                .prepare(&format!(
+                    "SELECT {INVITATION_COLUMNS} FROM invitations
+                     WHERE recipient_id = ?1 AND (?2 IS NULL OR invitation_id > ?2)
+                     ORDER BY invitation_id LIMIT ?3"
+                ))
+                .map_err(backend)?;
+            statement
+                .query_map(
+                    params![
+                        account.as_bytes(),
+                        after.as_ref().map(|id| id.as_bytes().as_slice()),
+                        limit,
+                    ],
+                    |row| Ok(invitation_from(row)),
+                )
+                .map_err(backend)?
+                .map(|row| row.map_err(backend)?)
+                .collect()
+        })
+        .await
+    }
+
+    async fn delete_invitation(
+        &self,
+        account: &SyncAccountId,
+        id: &InvitationId,
+    ) -> Result<(), StorageError> {
+        let (account, id) = (*account, *id);
+        self.run(move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let Some(stored) = invitation_where(
+                &transaction,
+                "recipient_id = ?1 AND invitation_id = ?2",
+                params![account.as_bytes(), id.as_bytes()],
+            )?
+            else {
+                return Ok(());
+            };
+            transaction
+                .execute(
+                    "DELETE FROM invitations WHERE recipient_id = ?1 AND invitation_id = ?2",
+                    params![account.as_bytes(), id.as_bytes()],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = max(stored_bytes - ?2, 0)
+                     WHERE account_id = ?1",
+                    params![
+                        stored.from.as_bytes(),
+                        time_to_db(invitation_bytes(&stored))
+                    ],
+                )
+                .map_err(backend)?;
+            transaction.commit().map_err(backend)
+        })
+        .await
+    }
+}
+
+/// The columns that [`invitation_from`] reads, in order.
+const INVITATION_COLUMNS: &str = "v, alg, sender_id, recipient_id, stream_id, invitation_id, \
+    device, kem_ct, ciphertext, sig";
+
+fn invitation_from(row: &Row<'_>) -> Result<Invitation, StorageError> {
+    let get = |index| row.get::<_, Vec<u8>>(index).map_err(backend);
+    stored_invitation(
+        row.get(0).map_err(backend)?,
+        row.get(1).map_err(backend)?,
+        [
+            get(2)?,
+            get(3)?,
+            get(4)?,
+            get(5)?,
+            get(6)?,
+            get(7)?,
+            get(8)?,
+            get(9)?,
+        ],
+    )
+}
+
+/// The one invitation that `condition` selects, if any.
+fn invitation_where(
+    connection: &Connection,
+    condition: &str,
+    parameters: impl rusqlite::Params,
+) -> Result<Option<Invitation>, StorageError> {
+    connection
+        .query_row(
+            &format!("SELECT {INVITATION_COLUMNS} FROM invitations WHERE {condition}"),
+            parameters,
+            |row| Ok(invitation_from(row)),
+        )
+        .optional()
+        .map_err(backend)?
+        .transpose()
 }
 
 fn roster_from(

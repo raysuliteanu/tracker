@@ -6,10 +6,11 @@ use std::{collections::HashMap, future::Future};
 
 use thiserror::Error;
 use tracker_proto::{
-    AccountKey, BundleKeys, BundleSignature, Certificate, Challenge, ChallengeRequest, Device,
-    DeviceId, DeviceKey, Entry, Envelope, KeyBundle, PersonId, RosterAccount, RosterChain,
-    RosterEntry, RosterHash, RosterRecordBytes, RosterSignature, Sequence, StreamId, StreamKind,
-    SyncAccountId, WireOpId,
+    AccountKey, BundleKeys, BundleSignature, Certificate, Challenge, ChallengeRequest, Ciphertext,
+    Device, DeviceId, DeviceKey, Entry, Envelope, Invitation, InvitationId, InvitationSignature,
+    KemAlg, KemCiphertext, KeyBundle, PersonId, RosterAccount, RosterChain, RosterEntry,
+    RosterHash, RosterRecordBytes, RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId,
+    WireOpId,
 };
 
 /// An account with its first device and empty keyring, created together.
@@ -86,6 +87,16 @@ pub struct RosterQuota {
     pub max_rosters: u32,
 }
 
+/// The limits that a mailbox post is checked against, in its transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MailboxQuota {
+    /// The sender's stored bytes, which invitations count against.
+    pub quota: Quota,
+    /// The invitations that one sender may have in mailboxes at once; posting
+    /// one more is refused.
+    pub max_invitations: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum StorageError {
     /// A record with this ID exists with different keys, or a key bundle
@@ -97,7 +108,7 @@ pub enum StorageError {
     #[error("the stream's head is not the one the append expected")]
     HeadChanged,
     /// The account has used its stored bytes, its new ops for the hour, its
-    /// devices or its rosters.
+    /// devices, its rosters or its invitations.
     #[error("the account has used its quota")]
     QuotaExceeded,
     #[error("the stream has used every sequence number")]
@@ -327,6 +338,89 @@ pub trait Storage: Send + Sync {
         added: &RosterAccount,
         limits: RosterQuota,
     ) -> impl Future<Output = Result<RosterEntry, StorageError>> + Send;
+
+    /// Puts `invitation` in its recipient's mailbox and returns the invitation
+    /// held there afterwards (docs/sync-wire-protocol.md, "Mailbox"). The
+    /// mailbox keeps one invitation for each sender, stream and recipient: a
+    /// stored one with the same ID is returned unchanged, and one with another
+    /// ID is replaced. An ID that the recipient's mailbox holds for another
+    /// sender or stream is `IdentityConflict`, so an ID names one invitation
+    /// in a mailbox. A missing sender or recipient is `NotFound`.
+    ///
+    /// In one transaction, the change in bytes is charged to the sender under
+    /// `limits.quota`, and a new invitation is admitted only within
+    /// `limits.max_invitations` of the sender (`QuotaExceeded` for either).
+    /// The caller has checked that the sender may post it.
+    fn post_invitation(
+        &self,
+        invitation: &Invitation,
+        limits: MailboxQuota,
+    ) -> impl Future<Output = Result<Invitation, StorageError>> + Send;
+
+    /// Up to `limit` invitations in `account`'s mailbox, in ID order, after
+    /// `after`.
+    fn mailbox(
+        &self,
+        account: &SyncAccountId,
+        after: Option<&InvitationId>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<Invitation>, StorageError>> + Send;
+
+    /// Removes the invitation with `id` from `account`'s mailbox, if there is
+    /// one, and releases its bytes from its sender's usage.
+    fn delete_invitation(
+        &self,
+        account: &SyncAccountId,
+        id: &InvitationId,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
+}
+
+/// The bytes a stored invitation counts against its sender: what is kept
+/// beside the sender, recipient and stream, which place it.
+pub(crate) fn invitation_bytes(invitation: &Invitation) -> u64 {
+    // ID, alg, device, key encapsulation, ciphertext and signature.
+    (32 + 1 + 16 + invitation.kem_ct.as_bytes().len() + invitation.ciphertext.as_bytes().len() + 64)
+        as u64
+}
+
+/// Stored bytes after replacing `released` bytes with `added`, or
+/// `QuotaExceeded` if they grow past `quota`.
+pub(crate) fn recharge_bytes(
+    stored: u64,
+    released: u64,
+    added: u64,
+    quota: Quota,
+) -> Result<u64, StorageError> {
+    if added > released {
+        charge_bytes(stored, added - released, quota)
+    } else {
+        Ok(stored.saturating_sub(released - added))
+    }
+}
+
+/// An invitation from its stored columns: `v`, `alg`, then sender, recipient,
+/// stream, ID, device, key encapsulation, ciphertext and signature.
+pub(crate) fn stored_invitation(
+    v: i64,
+    alg: i64,
+    columns: [Vec<u8>; 8],
+) -> Result<Invitation, StorageError> {
+    let [from, to, stream, id, device, kem_ct, ciphertext, sig] = columns;
+    Ok(Invitation {
+        v: u32::try_from(v).map_err(backend)?,
+        id: InvitationId::from_bytes(fixed(id)?),
+        from: SyncAccountId::from_bytes(fixed(from)?),
+        to: SyncAccountId::from_bytes(fixed(to)?),
+        stream: StreamId::from_bytes(fixed(stream)?),
+        alg: u8::try_from(alg)
+            .ok()
+            .and_then(KemAlg::new)
+            .ok_or_else(|| backend("stored invitation has an invalid alg"))?,
+        device: DeviceId::from_bytes(fixed(device)?),
+        kem_ct: KemCiphertext::try_from(kem_ct).map_err(backend)?,
+        ciphertext: Ciphertext::try_from(ciphertext).map_err(backend)?,
+        sig: InvitationSignature::from_bytes(fixed(sig)?),
+    })
 }
 
 /// The bytes a stored roster entry counts against its owner: what is kept

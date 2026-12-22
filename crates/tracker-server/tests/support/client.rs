@@ -12,9 +12,10 @@ use sha2::{Digest, Sha256};
 use tower::ServiceExt as _;
 use tracker_proto::{
     AccountKey, Action, AuthProof, BundleKey, BundleKeys, BundleSignature, Challenge, Ciphertext,
-    Device, DeviceId, DeviceKey, Envelope, EnvelopeHeader, EnvelopeSignature, KemAlg, KemPublicKey,
-    KeyBundle, Origin, PersonId, RosterEntry, RosterHash, RosterRecord, RosterSignature, Sequence,
-    StreamId, SyncAccountId, WireOpId, device_certificate_frame,
+    Device, DeviceId, DeviceKey, Envelope, EnvelopeHeader, EnvelopeSignature, Invitation,
+    InvitationId, InvitationSignature, KemAlg, KemCiphertext, KemPublicKey, KeyBundle, Origin,
+    PersonId, RosterEntry, RosterHash, RosterRecord, RosterSignature, Sequence, StreamId,
+    SyncAccountId, WireOpId, device_certificate_frame,
 };
 use tracker_server::{Config, SqliteStorage, router};
 
@@ -301,6 +302,56 @@ impl Client {
         let frame = entry.signature_frame().expect("version 1");
         entry.sig = RosterSignature::from_bytes(self.device.sign(&frame).to_bytes());
     }
+}
+
+impl Client {
+    /// An invitation from this account to `to` for `stream`, with ID `id`,
+    /// signed by this device. Its key encapsulation and ciphertext are filler.
+    pub fn invitation(&self, to: SyncAccountId, stream: StreamId, id: u8) -> Invitation {
+        let mut invitation = Invitation {
+            v: 1,
+            id: InvitationId::from_bytes([id; 32]),
+            from: self.account_id(),
+            to,
+            stream,
+            alg: KemAlg::X_WING,
+            device: DeviceId::from_bytes(self.device_id),
+            kem_ct: KemCiphertext::try_from(vec![id; 1120]).expect("kem_ct"),
+            ciphertext: Ciphertext::try_from(vec![id; 64]).expect("ciphertext"),
+            sig: InvitationSignature::from_bytes([0; 64]),
+        };
+        self.sign_invitation(&mut invitation);
+        invitation
+    }
+
+    /// Signs `invitation` again with this device's key, as it stands.
+    pub fn sign_invitation(&self, invitation: &mut Invitation) {
+        let frame = invitation
+            .header()
+            .expect("version 1")
+            .signature_frame(&invitation.kem_ct, &invitation.ciphertext);
+        invitation.sig = InvitationSignature::from_bytes(self.device.sign(&frame).to_bytes());
+    }
+}
+
+pub fn mailbox_uri(account: SyncAccountId) -> String {
+    format!("/v1/accounts/{account}/mailbox")
+}
+
+/// Posts `invitation` to the mailbox of its `to`.
+pub async fn post_invitation(
+    app: &Router,
+    token: &str,
+    invitation: &Invitation,
+) -> (StatusCode, Value) {
+    call(
+        app,
+        "POST",
+        &mailbox_uri(invitation.to),
+        Some(json!(invitation)),
+        Some(token),
+    )
+    .await
 }
 
 pub fn roster_uri(owner: SyncAccountId, stream: StreamId) -> String {

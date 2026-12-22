@@ -6,16 +6,17 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use tokio_postgres::{NoTls, Row, error::SqlState};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
-    Entry, Envelope, EnvelopeSignature, KeyBundle, RosterAccount, RosterChain, RosterEntry,
-    Sequence, StreamId, SyncAccountId, WireOpId,
+    Entry, Envelope, EnvelopeSignature, Invitation, InvitationId, KeyBundle, RosterAccount,
+    RosterChain, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
-    BundlePut, ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered,
-    RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage, Usage, action_from,
-    action_name, backend, charge, charge_bytes, check_unique_op_ids, count_from_db, fixed, from_db,
-    kind_from, new_bytes, plan_append, plan_bundle_put, resumed_roster, roster_entry_bytes,
-    stored_bundle, stored_roster_account, stored_roster_entry, time_to_db, to_db,
+    BundlePut, ChallengeUse, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota,
+    Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage, Usage,
+    action_from, action_name, backend, charge, charge_bytes, check_unique_op_ids, count_from_db,
+    fixed, from_db, invitation_bytes, kind_from, new_bytes, plan_append, plan_bundle_put,
+    recharge_bytes, resumed_roster, roster_entry_bytes, stored_bundle, stored_invitation,
+    stored_roster_account, stored_roster_entry, time_to_db, to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
@@ -145,6 +146,23 @@ CREATE TABLE roster_members (
     FOREIGN KEY (owner_id, stream_id, idx) REFERENCES roster_entries
 );
 CREATE INDEX roster_members_account ON roster_members (account_id);
+"#,
+    r#"
+CREATE TABLE invitations (
+    sender_id BYTEA NOT NULL REFERENCES accounts,
+    stream_id BYTEA NOT NULL,
+    recipient_id BYTEA NOT NULL REFERENCES accounts,
+    invitation_id BYTEA NOT NULL,
+    v BIGINT NOT NULL,
+    alg BIGINT NOT NULL,
+    device BYTEA NOT NULL,
+    kem_ct BYTEA NOT NULL,
+    ciphertext BYTEA NOT NULL,
+    sig BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (sender_id, stream_id, recipient_id),
+    UNIQUE (recipient_id, invitation_id)
+);
 "#,
 ];
 
@@ -1092,6 +1110,227 @@ impl Storage for PostgresStorage {
         transaction.commit().await.map_err(backend)?;
         Ok(entry.clone())
     }
+
+    async fn post_invitation(
+        &self,
+        invitation: &Invitation,
+        limits: MailboxQuota,
+    ) -> Result<Invitation, StorageError> {
+        let sender = invitation.from.as_bytes().as_slice();
+        let recipient = invitation.to.as_bytes().as_slice();
+        let stream = invitation.stream.as_bytes().as_slice();
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        // The sender's row lock orders its posts, and deletions of its
+        // invitations, across instances: for the count and the stored bytes.
+        // Two senders racing for one ID in a mailbox meet at its unique index.
+        let stored_bytes: i64 = transaction
+            .query_opt(
+                "SELECT stored_bytes FROM accounts WHERE account_id = $1 FOR UPDATE",
+                &[&sender],
+            )
+            .await
+            .map_err(backend)?
+            .ok_or(StorageError::NotFound)?
+            .get(0);
+        let stored = invitation_where(
+            &transaction,
+            "sender_id = $1 AND stream_id = $2 AND recipient_id = $3",
+            &[&sender, &stream, &recipient],
+        )
+        .await?;
+        if let Some(stored) = &stored
+            && stored.id == invitation.id
+        {
+            return Ok(stored.clone());
+        }
+        let held = invitation_where(
+            &transaction,
+            "recipient_id = $1 AND invitation_id = $2",
+            &[&recipient, &invitation.id.as_bytes().as_slice()],
+        )
+        .await?;
+        if held.is_some() {
+            return Err(StorageError::IdentityConflict);
+        }
+        if stored.is_none() {
+            let sent: i64 = transaction
+                .query_one(
+                    "SELECT COUNT(*) FROM invitations WHERE sender_id = $1",
+                    &[&sender],
+                )
+                .await
+                .map_err(backend)?
+                .get(0);
+            if count_from_db(sent) >= u64::from(limits.max_invitations) {
+                return Err(StorageError::QuotaExceeded);
+            }
+        }
+        let stored_bytes = recharge_bytes(
+            count_from_db(stored_bytes),
+            stored.as_ref().map_or(0, invitation_bytes),
+            invitation_bytes(invitation),
+            limits.quota,
+        )?;
+        transaction
+            .execute(
+                "UPDATE accounts SET stored_bytes = $2 WHERE account_id = $1",
+                &[&sender, &time_to_db(stored_bytes)],
+            )
+            .await
+            .map_err(backend)?;
+        transaction
+            .execute(
+                "INSERT INTO invitations
+                    (sender_id, stream_id, recipient_id, invitation_id, v, alg, device,
+                     kem_ct, ciphertext, sig)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 ON CONFLICT (sender_id, stream_id, recipient_id) DO UPDATE SET
+                    invitation_id = excluded.invitation_id,
+                    v = excluded.v,
+                    alg = excluded.alg,
+                    device = excluded.device,
+                    kem_ct = excluded.kem_ct,
+                    ciphertext = excluded.ciphertext,
+                    sig = excluded.sig,
+                    created_at = now()",
+                &[
+                    &sender,
+                    &stream,
+                    &recipient,
+                    &invitation.id.as_bytes().as_slice(),
+                    &i64::from(invitation.v),
+                    &i64::from(invitation.alg.get()),
+                    &invitation.device.as_bytes().as_slice(),
+                    &invitation.kem_ct.as_bytes(),
+                    &invitation.ciphertext.as_bytes(),
+                    &invitation.sig.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(|error| match error.code() {
+                Some(&SqlState::FOREIGN_KEY_VIOLATION) => StorageError::NotFound,
+                Some(&SqlState::UNIQUE_VIOLATION) => StorageError::IdentityConflict,
+                _ => backend(error),
+            })?;
+        transaction.commit().await.map_err(backend)?;
+        Ok(invitation.clone())
+    }
+
+    async fn mailbox(
+        &self,
+        account: &SyncAccountId,
+        after: Option<&InvitationId>,
+        limit: u32,
+    ) -> Result<Vec<Invitation>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        let after: Option<&[u8]> = after.map(|id| id.as_bytes().as_slice());
+        client
+            .query(
+                &format!(
+                    "SELECT {INVITATION_COLUMNS} FROM invitations
+                     WHERE recipient_id = $1 AND ($2::BYTEA IS NULL OR invitation_id > $2)
+                     ORDER BY invitation_id LIMIT $3"
+                ),
+                &[&account.as_bytes().as_slice(), &after, &i64::from(limit)],
+            )
+            .await
+            .map_err(backend)?
+            .iter()
+            .map(invitation_from)
+            .collect()
+    }
+
+    async fn delete_invitation(
+        &self,
+        account: &SyncAccountId,
+        id: &InvitationId,
+    ) -> Result<(), StorageError> {
+        let (recipient, id) = (account.as_bytes().as_slice(), id.as_bytes().as_slice());
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        let Some(stored) = invitation_where(
+            &transaction,
+            "recipient_id = $1 AND invitation_id = $2",
+            &[&recipient, &id],
+        )
+        .await?
+        else {
+            return Ok(());
+        };
+        // The sender's row first, as a post takes it, so the two cannot
+        // deadlock. The row is deleted only if the sender still holds it.
+        let sender = stored.from.as_bytes().as_slice();
+        transaction
+            .execute(
+                "SELECT 1 FROM accounts WHERE account_id = $1 FOR UPDATE",
+                &[&sender],
+            )
+            .await
+            .map_err(backend)?;
+        let deleted = transaction
+            .query_opt(
+                &format!(
+                    "DELETE FROM invitations
+                     WHERE recipient_id = $1 AND invitation_id = $2 AND sender_id = $3
+                     RETURNING {INVITATION_COLUMNS}"
+                ),
+                &[&recipient, &id, &sender],
+            )
+            .await
+            .map_err(backend)?
+            .map(|row| invitation_from(&row))
+            .transpose()?;
+        if let Some(deleted) = deleted {
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = GREATEST(stored_bytes - $2, 0)
+                     WHERE account_id = $1",
+                    &[&sender, &time_to_db(invitation_bytes(&deleted))],
+                )
+                .await
+                .map_err(backend)?;
+        }
+        transaction.commit().await.map_err(backend)
+    }
+}
+
+/// The columns that [`invitation_from`] reads, in order.
+const INVITATION_COLUMNS: &str = "v, alg, sender_id, recipient_id, stream_id, invitation_id, \
+    device, kem_ct, ciphertext, sig";
+
+fn invitation_from(row: &Row) -> Result<Invitation, StorageError> {
+    stored_invitation(
+        row.get(0),
+        row.get(1),
+        [
+            row.get(2),
+            row.get(3),
+            row.get(4),
+            row.get(5),
+            row.get(6),
+            row.get(7),
+            row.get(8),
+            row.get(9),
+        ],
+    )
+}
+
+/// The one invitation that `condition` selects, if any.
+async fn invitation_where(
+    client: &impl deadpool_postgres::GenericClient,
+    condition: &str,
+    parameters: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<Option<Invitation>, StorageError> {
+    client
+        .query_opt(
+            &format!("SELECT {INVITATION_COLUMNS} FROM invitations WHERE {condition}"),
+            parameters,
+        )
+        .await
+        .map_err(backend)?
+        .map(|row| invitation_from(&row))
+        .transpose()
 }
 
 async fn roster_from(

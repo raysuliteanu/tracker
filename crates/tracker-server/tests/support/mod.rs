@@ -6,13 +6,14 @@ pub mod client;
 
 use tracker_proto::{
     AccountKey, Action, BundleKey, BundleKeys, BundleSignature, Certificate, Challenge,
-    ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey, Envelope, EnvelopeSignature, KemAlg,
-    KemPublicKey, KeyBundle, PersonId, RosterAccount, RosterEntry, RosterHash, RosterRecord,
-    RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
+    ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey, Envelope, EnvelopeSignature,
+    Invitation, InvitationId, InvitationSignature, KemAlg, KemCiphertext, KemPublicKey, KeyBundle,
+    PersonId, RosterAccount, RosterEntry, RosterHash, RosterRecord, RosterSignature, Sequence,
+    StreamId, StreamKind, SyncAccountId, WireOpId,
 };
 use tracker_server::{
-    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, RosterPage,
-    RosterQuota, Storage, StorageError,
+    ChallengeUse, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota, Registered,
+    RosterPage, RosterQuota, Storage, StorageError,
 };
 
 pub fn account_id(n: u8) -> SyncAccountId {
@@ -1318,6 +1319,222 @@ pub async fn roster_entries_count_against_the_owner_and_rosters_are_capped(stora
         .expect("the member's own bytes are untouched");
 }
 
+/// An invitation from account `from` to account `to` for `stream`, with ID
+/// `id` and a ciphertext of `length` bytes. Storage checks no signature.
+pub fn invitation(from: u8, to: u8, stream: StreamId, id: u8, length: usize) -> Invitation {
+    Invitation {
+        v: 1,
+        id: InvitationId::from_bytes([id; 32]),
+        from: account_id(from),
+        to: account_id(to),
+        stream,
+        alg: KemAlg::X_WING,
+        device: DeviceId::from_bytes([from; 16]),
+        kem_ct: KemCiphertext::try_from(vec![id; 1120]).expect("kem_ct"),
+        ciphertext: Ciphertext::try_from(vec![id; length]).expect("ciphertext"),
+        sig: InvitationSignature::from_bytes([id; 64]),
+    }
+}
+
+/// What an invitation with a ciphertext of `length` bytes counts against its
+/// sender: ID, alg, device, key encapsulation, ciphertext and signature.
+pub fn invitation_bytes(length: u64) -> u64 {
+    32 + 1 + 16 + 1120 + length + 64
+}
+
+pub const NO_MAILBOX_LIMITS: MailboxQuota = MailboxQuota {
+    quota: Quota::UNLIMITED,
+    max_invitations: u32::MAX,
+};
+
+async fn mailbox_ids(storage: &impl Storage, account: u8) -> Vec<u8> {
+    storage
+        .mailbox(&account_id(account), None, 100)
+        .await
+        .expect("mailbox")
+        .iter()
+        .map(|invitation| invitation.id.as_bytes()[0])
+        .collect()
+}
+
+pub async fn a_mailbox_keeps_one_invitation_per_sender_stream_and_recipient(
+    storage: &impl Storage,
+) {
+    for n in 1..=3 {
+        create(storage, &new_account(n)).await.expect("create");
+    }
+    let post = |invitation: Invitation| async move {
+        storage
+            .post_invitation(&invitation, NO_MAILBOX_LIMITS)
+            .await
+    };
+    let first = invitation(1, 2, project(1), 10, 40);
+
+    assert_eq!(post(first.clone()).await, Ok(first.clone()));
+    assert_eq!(post(first.clone()).await, Ok(first.clone()), "posted again");
+    assert_eq!(
+        post(invitation(1, 2, project(1), 10, 50)).await,
+        Ok(first.clone()),
+        "the same identity returns the stored invitation"
+    );
+    let replacement = invitation(1, 2, project(1), 20, 40);
+    assert_eq!(post(replacement.clone()).await, Ok(replacement));
+    assert_eq!(mailbox_ids(storage, 2).await, [20], "replaced");
+    assert_eq!(
+        post(first.clone()).await,
+        Ok(first.clone()),
+        "a replaced invitation posted again is stored again"
+    );
+    assert_eq!(mailbox_ids(storage, 2).await, [10]);
+
+    assert_eq!(
+        post(invitation(3, 2, project(3), 10, 40)).await,
+        Err(StorageError::IdentityConflict),
+        "another sender's ID"
+    );
+    assert_eq!(
+        post(invitation(1, 2, project(2), 10, 40)).await,
+        Err(StorageError::IdentityConflict),
+        "the ID of the sender's invitation for another stream"
+    );
+    let theirs = invitation(3, 2, project(3), 5, 40);
+    assert_eq!(post(theirs.clone()).await, Ok(theirs.clone()));
+    let other_project = invitation(1, 2, project(2), 30, 40);
+    assert_eq!(post(other_project.clone()).await, Ok(other_project.clone()));
+    assert_eq!(mailbox_ids(storage, 2).await, [5, 10, 30], "in ID order");
+    assert_eq!(
+        storage.mailbox(&account_id(2), Some(&first.id), 10).await,
+        Ok(vec![other_project.clone()])
+    );
+    assert_eq!(
+        storage.mailbox(&account_id(2), None, 2).await,
+        Ok(vec![theirs.clone(), first.clone()])
+    );
+    assert_eq!(mailbox_ids(storage, 1).await, Vec::<u8>::new());
+    assert_eq!(mailbox_ids(storage, 3).await, Vec::<u8>::new());
+
+    // Only the recipient deletes, and an unknown ID succeeds.
+    assert_eq!(
+        storage.delete_invitation(&account_id(3), &first.id).await,
+        Ok(())
+    );
+    assert_eq!(mailbox_ids(storage, 2).await, [5, 10, 30]);
+    assert_eq!(
+        storage.delete_invitation(&account_id(2), &first.id).await,
+        Ok(())
+    );
+    assert_eq!(
+        storage.delete_invitation(&account_id(2), &first.id).await,
+        Ok(())
+    );
+    assert_eq!(mailbox_ids(storage, 2).await, [5, 30]);
+    assert_eq!(
+        post(first.clone()).await,
+        Ok(first),
+        "a deleted invitation posted again is stored again"
+    );
+    assert_eq!(mailbox_ids(storage, 2).await, [5, 10, 30]);
+
+    assert_eq!(
+        post(invitation(1, 9, project(1), 40, 40)).await,
+        Err(StorageError::NotFound),
+        "the recipient must exist"
+    );
+    assert_eq!(
+        post(invitation(9, 2, project(1), 41, 40)).await,
+        Err(StorageError::NotFound),
+        "the sender must exist"
+    );
+}
+
+pub async fn invitations_count_against_the_sender_and_are_capped(storage: &impl Storage) {
+    for n in 1..=4 {
+        create(storage, &new_account(n)).await.expect("create");
+    }
+    let limits = MailboxQuota {
+        quota: Quota {
+            max_bytes: invitation_bytes(100),
+            max_ops_per_hour: 100,
+        },
+        max_invitations: 2,
+    };
+    let post =
+        |invitation: Invitation| async move { storage.post_invitation(&invitation, limits).await };
+
+    post(invitation(1, 2, project(1), 1, 60))
+        .await
+        .expect("fits");
+    assert_eq!(
+        post(invitation(1, 3, project(1), 2, 41)).await,
+        Err(StorageError::QuotaExceeded),
+        "the sender's bytes are used"
+    );
+    post(invitation(1, 2, project(1), 3, 100))
+        .await
+        .expect("a replacement is charged the difference");
+    post(invitation(1, 2, project(1), 4, 40))
+        .await
+        .expect("a smaller replacement releases bytes");
+    assert_eq!(
+        post(invitation(1, 3, project(1), 5, 61)).await,
+        Err(StorageError::QuotaExceeded)
+    );
+    storage
+        .delete_invitation(&account_id(2), &InvitationId::from_bytes([4; 32]))
+        .await
+        .expect("delete");
+    post(invitation(1, 3, project(1), 5, 100))
+        .await
+        .expect("a deleted invitation releases its bytes");
+    // The recipient's account was not charged.
+    storage
+        .post_invitation(&invitation(3, 1, project(3), 6, 100), limits)
+        .await
+        .expect("the recipient's own bytes are untouched");
+
+    let roomy = MailboxQuota {
+        max_invitations: 2,
+        ..NO_MAILBOX_LIMITS
+    };
+    let post =
+        |invitation: Invitation| async move { storage.post_invitation(&invitation, roomy).await };
+    post(invitation(1, 2, project(1), 7, 40))
+        .await
+        .expect("second");
+    assert_eq!(
+        post(invitation(1, 4, project(1), 8, 40)).await,
+        Err(StorageError::QuotaExceeded),
+        "two at most"
+    );
+    post(invitation(1, 2, project(1), 9, 40))
+        .await
+        .expect("a replacement needs no room");
+    assert_eq!(mailbox_ids(storage, 4).await, Vec::<u8>::new());
+}
+
+pub async fn concurrent_posts_of_one_id_keep_one(storage: &impl Storage) {
+    for n in 1..=3 {
+        create(storage, &new_account(n)).await.expect("create");
+    }
+    let ours = invitation(1, 2, project(1), 7, 40);
+    let theirs = invitation(3, 2, project(3), 7, 40);
+
+    let (a, b) = tokio::join!(
+        storage.post_invitation(&ours, NO_MAILBOX_LIMITS),
+        storage.post_invitation(&theirs, NO_MAILBOX_LIMITS)
+    );
+
+    let winner = match (a, b) {
+        (Ok(won), Err(StorageError::IdentityConflict))
+        | (Err(StorageError::IdentityConflict), Ok(won)) => won,
+        other => panic!("one post should win and one conflict: {other:?}"),
+    };
+    assert_eq!(
+        storage.mailbox(&account_id(2), None, 10).await,
+        Ok(vec![winner])
+    );
+}
+
 /// Runs every case, each against a fresh, empty store.
 #[macro_export]
 macro_rules! storage_suite {
@@ -1349,6 +1566,9 @@ macro_rules! storage_suite {
             concurrent_roster_appends_keep_one,
             accounts_on_one_roster_are_co_members,
             roster_entries_count_against_the_owner_and_rosters_are_capped,
+            a_mailbox_keeps_one_invitation_per_sender_stream_and_recipient,
+            invitations_count_against_the_sender_and_are_capped,
+            concurrent_posts_of_one_id_keep_one,
         );
     };
     ($fresh:expr; $($case:ident,)*) => {$(

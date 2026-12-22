@@ -461,3 +461,94 @@ fn roster_lines_name_the_bearer_and_never_both_owner_and_member() {
         }
     }
 }
+
+#[test]
+fn mailbox_lines_name_the_bearer_and_never_both_sender_and_recipient() {
+    let relay = Relay::start(&[]);
+    let alice = Client::new(1, 11);
+    let bob = Client::new(2, 21);
+    let carol = Client::new(3, 31);
+    let alices = relay.enroll(&alice);
+    let bobs = relay.enroll(&bob);
+    let carols = relay.enroll(&carol);
+    let bearer = |token: &str| format!("Authorization: Bearer {token}\r\n");
+    let stream = tracker_proto::StreamId::from_bytes([200; 32]);
+    let first = alice.roster_entry(
+        stream,
+        1,
+        tracker_proto::RosterHash::ZERO,
+        &alice.owner_record(1, 1),
+    );
+    let second = alice.roster_entry(
+        stream,
+        2,
+        first.chain_hash().expect("version 1"),
+        &bob.member_record(2, 1),
+    );
+    let roster = format!(
+        "/v1/accounts/{}/streams/{stream}/roster",
+        alice.account_id()
+    );
+    for (entry, head) in [(&first, "0"), (&second, "1")] {
+        let body = json!({ "entry": entry, "if_head": head }).to_string();
+        let response = relay.send("POST", &roster, &body, &bearer(&alices));
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    }
+    let mailbox = format!("/v1/accounts/{}/mailbox", bob.account_id());
+    let invitation = json!(alice.invitation(bob.account_id(), stream, 7)).to_string();
+    let posted = relay.send("POST", &mailbox, &invitation, &bearer(&alices));
+    assert!(posted.starts_with("HTTP/1.1 200"), "{posted}");
+    let strangers = json!(carol.invitation(bob.account_id(), stream, 8)).to_string();
+    let hidden = relay.send("POST", &mailbox, &strangers, &bearer(&carols));
+    assert!(hidden.starts_with("HTTP/1.1 404"), "{hidden}");
+    let listed = relay.send("GET", "/v1/mailbox", "", &bearer(&bobs));
+    assert!(listed.starts_with("HTTP/1.1 200"), "{listed}");
+    let id = tracker_proto::InvitationId::from_bytes([7; 32]);
+    let deleted = relay.send("DELETE", &format!("/v1/mailbox/{id}"), "", &bearer(&bobs));
+    assert!(deleted.starts_with("HTTP/1.1 200"), "{deleted}");
+    let (posted, hidden, deleted) = (
+        request_id(&posted),
+        request_id(&hidden),
+        request_id(&deleted),
+    );
+    let logs = relay.logs();
+    let line = |id: &str| {
+        logs.lines()
+            .find(|line| line.contains(id) && line.contains(" request "))
+            .unwrap_or_else(|| panic!("no request line for {id} in\n{logs}"))
+            .to_owned()
+    };
+
+    let posted = line(&posted);
+    for expected in [
+        "status=200",
+        &format!("account=\"{}\"", hex(&alice, 4)),
+        "route=\"/v1/accounts/{account}/mailbox\"",
+    ] {
+        assert!(posted.contains(expected), "{expected}: {posted}");
+    }
+    let hidden = line(&hidden);
+    for expected in [
+        "status=404",
+        "no roster of the bearer for the stream lists the recipient",
+        &format!("account=\"{}\"", hex(&carol, 4)),
+    ] {
+        assert!(hidden.contains(expected), "{expected}: {hidden}");
+    }
+    let deleted = line(&deleted);
+    for expected in [
+        "route=\"/v1/mailbox/{id}\"",
+        &format!("account=\"{}\"", hex(&bob, 4)),
+    ] {
+        assert!(deleted.contains(expected), "{expected}: {deleted}");
+    }
+    for line in logs.lines() {
+        for (one, other) in [(&alice, &bob), (&carol, &bob), (&alice, &carol)] {
+            assert!(
+                !(line.contains(&hex(one, 4)) && line.contains(&hex(other, 4))),
+                "a line names two accounts: {line}"
+            );
+        }
+        assert!(!line.contains(&id.to_string()), "an invitation ID: {line}");
+    }
+}

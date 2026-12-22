@@ -1,7 +1,7 @@
 //! Enrollment, sessions, devices and streams (docs/sync-wire-protocol.md,
 //! "Enrollment and sessions" and "Streams and sequences"), and the sharing
-//! routes for key bundles, devices of other accounts, rosters and members'
-//! pulls of shared project streams ("Sharing").
+//! routes for key bundles, devices of other accounts, rosters, members' pulls
+//! of shared project streams and mailboxes ("Sharing").
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,17 +22,17 @@ use sha2::{Digest, Sha256};
 use tracker_proto::{
     Account, AccountKey, Action, AuthProof, Challenge, ChallengeRequest, ChallengeResponse,
     CreateAccount, Device, DeviceId, DeviceKey, DeviceList, DeviceRecord, ErrorCode, Info,
-    InvalidRosterEntry, InvalidRosterRecord, JoinDevice, KeyBundle, Origin, Pull, Push, PushResult,
-    RosterChain, RosterEntry, RosterPull, RosterPush, RosterRecord, RosterSignature, RosterSigners,
-    Sequence, Session, SessionRequest, SessionToken, StreamId, StreamList, SyncAccountId, VERSION,
-    WireOpId, device_certificate_frame, from_json,
+    InvalidRosterEntry, InvalidRosterRecord, Invitation, InvitationId, JoinDevice, KeyBundle,
+    Mailbox, Origin, Pull, Push, PushResult, RosterChain, RosterEntry, RosterPull, RosterPush,
+    RosterRecord, RosterSignature, RosterSigners, Sequence, Session, SessionRequest, SessionToken,
+    StreamId, StreamList, SyncAccountId, VERSION, WireOpId, device_certificate_frame, from_json,
 };
 
 use crate::{
     limits::{RateLimits, SharingLimits},
     storage::{
-        ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, RosterQuota, Storage,
-        StorageError,
+        ChallengeUse, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota, RosterQuota,
+        Storage, StorageError,
     },
 };
 
@@ -50,6 +50,10 @@ pub(crate) const MAX_DEVICE_RECORD_BYTES: usize = 1024;
 /// The largest `RosterPush` body read, checked before parsing. A valid one,
 /// with a record of the most bytes, is under 900 bytes.
 pub(crate) const MAX_ROSTER_PUSH_BYTES: usize = 2 * 1024;
+/// The largest `Invitation` body read, checked before parsing. A valid one with
+/// an X-Wing encapsulation is about 2 KiB with one epoch key and 8 KiB with
+/// about 190; a key encapsulation of another `alg` may take up to 5.5 KiB.
+pub(crate) const MAX_INVITATION_BYTES: usize = 16 * 1024;
 
 /// How this relay is deployed.
 #[derive(Debug, Clone)]
@@ -1239,4 +1243,164 @@ async fn append_roster_entry<S: Storage>(
             ))
         })?;
     Ok(Json(appended))
+}
+
+fn unsupported_version() -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, ErrorCode::UnsupportedVersion, None)
+}
+
+fn invalid_invitation(reason: &'static str) -> ApiError {
+    crate::logging::record_reason(reason);
+    invalid_request()
+}
+
+/// Leaves an invitation in an account's mailbox (docs/sync-wire-protocol.md,
+/// "Mailbox").
+pub(crate) async fn post_invitation<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Invitation>, Response> {
+    let (bearer, device) = authenticate(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    // Counted before any other check, so a flood of invalid or out-of-scope
+    // posts is limited too, and a refusal says nothing about the recipient.
+    if let Err(wait) = state
+        .limiter
+        .mailbox_post(bearer.as_bytes(), state.config.sharing_limits)
+    {
+        crate::logging::record_reason("mailbox posts over the account's rate");
+        return Err(crate::limits::rate_limited(wait));
+    }
+    deliver(&state, &bearer, &device, &account, body)
+        .await
+        .map(Json)
+        .map_err(IntoResponse::into_response)
+}
+
+async fn deliver<S: Storage>(
+    state: &AppState<S>,
+    bearer: &SyncAccountId,
+    device: &DeviceId,
+    account: &str,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Invitation, ApiError> {
+    let recipient: SyncAccountId = account.parse().map_err(|_| invalid_request())?;
+    // Parsing checks the length of a key encapsulation whose `alg` is known.
+    let invitation: Invitation = parse(&bounded(body)?)?;
+    let header = invitation.header().map_err(|_| {
+        crate::logging::record_reason("invitation of an unsupported version");
+        unsupported_version()
+    })?;
+    // These name only the bearer's own account and device, so they come
+    // before the recipient is looked at.
+    if invitation.to != recipient {
+        return Err(invalid_invitation(
+            "invitation's recipient is not the mailbox's account",
+        ));
+    }
+    if invitation.from != *bearer {
+        return Err(invalid_invitation(
+            "invitation names a sender other than the bearer",
+        ));
+    }
+    if invitation.device != *device {
+        return Err(invalid_invitation(
+            "invitation's device is not the bearer's",
+        ));
+    }
+    if invitation.to == invitation.from {
+        return Err(invalid_invitation("invitation to its own sender"));
+    }
+    let enrolled = state
+        .storage
+        .device(bearer, device)
+        .await?
+        .ok_or_else(invalid_token)?;
+    verify(
+        enrolled.device_key.as_bytes(),
+        &header.signature_frame(&invitation.kem_ct, &invitation.ciphertext),
+        invitation.sig.as_bytes(),
+        "invitation signature does not verify",
+    )
+    .map_err(|_| invalid_request())?;
+    // To a sender whose roster does not list the recipient, the recipient's
+    // mailbox looks exactly like one that does not exist.
+    const OUT_OF_SCOPE: &str = "no roster of the bearer for the stream lists the recipient";
+    if !state
+        .storage
+        .roster_lists(bearer, &invitation.stream, &recipient)
+        .await?
+    {
+        crate::logging::record_reason(OUT_OF_SCOPE);
+        return Err(not_found());
+    }
+    let limits = MailboxQuota {
+        quota: state.config.quota,
+        max_invitations: state.config.sharing_limits.max_invitations,
+    };
+    state
+        .storage
+        .post_invitation(&invitation, limits)
+        .await
+        .map_err(|error| {
+            refused(
+                error,
+                &[
+                    (
+                        StorageError::IdentityConflict,
+                        "invitation ID is another invitation's in the mailbox",
+                    ),
+                    (
+                        StorageError::QuotaExceeded,
+                        "sender has its most invitations or stored bytes",
+                    ),
+                    (StorageError::NotFound, OUT_OF_SCOPE),
+                ],
+            )
+        })
+}
+
+/// The bearer's own mailbox, in pages ordered by invitation ID.
+pub(crate) async fn mailbox<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    query: Result<Query<Page>, QueryRejection>,
+) -> Result<Json<Mailbox>, ApiError> {
+    let (account, _) = authenticate(&state, &headers).await?;
+    let Query(page) = query.map_err(|_| invalid_request())?;
+    let limit = page_limit(page.limit)?;
+    let after: Option<InvitationId> = page
+        .after
+        .map(|after| after.parse())
+        .transpose()
+        .map_err(|_| invalid_request())?;
+    let mut invitations = state
+        .storage
+        .mailbox(&account, after.as_ref(), limit + 1)
+        .await?;
+    let next_after = if invitations.len() > limit as usize {
+        invitations.truncate(limit as usize);
+        invitations.last().map(|invitation| invitation.id)
+    } else {
+        None
+    };
+    Ok(Json(Mailbox {
+        invitations,
+        next_after,
+    }))
+}
+
+/// Removes an invitation from the bearer's own mailbox. An unknown ID succeeds.
+pub(crate) async fn delete_invitation<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (account, _) = authenticate(&state, &headers).await?;
+    let id: InvitationId = id.parse().map_err(|_| invalid_request())?;
+    state.storage.delete_invitation(&account, &id).await?;
+    Ok(Json(serde_json::json!({})))
 }

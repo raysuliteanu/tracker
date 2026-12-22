@@ -30,7 +30,7 @@ pub struct RateLimits {
 
 /// Per-account limits on the sharing routes (docs/sync-wire-protocol.md,
 /// "Logs and limits"). Rates are kept in each server process, like the
-/// per-address rates; the device cap is enforced in storage.
+/// per-address rates; the caps are enforced in storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SharingLimits {
     /// Key bundle fetches by one account's devices.
@@ -45,6 +45,11 @@ pub struct SharingLimits {
     pub roster_creations_per_hour: u32,
     /// The rosters an account may own.
     pub max_rosters: u32,
+    /// Invitations that one account's devices post to mailboxes.
+    pub mailbox_posts_per_hour: u32,
+    /// The invitations an account may have in mailboxes at once, waiting for
+    /// their recipients.
+    pub max_invitations: u32,
 }
 
 impl Default for SharingLimits {
@@ -55,6 +60,8 @@ impl Default for SharingLimits {
             max_devices: 100,
             roster_creations_per_hour: 100,
             max_rosters: 1000,
+            mailbox_posts_per_hour: 600,
+            max_invitations: 1000,
         }
     }
 }
@@ -66,6 +73,7 @@ enum Kind {
     KeyBundleFetch,
     DeviceRegistration,
     RosterCreation,
+    MailboxPost,
 }
 
 /// Whose rate a bucket counts.
@@ -153,6 +161,20 @@ impl Limiter {
         self.take(
             (Subject::Account(*account), Kind::RosterCreation),
             limits.roster_creations_per_hour,
+            HOUR,
+            Instant::now(),
+        )
+    }
+
+    /// Takes a mailbox post for `account`.
+    pub(crate) fn mailbox_post(
+        &self,
+        account: &[u8; 32],
+        limits: SharingLimits,
+    ) -> Result<(), Duration> {
+        self.take(
+            (Subject::Account(*account), Kind::MailboxPost),
+            limits.mailbox_posts_per_hour,
             HOUR,
             Instant::now(),
         )

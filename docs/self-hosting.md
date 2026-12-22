@@ -128,9 +128,12 @@ The command prints the code once; the relay stores only its digest.
 The relay limits each client address to 600 requests and 20 challenges a
 minute, and each account to 1 GiB of ciphertext and 100,000 new ops an hour.
 For sharing, it also limits each account to 600 key bundle fetches, 100
-device registrations from another device's record and 100 roster creations an
-hour; it refuses such a registration once the account has 100 devices, and a
-new roster once it owns 1,000. Roster entries count against the owner's 1 GiB.
+device registrations from another device's record, 100 roster creations and
+600 invitations posted to mailboxes an hour; it refuses such a registration
+once the account has 100 devices, a new roster once it owns 1,000, and a new
+invitation once 1,000 it sent wait in mailboxes. Roster entries count against
+the owner's 1 GiB, and invitations against the sender's until the recipient
+deletes them.
 Like the address limits, the hourly ones are counted in each relay process.
 
 ## Logs
