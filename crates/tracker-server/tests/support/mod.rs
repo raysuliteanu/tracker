@@ -5,9 +5,9 @@
 pub mod client;
 
 use tracker_proto::{
-    AccountKey, Action, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId,
-    DeviceKey, Envelope, EnvelopeSignature, Sequence, StreamId, StreamKind, SyncAccountId,
-    WireOpId,
+    AccountKey, Action, BundleKey, BundleKeys, BundleSignature, Certificate, Challenge,
+    ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey, Envelope, EnvelopeSignature, KemAlg,
+    KemPublicKey, KeyBundle, PersonId, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
 };
 use tracker_server::{
     ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage, StorageError,
@@ -750,6 +750,236 @@ pub async fn the_op_at_a_sequence_can_be_checked(storage: &impl Storage) {
     );
 }
 
+/// A key bundle of `new_account(n)`, published by its first device, with one
+/// key for each `(alg, byte)`: 1216 bytes for `alg` 1, else 100. Storage
+/// checks no signature.
+pub fn bundle(n: u8, keys: &[(u8, u8)]) -> KeyBundle {
+    let keys = keys
+        .iter()
+        .map(|&(alg, byte)| BundleKey {
+            alg: KemAlg::new(alg).expect("alg"),
+            kem_public: KemPublicKey::try_from(vec![byte; if alg == 1 { 1216 } else { 100 }])
+                .expect("key"),
+        })
+        .collect();
+    KeyBundle {
+        account_id: account_id(n),
+        account_key: new_account(n).account_key,
+        person_id: PersonId::from_bytes([n; 16]),
+        keys: BundleKeys::new(keys).expect("keys"),
+        device: device(n, n),
+        sig: BundleSignature::from_bytes([n; 64]),
+    }
+}
+
+/// The bytes that `bundle(n, &[(1, _)])` counts against its account.
+pub const ONE_KEY_BUNDLE_BYTES: u64 = 1 + 1216 + 16 + 16 + 32 + 64 + 64;
+
+pub async fn a_key_bundle_only_grows(storage: &impl Storage) {
+    assert_eq!(
+        storage
+            .put_key_bundle(&bundle(1, &[(1, 1)]), Quota::UNLIMITED)
+            .await,
+        Err(StorageError::NotFound),
+        "the account must exist"
+    );
+    create(storage, &new_account(1)).await.expect("create");
+    assert_eq!(storage.key_bundle(&account_id(1)).await, Ok(None));
+    let first = bundle(1, &[(1, 1)]);
+    let put =
+        |bundle: KeyBundle| async move { storage.put_key_bundle(&bundle, Quota::UNLIMITED).await };
+
+    assert_eq!(put(first.clone()).await, Ok(first.clone()));
+    assert_eq!(
+        storage.key_bundle(&account_id(1)).await,
+        Ok(Some(first.clone()))
+    );
+    // The same keys from another device: the stored bundle is kept.
+    let mut same = first.clone();
+    same.device = device(9, 9);
+    same.sig = BundleSignature::from_bytes([9; 64]);
+    assert_eq!(put(same).await, Ok(first.clone()));
+    let extended = bundle(1, &[(1, 1), (7, 7)]);
+    assert_eq!(put(extended.clone()).await, Ok(extended.clone()));
+    assert_eq!(put(first.clone()).await, Ok(extended.clone()), "shorter");
+    assert_eq!(
+        put(bundle(1, &[(1, 2), (7, 7)])).await,
+        Err(StorageError::IdentityConflict),
+        "another key for an alg"
+    );
+    assert_eq!(
+        put(bundle(1, &[(1, 1), (7, 8), (9, 9)])).await,
+        Err(StorageError::IdentityConflict),
+        "another key for an alg, with a new one"
+    );
+    let mut other_person = extended.clone();
+    other_person.person_id = PersonId::from_bytes([99; 16]);
+    assert_eq!(put(other_person).await, Err(StorageError::IdentityConflict));
+    assert_eq!(storage.key_bundle(&account_id(1)).await, Ok(Some(extended)));
+    assert_eq!(storage.key_bundle(&account_id(2)).await, Ok(None));
+}
+
+pub async fn a_key_bundle_counts_against_stored_bytes(storage: &impl Storage) {
+    create(storage, &new_account(1)).await.expect("create");
+    let quota = Quota {
+        max_bytes: ONE_KEY_BUNDLE_BYTES + 40,
+        max_ops_per_hour: 100,
+    };
+    let first = bundle(1, &[(1, 1)]);
+    assert_eq!(
+        storage.put_key_bundle(&first, quota).await,
+        Ok(first.clone())
+    );
+    // A put that changes nothing is not charged, even at the quota.
+    let stream = project(1);
+    storage
+        .append(
+            &account_id(1),
+            &stream,
+            &[envelope(stream, 1)],
+            None,
+            quota,
+            NOW,
+        )
+        .await
+        .expect("40 bytes fit beside the bundle");
+    assert_eq!(
+        storage.put_key_bundle(&first, quota).await,
+        Ok(first.clone())
+    );
+    assert_eq!(
+        storage
+            .append(
+                &account_id(1),
+                &stream,
+                &[envelope(stream, 2)],
+                None,
+                quota,
+                NOW
+            )
+            .await,
+        Err(StorageError::QuotaExceeded)
+    );
+    assert_eq!(
+        storage
+            .put_key_bundle(&bundle(1, &[(1, 1), (7, 7)]), quota)
+            .await,
+        Err(StorageError::QuotaExceeded),
+        "growth is charged"
+    );
+    assert_eq!(storage.key_bundle(&account_id(1)).await, Ok(Some(first)));
+}
+
+pub async fn concurrent_key_bundle_puts_keep_one(storage: &impl Storage) {
+    create(storage, &new_account(1)).await.expect("create");
+    let ours = bundle(1, &[(1, 1)]);
+    let mut theirs = bundle(1, &[(1, 2)]);
+    theirs.device = device(2, 2);
+
+    let (a, b) = tokio::join!(
+        storage.put_key_bundle(&ours, Quota::UNLIMITED),
+        storage.put_key_bundle(&theirs, Quota::UNLIMITED)
+    );
+
+    let winner = match (a, b) {
+        (Ok(won), Err(StorageError::IdentityConflict))
+        | (Err(StorageError::IdentityConflict), Ok(won)) => won,
+        other => panic!("one put should win and one conflict: {other:?}"),
+    };
+    assert_eq!(storage.key_bundle(&account_id(1)).await, Ok(Some(winner)));
+
+    // A bundle and its extension, at once, end with the extension.
+    create(storage, &new_account(2)).await.expect("create");
+    let base = bundle(2, &[(1, 1)]);
+    let extended = bundle(2, &[(1, 1), (7, 7)]);
+    let (a, b) = tokio::join!(
+        storage.put_key_bundle(&base, Quota::UNLIMITED),
+        storage.put_key_bundle(&extended, Quota::UNLIMITED)
+    );
+    assert_eq!(b, Ok(extended.clone()));
+    assert!(a == Ok(base) || a == Ok(extended.clone()), "{a:?}");
+    assert_eq!(storage.key_bundle(&account_id(2)).await, Ok(Some(extended)));
+}
+
+pub async fn a_device_record_registers_without_a_challenge(storage: &impl Storage) {
+    assert_eq!(
+        storage
+            .register_device_record(&account_id(1), &device(5, 5), 10)
+            .await,
+        Err(StorageError::NotFound)
+    );
+    create(storage, &new_account(1)).await.expect("create");
+    create(storage, &new_account(2)).await.expect("create");
+    let register = |account: u8, device: Device, max: u32| async move {
+        storage
+            .register_device_record(&account_id(account), &device, max)
+            .await
+    };
+
+    assert_eq!(register(1, device(5, 5), 10).await, Ok(Registered::Created));
+    assert_eq!(
+        register(1, device(5, 5), 10).await,
+        Ok(Registered::Existing)
+    );
+    assert_eq!(
+        register(1, device(5, 6), 10).await,
+        Err(StorageError::IdentityConflict),
+        "another key for the device ID"
+    );
+    assert_eq!(
+        register(1, device(6, 2), 10).await,
+        Err(StorageError::IdentityConflict),
+        "account 2's key"
+    );
+    assert_eq!(
+        register(2, device(5, 5), 10).await,
+        Err(StorageError::IdentityConflict),
+        "now account 1's key, under the same device ID"
+    );
+    assert_eq!(
+        storage
+            .device(&account_id(1), &device(5, 5).device_id)
+            .await,
+        Ok(Some(device(5, 5)))
+    );
+    assert_eq!(
+        storage
+            .device(&account_id(1), &device(6, 2).device_id)
+            .await,
+        Ok(None)
+    );
+    // Account 1 has devices 1 and 5.
+    assert_eq!(register(1, device(7, 7), 3).await, Ok(Registered::Created));
+    assert_eq!(
+        register(1, device(8, 8), 3).await,
+        Err(StorageError::QuotaExceeded)
+    );
+    assert_eq!(
+        register(1, device(7, 7), 3).await,
+        Ok(Registered::Existing),
+        "a known device needs no room"
+    );
+    assert_eq!(
+        storage
+            .device(&account_id(1), &device(8, 8).device_id)
+            .await,
+        Ok(None)
+    );
+}
+
+pub async fn no_accounts_are_co_members_without_rosters(storage: &impl Storage) {
+    create(storage, &new_account(1)).await.expect("create");
+    create(storage, &new_account(2)).await.expect("create");
+    assert_eq!(
+        storage.are_co_members(&account_id(1), &account_id(2)).await,
+        Ok(false)
+    );
+    assert_eq!(
+        storage.are_co_members(&account_id(2), &account_id(1)).await,
+        Ok(false)
+    );
+}
+
 /// Runs every case, each against a fresh, empty store.
 #[macro_export]
 macro_rules! storage_suite {
@@ -772,6 +1002,11 @@ macro_rules! storage_suite {
             the_op_at_a_sequence_can_be_checked,
             quotas_charge_only_new_entries,
             the_op_rate_is_limited_per_hour,
+            a_key_bundle_only_grows,
+            a_key_bundle_counts_against_stored_bytes,
+            concurrent_key_bundle_puts_keep_one,
+            a_device_record_registers_without_a_challenge,
+            no_accounts_are_co_members_without_rosters,
         );
     };
     ($fresh:expr; $($case:ident,)*) => {$(

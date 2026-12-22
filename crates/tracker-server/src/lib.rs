@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     middleware,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use tracker_proto::{Error, ErrorCode};
 
@@ -21,7 +21,7 @@ mod sqlite;
 mod storage;
 
 pub use api::Config;
-pub use limits::RateLimits;
+pub use limits::{RateLimits, SharingLimits};
 pub use logging::{LogDetail, LogFormat, LogSettings, init as init_logging};
 pub use postgres::PostgresStorage;
 pub use settings::{Command, Database, ProxyNetwork, Settings, USAGE, wants_help};
@@ -53,6 +53,20 @@ pub fn router<S: Storage + Clone + 'static>(storage: S, config: Config) -> Route
         .route("/v1/streams", get(api::streams::<S>))
         .route("/v1/streams/{stream}", get(api::pull::<S>))
         .route("/v1/streams/{stream}/ops", post(api::push::<S>))
+        .route(
+            "/v1/keys",
+            put(api::put_key_bundle::<S>).layer(DefaultBodyLimit::max(api::MAX_KEY_BUNDLE_BYTES)),
+        )
+        .route("/v1/accounts/{account}/keys", get(api::key_bundle::<S>))
+        .route(
+            "/v1/accounts/{account}/devices",
+            post(api::register_account_device::<S>)
+                .layer(DefaultBodyLimit::max(api::MAX_DEVICE_RECORD_BYTES)),
+        )
+        .route(
+            "/v1/accounts/{account}/devices/{device}",
+            get(api::account_device::<S>),
+        )
         .fallback(not_found)
         // Room for a full batch as base64 JSON.
         .layer(DefaultBodyLimit::max(body_limit))

@@ -10,7 +10,11 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-use tracker_proto::{Challenge, Proof, SessionRequest};
+mod support;
+
+use serde_json::{Value, json};
+use support::client::{Client, b64};
+use tracker_proto::{Action, Challenge, DeviceId, Proof, SessionRequest};
 
 struct Relay {
     child: Child,
@@ -223,6 +227,135 @@ fn bad_log_settings_are_refused() {
         assert!(
             String::from_utf8_lossy(&output.stderr).contains(name),
             "{name}"
+        );
+    }
+}
+
+const ORIGIN: &str = "https://relay.test";
+
+/// The JSON body of a raw response.
+fn body(response: &str) -> Value {
+    let (_, body) = response.split_once("\r\n\r\n").expect("a body");
+    serde_json::from_str(body).unwrap_or_else(|_| panic!("not JSON: {response}"))
+}
+
+impl Relay {
+    /// Creates the client's account and returns a session token.
+    fn enroll(&self, client: &Client) -> String {
+        let challenge = |action: &str| -> Challenge {
+            let response = self.send(
+                "POST",
+                "/v1/challenges",
+                &client.request(action).to_string(),
+                "",
+            );
+            body(&response)["challenge"]
+                .as_str()
+                .expect("challenge")
+                .parse()
+                .expect("challenge bytes")
+        };
+        let created = challenge("create");
+        let create = json!({
+            "challenge": created.to_string(),
+            "proof": client.proof(Action::Create, ORIGIN, created),
+            "account_key": b64(&client.account_key()),
+            "certificate": client.certificate(),
+        });
+        let response = self.send("POST", "/v1/accounts", &create.to_string(), "");
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        let session = challenge("session");
+        let request = json!({
+            "challenge": session.to_string(),
+            "proof": client.proof(Action::Session, ORIGIN, session),
+        });
+        let response = self.send("POST", "/v1/sessions", &request.to_string(), "");
+        body(&response)["token"].as_str().expect("token").to_owned()
+    }
+}
+
+/// The first `bytes` of the client's account ID, in hexadecimal as logged.
+fn hex(client: &Client, bytes: usize) -> String {
+    client.account_id().as_bytes()[..bytes]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn sharing_refusals_name_the_bearer_and_never_the_other_account() {
+    let relay = Relay::start(&[]);
+    let alice = Client::new(1, 11);
+    let bob = Client::new(2, 21);
+    let alices = relay.enroll(&alice);
+    let bobs = relay.enroll(&bob);
+    let bearer = |token: &str| format!("Authorization: Bearer {token}\r\n");
+
+    let mut foreign = bob.bundle(1, &[(1, 1, 1216)]);
+    foreign.device = alice.device_record();
+    alice.sign(&mut foreign);
+    let wrong_account = relay.send(
+        "PUT",
+        "/v1/keys",
+        &json!(foreign).to_string(),
+        &bearer(&alices),
+    );
+    assert!(wrong_account.starts_with("HTTP/1.1 400"), "{wrong_account}");
+    let device = format!(
+        "/v1/accounts/{}/devices/{}",
+        alice.account_id(),
+        DeviceId::from_bytes([11; 16])
+    );
+    let hidden = relay.send("GET", &device, "", &bearer(&bobs));
+    assert!(hidden.starts_with("HTTP/1.1 404"), "{hidden}");
+    let keys = format!("/v1/accounts/{}/keys", alice.account_id());
+    let missing = relay.send("GET", &keys, "", &bearer(&bobs));
+    assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+    let (wrong_account, hidden, missing) = (
+        request_id(&wrong_account),
+        request_id(&hidden),
+        request_id(&missing),
+    );
+    let logs = relay.logs();
+    let line = |id: &str| {
+        logs.lines()
+            .find(|line| line.contains(id) && line.contains(" request "))
+            .unwrap_or_else(|| panic!("no request line for {id} in\n{logs}"))
+            .to_owned()
+    };
+
+    let refused = line(&wrong_account);
+    for expected in [
+        "status=400",
+        "code=\"invalid_request\"",
+        "key bundle names another account",
+        &format!("account=\"{}\"", hex(&alice, 4)),
+        "route=\"/v1/keys\"",
+    ] {
+        assert!(refused.contains(expected), "{expected}: {refused}");
+    }
+    let hidden = line(&hidden);
+    for expected in [
+        "status=404",
+        "account is neither the bearer's nor a co-member's",
+        &format!("account=\"{}\"", hex(&bob, 4)),
+        "route=\"/v1/accounts/{account}/devices/{device}\"",
+    ] {
+        assert!(hidden.contains(expected), "{expected}: {hidden}");
+    }
+    let missing = line(&missing);
+    assert!(
+        missing.contains("route=\"/v1/accounts/{account}/keys\""),
+        "{missing}"
+    );
+    for line in logs.lines() {
+        assert!(
+            !(line.contains(&hex(&alice, 4)) && line.contains(&hex(&bob, 4))),
+            "a line names both accounts: {line}"
+        );
+        assert!(
+            !line.contains(&hex(&alice, 32)) && !line.contains(&alice.account_id().to_string()),
+            "a full account ID: {line}"
         );
     }
 }

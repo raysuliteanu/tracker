@@ -127,6 +127,10 @@ The command prints the code once; the relay stores only its digest.
 
 The relay limits each client address to 600 requests and 20 challenges a
 minute, and each account to 1 GiB of ciphertext and 100,000 new ops an hour.
+For sharing, it also limits each account to 600 key bundle fetches and 100
+device registrations from another device's record an hour, and refuses such a
+registration once the account has 100 devices. Like the address limits, the
+hourly ones are counted in each relay process.
 
 ## Logs
 

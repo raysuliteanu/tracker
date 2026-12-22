@@ -6,8 +6,9 @@ use std::{collections::HashMap, future::Future};
 
 use thiserror::Error;
 use tracker_proto::{
-    AccountKey, Challenge, ChallengeRequest, Device, DeviceId, Entry, Envelope, Sequence, StreamId,
-    StreamKind, SyncAccountId, WireOpId,
+    AccountKey, BundleKeys, BundleSignature, Certificate, Challenge, ChallengeRequest, Device,
+    DeviceId, DeviceKey, Entry, Envelope, KeyBundle, PersonId, Sequence, StreamId, StreamKind,
+    SyncAccountId, WireOpId,
 };
 
 /// An account with its first device and empty keyring, created together.
@@ -70,13 +71,16 @@ pub struct StreamPage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum StorageError {
-    /// A record with this ID exists with different keys. It is never replaced.
-    #[error("the account or device exists with different keys")]
+    /// A record with this ID exists with different keys, or a key bundle
+    /// neither extends nor is extended by the stored one. It is never replaced.
+    #[error("the account, device or key bundle exists with different keys")]
     IdentityConflict,
     #[error("the account does not exist")]
     NotFound,
     #[error("the stream's head is not the one the append expected")]
     HeadChanged,
+    /// The account has used its stored bytes, its new ops for the hour, or
+    /// its devices.
     #[error("the account has used its quota")]
     QuotaExceeded,
     #[error("the stream has used every sequence number")]
@@ -215,6 +219,90 @@ pub trait Storage: Send + Sync {
         after: Sequence,
         limit: u32,
     ) -> impl Future<Output = Result<Option<StreamPage>, StorageError>> + Send;
+
+    /// Stores `bundle` as its account's key bundle if it is the first or
+    /// extends the stored one, and returns the bundle held afterwards: the
+    /// stored one, unchanged, if it is the same as or extends `bundle`. Any
+    /// other bundle is `IdentityConflict`. Growth is charged to the account's
+    /// stored bytes under `quota`. Decided and written in one transaction, so
+    /// concurrent puts by devices of the account cannot both replace it.
+    ///
+    /// The caller has verified the bundle's chain; storage compares keys only.
+    fn put_key_bundle(
+        &self,
+        bundle: &KeyBundle,
+        quota: Quota,
+    ) -> impl Future<Output = Result<KeyBundle, StorageError>> + Send;
+
+    /// The account's key bundle, with its stored account key.
+    fn key_bundle(
+        &self,
+        account: &SyncAccountId,
+    ) -> impl Future<Output = Result<Option<KeyBundle>, StorageError>> + Send;
+
+    /// Adds a device from its certified record, with no challenge: for repair.
+    /// The account must exist (`NotFound`). The same record again is
+    /// `Existing`; another key for the device ID, or a key already enrolled
+    /// under another account, is `IdentityConflict`; a new device beyond
+    /// `max_devices` for the account is `QuotaExceeded`. The caller has
+    /// verified the certificate.
+    fn register_device_record(
+        &self,
+        account: &SyncAccountId,
+        device: &Device,
+        max_devices: u32,
+    ) -> impl Future<Output = Result<Registered, StorageError>> + Send;
+
+    /// Whether one roster lists both accounts, counting its owner. The device
+    /// routes of another account are open to co-members only.
+    ///
+    /// There are no rosters yet, so no two accounts are co-members; TRK-208
+    /// answers this from the rosters it stores.
+    fn are_co_members(
+        &self,
+        account: &SyncAccountId,
+        other: &SyncAccountId,
+    ) -> impl Future<Output = Result<bool, StorageError>> + Send;
+}
+
+/// What a key bundle put does, decided against the stored bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BundlePut {
+    /// The bundle is the first or extends the stored one; storing it adds this
+    /// many bytes to the account's usage.
+    Store { added_bytes: u64 },
+    /// The stored bundle is the same as or extends the one put.
+    Keep,
+}
+
+/// The bytes a stored key bundle counts against its account: everything kept
+/// but the account key, which the account already holds.
+pub(crate) fn bundle_bytes(bundle: &KeyBundle) -> u64 {
+    let keys: usize = bundle
+        .keys
+        .as_slice()
+        .iter()
+        .map(|key| 1 + key.kem_public.as_bytes().len())
+        .sum();
+    // Person ID, device ID, device key, certificate and signature.
+    (keys + 16 + 16 + 32 + 64 + 64) as u64
+}
+
+/// Applies the put rules of "Key bundles" in docs/sync-wire-protocol.md.
+pub(crate) fn plan_bundle_put(
+    stored: Option<&KeyBundle>,
+    bundle: &KeyBundle,
+) -> Result<BundlePut, StorageError> {
+    match stored {
+        None => Ok(BundlePut::Store {
+            added_bytes: bundle_bytes(bundle),
+        }),
+        Some(stored) if stored.extends(bundle) => Ok(BundlePut::Keep),
+        Some(stored) if bundle.extends(stored) => Ok(BundlePut::Store {
+            added_bytes: bundle_bytes(bundle).saturating_sub(bundle_bytes(stored)),
+        }),
+        Some(_) => Err(StorageError::IdentityConflict),
+    }
 }
 
 /// Rejects a batch that names one op twice, before anything is stored.
@@ -393,6 +481,47 @@ pub(crate) fn charge(
         window_start,
         window_ops,
     })
+}
+
+/// A key bundle from its stored columns: account key, person ID, encoded keys,
+/// device ID, device key, certificate and signature.
+pub(crate) fn stored_bundle(
+    account: SyncAccountId,
+    columns: Vec<Vec<u8>>,
+) -> Result<KeyBundle, StorageError> {
+    let [
+        account_key,
+        person,
+        keys,
+        device_id,
+        device_key,
+        certificate,
+        sig,
+    ]: [Vec<u8>; 7] = columns
+        .try_into()
+        .map_err(|_| backend("stored key bundle has the wrong columns"))?;
+    Ok(KeyBundle {
+        account_id: account,
+        account_key: AccountKey::from_bytes(fixed(account_key)?),
+        person_id: PersonId::from_bytes(fixed(person)?),
+        keys: BundleKeys::decode(&keys).map_err(backend)?,
+        device: Device {
+            device_id: DeviceId::from_bytes(fixed(device_id)?),
+            device_key: DeviceKey::from_bytes(fixed(device_key)?),
+            certificate: Certificate::from_bytes(fixed(certificate)?),
+        },
+        sig: BundleSignature::from_bytes(fixed(sig)?),
+    })
+}
+
+/// Adds stored bytes that are not ops, such as a key bundle, or refuses them if
+/// they would pass `quota`. The op rate is not charged.
+pub(crate) fn charge_bytes(stored: u64, added: u64, quota: Quota) -> Result<u64, StorageError> {
+    let bytes = stored.saturating_add(added);
+    if added > 0 && bytes > quota.max_bytes {
+        return Err(StorageError::QuotaExceeded);
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tower::ServiceExt as _;
 use tracker_proto::{
-    Action, AuthProof, Challenge, Ciphertext, DeviceId, DeviceKey, Envelope, EnvelopeHeader,
-    EnvelopeSignature, Origin, StreamId, SyncAccountId, WireOpId, device_certificate_frame,
+    AccountKey, Action, AuthProof, BundleKey, BundleKeys, BundleSignature, Challenge, Ciphertext,
+    Device, DeviceId, DeviceKey, Envelope, EnvelopeHeader, EnvelopeSignature, KemAlg, KemPublicKey,
+    KeyBundle, Origin, PersonId, StreamId, SyncAccountId, WireOpId, device_certificate_frame,
 };
 use tracker_server::{Config, SqliteStorage, router};
 
@@ -38,6 +39,17 @@ pub async fn call(
     body: Option<Value>,
     token: Option<&str>,
 ) -> (StatusCode, Value) {
+    call_text(app, method, uri, body.map(|body| body.to_string()), token).await
+}
+
+/// As [`call`], with a body that need not be valid JSON.
+pub async fn call_text(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<String>,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
     let mut request = Request::builder().method(method).uri(uri);
     if let Some(token) = token {
         request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
@@ -45,7 +57,7 @@ pub async fn call(
     let request = match body {
         Some(body) => request
             .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string())),
+            .body(Body::from(body)),
         None => request.body(Body::empty()),
     }
     .expect("request");
@@ -197,6 +209,45 @@ impl Client {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["expires_in"], 900);
         body["token"].as_str().expect("token").to_owned()
+    }
+}
+
+impl Client {
+    /// This device's record, certified by its account.
+    pub fn device_record(&self) -> Device {
+        Device {
+            device_id: DeviceId::from_bytes(self.device_id),
+            device_key: self.device_key(),
+            certificate: self.certificate().parse().expect("certificate"),
+        }
+    }
+
+    /// A key bundle of this account and person, published and signed by this
+    /// device, with one key for each `(alg, byte, length)`.
+    pub fn bundle(&self, person: u8, keys: &[(u8, u8, usize)]) -> KeyBundle {
+        let keys = keys
+            .iter()
+            .map(|&(alg, byte, length)| BundleKey {
+                alg: KemAlg::new(alg).expect("alg"),
+                kem_public: KemPublicKey::try_from(vec![byte; length]).expect("key"),
+            })
+            .collect();
+        let mut bundle = KeyBundle {
+            account_id: self.account_id(),
+            account_key: AccountKey::from_bytes(self.account_key()),
+            person_id: PersonId::from_bytes([person; 16]),
+            keys: BundleKeys::new(keys).expect("keys"),
+            device: self.device_record(),
+            sig: BundleSignature::from_bytes([0; 64]),
+        };
+        self.sign(&mut bundle);
+        bundle
+    }
+
+    /// Signs `bundle` again with this device's key, as it stands.
+    pub fn sign(&self, bundle: &mut KeyBundle) {
+        bundle.sig =
+            BundleSignature::from_bytes(self.device.sign(&bundle.signature_frame()).to_bytes());
     }
 }
 

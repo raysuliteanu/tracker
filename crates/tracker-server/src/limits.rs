@@ -28,45 +28,92 @@ pub struct RateLimits {
     pub challenges_per_minute: u32,
 }
 
+/// Per-account limits on the sharing routes (docs/sync-wire-protocol.md,
+/// "Logs and limits"). Rates are kept in each server process, like the
+/// per-address rates; the device cap is enforced in storage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharingLimits {
+    /// Key bundle fetches by one account's devices.
+    pub key_bundle_fetches_per_hour: u32,
+    /// Devices registered from a record, counted for the account they join
+    /// and, if another, for the account that registers them.
+    pub device_registrations_per_hour: u32,
+    /// The devices an account may have before one more is registered from a
+    /// record.
+    pub max_devices: u32,
+}
+
+impl Default for SharingLimits {
+    fn default() -> Self {
+        Self {
+            key_bundle_fetches_per_hour: 600,
+            device_registrations_per_hour: 100,
+            max_devices: 100,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Kind {
     Request,
     Challenge,
+    KeyBundleFetch,
+    DeviceRegistration,
+}
+
+/// Whose rate a bucket counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Subject {
+    Address(IpAddr),
+    Account([u8; 32]),
 }
 
 struct Bucket {
     tokens: f64,
     updated: Instant,
+    capacity: f64,
+    per_second: f64,
 }
 
-/// Token buckets that refill evenly over a minute.
+impl Bucket {
+    fn refilled(&self, now: Instant) -> f64 {
+        (self.tokens + now.duration_since(self.updated).as_secs_f64() * self.per_second)
+            .min(self.capacity)
+    }
+}
+
+/// Token buckets that refill evenly over their period.
 #[derive(Default)]
 pub(crate) struct Limiter {
-    buckets: Mutex<HashMap<(IpAddr, Kind), Bucket>>,
+    buckets: Mutex<HashMap<(Subject, Kind), Bucket>>,
 }
 
 impl Limiter {
     /// Takes one token, or returns how long until one is available.
-    fn take(&self, key: (IpAddr, Kind), per_minute: u32, now: Instant) -> Result<(), Duration> {
-        let capacity = f64::from(per_minute.max(1));
-        let per_second = capacity / 60.0;
+    fn take(
+        &self,
+        key: (Subject, Kind),
+        per_period: u32,
+        period: Duration,
+        now: Instant,
+    ) -> Result<(), Duration> {
+        let capacity = f64::from(per_period.max(1));
+        let per_second = capacity / period.as_secs_f64();
         let mut buckets = self
             .buckets
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if buckets.len() > 100_000 {
-            // Forget addresses whose buckets have refilled.
-            buckets.retain(|_, bucket| {
-                now.duration_since(bucket.updated).as_secs_f64() * per_second + bucket.tokens
-                    < capacity
-            });
+            // Forget subjects whose buckets have refilled.
+            buckets.retain(|_, bucket| bucket.refilled(now) < bucket.capacity);
         }
         let bucket = buckets.entry(key).or_insert(Bucket {
             tokens: capacity,
             updated: now,
+            capacity,
+            per_second,
         });
-        let elapsed = now.duration_since(bucket.updated).as_secs_f64();
-        bucket.tokens = (bucket.tokens + elapsed * per_second).min(capacity);
+        bucket.tokens = bucket.refilled(now);
         bucket.updated = now;
         if bucket.tokens >= 1.0 {
             bucket.tokens -= 1.0;
@@ -75,6 +122,51 @@ impl Limiter {
             Err(Duration::from_secs_f64((1.0 - bucket.tokens) / per_second))
         }
     }
+
+    /// Takes a key bundle fetch for `account`.
+    pub(crate) fn key_bundle_fetch(
+        &self,
+        account: &[u8; 32],
+        limits: SharingLimits,
+    ) -> Result<(), Duration> {
+        self.take(
+            (Subject::Account(*account), Kind::KeyBundleFetch),
+            limits.key_bundle_fetches_per_hour,
+            HOUR,
+            Instant::now(),
+        )
+    }
+
+    /// Takes a device registration for each account given.
+    pub(crate) fn device_registration(
+        &self,
+        accounts: &[&[u8; 32]],
+        limits: SharingLimits,
+    ) -> Result<(), Duration> {
+        let now = Instant::now();
+        accounts.iter().try_for_each(|account| {
+            self.take(
+                (Subject::Account(**account), Kind::DeviceRegistration),
+                limits.device_registrations_per_hour,
+                HOUR,
+                now,
+            )
+        })
+    }
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// The `429 rate_limited` response, with the seconds to wait.
+pub(crate) fn rate_limited(wait: Duration) -> Response {
+    let mut response =
+        crate::error_response(StatusCode::TOO_MANY_REQUESTS, ErrorCode::RateLimited, None);
+    let seconds = wait.as_secs_f64().ceil().max(1.0) as u64;
+    if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
 }
 
 /// The client's address: the peer, unless the peer is a trusted proxy, in which
@@ -127,16 +219,14 @@ pub(crate) async fn limit<S: Clone + Send + Sync + 'static>(
         checks.push((Kind::Challenge, config.rate_limits.challenges_per_minute));
     }
     for (kind, per_minute) in checks {
-        if let Err(wait) = state.limiter.take((address, kind), per_minute, now) {
+        if let Err(wait) =
+            state
+                .limiter
+                .take((Subject::Address(address), kind), per_minute, MINUTE, now)
+        {
             // In full, to allow blocking, but without the account.
             tracing::info!(client = %address, limit = ?kind, "rate limited");
-            let mut response =
-                crate::error_response(StatusCode::TOO_MANY_REQUESTS, ErrorCode::RateLimited, None);
-            let seconds = wait.as_secs_f64().ceil().max(1.0) as u64;
-            if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
-                response.headers_mut().insert(header::RETRY_AFTER, value);
-            }
-            return response.into_response();
+            return rate_limited(wait).into_response();
         }
     }
     next.run(request).await

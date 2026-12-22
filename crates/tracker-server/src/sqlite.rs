@@ -10,14 +10,14 @@ use std::{
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
-    Entry, Envelope, EnvelopeSignature, Sequence, StreamId, SyncAccountId, WireOpId,
+    Entry, Envelope, EnvelopeSignature, KeyBundle, Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
-    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage,
+    BundlePut, ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage,
     StorageError, StoredAccount, StreamPage, Usage, action_from, action_name, backend, charge,
-    check_unique_op_ids, count_from_db, fixed, from_db, kind_from, new_bytes, plan_append,
-    time_to_db, to_db,
+    charge_bytes, check_unique_op_ids, count_from_db, fixed, from_db, kind_from, new_bytes,
+    plan_append, plan_bundle_put, stored_bundle, time_to_db, to_db,
 };
 
 /// Applied in order, by `PRAGMA user_version`, and never edited once released.
@@ -88,6 +88,19 @@ CREATE INDEX sessions_expiry ON sessions (expires_at);
 ALTER TABLE accounts ADD COLUMN stored_bytes INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE accounts ADD COLUMN window_start INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE accounts ADD COLUMN window_ops INTEGER NOT NULL DEFAULT 0;
+"#,
+    r#"
+CREATE TABLE key_bundles (
+    account_id BLOB PRIMARY KEY REFERENCES accounts,
+    person_id BLOB NOT NULL,
+    bundle_keys BLOB NOT NULL,
+    device_id BLOB NOT NULL,
+    device_key BLOB NOT NULL,
+    certificate BLOB NOT NULL,
+    sig BLOB NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX devices_key ON devices (device_key);
 "#,
 ];
 
@@ -732,6 +745,131 @@ impl Storage for SqliteStorage {
         })
         .await
     }
+
+    async fn put_key_bundle(
+        &self,
+        bundle: &KeyBundle,
+        quota: Quota,
+    ) -> Result<KeyBundle, StorageError> {
+        let bundle = bundle.clone();
+        self.run(move |connection| {
+            // The write lock orders puts by devices of one account.
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let account = bundle.account_id;
+            let stored = key_bundle_from(&transaction, &account)?;
+            let added_bytes = match plan_bundle_put(stored.as_ref(), &bundle)? {
+                BundlePut::Keep => {
+                    return stored.ok_or_else(|| backend("kept a key bundle that is not stored"));
+                }
+                BundlePut::Store { added_bytes } => added_bytes,
+            };
+            let stored_bytes: i64 = transaction
+                .query_row(
+                    "SELECT stored_bytes FROM accounts WHERE account_id = ?1",
+                    [account.as_bytes()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(backend)?
+                .ok_or(StorageError::NotFound)?;
+            let stored_bytes = charge_bytes(count_from_db(stored_bytes), added_bytes, quota)?;
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = ?2 WHERE account_id = ?1",
+                    params![account.as_bytes(), time_to_db(stored_bytes)],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "INSERT INTO key_bundles
+                        (account_id, person_id, bundle_keys, device_id, device_key, certificate, sig)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT (account_id) DO UPDATE SET
+                        person_id = excluded.person_id,
+                        bundle_keys = excluded.bundle_keys,
+                        device_id = excluded.device_id,
+                        device_key = excluded.device_key,
+                        certificate = excluded.certificate,
+                        sig = excluded.sig,
+                        updated_at = unixepoch()",
+                    params![
+                        account.as_bytes(),
+                        bundle.person_id.as_bytes(),
+                        bundle.keys.encode(),
+                        bundle.device.device_id.as_bytes(),
+                        bundle.device.device_key.as_bytes(),
+                        bundle.device.certificate.as_bytes(),
+                        bundle.sig.as_bytes(),
+                    ],
+                )
+                .map_err(backend)?;
+            transaction.commit().map_err(backend)?;
+            Ok(bundle)
+        })
+        .await
+    }
+
+    async fn key_bundle(&self, account: &SyncAccountId) -> Result<Option<KeyBundle>, StorageError> {
+        let account = *account;
+        self.run(move |connection| key_bundle_from(connection, &account))
+            .await
+    }
+
+    async fn register_device_record(
+        &self,
+        account: &SyncAccountId,
+        device: &Device,
+        max_devices: u32,
+    ) -> Result<Registered, StorageError> {
+        let (account, device) = (*account, device.clone());
+        self.run(move |connection| {
+            // The write lock makes the checks and the insert one step, for the
+            // device cap and for keys across accounts.
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            if account_from(&transaction, &account)?.is_none() {
+                return Err(StorageError::NotFound);
+            }
+            if let Some(existing) = device_from(&transaction, &account, &device.device_id)? {
+                return if existing == device {
+                    Ok(Registered::Existing)
+                } else {
+                    Err(StorageError::IdentityConflict)
+                };
+            }
+            let (elsewhere, count): (bool, i64) = transaction
+                .query_row(
+                    "SELECT
+                        EXISTS (SELECT 1 FROM devices WHERE device_key = ?2 AND account_id <> ?1),
+                        (SELECT COUNT(*) FROM devices WHERE account_id = ?1)",
+                    params![account.as_bytes(), device.device_key.as_bytes()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(backend)?;
+            if elsewhere {
+                return Err(StorageError::IdentityConflict);
+            }
+            if count_from_db(count) >= u64::from(max_devices) {
+                return Err(StorageError::QuotaExceeded);
+            }
+            insert_device(&transaction, &account, &device)?;
+            transaction.commit().map_err(backend)?;
+            Ok(Registered::Created)
+        })
+        .await
+    }
+
+    async fn are_co_members(
+        &self,
+        _account: &SyncAccountId,
+        _other: &SyncAccountId,
+    ) -> Result<bool, StorageError> {
+        // No rosters are stored yet (TRK-208).
+        Ok(false)
+    }
 }
 
 /// Uses up a challenge, so it authorizes this transaction and no other.
@@ -819,6 +957,29 @@ fn device_from(
                 certificate: Certificate::from_bytes(fixed(certificate)?),
             })
         })
+        .transpose()
+}
+
+fn key_bundle_from(
+    connection: &Connection,
+    account: &SyncAccountId,
+) -> Result<Option<KeyBundle>, StorageError> {
+    connection
+        .query_row(
+            "SELECT a.account_key, b.person_id, b.bundle_keys, b.device_id, b.device_key,
+                    b.certificate, b.sig
+             FROM key_bundles b JOIN accounts a ON a.account_id = b.account_id
+             WHERE b.account_id = ?1",
+            [account.as_bytes()],
+            |row| {
+                (0..7)
+                    .map(|index| row.get::<_, Vec<u8>>(index))
+                    .collect::<Result<Vec<_>, _>>()
+            },
+        )
+        .optional()
+        .map_err(backend)?
+        .map(|columns| stored_bundle(*account, columns))
         .transpose()
 }
 

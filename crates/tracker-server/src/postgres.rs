@@ -6,18 +6,22 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use tokio_postgres::{NoTls, Row, error::SqlState};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
-    Entry, Envelope, EnvelopeSignature, Sequence, StreamId, SyncAccountId, WireOpId,
+    Entry, Envelope, EnvelopeSignature, KeyBundle, Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
-    ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage,
+    BundlePut, ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Registered, Storage,
     StorageError, StoredAccount, StreamPage, Usage, action_from, action_name, backend, charge,
-    check_unique_op_ids, count_from_db, fixed, from_db, kind_from, new_bytes, plan_append,
-    time_to_db, to_db,
+    charge_bytes, check_unique_op_ids, count_from_db, fixed, from_db, kind_from, new_bytes,
+    plan_append, plan_bundle_put, stored_bundle, time_to_db, to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
 const MIGRATION_LOCK: i64 = 0x7472_6163_6b65_7231;
+
+/// The first key of the two-key advisory locks taken on a device key, so that
+/// two accounts cannot register one key at once.
+const DEVICE_KEY_LOCK: i32 = 0x7472_6b31;
 
 /// Applied in order and never edited once released.
 const MIGRATIONS: &[&str] = &[
@@ -88,6 +92,19 @@ ALTER TABLE accounts
     ADD COLUMN stored_bytes BIGINT NOT NULL DEFAULT 0,
     ADD COLUMN window_start BIGINT NOT NULL DEFAULT 0,
     ADD COLUMN window_ops BIGINT NOT NULL DEFAULT 0;
+"#,
+    r#"
+CREATE TABLE key_bundles (
+    account_id BYTEA PRIMARY KEY REFERENCES accounts,
+    person_id BYTEA NOT NULL,
+    bundle_keys BYTEA NOT NULL,
+    device_id BYTEA NOT NULL,
+    device_key BYTEA NOT NULL,
+    certificate BYTEA NOT NULL,
+    sig BYTEA NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX devices_key ON devices (device_key);
 "#,
 ];
 
@@ -665,6 +682,142 @@ impl Storage for PostgresStorage {
             entries,
         }))
     }
+
+    async fn put_key_bundle(
+        &self,
+        bundle: &KeyBundle,
+        quota: Quota,
+    ) -> Result<KeyBundle, StorageError> {
+        let account = bundle.account_id.as_bytes().as_slice();
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        // The account's row lock orders puts by its devices across instances.
+        let stored_bytes: i64 = transaction
+            .query_opt(
+                "SELECT stored_bytes FROM accounts WHERE account_id = $1 FOR UPDATE",
+                &[&account],
+            )
+            .await
+            .map_err(backend)?
+            .ok_or(StorageError::NotFound)?
+            .get(0);
+        let stored = key_bundle_from(&transaction, &bundle.account_id).await?;
+        let added_bytes = match plan_bundle_put(stored.as_ref(), bundle)? {
+            BundlePut::Keep => {
+                return stored.ok_or_else(|| backend("kept a key bundle that is not stored"));
+            }
+            BundlePut::Store { added_bytes } => added_bytes,
+        };
+        let stored_bytes = charge_bytes(count_from_db(stored_bytes), added_bytes, quota)?;
+        transaction
+            .execute(
+                "UPDATE accounts SET stored_bytes = $2 WHERE account_id = $1",
+                &[&account, &time_to_db(stored_bytes)],
+            )
+            .await
+            .map_err(backend)?;
+        transaction
+            .execute(
+                "INSERT INTO key_bundles
+                    (account_id, person_id, bundle_keys, device_id, device_key, certificate, sig)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                 ON CONFLICT (account_id) DO UPDATE SET
+                    person_id = excluded.person_id,
+                    bundle_keys = excluded.bundle_keys,
+                    device_id = excluded.device_id,
+                    device_key = excluded.device_key,
+                    certificate = excluded.certificate,
+                    sig = excluded.sig,
+                    updated_at = now()",
+                &[
+                    &account,
+                    &bundle.person_id.as_bytes().as_slice(),
+                    &bundle.keys.encode(),
+                    &bundle.device.device_id.as_bytes().as_slice(),
+                    &bundle.device.device_key.as_bytes().as_slice(),
+                    &bundle.device.certificate.as_bytes().as_slice(),
+                    &bundle.sig.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(backend)?;
+        transaction.commit().await.map_err(backend)?;
+        Ok(bundle.clone())
+    }
+
+    async fn key_bundle(&self, account: &SyncAccountId) -> Result<Option<KeyBundle>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        key_bundle_from(&client, account).await
+    }
+
+    async fn register_device_record(
+        &self,
+        account: &SyncAccountId,
+        device: &Device,
+        max_devices: u32,
+    ) -> Result<Registered, StorageError> {
+        let account_bytes = account.as_bytes().as_slice();
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        // The account's row lock serializes its registrations, for the device
+        // cap; the advisory lock serializes registrations of one key across
+        // accounts. Both are taken in this order, so they cannot deadlock.
+        let exists = transaction
+            .query_opt(
+                "SELECT 1 FROM accounts WHERE account_id = $1 FOR UPDATE",
+                &[&account_bytes],
+            )
+            .await
+            .map_err(backend)?
+            .is_some();
+        if !exists {
+            return Err(StorageError::NotFound);
+        }
+        let key = device.device_key.as_bytes();
+        let key_lock = i32::from_be_bytes([key[0], key[1], key[2], key[3]]);
+        transaction
+            .execute(
+                "SELECT pg_advisory_xact_lock($1, $2)",
+                &[&DEVICE_KEY_LOCK, &key_lock],
+            )
+            .await
+            .map_err(backend)?;
+        if let Some(existing) = device_from(&transaction, account, &device.device_id).await? {
+            return if existing == *device {
+                Ok(Registered::Existing)
+            } else {
+                Err(StorageError::IdentityConflict)
+            };
+        }
+        let row = transaction
+            .query_one(
+                "SELECT
+                    EXISTS (SELECT 1 FROM devices WHERE device_key = $2 AND account_id <> $1),
+                    (SELECT COUNT(*) FROM devices WHERE account_id = $1)",
+                &[&account_bytes, &key.as_slice()],
+            )
+            .await
+            .map_err(backend)?;
+        let (elsewhere, count): (bool, i64) = (row.get(0), row.get(1));
+        if elsewhere {
+            return Err(StorageError::IdentityConflict);
+        }
+        if count_from_db(count) >= u64::from(max_devices) {
+            return Err(StorageError::QuotaExceeded);
+        }
+        insert_device(&transaction, account, device).await?;
+        transaction.commit().await.map_err(backend)?;
+        Ok(Registered::Created)
+    }
+
+    async fn are_co_members(
+        &self,
+        _account: &SyncAccountId,
+        _other: &SyncAccountId,
+    ) -> Result<bool, StorageError> {
+        // No rosters are stored yet (TRK-208).
+        Ok(false)
+    }
 }
 
 /// Uses up a challenge, so it authorizes this transaction and no other.
@@ -758,6 +911,24 @@ async fn device_from(
                 certificate: Certificate::from_bytes(fixed(row.get(1))?),
             })
         })
+        .transpose()
+}
+
+async fn key_bundle_from(
+    client: &impl deadpool_postgres::GenericClient,
+    account: &SyncAccountId,
+) -> Result<Option<KeyBundle>, StorageError> {
+    client
+        .query_opt(
+            "SELECT a.account_key, b.person_id, b.bundle_keys, b.device_id, b.device_key,
+                    b.certificate, b.sig
+             FROM key_bundles b JOIN accounts a ON a.account_id = b.account_id
+             WHERE b.account_id = $1",
+            &[&account.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(backend)?
+        .map(|row| stored_bundle(*account, (0..7).map(|index| row.get(index)).collect()))
         .transpose()
 }
 

@@ -2,9 +2,9 @@
 
 mod support;
 
-use support::{account_id, envelope, new_account, project};
+use support::{account_id, bundle, device, envelope, new_account, project};
 use tracker_proto::Sequence;
-use tracker_server::{SqliteStorage, Storage, StorageError};
+use tracker_server::{Quota, SqliteStorage, Storage, StorageError};
 
 async fn fresh() -> Option<SqliteStorage> {
     Some(
@@ -119,4 +119,33 @@ async fn reopening_keeps_the_data() {
             .expect("read")
             .is_some()
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_instances_keep_one_key_bundle() {
+    let directory = tempfile::tempdir().expect("temp directory");
+    let path = directory.path().join("relay.sqlite3");
+    let first = SqliteStorage::open(&path).await.expect("first instance");
+    let second = SqliteStorage::open(&path).await.expect("second instance");
+    support::create(&first, &new_account(1))
+        .await
+        .expect("create");
+    let ours = bundle(1, &[(1, 1)]);
+    let mut theirs = bundle(1, &[(1, 2)]);
+    theirs.device = device(2, 2);
+
+    let put = |storage: SqliteStorage, bundle: tracker_proto::KeyBundle| async move {
+        storage.put_key_bundle(&bundle, Quota::UNLIMITED).await
+    };
+    let (a, b) = tokio::join!(
+        tokio::spawn(put(first.clone(), ours)),
+        tokio::spawn(put(second.clone(), theirs))
+    );
+
+    let winner = match (a.expect("task"), b.expect("task")) {
+        (Ok(won), Err(StorageError::IdentityConflict))
+        | (Err(StorageError::IdentityConflict), Ok(won)) => won,
+        other => panic!("one put should win and one conflict: {other:?}"),
+    };
+    assert_eq!(first.key_bundle(&account_id(1)).await, Ok(Some(winner)));
 }

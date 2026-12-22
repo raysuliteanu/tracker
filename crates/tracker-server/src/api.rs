@@ -1,12 +1,16 @@
-//! Enrollment, sessions and devices (docs/sync-wire-protocol.md, "Enrollment
-//! and sessions").
+//! Enrollment, sessions, devices and streams (docs/sync-wire-protocol.md,
+//! "Enrollment and sessions" and "Streams and sequences"), and the sharing
+//! routes for key bundles and devices of other accounts ("Sharing").
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
     Json,
     body::Bytes,
-    extract::{Path, Query, State, rejection::QueryRejection},
+    extract::{
+        Path, Query, State,
+        rejection::{BytesRejection, QueryRejection},
+    },
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -16,13 +20,13 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use tracker_proto::{
     Account, Action, AuthProof, Challenge, ChallengeRequest, ChallengeResponse, CreateAccount,
-    Device, DeviceId, DeviceList, ErrorCode, Info, JoinDevice, Origin, Pull, Push, PushResult,
-    Sequence, Session, SessionRequest, SessionToken, StreamId, StreamList, SyncAccountId, VERSION,
-    WireOpId, device_certificate_frame, from_json,
+    Device, DeviceId, DeviceList, DeviceRecord, ErrorCode, Info, JoinDevice, KeyBundle, Origin,
+    Pull, Push, PushResult, Sequence, Session, SessionRequest, SessionToken, StreamId, StreamList,
+    SyncAccountId, VERSION, WireOpId, device_certificate_frame, from_json,
 };
 
 use crate::{
-    limits::RateLimits,
+    limits::{RateLimits, SharingLimits},
     storage::{
         ChallengeUse, IssuedChallenge, NewAccount, NewSession, Quota, Storage, StorageError,
     },
@@ -32,6 +36,13 @@ const CHALLENGE_SECONDS: u64 = 60;
 const SESSION_SECONDS: u64 = 15 * 60;
 const DEFAULT_PAGE: u32 = 100;
 const MAX_PAGE: u32 = 256;
+
+/// The largest `KeyBundle` body read, checked before parsing. The largest valid
+/// bundle, eight keys of 4096 bytes as compact JSON, is about 44 KiB.
+pub(crate) const MAX_KEY_BUNDLE_BYTES: usize = 48 * 1024;
+/// The largest `DeviceRecord` body read, checked before parsing. A valid one
+/// is about 200 bytes.
+pub(crate) const MAX_DEVICE_RECORD_BYTES: usize = 1024;
 
 /// How this relay is deployed.
 #[derive(Debug, Clone)]
@@ -50,6 +61,7 @@ pub struct Config {
     pub max_batch_bytes: u64,
     pub quota: Quota,
     pub rate_limits: RateLimits,
+    pub sharing_limits: SharingLimits,
     /// How much personal metadata the logs keep.
     pub log_detail: crate::LogDetail,
     /// Proxies whose `X-Forwarded-For` header names the client. Trust no
@@ -75,6 +87,7 @@ impl Config {
                 requests_per_minute: 600,
                 challenges_per_minute: 20,
             },
+            sharing_limits: SharingLimits::default(),
             trusted_proxies: Vec::new(),
         }
     }
@@ -518,7 +531,8 @@ pub(crate) async fn info<S: Storage>(State(state): State<AppState<S>>) -> Json<I
         max_ciphertext_bytes: config.max_ciphertext_bytes,
         max_batch_envelopes: config.max_batch_envelopes,
         max_batch_bytes: config.max_batch_bytes,
-        // The sharing routes are not served yet (TRK-207 onward).
+        // Not until every sharing route is served (TRK-210): a client that
+        // sees `true` may call any of them.
         sharing: false,
     })
 }
@@ -704,4 +718,245 @@ pub(crate) async fn push<S: Storage>(
         )
         .await?;
     Ok(Json(PushResult { entries }))
+}
+
+/// A body read up to its route's limit. A longer one is `413 too_large`.
+fn bounded(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {
+    body.map_err(|rejection| {
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            crate::logging::record_reason("body over the route's limit");
+            too_large()
+        } else {
+            invalid_request()
+        }
+    })
+}
+
+/// Refuses a request about `account` from a bearer of another account that is
+/// not a co-member, exactly as if `account` did not exist.
+async fn in_scope<S: Storage>(
+    state: &AppState<S>,
+    bearer: &SyncAccountId,
+    account: &SyncAccountId,
+) -> Result<(), ApiError> {
+    if bearer == account || state.storage.are_co_members(bearer, account).await? {
+        return Ok(());
+    }
+    crate::logging::record_reason("account is neither the bearer's nor a co-member's");
+    Err(not_found())
+}
+
+/// Converts a storage error, then records `reasons`' text for it, which is
+/// more precise than the generic one.
+fn refused(error: StorageError, reasons: &[(StorageError, &'static str)]) -> ApiError {
+    let reason = reasons
+        .iter()
+        .find(|(known, _)| *known == error)
+        .map(|(_, reason)| *reason);
+    let refusal = ApiError::from(error);
+    if let Some(reason) = reason {
+        crate::logging::record_reason(reason);
+    }
+    refusal
+}
+
+fn invalid_bundle(reason: &'static str) -> ApiError {
+    crate::logging::record_reason(reason);
+    invalid_request()
+}
+
+pub(crate) async fn put_key_bundle<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<KeyBundle>, ApiError> {
+    let (account, device) = authenticate(&state, &headers).await?;
+    // Parsing checks the form of the keys and the length of each key whose
+    // `alg` is known.
+    let bundle: KeyBundle = parse(&bounded(body)?)?;
+    let stored = state
+        .storage
+        .account(&account)
+        .await?
+        .ok_or_else(invalid_token)?;
+    let enrolled = state
+        .storage
+        .device(&account, &device)
+        .await?
+        .ok_or_else(invalid_token)?;
+    // The chain, in the order of "Account encryption key and key bundle" in
+    // docs/sync-encryption.md, after the relay's own checks of whose it is.
+    if bundle.account_id != account {
+        return Err(invalid_bundle("key bundle names another account"));
+    }
+    if bundle.account_key.sync_account_id() != bundle.account_id
+        || bundle.account_key != stored.account_key
+    {
+        return Err(invalid_bundle(
+            "key bundle's account key is not the account's",
+        ));
+    }
+    if bundle.device.device_id != device || bundle.device.device_key != enrolled.device_key {
+        return Err(invalid_bundle("key bundle's device is not the bearer's"));
+    }
+    let certificate = device_certificate_frame(
+        bundle.account_id,
+        bundle.device.device_id,
+        bundle.device.device_key,
+    );
+    verify(
+        bundle.account_key.as_bytes(),
+        &certificate,
+        bundle.device.certificate.as_bytes(),
+        "key bundle's device certificate does not verify",
+    )
+    .map_err(|_| invalid_request())?;
+    verify(
+        bundle.device.device_key.as_bytes(),
+        &bundle.signature_frame(),
+        bundle.sig.as_bytes(),
+        "key bundle signature does not verify",
+    )
+    .map_err(|_| invalid_request())?;
+    if !bundle
+        .keys
+        .as_slice()
+        .iter()
+        .any(|key| key.alg.public_key_length().is_some())
+    {
+        return Err(invalid_bundle("key bundle holds no key of a known alg"));
+    }
+    let held = state
+        .storage
+        .put_key_bundle(&bundle, state.config.quota)
+        .await
+        .map_err(|error| {
+            refused(
+                error,
+                &[(
+                    StorageError::IdentityConflict,
+                    "key bundle neither extends nor is extended by the stored one",
+                )],
+            )
+        })?;
+    Ok(Json(held))
+}
+
+pub(crate) async fn key_bundle<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+) -> Result<Json<KeyBundle>, Response> {
+    let (bearer, _) = authenticate(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    if let Err(wait) = state
+        .limiter
+        .key_bundle_fetch(bearer.as_bytes(), state.config.sharing_limits)
+    {
+        crate::logging::record_reason("key bundle fetches over the account's rate");
+        return Err(crate::limits::rate_limited(wait));
+    }
+    let account: SyncAccountId = account
+        .parse()
+        .map_err(|_| invalid_request().into_response())?;
+    // Any bearer may fetch any bundle: an invitation starts here.
+    match state.storage.key_bundle(&account).await {
+        Ok(Some(bundle)) => Ok(Json(bundle)),
+        Ok(None) => Err(not_found().into_response()),
+        Err(error) => Err(ApiError::from(error).into_response()),
+    }
+}
+
+pub(crate) async fn account_device<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path((account, device)): Path<(String, String)>,
+) -> Result<Json<Device>, ApiError> {
+    let (bearer, _) = authenticate(&state, &headers).await?;
+    let account: SyncAccountId = account.parse().map_err(|_| invalid_request())?;
+    let device: DeviceId = device.parse().map_err(|_| invalid_request())?;
+    in_scope(&state, &bearer, &account).await?;
+    state
+        .storage
+        .device(&account, &device)
+        .await?
+        .map(Json)
+        .ok_or_else(not_found)
+}
+
+pub(crate) async fn register_account_device<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<Device>, Response> {
+    let (bearer, _) = authenticate(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let account: SyncAccountId = account
+        .parse()
+        .map_err(|_| invalid_request().into_response())?;
+    in_scope(&state, &bearer, &account)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    // Counted for the account the device joins and for the one registering
+    // it, before the certificate is checked, so a flood of invalid records
+    // is limited too.
+    let accounts = if bearer == account {
+        vec![account.as_bytes()]
+    } else {
+        vec![account.as_bytes(), bearer.as_bytes()]
+    };
+    if let Err(wait) = state
+        .limiter
+        .device_registration(&accounts, state.config.sharing_limits)
+    {
+        crate::logging::record_reason("device registrations over the account's rate");
+        return Err(crate::limits::rate_limited(wait));
+    }
+    register_record(&state, &account, body)
+        .await
+        .map(Json)
+        .map_err(IntoResponse::into_response)
+}
+
+/// Registers a device from its record, with no challenge: the certificate
+/// proves it (docs/sync-wire-protocol.md, "Devices of other accounts").
+async fn register_record<S: Storage>(
+    state: &AppState<S>,
+    account: &SyncAccountId,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Device, ApiError> {
+    let DeviceRecord { device } = parse(&bounded(body)?)?;
+    let stored = state
+        .storage
+        .account(account)
+        .await?
+        .ok_or_else(not_found)?;
+    let frame = device_certificate_frame(*account, device.device_id, device.device_key);
+    verify(
+        stored.account_key.as_bytes(),
+        &frame,
+        device.certificate.as_bytes(),
+        "device certificate does not verify against the account key",
+    )
+    .map_err(|_| invalid_request())?;
+    state
+        .storage
+        .register_device_record(account, &device, state.config.sharing_limits.max_devices)
+        .await
+        .map_err(|error| {
+            refused(
+                error,
+                &[
+                    (
+                        StorageError::IdentityConflict,
+                        "device ID has another key, or the key is enrolled under another account",
+                    ),
+                    (StorageError::QuotaExceeded, "account has its most devices"),
+                ],
+            )
+        })?;
+    Ok(device)
 }
