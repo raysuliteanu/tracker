@@ -6,6 +6,11 @@
 # To add a device, copy a device service and give it its own volume. Devices
 # belong to a person only through the scenarios that enroll them, so a new
 # person is new devices under another name, such as bob-1 and bob-2.
+#
+# bob and carol are a second person and one who is not a member, for the
+# sharing scenarios. alice-old runs the released 0.2.0 client, which run.py
+# builds from the v0.2.0 tag (Dockerfile.device-0.2); alice-upgraded is the
+# same device after an upgrade: this workspace's client on alice-old's volume.
 name: tracker-system-test
 
 x-device: &device
@@ -55,6 +60,29 @@ services:
   alice-3:
     <<: *device
     volumes: [alice-3:/home/tracker/data]
+  bob-1:
+    <<: *device
+    volumes: [bob-1:/home/tracker/data]
+  bob-2:
+    <<: *device
+    volumes: [bob-2:/home/tracker/data]
+  carol-1:
+    <<: *device
+    volumes: [carol-1:/home/tracker/data]
+  alice-old:
+    image: tracker-system-device-0.2
+    pull_policy: never
+    init: true
+    networks: [relay]
+    # One client at a time uses the volume: no daemon outlives a command.
+    environment:
+      TRACKER_DAEMON: "off"
+    volumes: [alice-old:/home/tracker/data]
+  alice-upgraded:
+    <<: *device
+    environment:
+      TRACKER_DAEMON: "off"
+    volumes: [alice-old:/home/tracker/data]
 
 networks:
   relay:
@@ -72,3 +100,7 @@ volumes:
   alice-1:
   alice-2:
   alice-3:
+  bob-1:
+  bob-2:
+  carol-1:
+  alice-old:

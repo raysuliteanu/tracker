@@ -1,0 +1,23 @@
+# A device with the released Tracker 0.2.0, for the upgrade scenario: an
+# owner's device that has not been upgraded before sharing (sharing design
+# §6.10). No image of a released client is published, so tests/system/run.py
+# builds this from the v0.2.0 tag, `git archive v0.2.0` unpacked as the build
+# context, and the runtime stage matches Dockerfile.device.
+FROM rust:1.100.1-trixie AS build
+WORKDIR /workspace
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates/ crates/
+# The CLI's build script writes the JSON schemas into docs/.
+RUN mkdir -p docs && cargo build --release --locked -p tracker-cli
+
+FROM debian:trixie-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN useradd --uid 10001 --create-home tracker \
+    && install -d -o tracker -g tracker -m 700 /home/tracker/data
+COPY --from=build /workspace/target/release/tracker /usr/local/bin/tracker
+USER tracker
+WORKDIR /home/tracker
+ENV TRACKER_HOME=/home/tracker/data
+CMD ["sleep", "infinity"]

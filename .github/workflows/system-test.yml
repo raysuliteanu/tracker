@@ -21,6 +21,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          # share-old-client builds the released client from its tag.
+          fetch-depth: 0
       - uses: taiki-e/install-action@v2
         with:
           tool: just@1.59.0

@@ -94,16 +94,22 @@ runs it on GitHub.
 
 To add a device, copy a device service in `tests/system/compose.yaml` with its
 own volume; a second person is more devices, such as `bob-1`, that a scenario
-enrolls in another account. To add a scenario, write a function decorated with
+enrolls in another account. The `share-*` scenarios use two people with two
+devices each (`alice-1`, `alice-2`, `bob-1`, `bob-2`) and `carol-1`, who is not
+a member. `share-old-client` also uses `alice-old`, which runs the released
+0.2.0 client: the run builds it from the `v0.2.0` tag with
+`tests/system/Dockerfile.device-0.2`, so fetch the tags first. `alice-upgraded`
+is that device after an upgrade, this working copy's client on the same volume. To add a scenario, write a function decorated with
 `@scenario("name")` in `run.py`, and start each check with `step(...)` so that
 a failure names the scenario and the step. When a check fails because of a bug
 in Tracker, record the bug and wrap the check in `known_bug(...)`, which fails
 once the bug is fixed so that the check is made strict again.
 
 On an arm64 Mac with Docker Desktop, building the images from scratch (with
-the base images present) took about 70 seconds, and a full run with the images
-built about 100 seconds; the `daemon` and `offline` scenarios take most of it,
-waiting for the daemon's 15-second poll. The device image repeats
+the base images present) took about 70 seconds, and the 0.2.0 client's image
+about 80 more. A full run of the 16 scenarios with the images built took about
+four minutes: about 15 seconds for each `share-*` scenario, and the `daemon`
+and `offline` scenarios wait for the daemon's 15-second poll. The device image repeats
 `Dockerfile.server`'s build step, so the relay and the CLI share one compile of
 their common dependencies. [`docs/m2-runbook.md`](docs/m2-runbook.md) keeps
 the checks that still need real machines or a person.

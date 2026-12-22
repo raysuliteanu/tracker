@@ -23,6 +23,12 @@ To add a scenario, write a function taking the stack and decorate it with
 A check that fails because of a bug in Tracker goes through known_bug(...)
 until the bug is fixed. To add a device or a person, add device services to compose.yaml; the stack
 finds them by name, as stack.device("bob-1").
+
+The share-* scenarios have two people with two devices each, Alice (alice-1,
+alice-2) who owns the shared project and Bob (bob-1, bob-2), and Carol
+(carol-1). share-old-client also uses alice-old, a device with the released
+0.2.0 client, which the run builds from the v0.2.0 tag, so that tag must be
+fetched; alice-upgraded is that device after an upgrade.
 """
 
 import argparse
@@ -39,6 +45,9 @@ COMPOSE = ["docker", "compose", "-f", str(HERE / "compose.yaml")]
 PROJECT = "tracker-system-test"  # the name in compose.yaml
 NETWORK = f"{PROJECT}_relay"
 RELAY = "https://relay.internal"
+# The released client that the upgrade scenario starts from.
+OLD_RELEASE = "v0.2.0"
+OLD_IMAGE = "tracker-system-device-0.2"
 ROOT_CERT = "/data/caddy/pki/authorities/local/root.crt"
 SERVICES = {"relay", "caddy"}
 # The daemon's shortest poll interval, so changes from other devices arrive
@@ -296,6 +305,138 @@ def task_titles(device):
     return {task["title"] for task in json.loads(device.export())["tasks"]}
 
 
+def build_old_client():
+    """The device image of the released client, from its tag's sources."""
+    archive = subprocess.run(["git", "-C", str(ROOT), "archive", OLD_RELEASE], capture_output=True)
+    if archive.returncode != 0:
+        raise SystemExit(f"cannot read the {OLD_RELEASE} tag, which share-old-client builds; "
+                         f"fetch the tags: {archive.stderr.decode().strip()}")
+    with tempfile.TemporaryDirectory() as context:
+        subprocess.run(["tar", "-x", "-C", context], input=archive.stdout, check=True)
+        subprocess.run(
+            ["docker", "build", "--quiet", "-t", OLD_IMAGE, "-f", str(HERE / "Dockerfile.device-0.2"), context],
+            check=True, stdout=subprocess.DEVNULL,
+        )
+
+
+# Sharing
+
+
+def two_people(stack):
+    """Alice and Bob, each with an account on two devices and a display name."""
+    a1, a2, b1, b2 = (stack.device(name) for name in ("alice-1", "alice-2", "bob-1", "bob-2"))
+    stack.join(a2, stack.enroll(a1))
+    stack.join(b2, stack.enroll(b1))
+    for devices, name in (((a1, a2), "Alice"), ((b1, b2), "Bob")):
+        for device in devices:
+            device.tracker("config", "set", "name", name)
+    return a1, a2, b1, b2
+
+
+def share_code(device):
+    return device.json("share", "id")["share_code"]
+
+
+def project_id(device, name):
+    ids = [project["id"] for project in device.json("project", "list") if project["name"] == name]
+    check(len(ids) == 1, f"{device.name}: {len(ids)} projects named {name!r}")
+    return ids[0]
+
+
+def invite(owner, project, member):
+    step(f"{owner.name} invites {member.name} to {project}")
+    invited = owner.json("share", "invite", project, share_code(member))
+    check(invited["step"] == "posted", f"{owner.name}: the invitation is not posted: {invited}")
+    return invited
+
+
+def received_from(device, sender_code):
+    received = device.json("share", "invites")["received"]
+    return [invitation for invitation in received if invitation["sender_code"] == sender_code]
+
+
+def accept(device, owner):
+    step(f"{device.name} checks the sender's code and accepts")
+    code = share_code(owner)
+    invitations = received_from(device, code)
+    check(len(invitations) == 1, f"{device.name}: {len(invitations)} invitations from {owner.name}")
+    return device.json("share", "accept", str(invitations[0]["number"]), "--from", code)
+
+
+def share(owner, member, project, *titles):
+    """Creates `project` with tasks on `owner` and shares it with `member`."""
+    step(f"{owner.name} creates {project} and shares it with {member.name}")
+    owner.tracker("project", "add", project)
+    for title in titles:
+        owner.add(title, "--project", project)
+    invite(owner, project, member)
+    accept(member, owner)
+    return project_id(owner, project)
+
+
+def project_state(device, project):
+    """The state export of one project: its record, tasks and dependencies."""
+    state = json.loads(device.export())
+    tasks = [task for task in state["tasks"] if task["project"] == project]
+    ids = {task["id"] for task in tasks}
+    return {
+        "format": "state",
+        "projects": [item for item in state["projects"] if item["id"] == project],
+        "tasks": tasks,
+        "dependencies": [item for item in state.get("dependencies", []) if item["task"] in ids],
+    }
+
+
+def assert_same_project(project, *devices):
+    """Every device, of any person, holds the same state of `project`."""
+    with tempfile.TemporaryDirectory() as directory:
+        paths = []
+        for device in devices:
+            path = Path(directory, f"{device.name}.json")
+            path.write_text(json.dumps(project_state(device, project)))
+            paths.append(path)
+        for device, path in zip(devices[1:], paths[1:]):
+            process = run(
+                [sys.executable, str(ROOT / "scripts" / "compare-state.py"), str(paths[0]), str(path),
+                 "--labels", devices[0].name, device.name],
+                check_exit=False,
+            )
+            check(process.returncode == 0, process.stdout.strip() + process.stderr.strip())
+    check(project_state(devices[0], project)["tasks"], f"{devices[0].name} has no task of the project")
+
+
+def project_titles(device, project):
+    return {task["title"] for task in project_state(device, project)["tasks"]}
+
+
+def repair(device, *args, expect=0):
+    """`sync repair --json` and the one shared project it reports."""
+    report = device.json("sync", "repair", *args, expect=expect, secrets=args)
+    projects = report.get("shared_projects") or []
+    check(len(projects) == 1, f"{device.name}: repair reported {len(projects)} shared projects: {report}")
+    return projects[0]
+
+
+def repaired(device, *args):
+    project = repair(device, *args)
+    check(project["outcome"] == "repaired", f"{device.name}: repair outcome {project}")
+    return project
+
+
+def waiting_names(project):
+    return {waiting["name"] for waiting in project["waiting"]}
+
+
+def converge(project, people):
+    """Sync rounds until every device of both people holds the same project."""
+    step("every device syncs, and all hold the same project")
+    sync_round(*people)
+    assert_same_project(project, *people)
+    a1, a2, b1, b2 = people
+    assert_same_state(a1, a2)
+    assert_same_state(b1, b2)
+
+
 # Scenarios
 
 
@@ -546,6 +687,336 @@ def devices_and_inbox(stack):
     assert_same_state(*devices)
 
 
+@scenario("share-invite")
+def share_invite(stack):
+    """Invite to accept, a duplicate invitation, and AC-48: what the relay and a non-member see."""
+    people = two_people(stack)
+    a1, a2, b1, b2 = people
+    c1 = stack.device("carol-1")
+    stack.enroll(c1)
+    c1.tracker("config", "set", "name", "Carol")
+    step("alice-1 creates a project and invites Bob twice")
+    a1.tracker("project", "add", "Hidden garden")
+    a1.add("plant moonflowers", "--project", "Hidden garden")
+    first = invite(a1, "Hidden garden", b1)
+    again = invite(a1, "Hidden garden", b1)
+    check(first["added"] and not again["added"], f"invited twice: {first}, then {again}")
+    step("bob-1 sees one invitation, with the claimed names, and accepts it")
+    alice = share_code(a1)
+    invitations = received_from(b1, alice)
+    check(len(invitations) == 1, f"bob-1 sees {len(invitations)} invitations from Alice")
+    check((invitations[0]["project_name"], invitations[0]["owner_name"]) == ("Hidden garden", "Alice"),
+          f"bob-1's invitation: {invitations[0]}")
+    joined = accept(b1, a1)
+    check(joined["tasks"] == 1 and not joined["already_joined"], f"bob-1 joined: {joined}")
+    project = project_id(a1, "Hidden garden")
+    step("an invitation sent again after the acceptance does not ask Bob again")
+    invite(a1, "Hidden garden", b1)
+    check(not received_from(b1, alice), "bob-1 is asked again after accepting")
+    step("Bob's other device gets the project; Alice's other device lists Bob as accepted")
+    b2.sync_now()
+    check(project_titles(b2, project) == {"plant moonflowers"}, f"bob-2 has {project_titles(b2, project)}")
+    a2.sync_now()
+    members = {person["name"]: person["state"] for person in a2.json("share", "members", project)["people"]}
+    check(members == {"Alice": "owner", "Bob": "accepted"}, f"alice-2 lists {members}")
+    b2.add("water the moonflowers", "--project", "Hidden garden")
+    sync_round(*people)
+    assert_same_project(project, *people)
+    step("Carol, who is not a member, has no invitation and cannot reach the project")
+    c1.sync_now()
+    check(not c1.json("share", "invites")["received"], "carol-1 has an invitation")
+    c1.tracker("share", "members", project, expect=3)
+    check("plant moonflowers" not in task_titles(c1), "carol-1 has the project's task")
+    step("the relay's stored data has no task title, project name or display name in plain text")
+    # The relay is stopped while its volume is read; the first grep shows the
+    # search reads the database at all.
+    stack.relay_volumes(
+        "grep -q -a 'SQLite format 3' /data/relay.sqlite3 && "
+        "! grep -r -a -l -e moonflowers -e 'Hidden garden' -e Alice -e Bob -e Carol /data"
+    )
+
+
+@scenario("share-edits")
+def share_edits(stack):
+    """AC-47, AC-50 and AC-51: offline edits by two people merge; assignment and next."""
+    people = two_people(stack)
+    a1, a2, b1, b2 = people
+    project = share(a1, b1, "Garden", "water the roses", "weed the beds")
+    sync_round(*people)
+    roses = next(task["id"] for task in project_state(b2, project)["tasks"] if task["title"] == "water the roses")
+    step("alice-1 and bob-1 go offline and edit different fields of the same task")
+    for device in (a1, b1):
+        stack.disconnect(device)
+    a1.tracker("edit", roses, "--priority", "high")
+    b1.tracker("edit", roses, "--notes", "the red ones first")
+    for device in (a1, b1):
+        stack.connect(device)
+    sync_round(*people)
+    step("both edits are on every device of both people")
+    for device in people:
+        task = device.view(roses)
+        check((task["priority"], task["notes"]) == ("high", "the red ones first"),
+              f"{device.name}: {task['priority']!r}, {task['notes']!r}")
+    step("alice-1 assigns the task to Bob by name; assigning to Carol, not a member, fails")
+    a1.tracker("assign", roses, "Bob")
+    a1.tracker("assign", roses, "Carol", expect=3)
+    sync_round(*people)
+    step("Bob's next list has it, Alice's leaves it out unless --everyone")
+    for device in (b1, b2):
+        titles = {task["title"] for task in device.json("next", "--project", "Garden")}
+        check("water the roses" in titles, f"{device.name}: next has {titles}")
+    for device in (a1, a2):
+        titles = {task["title"] for task in device.json("next", "--project", "Garden")}
+        check(titles == {"weed the beds"}, f"{device.name}: next has {titles}")
+        titles = {task["title"] for task in device.json("next", "--project", "Garden", "--everyone")}
+        check("water the roses" in titles, f"{device.name}: next --everyone has {titles}")
+        titles = {task["title"] for task in device.json("list", "--project", "Garden", "--for", "Bob")}
+        check(titles == {"water the roses"}, f"{device.name}: list --for Bob has {titles}")
+    step("bob-2 unassigns it; Alice's next list has it again")
+    b2.tracker("unassign", roses)
+    sync_round(*people)
+    titles = {task["title"] for task in a1.json("next", "--project", "Garden")}
+    check("water the roses" in titles, f"alice-1: next has {titles}")
+    converge(project, people)
+
+
+@scenario("share-leave")
+def share_leave(stack):
+    """A member leaves on one device, the other follows, and rejoining catches up both ways."""
+    people = two_people(stack)
+    a1, a2, b1, b2 = people
+    project = share(a1, b1, "Garden", "water the roses")
+    sync_round(*people)
+    step("bob-1 leaves the project")
+    b1.tracker("share", "leave", "Garden")
+    sync_round(*people)
+    step("Alice lists Bob as left; Bob's devices keep the tasks but leave them out of list")
+    for device in (a1, a2):
+        members = {person["name"]: person["state"] for person in device.json("share", "members", project)["people"]}
+        check(members.get("Bob") == "left", f"{device.name} lists {members}")
+    for device in (b1, b2):
+        left = [item for item in device.json("project", "list") if item["id"] == project]
+        check(left and left[0].get("left"), f"{device.name}: project list shows {left}")
+        titles = {task["title"] for task in device.json("list", "--all-projects")}
+        check("water the roses" not in titles, f"{device.name}: list has {titles}")
+    step("Alice changes the project while Bob is away, and Bob writes a task that waits")
+    a1.add("prune the hedge", "--project", "Garden")
+    b2.add("written after leaving", "--project", "Garden")
+    unsent = b2.status()["pending"]
+    sync_round(*people)
+    check("prune the hedge" not in project_titles(b1, project), "bob-1 got a change after leaving")
+    step("bob-2 rejoins: Bob gets Alice's change, and Alice gets Bob's waiting task")
+    rejoined = b2.json("share", "rejoin", "Garden")
+    check(rejoined["pulled"] >= 1, f"bob-2 rejoined: {rejoined}, {unsent} were pending")
+    sync_round(*people)
+    for device in people:
+        titles = project_titles(device, project)
+        check({"prune the hedge", "written after leaving"} <= titles, f"{device.name} has {titles}")
+    members = {person["name"]: person["state"] for person in a1.json("share", "members", project)["people"]}
+    check(members.get("Bob") == "accepted", f"alice-1 lists {members}")
+    converge(project, people)
+
+
+@scenario("share-old-client")
+def share_old_client(stack):
+    """A 0.2.0 device of the owner stalls on a shared project and resumes after the upgrade."""
+    a1, old, upgraded, b1 = (stack.device(name) for name in ("alice-1", "alice-old", "alice-upgraded", "bob-1"))
+    step("alice-old runs the released client")
+    version = old.tracker("--version").stdout.strip()
+    check(version.startswith("tracker 0.2."), f"alice-old runs {version!r}")
+    phrase = stack.enroll(a1)
+    a1.add("before sharing")
+    a1.sync_now()
+    stack.join(old, phrase)
+    check("before sharing" in task_titles(old), "alice-old did not get Alice's history")
+    stack.enroll(b1)
+    for device, name in ((a1, "Alice"), (b1, "Bob")):
+        device.tracker("config", "set", "name", name)
+    step("sharing warns to upgrade every device first")
+    a1.tracker("project", "add", "Garden")
+    a1.add("water the roses", "--project", "Garden")
+    process = a1.tracker("share", "invite", "Garden", share_code(b1))
+    check("Upgrade Tracker on all of your devices" in process.stdout, f"alice-1: {process.stdout.strip()}")
+    accept(b1, a1)
+    project = project_id(a1, "Garden")
+    b1.add("Bob's task", "--project", "Garden")
+    b1.sync_now()
+    a1.sync_now()
+    step("alice-old stalls on Bob's change, says sync is failing, and keeps the store as it was")
+    old.sync_now(expect=5)
+    old.sync_now(expect=5)
+    status = old.status()
+    check(status["last_error"], f"alice-old status: {status}")
+    check("Bob's task" not in task_titles(old), "alice-old applied Bob's change")
+    step("alice-old still gets changes to the projects that are not shared")
+    a1.add("Inbox after sharing")
+    a1.sync_now()
+    old.sync_now(expect=5)
+    check("Inbox after sharing" in task_titles(old), "alice-old stopped pulling the Inbox too")
+    step("the same device, upgraded, resumes and catches up")
+    upgraded.sync_now()
+    status = upgraded.status()
+    check(status["last_error"] is None and status["pending"] == 0, f"alice-upgraded status: {status}")
+    titles = project_titles(upgraded, project)
+    check(titles == {"water the roses", "Bob's task"}, f"alice-upgraded has {titles}")
+    sync_round(a1, upgraded, b1)
+    assert_same_state(a1, upgraded)
+    assert_same_project(project, a1, upgraded, b1)
+
+
+def shared_before_snapshot(stack, snapshot):
+    """Alice and Bob; the relay snapshot `snapshot` holds their accounts and
+    devices, taken before sharing; then a shared project with a task by each."""
+    people = two_people(stack)
+    a1, a2, b1, b2 = people
+    step(f"snapshot the relay's volume as {snapshot}, before sharing")
+    stack.snapshot_relay(snapshot)
+    project = share(a1, b1, "Garden", "water the roses")
+    b1.add("Bob's task", "--project", "Garden")
+    sync_round(*people)
+    assert_same_project(project, *people)
+    return people, project
+
+
+def repair_the_others(people, first):
+    step("the other devices repair")
+    for device in people:
+        if device not in first:
+            repaired(device)
+
+
+@scenario("share-repair-owner-first")
+def share_repair_owner_first(stack):
+    """After a restore, the owner repairs first and then the member; a move to another relay is refused."""
+    people, project = shared_before_snapshot(stack, "accounts")
+    a1, a2, b1, b2 = people
+    step("sync repair --relay is refused while the store holds a shared project, with no request")
+    stack.disconnect(a1)
+    process = a1.tracker("sync", "repair", "--relay", "https://elsewhere.internal", expect=4)
+    check("Garden" in process.stderr, f"alice-1: {process.stderr.strip()}")
+    stack.connect(a1)
+    step("restore the relay from before sharing")
+    stack.restore_relay("accounts")
+    b1.sync_now(expect=5)
+    step("alice-1, the owner, repairs: the roster and both people's changes return")
+    owner = repaired(a1)
+    check(owner["owner"] and owner["roster_entries_restored"] and owner["envelopes_uploaded"] >= 2
+          and not owner["waiting"], f"alice-1 repair: {owner}")
+    step("bob-1, the member, repairs")
+    repaired(b1)
+    repair_the_others(people, (a1, b1))
+    converge(project, people)
+
+
+@scenario("share-repair-member-first")
+def share_repair_member_first(stack):
+    """After a restore, the member repairs first and waits for the owner, then finishes after the owner."""
+    people, project = shared_before_snapshot(stack, "accounts")
+    a1, a2, b1, b2 = people
+    stack.restore_relay("accounts")
+    step("bob-1 repairs first: the project waits for its owner, exit 5, nothing uploaded")
+    member = repair(b1, expect=5)
+    check(member["outcome"] == "waits_for_owner" and not member["roster_entries_restored"]
+          and member["envelopes_uploaded"] == 0 and member["ops_sealed"] == 0,
+          f"bob-1 repair: {member}")
+    step("alice-1 repairs and restores every roster entry: Bob uploaded none")
+    owner = repaired(a1)
+    restored = owner["roster_entries_restored"]
+    check(restored == list(range(1, len(restored) + 1)) and len(restored) >= 2,
+          f"alice-1 restored roster entries {restored}")
+    step("bob-1 repairs again and finishes")
+    repaired(b1)
+    repair_the_others(people, (a1, b1))
+    converge(project, people)
+
+
+@scenario("share-repair-total-loss")
+def share_repair_total_loss(stack):
+    """The relay loses everything: the owner lists the member as waiting until the member repairs."""
+    step("snapshot the empty relay")
+    stack.snapshot_relay("empty")
+    people = two_people(stack)
+    a1, a2, b1, b2 = people
+    project = share(a1, b1, "Garden", "water the roses")
+    b1.add("Bob's task", "--project", "Garden")
+    sync_round(*people)
+    step("restore the empty relay: every account is lost")
+    stack.restore_relay("empty")
+    step("alice-1 repairs with a new invite code; Bob's changes wait for Bob")
+    code = stack.invite()
+    owner = repaired(a1, "--invite", code)
+    check(owner["roster_entries_restored"] and waiting_names(owner) == {"Bob"}, f"alice-1 repair: {owner}")
+    step("a second repair by alice-1 still lists Bob as waiting")
+    check(waiting_names(repaired(a1)) == {"Bob"}, "Bob no longer waits before repairing")
+    step("bob-1 repairs with a new invite code")
+    repaired(b1, "--invite", stack.invite())
+    step("alice-1 no longer lists Bob as waiting")
+    check(not repaired(a1)["waiting"], "Bob still waits after repairing")
+    repair_the_others(people, (a1, b1))
+    converge(project, people)
+    check(project_titles(a2, project) == {"water the roses", "Bob's task"}, "a task is lost")
+
+
+@scenario("share-repair-partial")
+def share_repair_partial(stack):
+    """A member alone restores the roster entries and changes that a partial loss took."""
+    people = two_people(stack)
+    a1, a2, b1, b2 = people
+    c1 = stack.device("carol-1")
+    stack.enroll(c1)
+    c1.tracker("config", "set", "name", "Carol")
+    project = share(a1, b1, "Garden", "water the roses")
+    sync_round(*people)
+    step("snapshot the relay, once Bob has joined")
+    stack.snapshot_relay("bob-joined")
+    invite(a1, "Garden", c1)
+    accept(c1, a1)
+    c1.add("Carol's task", "--project", "Garden")
+    a1.add("after the snapshot", "--project", "Garden")
+    sync_round(*people, c1)
+    step("restore the relay: Carol's roster entries and the later changes are lost")
+    stack.restore_relay("bob-joined")
+    step("bob-1 repairs alone and restores them")
+    member = repaired(b1)
+    check(member["roster_entries_restored"] and member["envelopes_uploaded"] >= 2,
+          f"bob-1 repair: {member}")
+    step("bob-2 gets everything from the relay before Alice or Carol repairs")
+    b2.sync_now()
+    titles = project_titles(b2, project)
+    check({"Carol's task", "after the snapshot"} <= titles, f"bob-2 has {titles}")
+    members = {person["name"]: person["state"] for person in b2.json("share", "members", project)["people"]}
+    check(members.get("Carol") == "accepted", f"bob-2 lists {members}")
+    for device in (a1, a2, c1):
+        repaired(device)
+    sync_round(*people, c1)
+    assert_same_project(project, *people, c1)
+
+
+@scenario("share-repair-mailbox")
+def share_repair_mailbox(stack):
+    """An invitation the relay lost from the mailbox is posted again by the owner's repair."""
+    people = two_people(stack)
+    a1, a2, b1, b2 = people
+    alice, bob = share_code(a1), share_code(b1)
+    a1.tracker("project", "add", "Garden")
+    a1.add("water the roses", "--project", "Garden")
+    step("snapshot the relay before the invitation")
+    stack.snapshot_relay("before-invitation")
+    invite(a1, "Garden", b1)
+    step("restore the relay: Bob's mailbox is empty")
+    stack.restore_relay("before-invitation")
+    check(not received_from(b1, alice), "bob-1 still has the invitation")
+    step("alice-1 repairs and posts the invitation again")
+    owner = repaired(a1)
+    # Bob has no name in the project until he accepts, so his code names him.
+    reposted = [person["share_code"] for person in owner["invitations_reposted"]]
+    check(reposted == [bob], f"alice-1 repair: {owner}")
+    accept(b1, a1)
+    project = project_id(a1, "Garden")
+    repaired(a2)
+    converge(project, people)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("scenarios", nargs="*", metavar="SCENARIO")
@@ -555,7 +1026,7 @@ def main():
     args = parser.parse_args()
     if args.list:
         for name, function in SCENARIOS.items():
-            print(f"{name:15} {function.__doc__}")
+            print(f"{name:26} {function.__doc__}")
         return 0
     unknown = [name for name in args.scenarios if name not in SCENARIOS]
     if unknown:
@@ -565,6 +1036,8 @@ def main():
     if not args.no_build:
         print("building the relay and device images", flush=True)
         subprocess.run([*COMPOSE, "build", "--quiet"], check=True)
+        print(f"building the {OLD_RELEASE} device image", flush=True)
+        build_old_client()
     stack = Stack()
     failed = []
     try:
