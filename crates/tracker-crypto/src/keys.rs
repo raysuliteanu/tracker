@@ -238,7 +238,7 @@ impl KeyEpoch {
 }
 
 #[expect(clippy::expect_used, reason = "HKDF-SHA-256 can expand to 32 bytes")]
-fn expand(hkdf: &Hkdf<Sha256>, info: &[u8]) -> Zeroizing<[u8; 32]> {
+pub(crate) fn expand(hkdf: &Hkdf<Sha256>, info: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut key = Zeroizing::new([0; 32]);
     hkdf.expand(info, key.as_mut_slice())
         .expect("32 bytes is within the HKDF limit");

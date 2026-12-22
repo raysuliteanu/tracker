@@ -14,12 +14,19 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.13"
-tracker-crypto = { path = "../crates/tracker-crypto" }
+tracker-crypto = { path = "../crates/tracker-crypto", features = ["sharing"] }
 tracker-proto = { path = "../crates/tracker-proto" }
 
 [[bin]]
 name = "envelope"
 path = "fuzz_targets/envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invitation"
+path = "fuzz_targets/invitation.rs"
 test = false
 doc = false
 bench = false

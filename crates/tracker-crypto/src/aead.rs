@@ -45,7 +45,7 @@ aead_key!(ProjectKey, KeyringKey);
     clippy::expect_used,
     reason = "XChaCha20-Poly1305 only fails for plaintexts of about 256 GiB"
 )]
-fn seal(
+pub(crate) fn seal(
     key: &[u8; 32],
     aad: &[u8],
     plaintext: &[u8],
@@ -64,7 +64,11 @@ fn seal(
     Ok([nonce.as_slice(), &sealed].concat())
 }
 
-fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, OpenError> {
+pub(crate) fn open(
+    key: &[u8; 32],
+    aad: &[u8],
+    sealed: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, OpenError> {
     let (nonce, ciphertext) = sealed.split_at_checked(NONCE_LENGTH).ok_or(OpenError)?;
     let nonce: [u8; NONCE_LENGTH] = nonce.try_into().map_err(|_| OpenError)?;
     XChaCha20Poly1305::new(&(*key).into())

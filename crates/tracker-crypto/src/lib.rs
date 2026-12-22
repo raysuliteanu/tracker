@@ -3,13 +3,19 @@
 
 mod aead;
 #[cfg(feature = "sharing")]
+mod invitation;
+#[cfg(feature = "sharing")]
 mod kem;
 mod keyring;
 mod keys;
 mod phrase;
 mod random;
+#[cfg(feature = "sharing")]
+mod sharing_records;
 
 pub use aead::OpenError;
+#[cfg(feature = "sharing")]
+pub use invitation::{InvitationContent, InvitationError, InvitationHeader, SealedInvitation};
 #[cfg(feature = "sharing")]
 pub use kem::{Encapsulated, KemAlgorithm, KemError, KemPublicKey, KemSeed, KemSharedSecret};
 pub use keyring::{KeyringError, KeyringRecord};
@@ -20,3 +26,5 @@ pub use keys::{
 };
 pub use phrase::{PhraseError, RecoveryPhrase};
 pub use random::{EntropyError, SecureRandom, random_bytes};
+#[cfg(feature = "sharing")]
+pub use sharing_records::{EpochKeys, MembershipState, SharingRecord};
