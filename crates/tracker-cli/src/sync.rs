@@ -357,6 +357,9 @@ pub fn warning() -> Option<String> {
             "warning: {unsupported} {changes} from a newer version of Tracker {verb} kept but not applied; upgrade tracker"
         ));
     }
+    if let Some(warning) = sharing_warning(&store) {
+        return Some(warning);
+    }
     let (pending, _, _) = store.sync_counts().ok()?;
     let since = now_ms().ok()?.checked_sub(status.last_success?)?;
     (pending > 0 && since > OFFLINE_LIMIT_MS).then(|| {
@@ -364,6 +367,56 @@ pub fn warning() -> Option<String> {
         let changes = if pending == 1 { "change" } else { "changes" };
         format!(
             "warning: sync has not succeeded for {days} days and {pending} {changes} are waiting; check the network, then run tracker sync now"
+        )
+    })
+}
+
+/// An invitation that waits for an answer, or a project shared with me that
+/// does not show my name yet. Roster faults and keyring records kept for a
+/// newer version are recorded as the sync's error, so the line above names
+/// them.
+fn sharing_warning(store: &tracker_store::Store) -> Option<String> {
+    let waiting = store
+        .incoming_invitations()
+        .ok()?
+        .iter()
+        .filter(|invitation| invitation.state == tracker_store::IncomingState::Seen)
+        .count();
+    if waiting > 0 {
+        let invitations = if waiting == 1 {
+            "an invitation to a shared project waits"
+        } else {
+            "invitations to shared projects wait"
+        };
+        return Some(format!(
+            "warning: {invitations} for an answer; run tracker share invites"
+        ));
+    }
+    let shared = store.shared_projects().ok()?;
+    if shared.is_empty() {
+        return None;
+    }
+    let (me, _) = store.local_identity().ok()??;
+    let view = store.load_summary().ok()?;
+    let unsaid = shared
+        .iter()
+        .filter(|project| {
+            project.role == tracker_store::SharedRole::Joined { left: false }
+                && view.projects.contains_key(&project.project)
+                && view
+                    .people
+                    .get(&(project.project, me))
+                    .is_none_or(|person| person.accepted.is_none())
+        })
+        .count();
+    (unsaid > 0).then(|| {
+        let projects = if unsaid == 1 {
+            "a project shared with you does"
+        } else {
+            "projects shared with you do"
+        };
+        format!(
+            "warning: {projects} not show your name yet; set it with tracker config set name <name> if it is not set, then run tracker sync now"
         )
     })
 }
@@ -442,6 +495,9 @@ pub fn repair(args: crate::cli::SyncRepairArgs, json: bool) -> anyhow::Result<()
         .transpose()
         .map_err(|_| AppError::usage("--invite is not a valid invite code"))?;
     let moving = origin != recorded_origin;
+    if moving {
+        refuse_moving_shared(&context)?;
+    }
     let transport = transport(&origin)?;
     // The daemon may be syncing; wait for it rather than fail.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -481,11 +537,37 @@ pub fn repair(args: crate::cli::SyncRepairArgs, json: bool) -> anyhow::Result<()
     Ok(())
 }
 
+/// Sharing needs every person on one relay in this version, so a store that
+/// holds a shared project, as owner or member, does not move (sharing design
+/// §6.6, "Moving to another relay").
+fn refuse_moving_shared(context: &Context) -> anyhow::Result<()> {
+    let shared = context.store.shared_projects()?;
+    if shared.is_empty() {
+        return Ok(());
+    }
+    let view = context.view()?;
+    let names: Vec<String> = shared
+        .iter()
+        .map(|shared| {
+            view.projects
+                .get(&shared.project)
+                .map_or_else(|| shared.project.to_string(), |found| found.name.clone())
+        })
+        .collect();
+    Err(AppError::conflict(format!(
+        "this store holds shared projects ({}), and the people they are shared with would be left on the old relay; moving to another relay is not possible while a project is shared",
+        names.join(", ")
+    ))
+    .into())
+}
+
 pub fn now(json: bool) -> anyhow::Result<()> {
     let paths = StorePaths::discover().context("discover Tracker paths")?;
     let mut context = Context::open()?;
     let enrollment = enrolled(&context)?;
     let (_, outcome) = sync_recorded(&paths, &mut context, &enrollment)?;
+    #[cfg(feature = "sharing")]
+    say_unsaid_name(&paths, &mut context, &outcome)?;
     if let Some((stream, error)) = outcome.pull.faults.first() {
         return Err(AppError::Sync(format!("sync failed for stream {stream}: {error}")).into());
     }
@@ -516,6 +598,23 @@ pub fn now(json: bool) -> anyhow::Result<()> {
             outcome.push.limit,
             too_large_items(&context, &outcome.push.too_large)?.join(", ")
         )?;
+    }
+    Ok(())
+}
+
+/// Says my name in joined projects that do not show it yet, as after an
+/// acceptance interrupted before it; the next sync sends it.
+#[cfg(feature = "sharing")]
+fn say_unsaid_name(
+    paths: &StorePaths,
+    context: &mut Context,
+    outcome: &tracker_sync::SyncOutcome,
+) -> anyhow::Result<()> {
+    if outcome.sharing.names_unsaid.is_empty() {
+        return Ok(());
+    }
+    if let Some(name) = crate::config::Config::load(paths)?.name {
+        crate::people::say_name(context, &name, true)?;
     }
     Ok(())
 }

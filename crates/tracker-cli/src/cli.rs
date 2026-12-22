@@ -79,6 +79,10 @@ pub enum Command {
     #[cfg(feature = "sync")]
     #[command(subcommand)]
     Daemon(DaemonCommand),
+    /// Share a project with another person, or answer an invitation.
+    #[cfg(feature = "sharing")]
+    #[command(subcommand)]
+    Share(ShareCommand),
     /// Print version and commit information.
     Version,
     /// Generate shell completions.
@@ -461,6 +465,48 @@ pub struct SyncEnableArgs {
     /// file. The default is file on macOS and os elsewhere.
     #[arg(long, value_name = "BACKEND")]
     pub secret_store: Option<String>,
+}
+
+#[cfg(feature = "sharing")]
+#[derive(Debug, Subcommand)]
+#[command(next_display_order = None)]
+pub enum ShareCommand {
+    /// Print your share code, for the person who invites you.
+    Id,
+    /// Invite the person with this share code to one of your projects.
+    Invite {
+        project: String,
+        /// The share code they gave you.
+        code: String,
+    },
+    /// List invitations to answer, and the ones you sent that wait.
+    Invites,
+    /// Join the project of an invitation.
+    Accept(ShareAcceptArgs),
+    /// Decline an invitation.
+    Decline {
+        /// Its number in share invites.
+        number: usize,
+    },
+    /// List the people of a shared project.
+    Members { project: String },
+    /// Stop syncing a project shared with you, on all your devices.
+    Leave { project: String },
+    /// Sync a project you left again.
+    Rejoin { project: String },
+}
+
+#[cfg(feature = "sharing")]
+#[derive(Debug, Args)]
+pub struct ShareAcceptArgs {
+    /// Its number in share invites.
+    pub number: usize,
+    /// The share code of the person who invited you, as they gave it to you.
+    #[arg(long, value_name = "CODE")]
+    pub from: Option<String>,
+    /// Accept without checking who sent it.
+    #[arg(long, conflicts_with = "from")]
+    pub unverified: bool,
 }
 
 #[derive(Debug, Subcommand)]

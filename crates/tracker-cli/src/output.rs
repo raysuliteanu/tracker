@@ -110,6 +110,144 @@ pub enum ResultData {
         #[serde(skip_serializing_if = "Option::is_none")]
         renamed_inbox: Option<String>,
     },
+    /// `share id`.
+    ShareId {
+        /// This person's share code, in full. Public.
+        share_code: String,
+        /// What the text output says besides the code, such as the notice to
+        /// upgrade every device before sharing.
+        warnings: Vec<String>,
+    },
+    /// `share invite`.
+    Invited(InvitedJson),
+    /// `share invites`.
+    Invitations(InvitationsJson),
+    /// `share accept`.
+    Joined(JoinedJson),
+    /// `share members`.
+    Members(MembersJson),
+    /// `share leave`.
+    Left {
+        project: String,
+        project_name: String,
+        /// Local changes to the project that wait until a rejoin.
+        unsent: usize,
+    },
+    /// `share rejoin`.
+    Rejoined {
+        project: String,
+        project_name: String,
+        /// Changes pulled from the project's stream.
+        pulled: usize,
+    },
+}
+
+/// What `share invite` did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct InvitedJson {
+    pub project: String,
+    pub project_name: String,
+    pub key: Option<String>,
+    /// The invitee's share code, in full.
+    pub share_code: String,
+    /// The invitee's person ID.
+    pub person: String,
+    /// False when the person was on the project's roster already: the
+    /// invitation was sent again.
+    pub added: bool,
+    /// `posted` once the invitation is in the invitee's mailbox; an earlier
+    /// step (`intended`, `entry_appended`, `invite_emitted`, `sealed`) is
+    /// finished by the next sync.
+    pub step: String,
+    /// The warnings the text output prints: the invitee reads the whole
+    /// project and its history, the invitation cannot be withdrawn, and
+    /// every device must be upgraded before sharing.
+    pub warnings: Vec<String>,
+}
+
+/// `share invites`: invitations to answer, and those sent and not accepted.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct InvitationsJson {
+    pub received: Vec<ReceivedInvitationJson>,
+    pub sent: Vec<SentInvitationJson>,
+}
+
+/// An invitation waiting for an answer. Its project and owner names are what
+/// the sender claims, and are not verified until it is accepted.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ReceivedInvitationJson {
+    /// What `share accept` and `share decline` take.
+    pub number: usize,
+    /// The sender's share code, in full: compare it with the one the person
+    /// gave you.
+    pub sender_code: String,
+    /// True when the sender owns a project you joined already, so accepting
+    /// needs no `--from`.
+    pub verified: bool,
+    /// The project's ID, name and owner's name; null if this account's key
+    /// cannot open the invitation.
+    pub project: Option<String>,
+    pub project_name: Option<String>,
+    pub owner_name: Option<String>,
+    /// Unix milliseconds when this device first saw it.
+    pub seen_at: u64,
+}
+
+/// An invitation this account sent whose invitee has not accepted yet.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SentInvitationJson {
+    pub project: String,
+    pub project_name: Option<String>,
+    pub key: Option<String>,
+    /// The invitee's share code, in full; null until the project's roster
+    /// lists them, which the next sync does.
+    pub share_code: Option<String>,
+    /// The start of the invitee's share code, as the text output shows it.
+    pub code_start: String,
+    pub person: String,
+    /// As in `invited`.
+    pub step: String,
+}
+
+/// What `share accept` did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct JoinedJson {
+    pub project: String,
+    /// The names the invitation carried, now verified as the owner's.
+    pub project_name: String,
+    pub owner_name: String,
+    pub owner_code: String,
+    /// The owner's project key; null until the project's changes arrive.
+    pub key: Option<String>,
+    /// Tasks in the project after the first pull.
+    pub tasks: usize,
+    /// True when this account had joined already, as from another device.
+    pub already_joined: bool,
+    /// False while the project does not show your name yet; a later sync
+    /// says it.
+    pub name_said: bool,
+}
+
+/// `share members`: the people of a shared project, the owner first. Empty
+/// for a project that is not shared.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MembersJson {
+    pub project: String,
+    pub project_name: String,
+    pub people: Vec<MemberJson>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MemberJson {
+    /// The person ID, as in a task's `assignee`.
+    pub person: String,
+    /// The display name they gave the project; null until they accept.
+    pub name: Option<String>,
+    pub share_code: String,
+    pub me: bool,
+    pub owner: bool,
+    /// `owner`, `invited` (not accepted yet), `accepted` or `left`.
+    pub state: String,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -319,6 +457,9 @@ pub struct ProjectSummaryJson {
     pub open_tasks: u64,
     /// Tasks in any status.
     pub tasks: u64,
+    /// True for a shared project you left; present only then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

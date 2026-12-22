@@ -47,6 +47,53 @@ impl Context {
     }
 }
 
+/// Says `name` as my display name, with `member.set`, in each shared project
+/// I have not left whose ops show another name of mine: a device does so when
+/// the configured name changes (sharing design §6.7). With `unsaid`, also in
+/// projects shared with me that show no name of mine yet, as after an
+/// acceptance interrupted before it. Returns the projects changed.
+pub fn say_name(context: &mut Context, name: &str, unsaid: bool) -> anyhow::Result<Vec<ProjectId>> {
+    let shared = context.store.shared_projects()?;
+    if shared.is_empty() {
+        return Ok(Vec::new());
+    }
+    context.write_without_naming(|writer| {
+        let me = writer.owner();
+        let mut said = Vec::new();
+        for project in &shared {
+            let joined = match project.role {
+                tracker_store::SharedRole::Own => false,
+                tracker_store::SharedRole::Joined { left: false } => true,
+                tracker_store::SharedRole::Joined { left: true } => continue,
+            };
+            if !writer.view().projects.contains_key(&project.project) {
+                continue;
+            }
+            let current = writer
+                .view()
+                .people
+                .get(&(project.project, me))
+                .and_then(|person| person.name.as_deref());
+            let wanted = match current {
+                Some(current) => current != name,
+                None => unsaid && joined,
+            };
+            if wanted {
+                let meta = writer.next_meta()?;
+                let op = tracker_core::set_member_name(
+                    writer.view(),
+                    project.project,
+                    name.to_owned(),
+                    meta,
+                )?;
+                writer.append(&op)?;
+                said.push(project.project);
+            }
+        }
+        Ok(said)
+    })
+}
+
 /// Finds the person `value` names among the people of `project`, or of every
 /// project when `None`: `me`, then a display name ignoring case, then a
 /// prefix of a share code. A project that is not shared has one person, me.

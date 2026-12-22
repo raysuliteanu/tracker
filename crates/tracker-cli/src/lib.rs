@@ -32,6 +32,8 @@ pub mod cli;
 mod daemon;
 pub mod output;
 mod pager;
+#[cfg(feature = "sharing")]
+mod share;
 #[cfg(feature = "sync")]
 mod sync;
 

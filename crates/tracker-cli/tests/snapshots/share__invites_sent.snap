@@ -1,0 +1,7 @@
+---
+source: crates/tracker-cli/tests/share.rs
+expression: "ray.ok(&[\"share\", \"invites\"])"
+---
+Sent, not accepted yet:
+  YouTube channel (YT) to [CODE]: sent
+  YouTube channel (YT) to [CODE]: sent

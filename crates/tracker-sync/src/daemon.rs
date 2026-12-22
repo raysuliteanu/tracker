@@ -100,6 +100,11 @@ fn record(
                 if let Some(message) = too_large_message(&outcome.push) {
                     store.record_sync_failure(&message)?;
                 }
+                // Likewise until an upgrade: commands read only the store.
+                #[cfg(feature = "sharing")]
+                if let Some(message) = skipped_message(&outcome.sharing) {
+                    store.record_sync_failure(&message)?;
+                }
             }
             Some((stream, error)) => {
                 store.record_sync_failure(&format!("stream {stream}: {error}"))?;
@@ -141,6 +146,21 @@ fn too_large_message(push: &PushReport) -> Option<String> {
          the relay's operator can raise TRACKER_SERVER_MAX_OP_BYTES",
         push.limit
     ))
+}
+
+/// Keyring records kept and not applied, or `None` if there are none.
+#[cfg(feature = "sharing")]
+fn skipped_message(sharing: &crate::SharingReport) -> Option<String> {
+    match sharing.skipped_records.len() {
+        0 => None,
+        1 => Some(
+            "1 keyring record from a newer version of Tracker is kept but not applied; upgrade tracker"
+                .to_owned(),
+        ),
+        count => Some(format!(
+            "{count} keyring records from a newer version of Tracker are kept but not applied; upgrade tracker"
+        )),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -249,4 +269,36 @@ fn now_ms() -> u64 {
         .map_or(0, |elapsed| {
             u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+#[cfg(all(test, feature = "sharing"))]
+mod tests {
+    use super::{SyncOutcome, record};
+
+    /// Like a change too large to send, a keyring record kept for a newer
+    /// version stays in the status after an otherwise successful sync, so
+    /// that every command's warning line names it.
+    #[test]
+    fn skipped_keyring_records_stay_in_the_status() {
+        let home = tempfile::tempdir().expect("home");
+        let mut store =
+            tracker_store::Store::open(home.path().join("tracker.sqlite3")).expect("store");
+        let mut outcome = SyncOutcome::default();
+        outcome
+            .sharing
+            .skipped_records
+            .push(crate::SkippedRecord::LaterContentKey {
+                project: [1; 16],
+                epoch: 2,
+            });
+
+        record(&mut store, &Ok(outcome), 1_000).expect("record");
+
+        let status = store.sync_status().expect("status");
+        assert_eq!(status.last_success, Some(1_000));
+        let error = status.last_error.expect("kept in the status");
+        assert!(error.contains("newer version"), "{error}");
+        record(&mut store, &Ok(SyncOutcome::default()), 2_000).expect("record");
+        assert_eq!(store.sync_status().expect("status").last_error, None);
+    }
 }

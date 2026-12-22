@@ -76,6 +76,14 @@ tracker sync repair [--relay <https-origin>] [--invite <code>]
 tracker sync disable
 tracker sync devices
 tracker daemon start|stop|status|restart|install
+tracker share id                         # print my share code (needs sync and a name)
+tracker share invite <project> <code>    # owner only; not the Inbox
+tracker share invites                    # invitations to answer, and mine not accepted yet
+tracker share accept <number> (--from <sender-code> | --unverified)
+tracker share decline <number>
+tracker share members <project>
+tracker share leave <project>            # member only; rejoin undoes it
+tracker share rejoin <project>
 tracker completions bash|zsh|fish
 tracker version
 ```
@@ -85,6 +93,8 @@ The first command creates an Inbox project and uses it as the fallback default. 
 Completing a recurring task creates its next occurrence, due after both today and the task's own due date. Completing early therefore skips to the following date, and completing late does not create the missed ones. `tracker view` on the completed task shows the new one under "Occurrence created".
 
 A person is `me`, a display name in the task's project (ignoring case), or a share code prefix of at least 4 letters. `next` shows tasks assigned to me and unassigned ones; `--for <person>` only that person's, `--everyone` all. `list` shows every task unless given `--for`. In a project that is not shared the only person is `me`. Tasks assigned to `me` before joining a sync account are reassigned to the account's person, so they stay mine on every device. An unknown person exits with 3; a name that fits two people exits with 4 and lists them; either way nothing changes.
+
+Sharing: set a display name first with `tracker config set name <name>` (1–50 characters, one line); `share id` and `share invite` fail with 2 without it, and without sync. Both people must use the same relay. Never pass `--unverified` on your own: an invitation's project and owner names are claims by its sender, so ask the user to confirm the sender's full share code, which `share invites` shows, with the person by another channel, and pass it with `--from`. A refused `accept` exits 2 (sender not verified) or 4 (sender differs from `--from`, or the invitation cannot be accepted) and changes nothing. `share invite` of the Inbox, or of a project someone else owns, exits 4; a code with no account on the relay exits 3. Tasks of a project the user left stay in the store and are left out of `next` and `list` unless `--project` names it; `project list` marks it `[left]`. While a store holds a shared project, `sync repair --relay` exits 4. A `warning:` line that names `tracker share invites` means an invitation waits for the user's answer; do not answer it for them.
 
 `list` and `find` show tasks in name order (project key, then number) unless `--sort` is given. Use `next`, not `list`, to decide what to work on.
 
@@ -107,7 +117,7 @@ Every data command accepts `--json` and emits an object with `schema_version: 1`
 }
 ```
 
-`next` uses `kind: "tasks"`. Ranked results include `score` and `factors`; factor contributions sum to the score. Blocked ranked tasks also include `blocked_by`, with each open blocker's full `id`, `title` and `assignee`. Task `assignee` is the assigned person's ID or null. `assign` and `unassign` return `kind: "tasks"`. `view` returns `kind: "task_details"`, adding `project_name`, `dependencies`, and `blocked_by` to the full task fields. Dependency commands return `kind: "dependencies"` with full task/blocker IDs and dependency state. Task JSON includes the optional `recurrence` rule and `occurrence_created` successor ID. `add`, status changes, and `edit` return `kind: "task"` with full task fields. Project commands return `kind: "project"`. `move` returns `kind: "moved"`, an array of the new tasks, each with `from` set to the original ID. `view` includes `moved_to` when a task was moved. `activity` returns `kind: "activity"` with `project`, `task` (null for a project's log) and `entries`, oldest first: each has the op's `op`, `time` (UTC milliseconds), `actor`, `actor_name`, `device`, `op_kind`, a `description`, and `changes`, each tagged by `change` (such as `task_field` with `field`, `from` and `to`) with a non-null `replaced_by` when a later change replaced its value. Text output escapes control characters and shortens long values; JSON has them in full.
+`next` uses `kind: "tasks"`. Ranked results include `score` and `factors`; factor contributions sum to the score. Blocked ranked tasks also include `blocked_by`, with each open blocker's full `id`, `title` and `assignee`. Task `assignee` is the assigned person's ID or null. `assign` and `unassign` return `kind: "tasks"`. `view` returns `kind: "task_details"`, adding `project_name`, `dependencies`, and `blocked_by` to the full task fields. Dependency commands return `kind: "dependencies"` with full task/blocker IDs and dependency state. Task JSON includes the optional `recurrence` rule and `occurrence_created` successor ID. `add`, status changes, and `edit` return `kind: "task"` with full task fields. Project commands return `kind: "project"`. `move` returns `kind: "moved"`, an array of the new tasks, each with `from` set to the original ID. `view` includes `moved_to` when a task was moved. `share id` returns `kind: "share_id"` with `share_code` and `warnings`; `share invite` returns `kind: "invited"`; `share invites` returns `kind: "invitations"` with `received` (each with `number`, the sender's full `sender_code`, `verified`, and the unverified `project_name` and `owner_name`) and `sent`; `share accept` returns `kind: "joined"` with the project's `key`; `share members` returns `kind: "members"` with `people` (`name`, `share_code`, `me`, `owner`, `state`: `owner`, `invited`, `accepted` or `left`); `share leave` and `rejoin` return `kind: "left"` and `"rejoined"`; `share decline` returns a message. `project list` adds `left: true` to a project the user left. `activity` returns `kind: "activity"` with `project`, `task` (null for a project's log) and `entries`, oldest first: each has the op's `op`, `time` (UTC milliseconds), `actor`, `actor_name`, `device`, `op_kind`, a `description`, and `changes`, each tagged by `change` (such as `task_field` with `field`, `from` and `to`) with a non-null `replaced_by` when a later change replaced its value. Text output escapes control characters and shortens long values; JSON has them in full.
 
 Moving a task cancels the original and creates a copy with a **new ID**. Use the returned ID afterwards. Read stderr for dependencies that were dropped.
 
@@ -120,7 +130,7 @@ Human-readable `list`, `next`, `find` and `dep list` output goes through a pager
 - `0`: success.
 - `1`: other error.
 - `2`: usage or invalid input.
-- `3`: task, project or person not found.
+- `3`: task, project, person or invitation not found.
 - `4`: conflict, including invalid transitions, ambiguous names, people or ID prefixes, a project key that is already used, and moving a task that is closed or was already moved. Nothing was changed. If another process may have completed the task first, check it with `tracker view`.
 - `5`: sync failed, including an unreachable relay (`tracker sync now`).
 - `141`: the output's reader stopped early, as with `tracker list | head`; not an error.

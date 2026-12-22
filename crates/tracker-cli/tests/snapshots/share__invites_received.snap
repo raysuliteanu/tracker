@@ -1,0 +1,7 @@
+---
+source: crates/tracker-cli/tests/share.rs
+expression: "dana.ok(&[\"share\", \"invites\"])"
+---
+1  YouTube channel, from Ray (names not verified)
+   sender: [CODE]
+Check the sender's code with them, then: tracker share accept <number> --from <their code>

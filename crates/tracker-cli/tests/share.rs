@@ -1,0 +1,541 @@
+//! `tracker share` against a relay with sharing on a loopback socket, with
+//! two accounts: Ray owns a project and invites Dana (sharing design §6.2;
+//! PRD AC-44 to AC-46, AC-50 to AC-52).
+
+#![cfg(feature = "sharing")]
+#![allow(clippy::expect_used)]
+
+use std::{
+    net::SocketAddr,
+    path::Path,
+    process::{Command, Output},
+};
+
+const ORIGIN: &str = "https://relay.test";
+const PROJECT: &str = "YouTube channel";
+
+/// Serves a relay whose origin is `ORIGIN` on 127.0.0.1 until the runtime
+/// drops; `sharing` sets whether its `Info` reports sharing.
+fn relay_with(origin: &str, sharing: bool) -> (tokio::runtime::Runtime, String) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let mut config = tracker_server::Config::new(origin.parse().expect("origin"));
+    config.sharing = sharing;
+    let address = runtime.block_on(async {
+        let storage = tracker_server::SqliteStorage::open(":memory:")
+            .await
+            .expect("storage");
+        let app = tracker_server::router(storage, config)
+            .into_make_service_with_connect_info::<SocketAddr>();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        address
+    });
+    (runtime, format!("http://{address}"))
+}
+
+fn relay() -> (tokio::runtime::Runtime, String) {
+    relay_with(ORIGIN, true)
+}
+
+/// One person's store.
+struct Person {
+    home: tempfile::TempDir,
+    url: String,
+}
+
+impl Person {
+    fn new(url: &str) -> Self {
+        Self {
+            home: tempfile::tempdir().expect("home"),
+            url: url.to_owned(),
+        }
+    }
+
+    fn home(&self) -> &Path {
+        self.home.path()
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_tracker"))
+            .args(args)
+            .env("TRACKER_HOME", self.home())
+            .env("TRACKER_RELAY_URL", &self.url)
+            // Tests start no daemon.
+            .env("TRACKER_DAEMON", "off")
+            .output()
+            .expect("tracker should run")
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        assert!(
+            output.status.success(),
+            "{} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("UTF-8")
+    }
+
+    /// Runs a command that must fail with `code`, and returns its stderr.
+    fn fails(&self, args: &[&str], code: i32) -> String {
+        let output = self.run(args);
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{}: {stderr}",
+            args.join(" ")
+        );
+        stderr
+    }
+
+    fn json(&self, args: &[&str]) -> serde_json::Value {
+        validate(self, args)
+    }
+
+    fn enable(&self) {
+        self.ok(&[
+            "--json",
+            "sync",
+            "enable",
+            "--relay",
+            ORIGIN,
+            "--secret-store",
+            "file",
+        ]);
+    }
+
+    /// Enables sync, sets the name and publishes the share code.
+    fn ready(&self, name: &str) -> String {
+        self.enable();
+        self.ok(&["config", "set", "name", name]);
+        self.json(&["share", "id"])["result"]["data"]["share_code"]
+            .as_str()
+            .expect("share code")
+            .to_owned()
+    }
+
+    fn sync(&self) {
+        self.ok(&["sync", "now"]);
+    }
+}
+
+/// Runs `args` with `--json`, checks the output against the schema and
+/// that stderr is empty, and returns it.
+fn validate(person: &Person, args: &[&str]) -> serde_json::Value {
+    let schema: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../../../docs/json-schema.json"))
+            .expect("schema should be valid JSON");
+    let validator = jsonschema::validator_for(&schema).expect("schema should compile");
+    let output = person.run(&[&["--json"], args].concat());
+    assert!(
+        output.status.success(),
+        "{} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    let errors: Vec<_> = validator
+        .iter_errors(&value)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{}: {errors:?}: {value}", args.join(" "));
+    value
+}
+
+/// Ray owns `PROJECT` (key YT) with one task; Dana is ready to be invited.
+fn ray_and_dana(url: &str) -> (Person, String, Person, String) {
+    let ray = Person::new(url);
+    ray.ok(&["project", "add", PROJECT, "--key", "YT"]);
+    ray.ok(&["add", "Write the script", "--project", PROJECT]);
+    let ray_code = ray.ready("Ray");
+    let dana = Person::new(url);
+    let dana_code = dana.ready("Dana");
+    (ray, ray_code, dana, dana_code)
+}
+
+/// As `ray_and_dana`, with Dana invited and the invitation seen.
+fn invited(url: &str) -> (Person, String, Person, String) {
+    let (ray, ray_code, dana, dana_code) = ray_and_dana(url);
+    ray.ok(&["share", "invite", PROJECT, &dana_code]);
+    dana.ok(&["share", "invites"]);
+    (ray, ray_code, dana, dana_code)
+}
+
+/// Replaces share codes, which are random, with a placeholder.
+fn codes() -> Vec<(&'static str, &'static str)> {
+    vec![(r"tracker-share-1-[a-z2-7-]+…?", "[CODE]")]
+}
+
+#[test]
+fn share_id_prints_the_code_with_the_upgrade_notice() {
+    let (_runtime, url) = relay();
+    let dana = Person::new(&url);
+    dana.enable();
+    dana.ok(&["config", "set", "name", "Dana"]);
+
+    let text = dana.ok(&["share", "id"]);
+
+    let code = text
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("tracker-share-1-"))
+        .expect("the full code on its own line");
+    assert!(
+        text.contains("public; send it to the person inviting you"),
+        "{text}"
+    );
+    assert!(text.contains("pgrade"), "the upgrade notice: {text}");
+    let json = dana.json(&["share", "id"]);
+    assert_eq!(json["result"]["kind"], "share_id");
+    assert_eq!(json["result"]["data"]["share_code"], code);
+    assert!(
+        !json["result"]["data"]["warnings"]
+            .as_array()
+            .expect("warnings")
+            .is_empty()
+    );
+}
+
+#[test]
+fn share_id_needs_sync_and_a_name_and_says_what_to_run() {
+    let (_runtime, url) = relay();
+    let dana = Person::new(&url);
+    dana.ok(&["config", "set", "name", "Dana"]);
+    let error = dana.fails(&["share", "id"], 2);
+    assert!(error.contains("tracker sync enable"), "{error}");
+
+    let ray = Person::new(&url);
+    ray.enable();
+    let error = ray.fails(&["share", "id"], 2);
+    assert!(error.contains("tracker config set name"), "{error}");
+    let error = ray.fails(&["share", "invite", "Inbox", "tracker-share-1-x"], 2);
+    assert!(error.contains("tracker config set name"), "{error}");
+}
+
+#[test]
+fn a_relay_without_sharing_is_named_and_must_be_upgraded() {
+    let (_runtime, url) = relay_with(ORIGIN, false);
+    let dana = Person::new(&url);
+    dana.enable();
+    dana.ok(&["config", "set", "name", "Dana"]);
+
+    let error = dana.fails(&["share", "id"], 5);
+
+    assert!(error.contains("does not support sharing"), "{error}");
+    assert!(error.contains("upgrade"), "{error}");
+}
+
+#[test]
+fn the_name_setting_is_validated_and_shown() {
+    let (_runtime, url) = relay();
+    let dana = Person::new(&url);
+    assert_eq!(dana.ok(&["config", "get", "name"]), "\n");
+    dana.fails(&["config", "set", "name", "Da\tna"], 2);
+    dana.fails(&["config", "set", "name", ""], 2);
+    dana.fails(&["config", "set", "name", &"x".repeat(51)], 2);
+    dana.ok(&["config", "set", "name", "Dana"]);
+    assert_eq!(dana.ok(&["config", "get", "name"]), "Dana\n");
+    assert!(dana.ok(&["config", "show"]).contains("name = Dana"));
+}
+
+#[test]
+fn ray_shares_a_project_with_dana_and_both_work_in_it() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana, dana_code) = ray_and_dana(&url);
+
+    let invite = ray.ok(&["share", "invite", PROJECT, &dana_code]);
+    assert!(invite.contains("Invited tracker-share-1-"), "{invite}");
+    assert!(invite.contains("to YouTube channel (YT)"), "{invite}");
+    assert!(
+        invite.contains("read the whole project, including its history"),
+        "{invite}"
+    );
+    assert!(invite.contains("cannot be withdrawn"), "{invite}");
+
+    let invites = dana.ok(&["share", "invites"]);
+    assert!(invites.contains("YouTube channel"), "{invites}");
+    assert!(invites.contains("Ray"), "{invites}");
+    assert!(
+        invites.contains(&ray_code),
+        "the full sender code: {invites}"
+    );
+
+    let joined = dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+    assert!(joined.contains("Joined YouTube channel as YT"), "{joined}");
+    assert!(joined.contains("1 task"), "{joined}");
+    assert!(
+        dana.ok(&["share", "invites"]).contains("no invitations"),
+        "answered"
+    );
+
+    dana.ok(&["add", "Record the voice-over", "--project", "YT"]);
+    dana.sync();
+    ray.sync();
+    let list = ray.ok(&["list", "--project", "YT"]);
+    assert!(list.contains("Record the voice-over"), "{list}");
+
+    let members = ray.ok(&["share", "members", "YT"]);
+    assert!(members.contains("Ray (me, owner)"), "{members}");
+    assert!(members.contains("Dana"), "{members}");
+    assert!(members.contains("accepted"), "{members}");
+
+    // Each assigns to the other, by name.
+    ray.ok(&["assign", "YT-1", "dana"]);
+    ray.ok(&["add", "Cut the trailer", "--project", "YT", "--for", "me"]);
+    ray.sync();
+    dana.sync();
+    dana.ok(&["assign", "YT-2", "ray"]);
+    dana.sync();
+    ray.sync();
+
+    let dana_next = dana.ok(&["next"]);
+    assert!(dana_next.contains("Write the script"), "{dana_next}");
+    assert!(!dana_next.contains("Cut the trailer"), "Ray's: {dana_next}");
+    assert!(!dana_next.contains("Record the voice-over"), "{dana_next}");
+    let ray_next = ray.ok(&["next"]);
+    assert!(ray_next.contains("Cut the trailer"), "{ray_next}");
+    assert!(ray_next.contains("Record the voice-over"), "{ray_next}");
+    assert!(!ray_next.contains("Write the script"), "Dana's: {ray_next}");
+    assert!(
+        dana.ok(&["next", "--everyone"]).contains("Cut the trailer"),
+        "everyone"
+    );
+
+    // Leaving hides the project's tasks until Dana rejoins.
+    let left = dana.ok(&["share", "leave", "YT"]);
+    assert!(left.contains("Left YouTube channel"), "{left}");
+    assert!(left.contains("--project"), "says how to see them: {left}");
+    assert!(left.contains("tracker share rejoin"), "{left}");
+    assert!(!dana.ok(&["next"]).contains("Write the script"));
+    assert!(!dana.ok(&["list"]).contains("Write the script"));
+    assert!(
+        dana.ok(&["list", "--project", "YT"])
+            .contains("Write the script")
+    );
+    let projects = dana.ok(&["project", "list"]);
+    assert!(projects.contains("[left]"), "{projects}");
+    ray.sync();
+    let members = ray.ok(&["share", "members", "YT"]);
+    assert!(members.contains("left"), "{members}");
+
+    let rejoined = dana.ok(&["share", "rejoin", "YT"]);
+    assert!(rejoined.contains("Rejoined YouTube channel"), "{rejoined}");
+    assert!(dana.ok(&["next"]).contains("Write the script"));
+}
+
+#[test]
+fn a_declined_invitation_stays_pending_for_its_sender() {
+    let (_runtime, url) = relay();
+    let (ray, _, dana, _) = invited(&url);
+
+    let declined = dana.ok(&["share", "decline", "1"]);
+
+    assert!(declined.contains("declined"), "{declined}");
+    assert!(dana.ok(&["share", "invites"]).contains("no invitations"));
+    let sent = ray.ok(&["share", "invites"]);
+    assert!(sent.contains("YouTube channel (YT)"), "{sent}");
+    assert!(sent.contains("not accepted"), "{sent}");
+    dana.fails(&["share", "accept", "1"], 3);
+}
+
+#[test]
+fn accepting_needs_the_senders_code_or_an_explicit_unverified_sender() {
+    let (_runtime, url) = relay();
+    let (_ray, ray_code, dana, dana_code) = invited(&url);
+
+    let error = dana.fails(&["share", "accept", "1"], 2);
+    assert!(error.contains(&ray_code), "the full sender code: {error}");
+    assert!(error.contains("--from"), "{error}");
+    assert!(error.contains("--unverified"), "{error}");
+
+    let error = dana.fails(&["share", "accept", "1", "--from", &dana_code], 4);
+    assert!(error.contains(&ray_code), "{error}");
+    dana.fails(&["share", "accept", "1", "--from", "tracker-share-1-x"], 2);
+    dana.fails(&["share", "accept", "7", "--from", &ray_code], 3);
+
+    let joined = dana.ok(&["share", "accept", "1", "--unverified"]);
+    assert!(joined.contains("Joined YouTube channel"), "{joined}");
+}
+
+#[test]
+fn invite_refuses_the_inbox_own_codes_unknown_accounts_and_projects_of_others() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana, dana_code) = ray_and_dana(&url);
+
+    let error = ray.fails(&["share", "invite", "Inbox", &dana_code], 4);
+    assert!(error.contains("Inbox"), "{error}");
+    ray.fails(&["share", "invite", PROJECT, &ray_code], 2);
+    ray.fails(&["share", "invite", PROJECT, "tracker-share-1-x"], 2);
+    ray.fails(&["share", "invite", "Nothing", &dana_code], 3);
+    // A person whose account is on another relay.
+    let (_elsewhere, other_url) = relay();
+    let stranger = Person::new(&other_url);
+    let unknown = stranger.ready("Lee");
+    let error = ray.fails(&["share", "invite", PROJECT, &unknown], 3);
+    assert!(error.contains("tracker share id"), "{error}");
+
+    ray.ok(&["share", "invite", PROJECT, &dana_code]);
+    dana.ok(&["share", "invites"]);
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+    let error = dana.fails(&["share", "invite", "YT", &ray_code], 4);
+    assert!(error.contains("only its owner"), "{error}");
+    let error = ray.fails(&["share", "leave", "YT"], 4);
+    assert!(error.contains("own"), "{error}");
+    dana.fails(&["share", "leave", "Inbox"], 4);
+
+    // An archived project may be shared.
+    ray.ok(&["project", "add", "Old"]);
+    ray.ok(&["project", "archive", "Old"]);
+    ray.ok(&["share", "invite", "Old", &dana_code]);
+}
+
+#[test]
+fn moving_to_another_relay_is_refused_while_a_project_is_shared() {
+    let (_runtime, url) = relay();
+    let (ray, _, _dana, _) = invited(&url);
+
+    let error = ray.fails(&["sync", "repair", "--relay", "https://other.test"], 4);
+
+    assert!(error.contains("YouTube channel"), "{error}");
+    let status = ray.json(&["sync", "status"]);
+    assert_eq!(status["result"]["data"]["relay"], ORIGIN);
+}
+
+#[test]
+fn every_command_warns_of_a_waiting_invitation_until_it_is_answered() {
+    let (_runtime, url) = relay();
+    let (_ray, ray_code, dana, _) = invited(&url);
+
+    let output = dana.run(&["list"]);
+    let warning = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(warning.lines().count(), 1, "{warning}");
+    assert!(warning.starts_with("warning: "), "{warning}");
+    assert!(warning.contains("tracker share invites"), "{warning}");
+
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+    let output = dana.run(&["list"]);
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn names_from_another_account_are_escaped() {
+    let (_runtime, url) = relay();
+    let ray = Person::new(&url);
+    ray.ok(&["project", "add", "Evil\u{202e}name", "--key", "EV"]);
+    ray.ready("Ray\u{202e}");
+    let dana = Person::new(&url);
+    let dana_code = dana.ready("Dana");
+    ray.ok(&["share", "invite", "EV", &dana_code]);
+
+    let invites = dana.ok(&["share", "invites"]);
+
+    assert!(!invites.contains('\u{202e}'), "{invites}");
+    assert!(invites.contains("Evil\\u{202e}name"), "{invites}");
+    assert!(invites.contains("Ray\\u{202e}"), "{invites}");
+    let json = dana.json(&["share", "invites"]);
+    assert_eq!(
+        json["result"]["data"]["received"][0]["project_name"], "Evil\u{202e}name",
+        "JSON is exact"
+    );
+}
+
+#[test]
+fn every_share_command_matches_the_schema() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana, dana_code) = ray_and_dana(&url);
+
+    let invited = ray.json(&["share", "invite", PROJECT, &dana_code]);
+    assert_eq!(invited["result"]["kind"], "invited");
+    assert_eq!(invited["result"]["data"]["share_code"], dana_code);
+    assert_eq!(
+        invited["result"]["data"]["warnings"]
+            .as_array()
+            .map(Vec::len),
+        Some(3)
+    );
+    let sent = ray.json(&["share", "invites"]);
+    assert_eq!(sent["result"]["kind"], "invitations");
+    assert_eq!(sent["result"]["data"]["sent"][0]["step"], "posted");
+    assert_eq!(sent["result"]["data"]["sent"][0]["share_code"], dana_code);
+    let received = dana.json(&["share", "invites"]);
+    let first = &received["result"]["data"]["received"][0];
+    assert_eq!(first["number"], 1);
+    assert_eq!(first["sender_code"], ray_code);
+    assert_eq!(first["project_name"], PROJECT);
+    assert_eq!(first["owner_name"], "Ray");
+    assert_eq!(first["verified"], false);
+    let joined = dana.json(&["share", "accept", "1", "--from", &ray_code]);
+    assert_eq!(joined["result"]["kind"], "joined");
+    assert_eq!(joined["result"]["data"]["key"], "YT");
+    assert_eq!(joined["result"]["data"]["tasks"], 1);
+    ray.sync();
+    let members = ray.json(&["share", "members", "YT"]);
+    assert_eq!(members["result"]["kind"], "members");
+    let people = members["result"]["data"]["people"]
+        .as_array()
+        .expect("people");
+    assert_eq!(people.len(), 2);
+    assert_eq!(people[0]["owner"], true);
+    assert_eq!(people[0]["me"], true);
+    assert_eq!(people[1]["name"], "Dana");
+    assert_eq!(people[1]["state"], "accepted");
+    let left = dana.json(&["share", "leave", "YT"]);
+    assert_eq!(left["result"]["kind"], "left");
+    let rejoined = dana.json(&["share", "rejoin", "YT"]);
+    assert_eq!(rejoined["result"]["kind"], "rejoined");
+    let projects = dana.json(&["project", "list"]);
+    assert!(
+        projects["result"]["data"]
+            .as_array()
+            .expect("projects")
+            .iter()
+            .all(|project| project.get("left").is_none()),
+        "unchanged unless left: {projects}"
+    );
+    ray.ok(&["project", "add", "Other"]);
+    ray.ok(&["share", "invite", "Other", &dana_code]);
+    dana.json(&["share", "invites"]);
+    dana.json(&["share", "decline", "1"]);
+}
+
+#[test]
+fn the_listings_as_text() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana, dana_code) = invited(&url);
+    let third = Person::new(&url);
+    let third_code = third.ready("Lee");
+    ray.ok(&["share", "invite", PROJECT, &third_code]);
+
+    insta::with_settings!({ filters => codes() }, {
+        insta::assert_snapshot!("invites_received", dana.ok(&["share", "invites"]));
+        insta::assert_snapshot!("invites_sent", ray.ok(&["share", "invites"]));
+        dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+        ray.sync();
+        insta::assert_snapshot!("members", ray.ok(&["share", "members", "YT"]));
+    });
+    let _ = dana_code;
+}
+
+#[test]
+fn a_new_name_reaches_the_people_of_shared_projects() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana, _) = invited(&url);
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+
+    dana.ok(&["config", "set", "name", "Dana B"]);
+    dana.sync();
+    ray.sync();
+
+    let members = ray.ok(&["share", "members", "YT"]);
+    assert!(members.contains("Dana B"), "{members}");
+    ray.ok(&["assign", "YT-1", "dana b"]);
+}

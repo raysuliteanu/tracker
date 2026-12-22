@@ -19,10 +19,11 @@ Run `tracker help` or `tracker <command> --help` for every option of a command.
 7. [Recurring tasks](#7-recurring-tasks)
 8. [Configuration and files](#8-configuration-and-files)
 9. [Syncing your devices](#9-syncing-your-devices)
-10. [Your data](#10-your-data)
-11. [Scripting and AI agents](#11-scripting-and-ai-agents)
-12. [The terminal UI](#12-the-terminal-ui)
-13. [Reference](#13-reference)
+10. [Sharing a project](#10-sharing-a-project)
+11. [Your data](#11-your-data)
+12. [Scripting and AI agents](#12-scripting-and-ai-agents)
+13. [The terminal UI](#13-the-terminal-ui)
+14. [Reference](#14-reference)
 
 ## 1. Introduction
 
@@ -121,7 +122,7 @@ folder as a second argument if your shell looks elsewhere.
 
 Install the new version the same way. The first command after an upgrade may
 update the database's format, and an older version cannot open it afterwards,
-so keep a backup of the data directory ([§10](#10-your-data)) before
+so keep a backup of the data directory ([§11](#11-your-data)) before
 upgrading. A running sync daemon replaces itself with the new version on the
 next command that changes something.
 
@@ -149,7 +150,7 @@ From here:
 - `tracker project add Work` creates a project, and
   `tracker config set default_project Work` makes it the default.
 - `tracker tui` (or `tracker-tui`) opens the same tasks in a terminal UI, if
-  you would rather browse than type commands ([§12](#12-the-terminal-ui)).
+  you would rather browse than type commands ([§13](#13-the-terminal-ui)).
 
 ## 4. Working with tasks
 
@@ -513,8 +514,9 @@ tracker config path                         # where the files are
 | `default_project` | The project for `add`, and the view for `next`, `list`, `find` and `labels` ([§5](#default-project)), unless a `.tracker.toml` applies ([§5](#a-project-per-directory)). Stored by name. | none |
 | `date_format` | How dates are shown and how numeric dates are typed: `YYYY-MM-DD`, `DD-MM-YYYY` or `MM-DD-YYYY` ([§4](#dates)). ISO dates are always accepted, and `--json` always uses them. | `YYYY-MM-DD` |
 | `sync_poll` | How often the sync daemon syncs when nothing else wakes it: a number and a unit, `s`, `m`, `h` or `d`, from `15s` to `1d`. Shown in its largest whole unit, so `120s` shows as `2m`. Older files' `sync_poll_seconds` is read, and written as `sync_poll` on the next save. | `5m` |
-| `tui_theme` | The terminal UI's colours for a `dark` or `light` background. `auto` uses `COLORFGBG` where the terminal sets it, and dark otherwise ([§12](#12-the-terminal-ui)). | `auto` |
+| `tui_theme` | The terminal UI's colours for a `dark` or `light` background. `auto` uses `COLORFGBG` where the terminal sets it, and dark otherwise ([§13](#13-the-terminal-ui)). | `auto` |
 | `tui_colors` | Terminal UI colours for single roles, as `role=colour` pairs separated by commas, such as `active=cyan,focus=#00aa00`. Roles: `focus`, `selected`, `dim`, `active`, `done`, `blocked`, `warning`, `error`. Colours: a name such as `cyan` or `lightblue`, `#rrggbb`, or a 256-colour number. Set it to an empty value to go back to the theme's. | none |
+| `name` | The name the people of your shared projects see ([§10](#10-sharing-a-project)): 1 to 50 characters on one line. Changing it changes it in those projects. | none |
 | `data_dir` | Where the data lives (below). Edited in the file, not with `config set`. | the platform default |
 
 `config edit` checks the file when the editor closes and puts it back if it is
@@ -741,7 +743,7 @@ it is the only way to move an enrolled store, and it restarts a running daemon.
 
 #### Restoring a database from a log export
 
-A log export holds every change ([§10](#export-and-import)), so a device can
+A log export holds every change ([§11](#export-and-import)), so a device can
 rebuild its database from one, keep its sync secrets, and join its account
 again. Here the device being restored is called alice, and another device on
 the same account is called bob. On alice:
@@ -796,7 +798,147 @@ device cannot be removed from an account. Once alice works, delete
 History is kept, but whoever has the old phrase or a stolen device can still
 read everything synced to the old account before the change.
 
-## 10. Your data
+## 10. Sharing a project
+
+You can share one of your projects with another person. Both of you then read
+and edit its tasks, on all of your devices, and work offline as before. Your
+other projects stay yours alone. The person who shares a project is its
+**owner**; the people they invite are its **members**. Each change in the
+project's history names the person who made it ([§4](#history)).
+
+### Before you share
+
+- **Upgrade every device first**, yours and theirs. An older version of
+  Tracker on any of them stops syncing a shared project until it is upgraded.
+  `tracker share id` and `tracker share invite` remind you.
+- Both people need sync enabled ([§9](#9-syncing-your-devices)) **with the
+  same relay**, and the relay must support sharing; if it does not, sharing
+  commands fail with exit code 5 and say that it must be upgraded.
+- Set the name the people of your shared projects see:
+
+  ```sh
+  tracker config set name "Dana"
+  ```
+
+  It has 1 to 50 characters on one line, and it travels only inside the
+  projects you share and the invitations you send. Changing it later changes
+  it in those projects too.
+
+### Inviting someone
+
+People are named by a **share code**, which the person you invite gives you.
+It is public: it lets others invite them, nothing more.
+
+```sh
+# Dana, once:
+tracker share id
+#   Your share code (public; send it to the person inviting you):
+#
+#     tracker-share-1-4k2m9-...-x7q
+
+# Ray, who owns the project:
+tracker share invite youtube tracker-share-1-4k2m9-...-x7q
+#   Invited tracker-share-1-4k2m9-a7c3d… to YouTube channel (YT).
+#   They will be able to read the whole project, including its history.
+#   An invitation cannot be withdrawn in this version.
+```
+
+The person must have run `tracker share id` with this relay; otherwise
+`share invite` fails with exit code 3 and changes nothing. Inviting someone
+again sends the invitation again, as after they declined it or it was lost.
+Only the owner can invite. The Inbox cannot be shared; move its tasks to
+another project first. Archived projects can be shared.
+
+### Answering an invitation
+
+```sh
+tracker share invites
+#   1  YouTube channel, from Ray (names not verified)
+#      sender: tracker-share-1-9d0c1-...-b2f
+tracker share accept 1 --from tracker-share-1-9d0c1-...-b2f
+#   Joined YouTube channel as YT. 143 tasks.
+#   Shared by Ray (tracker-share-1-9d0c1-...-b2f).
+```
+
+**Check who sent it.** Anyone who knows your share code can send you an
+invitation under any project or owner name, so the names an invitation shows
+are only what its sender claims. `share invites` always shows the sender's
+full share code. Ask the person who invited you for their own share code by
+another channel you trust, such as a call, and give it with `--from`: the
+invitation is accepted only if it comes from that code. Without `--from`,
+`accept` refuses with exit code 2 and shows the sender's code, unless the
+sender already owns a project you joined. `--unverified` accepts without the
+check. So two people who share exchange codes both ways.
+
+Accepting brings the whole project and its history to this device, and your
+other devices get it at their next sync.
+
+`tracker share decline 1` declines an invitation. Its sender still sees it
+as not accepted. `share invites` also lists the invitations you sent that are
+not accepted yet.
+
+### Working together
+
+Tasks of a shared project work like any other. Assign them to each other by
+name, `me` or a share code prefix ([§4](#assigning)), and `tracker next` shows
+your tasks and unassigned ones:
+
+```sh
+tracker assign YT-12 dana
+tracker add "Cut the trailer" --project youtube --for dana
+tracker next --everyone
+```
+
+`tracker share members youtube` lists the project's people: the owner, who has
+not accepted yet, and who left.
+
+```text
+Ray (me, owner)  tracker-share-1-9d0c1-a2b3c…  owner
+Dana             tracker-share-1-4k2m9-a7c3d…  accepted
+(no name yet)    tracker-share-1-p5r7t-k3m8n…  invited, not accepted
+```
+
+### Leaving
+
+```sh
+tracker share leave youtube    # a member only
+tracker share rejoin youtube
+```
+
+`share leave` stops syncing the project on all of your devices. Its tasks stay
+in your store, left out of `next` and `list` unless you name the project with
+`--project`; `project list` marks it `[left]`. Changes you make to it wait
+until you rejoin. Leaving revokes nothing: you stay among the project's people,
+and `share rejoin` needs no new invitation.
+
+### Not possible in this version
+
+- Removing a person from a project, or withdrawing an invitation.
+- Sharing with someone whose account is on another relay. While a store holds
+  a shared project, `tracker sync repair --relay` refuses to move it, with
+  exit code 4, and names the projects.
+- Inviting and accepting in the terminal UI, which shows shared projects and
+  lets you assign.
+
+### When sharing needs attention
+
+Every `share` command takes `--json` and never prompts. They fail with these
+exit codes ([§12](#output-errors-and-exit-codes)):
+
+| Code | Examples |
+| --- | --- |
+| 2 | Sync is not enabled; no name is set; not a share code, or your own; `accept` without `--from` from an unknown sender |
+| 3 | No such project or invitation; no account with that share code on this relay |
+| 4 | Sharing the Inbox; inviting to a project someone else owns; an invitation from another code than `--from`, or one that cannot be accepted; leaving your own project |
+| 5 | The relay cannot be reached, does not support sharing, or is at fault |
+
+Every command's warning line ([§9](#when-sync-needs-attention)) also says
+when an invitation waits for an answer, and when a project shared with you
+does not show your name yet; `tracker sync now` then says it, once a name is
+set. A problem with a project's people list on the relay, and records from a
+newer version of Tracker, show as `warning: sync is failing`.
+
+## 11. Your data
 
 ### Export and import
 
@@ -828,7 +970,7 @@ directly.
 `tracker admin rebuild` rebuilds the database's derived tables from the history
 of changes. It is safe to run, and rarely needed.
 
-## 11. Scripting and AI agents
+## 12. Scripting and AI agents
 
 ### JSON output
 
@@ -865,8 +1007,8 @@ prompt, so a script is never stuck waiting.
 | 0 | Success |
 | 1 | Other error |
 | 2 | Usage or invalid input |
-| 3 | Task, project or person not found |
-| 4 | Conflict, such as a transition that is not allowed or an ambiguous name or person |
+| 3 | Task, project, person or invitation not found |
+| 4 | Conflict, such as a transition that is not allowed, an ambiguous name or person, or a sharing refusal ([§10](#when-sharing-needs-attention)) |
 | 5 | Sync failed, including an unreachable relay |
 | 141 | The reader of the output stopped early, as `head` does; not an error |
 
@@ -883,7 +1025,7 @@ as the default task. See its README to install it, then `:help tracker`.
 commands, the rules above, and how to record work. Point your agent at it, or
 install it as a skill where your agent supports them.
 
-## 12. The terminal UI
+## 13. The terminal UI
 
 `tracker tui`, or the `tracker-tui` command installed beside `tracker`, opens a
 full-screen view of the same store. Everything in it is also a command, with
@@ -970,10 +1112,10 @@ mouse selects and scrolls too.
 `Enter`, then `d` on the new task, which quick add selects.
 
 On an empty store the TUI first offers to start fresh or to import an export
-([§10](#export-and-import)). The action menu can export state or the full log
+([§11](#export-and-import)). The action menu can export state or the full log
 to a new file.
 
-## 13. Reference
+## 14. Reference
 
 ### Commands
 
@@ -996,8 +1138,9 @@ to a new file.
 | `config show\|get\|set\|edit\|path` | Settings ([§8](#8-configuration-and-files)) |
 | `sync enable\|now\|status\|devices\|accept\|repair\|disable` | Sync ([§9](#9-syncing-your-devices)) |
 | `daemon start\|stop\|restart\|status\|install` | The sync daemon ([§9](#the-daemon)) |
-| `export`, `import <path>` | Your data ([§10](#10-your-data)) |
-| `tui` | The terminal UI, also installed as `tracker-tui` ([§12](#12-the-terminal-ui)) |
+| `share id\|invite\|invites\|accept\|decline\|members\|leave\|rejoin` | Sharing a project ([§10](#10-sharing-a-project)) |
+| `export`, `import <path>` | Your data ([§11](#11-your-data)) |
+| `tui` | The terminal UI, also installed as `tracker-tui` ([§13](#13-the-terminal-ui)) |
 | `admin rebuild` | Rebuild derived tables |
 | `completions bash\|zsh\|fish` | Shell completions |
 | `version` | Version and commit |

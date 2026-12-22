@@ -56,6 +56,12 @@ own signing key. In code: `DeviceId`; table `device`.
 public key. It proves that the device belongs to the account. See
 [encryption specification](sync-encryption.md#recovery-and-key-hierarchy).
 
+**Display name** *(sharing)*. The name the people of a shared project see for
+a person: the `name` setting, said in each shared project with a `member.set`
+op and carried in invitations. One per person per project. Names that another
+account chose are escaped in text output. Not: username, nickname. See
+[sharing design §6.7](2026-12-21-sharing-design.md#67-people-names-and-assignment).
+
 **Enroll / join.** To enroll is to register a device with an account. The first
 device **creates** the account; a later one **joins** it with the recovery
 phrase. Not: log in, sign up.

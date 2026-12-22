@@ -1,0 +1,7 @@
+---
+source: crates/tracker-cli/tests/share.rs
+expression: "ray.ok(&[\"share\", \"members\", \"YT\"])"
+---
+Ray (me, owner)  [CODE]  owner
+Dana             [CODE]  accepted
+(no name yet)    [CODE]  invited, not accepted

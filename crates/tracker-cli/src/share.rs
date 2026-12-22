@@ -1,0 +1,841 @@
+//! `tracker share`: inviting a person to a project, answering invitations,
+//! the people of a shared project, and leaving and rejoining one (sharing
+//! design §6.2). Every command talks to the relay, except `members`.
+
+use anyhow::Context as _;
+use tracker_core::ProjectId;
+use tracker_store::StorePaths;
+use tracker_sync::{
+    AcceptError, HttpTransport, IncomingState, InvitationStep, OsRandom, ReceivedInvitation,
+    SecretStore, SenderCheck, ShareCode, SharingError, SyncEngine, SyncError,
+};
+
+use crate::{
+    app::print_json,
+    cli::{ShareAcceptArgs, ShareCommand},
+    context::{Context, now_ms},
+    error::AppError,
+    output::{
+        InvitationsJson, InvitedJson, JoinedJson, MemberJson, MembersJson, ReceivedInvitationJson,
+        ResultData, SentInvitationJson,
+    },
+    people,
+};
+
+/// Printed by `share id` and `share invite` (sharing design §6.10).
+const UPGRADE: &str = "Upgrade Tracker on all of your devices before sharing: an older version stops syncing a shared project until it is upgraded.";
+const WHOLE_PROJECT: &str = "They will be able to read the whole project, including its history.";
+const NO_WITHDRAWAL: &str = "An invitation cannot be withdrawn in this version.";
+/// Shown for a name another account left empty.
+const NO_NAME: &str = "(no name)";
+
+pub fn command(command: ShareCommand, json: bool) -> anyhow::Result<()> {
+    match command {
+        ShareCommand::Id => id(json),
+        ShareCommand::Invite { project, code } => invite(&project, &code, json),
+        ShareCommand::Invites => invites(json),
+        ShareCommand::Accept(args) => accept(args, json),
+        ShareCommand::Decline { number } => decline(number, json),
+        ShareCommand::Members { project } => members(&project, json),
+        ShareCommand::Leave { project } => leave(&project, json),
+        ShareCommand::Rejoin { project } => rejoin(&project, json),
+    }
+}
+
+/// An enrolled store with its relay connection and device keys.
+struct Session {
+    paths: StorePaths,
+    context: Context,
+    transport: HttpTransport,
+    secrets: Box<dyn SecretStore>,
+    account: tracker_core::SyncAccountId,
+}
+
+impl Session {
+    /// Fails with a usage error, saying what to run, unless sync is enabled.
+    fn open() -> anyhow::Result<Self> {
+        let paths = StorePaths::discover().context("discover Tracker paths")?;
+        let context = Context::open()?;
+        let enrollment = crate::sync::enrolled(&context)?;
+        let (origin, secrets) = crate::sync::recorded(&paths, &enrollment)?;
+        let transport = crate::sync::transport(&origin)?;
+        Ok(Self {
+            paths,
+            context,
+            transport,
+            secrets,
+            account: tracker_core::SyncAccountId::from_bytes(enrollment.account_id),
+        })
+    }
+
+    /// The configured display name, which invitations and acceptances carry.
+    fn name(&self) -> anyhow::Result<String> {
+        crate::config::Config::load(&self.paths)?
+            .name
+            .ok_or_else(|| {
+                AppError::usage(
+                    "no name is set; set the name that the people of your shared projects see with tracker config set name <name>",
+                )
+                .into()
+            })
+    }
+
+    /// Runs `work` with the sync engine, waiting for a running sync to end.
+    fn engine<R>(
+        &mut self,
+        work: impl FnOnce(&mut SyncEngine<'_, HttpTransport>) -> anyhow::Result<R>,
+    ) -> anyhow::Result<R> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            match SyncEngine::open(
+                &mut self.context.store,
+                &self.transport,
+                self.secrets.as_ref(),
+            ) {
+                Err(SyncError::Busy) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Ok(mut engine) => return work(&mut engine),
+                Err(error) => return Err(sync_error(error)),
+            }
+        }
+    }
+
+    /// Syncs once, so that the mailbox and rosters are current. Offline, it
+    /// warns and goes on with what this device has.
+    fn sync(&mut self) -> anyhow::Result<()> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            match tracker_sync::sync_once(
+                &mut self.context.store,
+                &self.transport,
+                self.secrets.as_ref(),
+                &mut OsRandom,
+                now_ms()?,
+            ) {
+                Err(SyncError::Busy) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Ok(_) => return Ok(()),
+                Err(SyncError::Offline(error)) => {
+                    errln!(
+                        "warning: the relay cannot be reached ({error}); showing what this device has"
+                    );
+                    return Ok(());
+                }
+                Err(error) => return Err(sync_error(error)),
+            }
+        }
+    }
+
+    fn project(&self, value: &str) -> anyhow::Result<ProjectId> {
+        self.context.project(Some(value))
+    }
+
+    fn project_name(&self, project: ProjectId) -> anyhow::Result<(String, Option<String>)> {
+        let view = self.context.view()?;
+        Ok(view.projects.get(&project).map_or_else(
+            || (project.to_string(), None),
+            |found| (found.name.clone(), found.key.clone()),
+        ))
+    }
+}
+
+fn id(json: bool) -> anyhow::Result<()> {
+    let mut session = Session::open()?;
+    session.name()?;
+    let published = session.engine(|engine| {
+        engine
+            .publish_key_bundle(&mut OsRandom)
+            .map_err(sharing_error)
+    })?;
+    let mut warnings = vec![UPGRADE.to_owned()];
+    if !published.unsupported_seed_algs.is_empty() {
+        warnings.push(
+            "This account has an encryption key of a kind this version does not know; upgrade tracker.".to_owned(),
+        );
+    }
+    let share_code = published.share_code.to_string();
+    if json {
+        return print_json(ResultData::ShareId {
+            share_code,
+            warnings,
+        });
+    }
+    outln!("Your share code (public; send it to the person inviting you):")?;
+    outln!()?;
+    outln!("  {share_code}")?;
+    outln!()?;
+    for warning in warnings {
+        outln!("{warning}")?;
+    }
+    Ok(())
+}
+
+fn invite(project: &str, code: &str, json: bool) -> anyhow::Result<()> {
+    let mut session = Session::open()?;
+    let name = session.name()?;
+    let code = parse_code(code)?;
+    let project = session.project(project)?;
+    // By ID once the keyring confirms it, by name before (as `add` finds it).
+    let inbox = match session.context.store.account_inbox()? {
+        Some(inbox) => Some(inbox),
+        None => tracker_core::default_project(&session.context.view()?),
+    };
+    if inbox == Some(project) {
+        return Err(AppError::conflict(
+            "the Inbox cannot be shared; move its tasks to another project with tracker move, and share that",
+        )
+        .into());
+    }
+    refuse_if_joined(&session, project)?;
+    let outcome = session.engine(|engine| {
+        engine
+            .invite(project, &code, Some(&name), &mut OsRandom, now_ms()?)
+            .map_err(sharing_error)
+    })?;
+    let (project_name, key) = session.project_name(project)?;
+    let warnings = vec![
+        WHOLE_PROJECT.to_owned(),
+        NO_WITHDRAWAL.to_owned(),
+        UPGRADE.to_owned(),
+    ];
+    if json {
+        return print_json(ResultData::Invited(InvitedJson {
+            project: project.to_string(),
+            project_name,
+            key,
+            share_code: code.to_string(),
+            person: outcome.person.to_string(),
+            added: outcome.added,
+            step: step_name(outcome.step).to_owned(),
+            warnings,
+        }));
+    }
+    let again = if outcome.added { "" } else { " again" };
+    outln!(
+        "Invited {}{again} to {}.",
+        short_code(&code),
+        with_key(&project_name, key.as_deref())
+    )?;
+    for warning in warnings {
+        outln!("{warning}")?;
+    }
+    if outcome.step != InvitationStep::Posted {
+        outln!("The invitation is not sent yet; the next sync sends it.")?;
+    }
+    Ok(())
+}
+
+/// Only the owner of a project can invite; a member is told who that is.
+fn refuse_if_joined(session: &Session, project: ProjectId) -> anyhow::Result<()> {
+    let joined = session
+        .context
+        .store
+        .shared_projects()?
+        .iter()
+        .any(|shared| {
+            shared.project == project
+                && matches!(shared.role, tracker_store::SharedRole::Joined { .. })
+        });
+    if !joined {
+        return Ok(());
+    }
+    let view = session.context.view()?;
+    let (name, owner) = view
+        .projects
+        .get(&project)
+        .map(|found| {
+            let me = session.context.identity().unwrap_or_default();
+            (
+                found.name.clone(),
+                people::person_name(&view, &me, project, found.owner),
+            )
+        })
+        .unwrap_or_else(|| (project.to_string(), "its owner".to_owned()));
+    Err(AppError::conflict(format!(
+        "{name} is shared with you by {owner}; only its owner can invite"
+    ))
+    .into())
+}
+
+fn invites(json: bool) -> anyhow::Result<()> {
+    let mut session = Session::open()?;
+    session.sync()?;
+    let (received, sent, codes) = session.engine(|engine| {
+        let sent = engine.pending_invitations().map_err(sharing_error)?;
+        // The engine gives an invitee's account; the roster, its share code.
+        let mut codes = std::collections::BTreeMap::new();
+        for project in sent.iter().map(|invitation| invitation.project) {
+            for person in engine
+                .roster(project)
+                .map_err(sharing_error)?
+                .map(|roster| roster.people)
+                .unwrap_or_default()
+            {
+                codes.insert(person.account, person.share_code);
+            }
+        }
+        Ok((waiting(engine)?, sent, codes))
+    })?;
+    let view = session.context.view()?;
+    let received: Vec<ReceivedInvitationJson> = received
+        .iter()
+        .enumerate()
+        .map(|(index, invitation)| ReceivedInvitationJson {
+            number: index + 1,
+            sender_code: invitation.sender_code.to_string(),
+            verified: invitation.known_sender,
+            project: invitation
+                .content
+                .as_ref()
+                .map(|content| content.project.to_string()),
+            project_name: invitation
+                .content
+                .as_ref()
+                .map(|content| content.project_name.clone()),
+            owner_name: invitation
+                .content
+                .as_ref()
+                .map(|content| content.owner_name.clone()),
+            seen_at: invitation.seen_at,
+        })
+        .collect();
+    let sent: Vec<SentInvitationJson> = sent
+        .iter()
+        .map(|invitation| {
+            let project = view.projects.get(&invitation.project);
+            SentInvitationJson {
+                project: invitation.project.to_string(),
+                project_name: project.map(|found| found.name.clone()),
+                key: project.and_then(|found| found.key.clone()),
+                share_code: codes.get(&invitation.recipient).map(ToString::to_string),
+                code_start: short_text_code(&format!(
+                    "tracker-share-1-{}",
+                    letters_in_groups(&invitation.recipient.share_code_letters())
+                )),
+                person: invitation.person.to_string(),
+                step: step_name(invitation.step).to_owned(),
+            }
+        })
+        .collect();
+    if json {
+        return print_json(ResultData::Invitations(InvitationsJson { received, sent }));
+    }
+    if received.is_empty() && sent.is_empty() {
+        outln!("no invitations")?;
+        return Ok(());
+    }
+    for invitation in &received {
+        match (&invitation.project_name, &invitation.owner_name) {
+            (Some(project), Some(owner)) => outln!(
+                "{}  {}, from {} (names not verified)",
+                invitation.number,
+                or_placeholder(project),
+                or_placeholder(owner)
+            )?,
+            _ => outln!(
+                "{}  an invitation this account cannot read; decline it",
+                invitation.number
+            )?,
+        }
+        let known = if invitation.verified {
+            " (owns a project you joined)"
+        } else {
+            ""
+        };
+        outln!("   sender: {}{known}", invitation.sender_code)?;
+    }
+    if !received.is_empty() {
+        outln!(
+            "Check the sender's code with them, then: tracker share accept <number> --from <their code>"
+        )?;
+    }
+    if !sent.is_empty() {
+        if !received.is_empty() {
+            outln!()?;
+        }
+        outln!("Sent, not accepted yet:")?;
+        for invitation in &sent {
+            let state = if invitation.step == "posted" {
+                "sent"
+            } else {
+                "waiting for the next sync to send it"
+            };
+            outln!(
+                "  {} to {}: {state}",
+                with_key(
+                    invitation
+                        .project_name
+                        .as_deref()
+                        .unwrap_or(&invitation.project),
+                    invitation.key.as_deref()
+                ),
+                invitation.code_start
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The invitations that wait for an answer, numbered from 1 in this order.
+fn waiting(engine: &SyncEngine<'_, HttpTransport>) -> anyhow::Result<Vec<ReceivedInvitation>> {
+    Ok(engine
+        .incoming_invitations()
+        .map_err(sharing_error)?
+        .into_iter()
+        .filter(|invitation| invitation.state == IncomingState::Seen)
+        .collect())
+}
+
+/// The invitation `number` names among those waiting.
+fn numbered(
+    engine: &SyncEngine<'_, HttpTransport>,
+    number: usize,
+) -> anyhow::Result<ReceivedInvitation> {
+    waiting(engine)?
+        .into_iter()
+        .nth(number.wrapping_sub(1))
+        .ok_or_else(|| {
+            AppError::not_found(format!(
+                "there is no invitation {number}; tracker share invites lists them"
+            ))
+            .into()
+        })
+}
+
+fn accept(args: ShareAcceptArgs, json: bool) -> anyhow::Result<()> {
+    let mut session = Session::open()?;
+    let name = session.name()?;
+    let from = args.from.as_deref().map(parse_code).transpose()?;
+    let number = args.number;
+    let accepted = session.engine(|engine| {
+        let invitation = numbered(engine, number)?;
+        let check = match (&from, args.unverified) {
+            (Some(code), _) => SenderCheck::ShareCode(code),
+            (None, true) => SenderCheck::Unverified,
+            (None, false) => SenderCheck::KnownOwner,
+        };
+        engine
+            .accept(&invitation.id, check, Some(&name), &mut OsRandom, now_ms()?)
+            .map_err(|error| accept_error(error, number))
+    })?;
+    for (stream, error) in &accepted.pull.faults {
+        errln!("warning: the project's first sync failed for stream {stream}: {error}");
+    }
+    if json {
+        return print_json(ResultData::Joined(JoinedJson {
+            project: accepted.project.to_string(),
+            project_name: accepted.project_name,
+            owner_name: accepted.owner_name,
+            owner_code: accepted.owner_code.to_string(),
+            key: accepted.project_key,
+            tasks: accepted.tasks,
+            already_joined: accepted.already_joined,
+            name_said: accepted.name_said,
+        }));
+    }
+    let project = or_placeholder(&accepted.project_name);
+    match &accepted.project_key {
+        Some(key) => outln!(
+            "Joined {project} as {key}. {}.",
+            count(accepted.tasks, "task", "tasks")
+        )?,
+        None => outln!("Joined {project}. Its tasks arrive with the next sync.")?,
+    }
+    outln!(
+        "Shared by {} ({}).",
+        or_placeholder(&accepted.owner_name),
+        accepted.owner_code
+    )?;
+    if accepted.already_joined {
+        outln!("You had joined it already, as on another device.")?;
+    }
+    if !accepted.name_said {
+        outln!("Your name shows in the project once a later sync can say it.")?;
+    }
+    Ok(())
+}
+
+fn decline(number: usize, json: bool) -> anyhow::Result<()> {
+    let mut session = Session::open()?;
+    let invitation = session.engine(|engine| {
+        let invitation = numbered(engine, number)?;
+        engine.decline(&invitation.id).map_err(sharing_error)?;
+        Ok(invitation)
+    })?;
+    let project = invitation.content.as_ref().map_or_else(
+        || "a project".to_owned(),
+        |content| or_placeholder(&content.project_name),
+    );
+    let message = format!(
+        "declined invitation {number} to {project} from {}; its sender still sees it as not accepted",
+        invitation.sender_code
+    );
+    if json {
+        return print_json(ResultData::Message { message });
+    }
+    outln!("{message}")?;
+    Ok(())
+}
+
+fn members(project: &str, json: bool) -> anyhow::Result<()> {
+    let mut session = Session::open()?;
+    let project = session.project(project)?;
+    let roster = session.engine(|engine| engine.roster(project).map_err(sharing_error))?;
+    let (project_name, key) = session.project_name(project)?;
+    let account = session.account;
+    let people: Vec<MemberJson> = roster
+        .map(|roster| roster.people)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|person| MemberJson {
+            person: person.person.to_string(),
+            name: person.name,
+            share_code: person.share_code.to_string(),
+            me: person.account == account,
+            owner: person.is_owner,
+            state: if person.is_owner {
+                "owner"
+            } else if person.left {
+                "left"
+            } else if person.accepted {
+                "accepted"
+            } else {
+                "invited"
+            }
+            .to_owned(),
+        })
+        .collect();
+    if json {
+        return print_json(ResultData::Members(MembersJson {
+            project: project.to_string(),
+            project_name,
+            people,
+        }));
+    }
+    if people.is_empty() {
+        let named = key.as_deref().unwrap_or(&project_name);
+        outln!(
+            "{project_name} is not shared; tracker share invite {named} <share code> shares it"
+        )?;
+        return Ok(());
+    }
+    let label = |person: &MemberJson| {
+        let mut marks = Vec::new();
+        if person.me {
+            marks.push("me");
+        }
+        if person.owner {
+            marks.push("owner");
+        }
+        let name = person.name.as_deref().map_or("(no name yet)", |name| {
+            if name.is_empty() { NO_NAME } else { name }
+        });
+        if marks.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name} ({})", marks.join(", "))
+        }
+    };
+    let width = people
+        .iter()
+        .map(|person| label(person).chars().count())
+        .max()
+        .unwrap_or(0);
+    for person in &people {
+        let state = match person.state.as_str() {
+            "invited" => "invited, not accepted",
+            state => state,
+        };
+        outln!(
+            "{:width$}  {}  {state}",
+            label(person),
+            short_text_code(&person.share_code)
+        )?;
+    }
+    Ok(())
+}
+
+fn leave(project: &str, json: bool) -> anyhow::Result<()> {
+    let mut session = Session::open()?;
+    let project = session.project(project)?;
+    let (project_name, key) = session.project_name(project)?;
+    let left = session.engine(|engine| {
+        engine
+            .leave(project, &mut OsRandom, now_ms()?)
+            .map_err(|error| membership_error(error, &project_name))
+    })?;
+    if json {
+        return print_json(ResultData::Left {
+            project: project.to_string(),
+            project_name,
+            unsent: left.unsent,
+        });
+    }
+    let named = shell_word(key.as_deref().unwrap_or(&project_name));
+    outln!("Left {project_name}: it no longer syncs on any of your devices.")?;
+    outln!("Its tasks stay here, hidden from next and list; see them with --project {named}.")?;
+    if left.unsent > 0 {
+        outln!(
+            "{} made here wait until you rejoin.",
+            count(left.unsent, "change", "changes")
+        )?;
+    }
+    outln!("tracker share rejoin {named} syncs it again.")?;
+    Ok(())
+}
+
+fn rejoin(project: &str, json: bool) -> anyhow::Result<()> {
+    let mut session = Session::open()?;
+    let project = session.project(project)?;
+    let (project_name, _) = session.project_name(project)?;
+    let pulled = session.engine(|engine| {
+        engine
+            .rejoin(project, &mut OsRandom, now_ms()?)
+            .map_err(|error| membership_error(error, &project_name))
+    })?;
+    for (stream, error) in &pulled.faults {
+        errln!("warning: the project's sync failed for stream {stream}: {error}");
+    }
+    if json {
+        return print_json(ResultData::Rejoined {
+            project: project.to_string(),
+            project_name,
+            pulled: pulled.applied + pulled.released,
+        });
+    }
+    outln!("Rejoined {project_name}; it syncs again on all of your devices.")?;
+    Ok(())
+}
+
+fn parse_code(code: &str) -> anyhow::Result<ShareCode> {
+    code.parse()
+        .map_err(|error| AppError::usage(format!("{code:?} is not a share code: {error}")).into())
+}
+
+/// Share code letters in the groups of five that codes are written in.
+fn letters_in_groups(letters: &str) -> String {
+    letters
+        .as_bytes()
+        .chunks(5)
+        .map(|group| String::from_utf8_lossy(group).into_owned())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+const fn step_name(step: InvitationStep) -> &'static str {
+    match step {
+        InvitationStep::Intended => "intended",
+        InvitationStep::EntryAppended => "entry_appended",
+        InvitationStep::InviteEmitted => "invite_emitted",
+        InvitationStep::Sealed => "sealed",
+        InvitationStep::Posted => "posted",
+    }
+}
+
+/// `tracker-share-1-abcde-fghij…`: enough of a code to tell people apart.
+fn short_code(code: &ShareCode) -> String {
+    short_text_code(&code.to_string())
+}
+
+fn short_text_code(code: &str) -> String {
+    const SHOWN: usize = "tracker-share-1-abcde-fghij".len();
+    match code.get(..SHOWN) {
+        Some(start) => format!("{start}…"),
+        None => code.to_owned(),
+    }
+}
+
+fn with_key(name: &str, key: Option<&str>) -> String {
+    match key {
+        Some(key) => format!("{name} ({key})"),
+        None => name.to_owned(),
+    }
+}
+
+/// A name another account chose, which may be empty.
+fn or_placeholder(name: &str) -> String {
+    if name.is_empty() {
+        NO_NAME.to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+/// A project name or key as it can be typed in a shell.
+fn shell_word(text: &str) -> String {
+    if text
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character))
+    {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
+fn sync_error(error: SyncError) -> anyhow::Error {
+    AppError::Sync(format!("sharing failed: {error}")).into()
+}
+
+/// `leave` and `rejoin` name the project when it is not one they apply to.
+fn membership_error(error: SharingError, project: &str) -> anyhow::Error {
+    match error {
+        SharingError::ProjectNotFound => {
+            AppError::not_found(format!("{project} is not shared with you")).into()
+        }
+        SharingError::OwnProject => AppError::conflict(format!(
+            "you own {project}; only a person it is shared with can leave or rejoin it"
+        ))
+        .into(),
+        error => sharing_error(error),
+    }
+}
+
+/// A message a person can act on, with the exit code of its kind.
+fn sharing_error(error: SharingError) -> anyhow::Error {
+    match error {
+        SharingError::RelayWithoutSharing => AppError::Sync(
+            "the relay does not support sharing; whoever runs it must upgrade it before projects can be shared".to_owned(),
+        )
+        .into(),
+        SharingError::NoIdentity => AppError::Sync(
+            "this account has no person ID yet; run tracker sync now, then try again".to_owned(),
+        )
+        .into(),
+        SharingError::OwnShareCode => {
+            AppError::usage("that share code is your own; use the code of the person to invite")
+                .into()
+        }
+        SharingError::NoKeyBundle => AppError::not_found(
+            "no account with that share code has shared on this relay; ask the person to run tracker share id with this relay first, then invite them again",
+        )
+        .into(),
+        SharingError::InvalidBundle(_)
+        | SharingError::BundleNotExtended
+        | SharingError::DeviceConflict
+        | SharingError::InvalidEncryptionKey(_) => AppError::Sync(format!(
+            "the relay is at fault: {error}; nothing was shared"
+        ))
+        .into(),
+        SharingError::KeyConflict => AppError::Sync(
+            "two devices of this account disagree about its encryption key, so sharing stops until that is resolved; please report it".to_owned(),
+        )
+        .into(),
+        SharingError::NoDisplayName => AppError::usage(
+            "no name is set; set the name that the people of your shared projects see with tracker config set name <name>",
+        )
+        .into(),
+        SharingError::InvalidDisplayName(reason) => AppError::usage(format!(
+            "the configured name is not valid: {reason}; change it with tracker config set name <name>"
+        ))
+        .into(),
+        SharingError::ProjectNotFound => AppError::not_found("no such project").into(),
+        SharingError::OwnProject => {
+            AppError::conflict("you own that project; only a person it is shared with can leave or rejoin it").into()
+        }
+        SharingError::InvitationNotFound => AppError::not_found(
+            "that invitation is no longer waiting; tracker share invites lists those that are",
+        )
+        .into(),
+        SharingError::InvitationAccepted => {
+            AppError::conflict("that invitation was accepted already").into()
+        }
+        SharingError::NotOwnProject => AppError::conflict(
+            "the project is shared with you by its owner; only its owner can invite",
+        )
+        .into(),
+        SharingError::PersonIsActor => AppError::conflict(
+            "that person's ID already made changes in this project, so they cannot be invited to it; share another project with them",
+        )
+        .into(),
+        SharingError::PersonOnRoster => AppError::conflict(
+            "the project's people already include that person under another account",
+        )
+        .into(),
+        SharingError::Roster(fault) => {
+            AppError::Sync(format!("the relay is at fault with the project's people: {fault}")).into()
+        }
+        SharingError::Invitation(reason) => {
+            anyhow::anyhow!("the invitation cannot be sealed: {reason}")
+        }
+        SharingError::Op(error) => anyhow::Error::new(error),
+        SharingError::Sync(error) => sync_error(error),
+    }
+}
+
+/// A refused acceptance. Nothing was written, and the invitation still waits.
+fn accept_error(error: AcceptError, number: usize) -> anyhow::Error {
+    let decline = format!("decline it with tracker share decline {number}");
+    match error {
+        AcceptError::NoDisplayName => sharing_error(SharingError::NoDisplayName),
+        AcceptError::InvalidDisplayName(reason) => {
+            sharing_error(SharingError::InvalidDisplayName(reason))
+        }
+        AcceptError::NotFound => sharing_error(SharingError::InvitationNotFound),
+        AcceptError::Declined => AppError::conflict(format!("invitation {number} was declined")).into(),
+        AcceptError::SenderNotVerified { sender } => AppError::usage(format!(
+            "invitation {number} comes from {sender}, and nothing shows that this is the person you think. \
+             Ask them for their share code by another channel you trust, such as a call; \
+             if it is the same, run tracker share accept {number} --from <their code>. \
+             To accept without checking, add --unverified"
+        ))
+        .into(),
+        AcceptError::SenderMismatch { sender } => AppError::conflict(format!(
+            "invitation {number} comes from {sender}, not from the share code given; check the code with the person who invited you, or {decline}"
+        ))
+        .into(),
+        AcceptError::Roster(fault) => AppError::Sync(format!(
+            "the relay is at fault with the project's people: {fault}"
+        ))
+        .into(),
+        error @ (AcceptError::Malformed(_)
+        | AcceptError::UnsupportedAlgorithm(_)
+        | AcceptError::WrongRecipient
+        | AcceptError::OwnSender
+        | AcceptError::NotOnRoster
+        | AcceptError::RosterAccountKey
+        | AcceptError::RosterPerson
+        | AcceptError::SenderDeviceNotCertified
+        | AcceptError::BadSignature
+        | AcceptError::Unreadable(_)
+        | AcceptError::KeyringStream
+        | AcceptError::StreamHeld
+        | AcceptError::AlreadyShared) => AppError::conflict(format!(
+            "invitation {number} cannot be accepted: {error}; {decline}"
+        ))
+        .into(),
+        AcceptError::ProjectHeld => AppError::conflict(format!(
+            "invitation {number} cannot be accepted: {}",
+            AcceptError::ProjectHeld
+        ))
+        .into(),
+        AcceptError::Sharing(error) => sharing_error(error),
+        AcceptError::Sync(error) => sync_error(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shell_word, short_text_code};
+
+    #[test]
+    fn codes_are_shortened_and_words_quoted() {
+        assert_eq!(
+            short_text_code("tracker-share-1-abcde-fghij-klmno"),
+            "tracker-share-1-abcde-fghij…"
+        );
+        assert_eq!(shell_word("YT"), "YT");
+        assert_eq!(shell_word("YouTube channel"), "'YouTube channel'");
+        assert_eq!(shell_word("Dana's"), r"'Dana'\''s'");
+    }
+}

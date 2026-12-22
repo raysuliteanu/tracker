@@ -131,6 +131,8 @@ fn run_command(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Sync(command)) => crate::sync::command(command, json),
         #[cfg(feature = "sync")]
         Some(Command::Daemon(command)) => crate::daemon::command(command, json),
+        #[cfg(feature = "sharing")]
+        Some(Command::Share(command)) => crate::share::command(command, json),
         Some(Command::Version) => {
             let version = env!("CARGO_PKG_VERSION");
             let sha = env!("GIT_SHA");
@@ -428,7 +430,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
         args.for_person.as_deref(),
         args.everyone,
     )?;
-    let ranked = rank(
+    let mut ranked = rank(
         &view,
         jiff::ZonedDateTime::now().date(),
         &RankFilter {
@@ -437,6 +439,10 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
             assignees,
         },
     );
+    if project.is_none() {
+        let left = projects::left_projects(&context)?;
+        ranked.retain(|task| !left.contains(&task.task.project));
+    }
     if json {
         let names = TaskNames::new(&view);
         return print_json(ResultData::Tasks(
@@ -508,6 +514,10 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
     )?;
     let mut tasks = tasks::list_tasks(&context, &filter, args.sort.into(), args.reverse)?;
     tasks.retain(|task| assignees.includes(task));
+    if filter.project.is_none() {
+        let left = projects::left_projects(&context)?;
+        tasks.retain(|task| !left.contains(&task.project));
+    }
     if json {
         let names = TaskNames::new(&view);
         return print_json(ResultData::Tasks(
@@ -542,9 +552,11 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
 /// it, in label order.
 fn list_projects(all: bool, json: bool) -> anyhow::Result<()> {
     let context = Context::open()?;
+    let left = projects::left_projects(&context)?;
     let projects: Vec<_> = projects::project_summaries(&context, all)?
         .into_iter()
         .map(|summary| crate::output::ProjectSummaryJson {
+            left: left.contains(&summary.project.id),
             project: ProjectJson::from(&summary.project),
             default: summary.default,
             open_tasks: summary.open_tasks,
@@ -583,6 +595,9 @@ fn list_projects(all: bool, json: bool) -> anyhow::Result<()> {
         }
         if project.project.archived {
             line.push_str(" [archived]");
+        }
+        if project.left {
+            line.push_str(" [left]");
         }
         outln!("{line}")?;
     }
@@ -1206,6 +1221,15 @@ fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
                     let colors = tracker_app::theme::parse_colors(&value)?;
                     config.tui_colors =
                         (!colors.is_empty()).then(|| tracker_app::theme::format_colors(&colors));
+                }
+                "name" => {
+                    let name = crate::config::Config::parse_name(&value)
+                        .map_err(|error| crate::error::AppError::usage(error.to_string()))?;
+                    config.name = Some(name.clone());
+                    config.save(&paths)?;
+                    // The people of shared projects see the new name.
+                    people::say_name(&mut Context::open()?, &name, false)?;
+                    return print_config_value(&config, &key, json);
                 }
                 "data_dir" => {
                     return Err(crate::error::AppError::usage(

@@ -42,6 +42,10 @@ pub struct Config {
     /// TUI colours for single roles, such as `active=cyan,focus=#00aa00`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tui_colors: Option<String>,
+    /// The display name that the people of shared projects see (sharing
+    /// design §6.7). Sharing needs it; it never leaves this device otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// The name of the file that sets the project for a directory tree (TRK-149).
@@ -147,6 +151,7 @@ impl Default for Config {
             date_format: None,
             tui_theme: None,
             tui_colors: None,
+            name: None,
         }
     }
 }
@@ -201,6 +206,7 @@ impl Config {
                 .map(|colors| crate::theme::format_colors(&colors))
                 .unwrap_or_default(),
         );
+        values.insert("name".to_owned(), self.name.clone().unwrap_or_default());
         values.insert(
             "sync_poll".to_owned(),
             format_duration(self.sync_poll_seconds()),
@@ -245,6 +251,12 @@ impl Config {
             .ok_or_else(|| anyhow::anyhow!("{SYNC_POLL_HELP}, not {value:?}"))
     }
 
+    /// Checks a display name as `member.set` will carry it.
+    pub fn parse_name(value: &str) -> anyhow::Result<String> {
+        tracker_core::validate_display_name(value)?;
+        Ok(value.to_owned())
+    }
+
     fn validate(&self) -> anyhow::Result<()> {
         if self.schema_version != SCHEMA_VERSION {
             anyhow::bail!(
@@ -268,6 +280,9 @@ impl Config {
         }
         if let Some(format) = &self.date_format {
             format.parse::<tracker_core::DateFormat>()?;
+        }
+        if let Some(name) = &self.name {
+            Self::parse_name(name)?;
         }
         if let Some(data_dir) = &self.data_dir
             && !(data_dir.starts_with("~/") || std::path::Path::new(data_dir).is_absolute())

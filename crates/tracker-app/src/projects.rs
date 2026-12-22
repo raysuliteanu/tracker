@@ -17,6 +17,19 @@ pub enum ProjectChange {
     Ranking { project: String, mode: RankingMode },
 }
 
+/// Shared projects this account left. Their tasks stay in the store, and
+/// `next` and `list` leave them out unless the project is named (sharing
+/// design §6.2).
+pub fn left_projects(context: &Context) -> anyhow::Result<std::collections::BTreeSet<ProjectId>> {
+    Ok(context
+        .store
+        .shared_projects()?
+        .into_iter()
+        .filter(|shared| shared.role == tracker_store::SharedRole::Joined { left: true })
+        .map(|shared| shared.project)
+        .collect())
+}
+
 pub fn mode_name(mode: RankingMode) -> &'static str {
     match mode {
         RankingMode::Computed => "computed",
