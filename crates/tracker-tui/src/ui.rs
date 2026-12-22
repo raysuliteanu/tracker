@@ -7,7 +7,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
-use tracker_app::{dates::format_date, ids::DisplayIds};
+use tracker_app::{dates::format_date, ids::DisplayIds, people::person_name};
 use tracker_core::TaskStatus;
 
 use crate::{
@@ -196,10 +196,11 @@ fn render_projects(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 let summary = app.projects.iter().find(|p| p.project.id == *id);
                 (
                     summary.map_or_else(String::new, |s| {
+                        let label = app.project_label(*id);
                         if s.project.archived {
-                            format!("{} [archived]", s.project.name)
+                            format!("{label} [archived]")
                         } else {
-                            s.project.name.clone()
+                            label
                         }
                     }),
                     summary.map(|s| s.open_tasks),
@@ -269,10 +270,17 @@ fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 spans.push(Span::styled(format!("{project:<10.10} "), theme.dim()));
             }
             spans.push(Span::raw(task.title.clone()));
+            if let Some(assignee) = task.assignee {
+                let person = person_name(&app.view, &app.me, task.project, assignee);
+                spans.push(Span::styled(format!("  @{person}"), theme.dim()));
+            }
             Some(ListItem::new(Line::from(spans)))
         })
         .collect();
-    let view = app.list_view.label();
+    let view = match app.list_view {
+        ListView::Next => format!("Next: {}", app.next_audience()),
+        other => other.label().to_owned(),
+    };
     let summary = app.filters.summary();
     let title = match (&app.search, summary.is_empty()) {
         (Some(text), true) => format!("Find {text:?} (Esc to go back)"),
@@ -348,7 +356,10 @@ fn render_form(frame: &mut Frame, form: &Form, theme: &Theme, area: Rect) {
             format!("{:>11}: ", field.label()),
             if focused { theme.active() } else { theme.dim() },
         );
-        let value = if *field == Field::Notes {
+        let value = if *field == Field::Assignee {
+            let chosen = form.chosen().map_or("", |person| person.label.as_str());
+            Span::raw(format!("< {chosen} >"))
+        } else if *field == Field::Notes {
             let notes = form.notes.as_deref().unwrap_or("");
             let first = notes.lines().next().unwrap_or("");
             let more = if notes.lines().count() > 1 {
@@ -476,6 +487,155 @@ mod tests {
         assert!(text.contains("All projects"), "{text}");
         assert!(text.contains("Inbox"), "{text}");
         assert!(text.contains("No tasks here."), "{text}");
+    }
+
+    use crate::app::tests::{add_person, assign_unknown, commit_as, press, shared as shared_app};
+    use ratatui::crossterm::event::KeyCode;
+
+    /// The whole screen at a size where the detail column shows full lines.
+    fn draw_wide(app: &App) -> String {
+        draw(app, 180, 40)
+    }
+
+    fn select(app: &mut App, task: &str) {
+        let task = app.context.task(task).expect("task");
+        app.select_task(Some(task));
+    }
+
+    #[test]
+    fn rows_name_who_has_a_task_and_the_header_whose_tasks_next_shows() {
+        let (_dir, mut app) = shared_app();
+        assign_unknown(&mut app, "WK-3");
+        press(&mut app, KeyCode::Char('E'));
+        let text = draw_wide(&app);
+        assert!(text.contains("[3] Next: everyone's tasks"), "{text}");
+        for row in [
+            "WK-1     Work       Mine  @me",
+            "WK-2     Work       Dana's  @Dana",
+            "WK-3     Work       Nobody's  @unknown person (abababab)",
+        ] {
+            assert!(text.contains(row), "{row}: {text}");
+        }
+        press(&mut app, KeyCode::Char('E'));
+        assert!(draw_wide(&app).contains("[3] Next: mine and unassigned"));
+    }
+
+    #[test]
+    fn detail_says_who_has_the_task_and_blockers_name_theirs() {
+        let (_dir, mut app) = shared_app();
+        tracker_app::tasks::change_dependency(&mut app.context, "WK-1", "WK-2", true)
+            .expect("dependency");
+        app.reload().expect("reload");
+        let detail = |app: &mut App, task: &str| {
+            select(app, task);
+            draw_wide(app)
+        };
+        let text = detail(&mut app, "WK-1");
+        assert!(text.contains("Assigned to: me"), "{text}");
+        assert!(text.contains("Project: Work [shared]"), "{text}");
+        assert!(
+            text.contains("WK-2 Dana's (Dana)"),
+            "the blocker's assignee: {text}"
+        );
+
+        press(&mut app, KeyCode::Char('E'));
+        assert!(detail(&mut app, "WK-2").contains("Assigned to: Dana"));
+        assert!(detail(&mut app, "WK-3").contains("Assigned to: none"));
+        tracker_app::tasks::assign_tasks(&mut app.context, &["WK-3".to_owned()], Some("77777"))
+            .expect("assign Lee");
+        app.reload().expect("reload");
+        assert!(
+            detail(&mut app, "WK-3").contains("Assigned to: tracker-share-1-77777-77777…"),
+            "an unnamed person by the start of their share code"
+        );
+        assign_unknown(&mut app, "WK-3");
+        assert!(detail(&mut app, "WK-3").contains("Assigned to: unknown person (abababab)"));
+
+        // My own display name, once a shared project has one, as `view`.
+        commit_as(&mut app, None, |view, meta| {
+            let work = view
+                .projects
+                .values()
+                .find(|project| project.name == "Work")
+                .expect("Work")
+                .id;
+            tracker_core::set_member_name(view, work, "Ray".to_owned(), meta).expect("name")
+        });
+        let text = detail(&mut app, "WK-1");
+        assert!(text.contains("Assigned to: Ray (me)"), "{text}");
+        assert!(text.contains("Mine  @me"), "rows say me: {text}");
+    }
+
+    #[test]
+    fn shared_projects_are_marked_and_the_views_include_mine() {
+        let (_dir, mut app) = shared_app();
+        let text = draw_wide(&app);
+        assert!(text.contains("Work [shared]"), "{text}");
+        assert!(!text.contains("Inbox [shared]"), "{text}");
+        for view in ["Next", "Mine", "All"] {
+            assert!(text.contains(&format!(" {view} ")), "{view}: {text}");
+        }
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('?'));
+        let help = draw_wide(&app);
+        assert!(help.contains("choose a view: Next, Mine or All"), "{help}");
+        assert!(
+            help.contains("Next: everyone's tasks / mine and unassigned"),
+            "{help}"
+        );
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('?'));
+        assert!(draw_wide(&app).contains("assign to a person, or unassign"));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('m'));
+        assert!(draw_wide(&app).contains("Work [shared]"), "the move picker");
+    }
+
+    /// Display names, titles and notes in a shared project come from other
+    /// people. ratatui drops control characters when it fills the buffer,
+    /// so escape sequences reach the terminal only as harmless text; this
+    /// pins that for every place a name is drawn.
+    #[test]
+    fn a_hostile_name_title_and_notes_draw_no_control_characters() {
+        const EVE: tracker_core::AccountId = tracker_core::AccountId::from_bytes([30; 16]);
+        let hostile = "Eve\u{1b}]0;owned\u{7}\u{1b}[2J\u{9b}31m\u{8}x";
+        let (_dir, mut app) = shared_app();
+        add_person(&mut app, "Work", EVE, 0x30, Some(hostile));
+        tracker_app::tasks::add_task(
+            &mut app.context,
+            tracker_app::tasks::NewTask {
+                project: Some("Work".to_owned()),
+                title: format!("Title {hostile}"),
+                notes: Some(format!("Notes {hostile}")),
+                assignee: Some(hostile.to_owned()),
+                ..Default::default()
+            },
+        )
+        .expect("add");
+        tracker_app::tasks::change_dependency(&mut app.context, "WK-1", "WK-6", true)
+            .expect("dependency");
+        press(&mut app, KeyCode::Char('E'));
+        app.reload().expect("reload");
+        let clean = |app: &App| {
+            let mut terminal = Terminal::new(TestBackend::new(180, 40)).expect("terminal");
+            terminal.draw(|frame| render(frame, app)).expect("draw");
+            let buffer = terminal.backend().buffer().clone();
+            let text: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+            assert!(!text.chars().any(char::is_control), "{text:?}");
+            assert!(text.contains("Eve"), "{text}");
+        };
+        for task in ["WK-6", "WK-1"] {
+            select(&mut app, task);
+            clean(&app);
+        }
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('@'));
+        clean(&app);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::BackTab);
+        clean(&app);
     }
 
     #[test]

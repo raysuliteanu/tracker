@@ -4,6 +4,7 @@ use ratatui::text::{Line, Span};
 use tracker_app::{
     dates::format_timestamp,
     ids::DisplayIds,
+    people::{person_label, person_name},
     tasks::{dependency_line, describe_recurrence},
 };
 use tracker_core::{list_dependencies, open_blockers};
@@ -27,11 +28,7 @@ pub fn lines(app: &crate::App, row: &Row, names: &DisplayIds, theme: &Theme) -> 
         lines.push(field("Name", name));
     }
     lines.push(field("ID", names.prefix(task.id).to_owned()));
-    let project = view
-        .projects
-        .get(&task.project)
-        .map_or_else(String::new, |p| p.name.clone());
-    lines.push(field("Project", project));
+    lines.push(field("Project", app.project_label(task.project)));
     lines.push(Line::from(vec![
         Span::styled("Status: ", theme.dim()),
         Span::styled(task.status.to_string(), theme.status(task.status)),
@@ -67,9 +64,11 @@ pub fn lines(app: &crate::App, row: &Row, names: &DisplayIds, theme: &Theme) -> 
             task.labels.iter().cloned().collect::<Vec<_>>().join(", ")
         },
     ));
-    if let Some(assignee) = task.assignee {
-        lines.push(field("Assignee", assignee.to_string()));
-    }
+    lines.push(field(
+        "Assigned to",
+        task.assignee
+            .map_or_else(none, |id| person_label(view, &app.me, task.project, id)),
+    ));
     if let Some(position) = &task.explicit_position {
         lines.push(field("Position", position.clone()));
     }
@@ -106,8 +105,12 @@ pub fn lines(app: &crate::App, row: &Row, names: &DisplayIds, theme: &Theme) -> 
         lines.push(Line::raw(""));
         lines.push(Line::styled("Blocked by", theme.blocked()));
         for blocker in blockers {
+            // A blocker names its assignee (sharing design §6.8).
+            let assignee = blocker.assignee.map_or_else(String::new, |id| {
+                format!(" ({})", person_name(view, &app.me, blocker.project, id))
+            });
             lines.push(Line::raw(format!(
-                "  {} {}",
+                "  {} {}{assignee}",
                 names.get(blocker.id),
                 blocker.title
             )));

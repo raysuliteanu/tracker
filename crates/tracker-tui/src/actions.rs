@@ -4,15 +4,17 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use tracker_app::{
+    ids::DisplayIds,
+    people,
     projects::{self, ProjectChange},
     tasks::{self, NewTask},
 };
-use tracker_core::{ProjectId, RankingMode, TaskId, TaskStatus};
+use tracker_core::{AccountId, ProjectId, RankingMode, TaskId, TaskStatus};
 
 use crate::{
     App,
     app::{Focus, Message, Scope},
-    form::{Form, Mode, Outcome},
+    form::{Form, Mode, Outcome, PersonChoice},
     input::Edit,
     modal::{Choice, Confirmed, Modal, Purpose},
 };
@@ -38,7 +40,16 @@ impl App {
     }
 
     pub(crate) fn add_form(&mut self) {
-        let form = Form::add(self.target_project());
+        let target = self.target_project();
+        // The people of the project the task will go to.
+        let people = match self.context.project(target.as_deref()) {
+            Ok(project) => self.person_choices(project, None),
+            Err(error) => {
+                self.message = Some(Message::Error(format!("{error:#}")));
+                return;
+            }
+        };
+        let form = Form::add(target, people);
         self.modal = Some(Modal::Form(Box::new(form)));
     }
 
@@ -49,7 +60,99 @@ impl App {
         else {
             return;
         };
-        self.modal = Some(Modal::Form(Box::new(Form::edit(task))));
+        let people = self.person_choices(task.project, task.assignee);
+        self.modal = Some(Modal::Form(Box::new(Form::edit(task, people))));
+    }
+
+    /// Who a task in `project` can be assigned to, me first, then nobody.
+    /// A `current` assignee no one can name (an unknown person) is listed
+    /// too, so that keeping them is a choice.
+    pub(crate) fn person_choices(
+        &self,
+        project: ProjectId,
+        current: Option<AccountId>,
+    ) -> Vec<PersonChoice> {
+        let mut choices: Vec<_> = people::assignable(&self.view, &self.me, project)
+            .into_iter()
+            .map(|person| PersonChoice {
+                id: Some(person.id),
+                label: person.label,
+                value: Some(person.value),
+            })
+            .collect();
+        if let Some(current) = current
+            && !choices.iter().any(|choice| choice.id == Some(current))
+        {
+            choices.push(PersonChoice {
+                id: Some(current),
+                label: people::person_name(&self.view, &self.me, project, current),
+                value: None,
+            });
+        }
+        choices.push(PersonChoice {
+            id: None,
+            label: "unassigned".to_owned(),
+            value: None,
+        });
+        choices
+    }
+
+    /// `@`: pick who the selected task is assigned to.
+    pub(crate) fn assign_picker(&mut self) {
+        let Some(task) = self.selected_task().and_then(|t| self.view.tasks.get(&t)) else {
+            return;
+        };
+        let people = self.person_choices(task.project, task.assignee);
+        let selected = people
+            .iter()
+            .position(|person| person.id == task.assignee)
+            .unwrap_or(0);
+        let options = people
+            .into_iter()
+            .map(|person| {
+                let label = person.label.clone();
+                (
+                    label,
+                    Choice::Assign {
+                        task: task.id,
+                        person,
+                    },
+                )
+            })
+            .collect();
+        self.modal = Some(Modal::Pick {
+            title: format!("Assign {} to", self.display(task.id)),
+            options,
+            selected,
+        });
+    }
+
+    /// Assigns `task` as `tracker assign` or `tracker unassign` does.
+    fn assign(&mut self, task: TaskId, person: Option<String>) {
+        self.act(|app| {
+            tasks::assign_tasks(&mut app.context, &[task.to_string()], person.as_deref())?;
+            Ok(Message::Info(app.assigned_message(task)?))
+        });
+    }
+
+    /// `assigned TRK-1 to Dana` or `unassigned TRK-1`, as the CLI says it.
+    fn assigned_message(&self, task: TaskId) -> anyhow::Result<String> {
+        let view = self.context.view()?;
+        let me = self.context.identity()?;
+        let name = DisplayIds::new(&view).get(task);
+        Ok(
+            match view
+                .tasks
+                .get(&task)
+                .and_then(|t| t.assignee.map(|a| (t, a)))
+            {
+                Some((task, assignee)) => format!(
+                    "assigned {name} to {}",
+                    people::person_name(&view, &me, task.project, assignee)
+                ),
+                None => format!("unassigned {name}"),
+            },
+        )
     }
 
     /// Whether the open form is waiting for the notes editor.
@@ -83,14 +186,22 @@ impl App {
                 ))
             }),
             Mode::Edit { .. } => form.task_edit().and_then(|(task, edit)| {
-                if edit.is_empty() {
+                let assignment = form.assignment();
+                if edit.is_empty() && assignment.is_none() {
                     return Ok((Some(task), Message::Info("nothing changed".to_owned())));
                 }
-                tasks::edit_task(&mut self.context, task, edit)?;
-                Ok((
-                    Some(task),
-                    Message::Info(format!("edited {}", self.context.display_task(task)?)),
-                ))
+                let mut done = Vec::new();
+                // Assigning first: it can refuse the person, and then
+                // nothing has changed.
+                if let Some(person) = assignment {
+                    tasks::assign_tasks(&mut self.context, &[task.to_string()], person.as_deref())?;
+                    done.push(self.assigned_message(task)?);
+                }
+                if !edit.is_empty() {
+                    tasks::edit_task(&mut self.context, task, edit)?;
+                    done.insert(0, format!("edited {}", self.context.display_task(task)?));
+                }
+                Ok((Some(task), Message::Info(done.join("; "))))
             }),
         };
         match result {
@@ -144,7 +255,7 @@ impl App {
                     Some(task) => Choice::MoveTask { task, target },
                     None => Choice::MoveAll { source, target },
                 };
-                (summary.project.name.clone(), choice)
+                (self.project_label(target), choice)
             })
             .collect();
         if options.is_empty() {
@@ -237,6 +348,17 @@ impl App {
             .map_or_else(String::new, |p| p.name.clone())
     }
 
+    /// The project's name, marked when it is shared, where projects are
+    /// listed or shown.
+    pub(crate) fn project_label(&self, project: ProjectId) -> String {
+        let name = self.project_name(project);
+        if crate::app::is_shared(&self.view, &self.me, project) {
+            format!("{name} [shared]")
+        } else {
+            name
+        }
+    }
+
     /// `x`: every action available where the cursor is, then export.
     pub(crate) fn action_menu(&mut self) {
         let keys: &[(char, &str)] = match self.focus {
@@ -249,7 +371,10 @@ impl App {
                 ('.', "Show or hide archived projects"),
                 ('m', "Move every open task to another project"),
             ],
-            Focus::Views => &[('f', "Filters and sort")],
+            Focus::Views => &[
+                ('f', "Filters and sort"),
+                ('E', "Next: everyone's tasks, or mine and unassigned"),
+            ],
             Focus::Tasks | Focus::Detail => &[
                 ('a', "Add a task (title only)"),
                 ('A', "Add a task with every field"),
@@ -260,6 +385,7 @@ impl App {
                 ('c', "Cancel"),
                 ('o', "Reopen"),
                 ('D', "Dependencies"),
+                ('@', "Assign or unassign"),
                 ('m', "Move to another project"),
             ],
         };
@@ -290,6 +416,18 @@ impl App {
             | Choice::Priority(_)
             | Choice::Sort(_) => {
                 self.picked_filter(choice);
+                return;
+            }
+            Choice::Assign { task, person } => {
+                match person {
+                    // An unknown current assignee: keeping them changes nothing.
+                    PersonChoice {
+                        id: Some(_),
+                        value: None,
+                        ..
+                    } => self.message = Some(Message::Info("nothing changed".to_owned())),
+                    PersonChoice { value, .. } => self.assign(task, value),
+                }
                 return;
             }
             Choice::Ranking { project, mode } => {

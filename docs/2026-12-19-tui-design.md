@@ -169,6 +169,7 @@ tracker-cli   the `tracker` binary, and a `tracker-tui` binary whose main
 └─────────────┘│                         ││                         │
 ┌ Views ──────┐│                         ││ Notes                   │
 │  Next       ││                         ││                         │
+│  Mine       ││                         ││                         │
 │  All        ││                         ││                         │
 └─────────────┘└─────────────────────────┘└─────────────────────────┘
  keys for the focused column · messages · errors
@@ -177,17 +178,23 @@ tracker-cli   the `tracker` binary, and a `tracker-tui` binary whose main
 - **Projects column:** first **All projects** (the owner's decision), the
   equivalent of `--all-projects`: Next there is the PRD's merged ranked list.
   Then open projects with open-task counts (archived ones
-  on a toggle).
+  on a toggle). A shared project is marked `[shared]` here, in the move
+  picker and on the detail's `Project:` line (see "Sharing").
 - **Views pane,** below Projects and focused on its own, as lazygit stacks
-  its panes (TRK-191): Next (ranked) and All (with the CLI's filters and
-  sorts). The panes are numbered Projects 1, Views 2, list 3, detail 4.
+  its panes (TRK-191): Next (ranked), Mine (TRK-222) and All (with the
+  CLI's filters and sorts). The panes are numbered Projects 1, Views 2,
+  list 3, detail 4.
 - **List column:** task name and title; under All projects, the project
-  too. Blocked tasks are marked.
+  too; an assigned task's person, dimmed, after the title (`@me`,
+  `@Dana`). Blocked tasks are marked. The title says the view, and in Next
+  whose tasks it shows: `Next: mine and unassigned` or `Next: everyone's
+  tasks`.
 - **Adding under All projects** puts the task where `tracker add` without
   `--project` would: the inbox.
 - **Detail column:** every field `tracker view` shows, the ranking
   explanation (`next --explain`) when in Next, blockers and blocked tasks,
-  notes.
+  notes. `Assigned to:` names the person as `tracker view` does, and a
+  blocker someone has names them, as `tracker next` does.
 - **Minimum size 100×24.** Below it the screen shows only "Terminal too
   small: W×H, need 100×24" until resized.
 - **Zoom:** `+` makes the focused column fill the screen; again to restore.
@@ -213,6 +220,8 @@ Following lazygit's conventions:
 | `s` `d` `w` `c` `o` | start, done, wait, cancel, reopen |
 | `e` | edit form for the selected task |
 | `D` | dependencies of the selected task |
+| `@` | assign the selected task: a picker of the project's people |
+| `E` | Next: everyone's tasks, or again mine and unassigned (`next --everyone`) |
 | `m` | move the selected task to another project |
 | `x` | menu of every action available here |
 | `+` | zoom the focused column |
@@ -226,6 +235,40 @@ Following lazygit's conventions:
   restores the terminal, and resumes when the editor exits. No write lock is
   held meanwhile.
 - Mouse: click to focus a column or select a row; the wheel scrolls.
+
+### Sharing (TRK-222)
+
+Sharing design §2 and §6.7–6.8: the TUI shows shared projects, people's
+names and who has a task, can assign, and has a Mine view. Inviting and
+accepting stay in the CLI.
+
+- **Mine** lists every open task (pending, active, waiting) assigned to me,
+  in the order of `tracker list --for me`, within the selected project or
+  all of them. Like Next, it takes only the label filter. In a store with
+  no shared project it is empty until I assign myself something.
+- **Next** keeps the CLI's default, mine and unassigned; `E` shows everyone's
+  tasks, like `--everyone`, for the rest of the session.
+- **People are named** by `tracker-app`'s `person_name` in rows and
+  blockers and `person_label` in the detail, so the TUI and CLI agree: `me`
+  (or `Ray (me)` in the detail once I have a name), a display name, the
+  start of a share code for someone with no name yet, or `unknown person
+  (…)` for a stale ID.
+- **Assigning:** `@` opens a picker of the project's people, me first, then
+  the others by name, then *unassigned*, on the current assignee. The add
+  and edit forms end with an *Assigned to* field with the same choices,
+  changed with `←`/`→` or `Space`. Both call `assign_tasks` (or
+  `NewTask::assignee`) with text that `find_person` resolves to that person
+  (`tracker_app::people::assignable`), so the CLI's checks apply. People
+  who left are not offered. A current assignee who cannot be named (an
+  unknown person) is shown as a choice that keeps them. The edit form
+  assigns first, then edits, so a refused person changes nothing.
+- **Shared** means, until rosters exist, that the project's ops name a
+  person besides me (`View.people`); `app::is_shared` is the one place to
+  change.
+- **Untrusted text:** names, titles and notes from other people can hold
+  escape sequences. ratatui drops control characters when it fills the
+  screen buffer, and everything the TUI draws goes through it; a test with
+  a hostile name, title and notes pins this.
 
 ### Colour
 

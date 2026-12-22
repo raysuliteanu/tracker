@@ -2,7 +2,7 @@
 
 use crate::app::Focus;
 
-const MOVE: [(&str, &str); 11] = [
+const MOVE: [(&str, &str); 12] = [
     ("h l / Tab", "previous / next column"),
     ("1 2 3 4", "jump to a column"),
     ("j k", "move down / up"),
@@ -12,6 +12,7 @@ const MOVE: [(&str, &str); 11] = [
     ("x", "every action here, and export"),
     ("/", "find in titles and notes"),
     ("f", "filters and sort"),
+    ("E", "Next: everyone's tasks / mine and unassigned"),
     ("?", "this help"),
     ("q", "quit"),
 ];
@@ -34,7 +35,7 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
             );
         }
         Focus::Views => {
-            keys.splice(0..0, [("j k", "choose a view: Next or All")]);
+            keys.splice(0..0, [("j k", "choose a view: Next, Mine or All")]);
         }
         Focus::Tasks | Focus::Detail => {
             keys.splice(
@@ -44,6 +45,7 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
                     ("A", "add a task with every field"),
                     ("e", "edit the task"),
                     ("D", "dependencies: a add, x remove"),
+                    ("@", "assign to a person, or unassign"),
                     ("m", "move to another project"),
                     ("J K", "move down / up (explicit ranking)"),
                     ("s d w", "start / done / wait"),
@@ -58,8 +60,8 @@ pub fn help(focus: Focus) -> Vec<(&'static str, &'static str)> {
 pub fn hints(focus: Focus) -> String {
     let specific = match focus {
         Focus::Projects => "n new  r rename  K key  R ranking  X archive  . archived",
-        Focus::Views => "j/k view  f filters",
-        Focus::Tasks => "a add  s start  d done  w wait  c cancel  o reopen",
+        Focus::Views => "j/k view  f filters  E everyone",
+        Focus::Tasks => "a add  s start  d done  w wait  c cancel  o reopen  @ assign",
         Focus::Detail => "j/k scroll",
     };
     format!("{specific}  h/l column  + zoom  ? help  q quit")

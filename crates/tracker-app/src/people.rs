@@ -144,6 +144,59 @@ pub fn person_name(view: &View, me: &Me, project: ProjectId, id: AccountId) -> S
         .unwrap_or_else(|| unknown(id))
 }
 
+/// A person a task in a project can be assigned to, for front ends that
+/// offer a choice instead of taking typed text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assignable {
+    pub id: AccountId,
+    /// As `view` shows the person: `me`, `Ray (me)`, a name or a share code.
+    pub label: String,
+    /// Text that `find_person` resolves to exactly this person, to pass to
+    /// `assign_tasks` or `NewTask::assignee`.
+    pub value: String,
+}
+
+/// The people of `project` a task can be assigned to: me first, then the
+/// others by label. People who left are not offered, nor anyone no text
+/// names uniquely, since a command could not name them either.
+pub fn assignable(view: &View, me: &Me, project: ProjectId) -> Vec<Assignable> {
+    let mut mine = Vec::new();
+    if let Some(current) = me.current {
+        mine.push(Assignable {
+            id: current,
+            label: person_label(view, me, project, current),
+            value: "me".to_owned(),
+        });
+    }
+    let mut others: Vec<_> = people_of(view, Some(project))
+        .into_iter()
+        .filter(|(id, _)| !me.is_me(*id))
+        .filter(|(id, _)| {
+            view.people
+                .get(&(project, *id))
+                .is_none_or(|person| !person.left)
+        })
+        .filter_map(|(id, known)| {
+            // A share code names one account; a name can be shared.
+            known
+                .codes
+                .iter()
+                .chain(&known.names)
+                .find(|value| {
+                    find_person(view, me, Some(project), value).is_ok_and(|found| found == id)
+                })
+                .map(|value| Assignable {
+                    id,
+                    label: person_name(view, me, project, id),
+                    value: value.clone(),
+                })
+        })
+        .collect();
+    others.sort_by_key(|person| person.label.to_lowercase());
+    mine.extend(others);
+    mine
+}
+
 /// `tracker-share-1-abcde-fghij…`: enough of a share code to tell people
 /// apart and to type as a prefix.
 fn short_code(letters: &str) -> String {
@@ -275,7 +328,9 @@ mod tests {
         RankingMode, Stamp, SyncAccountId, View,
     };
 
-    use super::{Me, assignees, find_person, person_label, person_name, share_code_letters};
+    use super::{
+        Me, assignable, assignees, find_person, person_label, person_name, share_code_letters,
+    };
     use crate::error::AppError;
 
     const SHARED: ProjectId = ProjectId::from_bytes([1; 16]);
@@ -461,6 +516,31 @@ mod tests {
             assignees(&view, &me(), Some(SHARED), Some("dana"), false).expect("for dana"),
             Assignees::Person(BTreeSet::from([DANA]))
         );
+    }
+
+    #[test]
+    fn assignable_people_put_me_first_and_each_resolve_to_themselves() {
+        let mut view = view();
+        let mut gone = person(SHARED, DANA_TOO, Some("Gone"), Some(0x44));
+        gone.left = true;
+        view.people.insert((SHARED, DANA_TOO), gone);
+        let people = assignable(&view, &me(), SHARED);
+        let labels: Vec<_> = people.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Ray (me)", "Dana", "tracker-share-1-77777-77777…"],
+            "people who left are not offered"
+        );
+        for person in &people {
+            assert_eq!(
+                find_person(&view, &me(), Some(SHARED), &person.value).expect("resolves"),
+                person.id
+            );
+        }
+        let personal = assignable(&view, &me(), PERSONAL);
+        assert_eq!(personal.len(), 1, "an unshared project has only me");
+        assert_eq!(personal[0].value, "me");
+        assert!(assignable(&view, &Me::default(), PERSONAL).is_empty());
     }
 
     #[test]

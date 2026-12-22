@@ -4,7 +4,7 @@
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use tracker_app::{Context, projects::ProjectSummary};
+use tracker_app::{Context, people::Me, projects::ProjectSummary};
 use tracker_core::{
     Assignees, Factor, ProjectId, RankFilter, TaskId, TaskStatus, View, open_blockers, rank,
 };
@@ -60,20 +60,32 @@ pub enum Scope {
 pub enum ListView {
     /// Actionable tasks in rank order, as `tracker next`.
     Next,
+    /// Open tasks assigned to me, waiting ones too, as `tracker list --for
+    /// me` orders them (sharing design §6.8).
+    Mine,
     /// Tasks with filters and a sort, as `tracker list`.
     All,
 }
 
 impl ListView {
     /// The rows of the views pane, top to bottom.
-    pub const ALL: [Self; 2] = [Self::Next, Self::All];
+    pub const ALL: [Self; 3] = [Self::Next, Self::Mine, Self::All];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Next => "Next",
+            Self::Mine => "Mine",
             Self::All => "All",
         }
     }
+}
+
+/// Whether `project` is shared: for now, whether its ops name anyone but
+/// me. The one place to switch to the verified roster once it exists.
+pub fn is_shared(view: &View, me: &Me, project: ProjectId) -> bool {
+    view.people
+        .values()
+        .any(|person| person.project == project && !me.is_me(person.id))
 }
 
 /// A row of the task list.
@@ -121,6 +133,10 @@ pub enum Message {
 pub struct App {
     pub context: Context,
     pub view: View,
+    /// Who "me" is, read with the view.
+    pub me: Me,
+    /// Next shows every task, whoever has it, as `tracker next --everyone`.
+    pub everyone: bool,
     pub projects: Vec<ProjectSummary>,
     /// The rows of the projects pane.
     pub entries: Vec<Scope>,
@@ -189,6 +205,8 @@ impl App {
         let mut app = Self {
             context,
             view,
+            me: Me::default(),
+            everyone: false,
             projects: Vec::new(),
             entries: Vec::new(),
             entry: 0,
@@ -230,6 +248,7 @@ impl App {
         self.data_version = self.context.store.data_version()?;
         let selected = self.selected_task();
         self.view = self.context.view()?;
+        self.me = self.context.identity()?;
         self.projects =
             tracker_app::projects::project_summaries(&self.context, self.show_archived)?;
         if let Scope::Project(project) = self.scope
@@ -284,7 +303,11 @@ impl App {
                     &RankFilter {
                         project,
                         label: filters.label.clone(),
-                        assignees: Assignees::Me(self.context.identity()?.ids),
+                        assignees: if self.everyone {
+                            Assignees::Everyone
+                        } else {
+                            Assignees::Me(self.me.ids.clone())
+                        },
                     },
                 )
                 .into_iter()
@@ -294,6 +317,28 @@ impl App {
                     blocked: !ranked.open_blockers.is_empty(),
                 })
                 .collect(),
+                ListView::Mine => {
+                    let filter = tracker_store::ListFilter {
+                        project,
+                        label: filters.label.clone(),
+                        ..Default::default()
+                    };
+                    let mine = Assignees::Person(self.me.ids.clone());
+                    let mut tasks = tracker_app::tasks::list_tasks(
+                        &self.context,
+                        &filter,
+                        tracker_core::TaskSort::Name,
+                        false,
+                    )?;
+                    tasks.retain(|task| {
+                        mine.includes(task)
+                            && matches!(
+                                task.status,
+                                TaskStatus::Pending | TaskStatus::Active | TaskStatus::Waiting
+                            )
+                    });
+                    plain(tasks, &self.view)
+                }
                 ListView::All => {
                     let filter = tracker_store::ListFilter {
                         project,
@@ -368,6 +413,8 @@ impl App {
             KeyCode::Char('e') if self.focus.on_tasks() => self.edit_form(),
             KeyCode::Char('D') if self.focus.on_tasks() => self.dependencies(),
             KeyCode::Char('m') => self.move_picker(),
+            KeyCode::Char('@') if self.focus.on_tasks() => self.assign_picker(),
+            KeyCode::Char('E') => self.toggle_everyone()?,
             KeyCode::Char('x') => self.action_menu(),
             KeyCode::Char('J') if self.focus.on_tasks() => self.reorder(false),
             KeyCode::Char('K') if self.focus.on_tasks() => self.reorder(true),
@@ -527,9 +574,33 @@ impl App {
 
     /// The views pane's selected row: the view the list shows.
     pub(crate) fn view_index(&self) -> usize {
-        match self.list_view {
-            ListView::Next => 0,
-            ListView::All => 1,
+        ListView::ALL
+            .iter()
+            .position(|view| *view == self.list_view)
+            .unwrap_or(0)
+    }
+
+    /// `E`: Next shows everyone's tasks, or again mine and unassigned ones.
+    fn toggle_everyone(&mut self) -> anyhow::Result<()> {
+        self.everyone = !self.everyone;
+        if self.list_view == ListView::Next {
+            self.row = 0;
+            self.detail_scroll = 0;
+            self.load_rows()?;
+        }
+        self.message = Some(Message::Info(format!(
+            "Next shows {}",
+            self.next_audience()
+        )));
+        Ok(())
+    }
+
+    /// Whose tasks Next shows, for its header and the status bar.
+    pub(crate) fn next_audience(&self) -> &'static str {
+        if self.everyone {
+            "everyone's tasks"
+        } else {
+            "mine and unassigned"
         }
     }
 
@@ -546,7 +617,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ratatui::crossterm::event::KeyEvent;
 
     use super::*;
@@ -1181,6 +1252,351 @@ mod tests {
         assert_eq!(app.selected_task(), selected);
     }
 
+    pub const DANA: tracker_core::AccountId = tracker_core::AccountId::from_bytes([20; 16]);
+    pub const LEE: tracker_core::AccountId = tracker_core::AccountId::from_bytes([22; 16]);
+    pub const STRANGER: tracker_core::AccountId = tracker_core::AccountId::from_bytes([0xab; 16]);
+
+    /// Commits the op `build` makes as `actor` (me when `None`) from another
+    /// device, as sync would: what this store's own commands cannot write.
+    pub fn commit_as(
+        app: &mut App,
+        actor: Option<tracker_core::AccountId>,
+        build: impl FnOnce(&View, tracker_core::OpMeta) -> tracker_core::Op,
+    ) {
+        use tracker_core::{ActorId, DeviceId, Hlc, OpId, OpMeta};
+        let store = &mut app.context.store;
+        let device = DeviceId::from_bytes([201; 16]);
+        let actor = actor.unwrap_or_else(|| {
+            store
+                .local_identity()
+                .expect("identity")
+                .expect("the store has written")
+                .0
+        });
+        let wall_ms = store
+            .all_ops()
+            .expect("ops")
+            .iter()
+            .map(|op| op.hlc.wall_ms())
+            .max()
+            .expect("ops exist")
+            + 1;
+        let mut id = [0; 16];
+        id[..8].copy_from_slice(&wall_ms.to_be_bytes());
+        id[8..].copy_from_slice(&actor.as_bytes()[..8]);
+        let meta = OpMeta {
+            id: OpId::from_bytes(id),
+            device,
+            actor: ActorId::from_bytes(*actor.as_bytes()),
+            hlc: Hlc::new(wall_ms, 0, device),
+        };
+        let op = build(&store.load_view().expect("view"), meta);
+        store.commit_local(&op, wall_ms).expect("commit");
+        app.reload().expect("reload");
+    }
+
+    /// Puts a person into `project` as an invitation and, when named, their
+    /// acceptance would: `member.invite` by me, `member.set` by them.
+    /// Sharing is not built yet, so the ops go into the store directly.
+    pub fn add_person(
+        app: &mut App,
+        project: &str,
+        person: tracker_core::AccountId,
+        code: u8,
+        name: Option<&str>,
+    ) {
+        let project = app.context.project(Some(project)).expect("project");
+        commit_as(app, None, |view, meta| {
+            let account = tracker_core::SyncAccountId::from_bytes([code; 32]);
+            tracker_core::invite_member(view, project, person, account, meta).expect("invite")
+        });
+        if let Some(name) = name {
+            commit_as(app, Some(person), |view, meta| {
+                tracker_core::set_member_name(view, project, name.to_owned(), meta)
+                    .expect("member name")
+            });
+        }
+    }
+
+    fn assign(app: &mut App, tasks: &[&str], person: Option<&str>) {
+        let tasks: Vec<String> = tasks.iter().map(|task| (*task).to_owned()).collect();
+        tracker_app::tasks::assign_tasks(&mut app.context, &tasks, person).expect("assign");
+        app.reload().expect("reload");
+    }
+
+    /// Assigns a task to someone no project knows, as a stale value would.
+    pub fn assign_unknown(app: &mut App, task: &str) {
+        let task = app.context.task(task).expect("task");
+        commit_as(app, None, |view, meta| {
+            let patch = tracker_core::TaskPatch {
+                assignee: Some(Some(STRANGER)),
+                ..Default::default()
+            };
+            tracker_core::set_task_fields(view, task, patch, meta).expect("assign")
+        });
+    }
+
+    /// A shared project, Work, with Dana and Lee (invited, no name yet), and
+    /// its tasks: WK-1 mine, WK-2 Dana's, WK-3 nobody's, WK-4 mine and
+    /// waiting, WK-5 mine and done. INBOX-1 is mine too.
+    pub fn shared() -> (tempfile::TempDir, App) {
+        let (dir, mut app) = app();
+        add_project(&mut app, "Work", "WK");
+        add_person(&mut app, "Work", DANA, 0x00, Some("Dana"));
+        add_person(&mut app, "Work", LEE, 0xff, None);
+        for title in ["Mine", "Dana's", "Nobody's", "Waiting mine", "Done mine"] {
+            add(&mut app, "Work", title);
+        }
+        add(&mut app, "Inbox", "Mine in the Inbox");
+        assign(&mut app, &["WK-1", "WK-4", "WK-5", "INBOX-1"], Some("me"));
+        assign(&mut app, &["WK-2"], Some("dana"));
+        tracker_app::tasks::set_status(&mut app.context, "WK-4", TaskStatus::Waiting)
+            .expect("wait");
+        tracker_app::tasks::set_status(&mut app.context, "WK-5", TaskStatus::Done).expect("done");
+        app.reload().expect("reload");
+        (dir, app)
+    }
+
+    pub fn names(app: &App) -> Vec<String> {
+        app.rows.iter().map(|row| app.display(row.task)).collect()
+    }
+
+    fn assignee(app: &App, task: &str) -> Option<tracker_core::AccountId> {
+        let task = app.context.task(task).expect("task");
+        app.view.tasks[&task].assignee
+    }
+
+    fn select(app: &mut App, task: &str) {
+        let task = app.context.task(task).expect("task");
+        app.select_task(Some(task));
+        assert_eq!(app.selected_task(), Some(task), "listed");
+    }
+
+    #[test]
+    fn mine_lists_my_open_tasks_waiting_ones_too_in_name_order() {
+        let (_dir, mut app) = shared();
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.list_view, ListView::Mine);
+        assert_eq!(names(&app), ["INBOX-1", "WK-1", "WK-4"]);
+
+        // Within the session's project, as the other views.
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(names(&app), ["WK-1", "WK-4"]);
+    }
+
+    #[test]
+    fn mine_is_empty_until_something_is_assigned_to_me() {
+        let (_dir, mut app) = app();
+        add(&mut app, "Inbox", "Nobody's");
+        app.list_view = ListView::Mine;
+        app.reload().expect("reload");
+        assert!(app.rows.is_empty());
+        assign(&mut app, &["INBOX-1"], Some("me"));
+        assert_eq!(names(&app), ["INBOX-1"]);
+    }
+
+    #[test]
+    fn next_shows_mine_and_unassigned_and_e_shows_everyone() {
+        let (_dir, mut app) = shared();
+        let mut next = names(&app);
+        next.sort();
+        assert_eq!(next, ["INBOX-1", "WK-1", "WK-3"], "not Dana's, not waiting");
+        assert!(!app.everyone);
+
+        press(&mut app, KeyCode::Char('E'));
+        assert!(app.everyone);
+        assert!(names(&app).contains(&"WK-2".to_owned()));
+        assert_eq!(
+            app.message,
+            Some(Message::Info("Next shows everyone's tasks".to_owned()))
+        );
+        press(&mut app, KeyCode::Char('E'));
+        assert!(!names(&app).contains(&"WK-2".to_owned()));
+        assert_eq!(
+            app.message,
+            Some(Message::Info("Next shows mine and unassigned".to_owned()))
+        );
+    }
+
+    #[test]
+    fn at_assigns_reassigns_and_unassigns_from_a_picker_of_the_projects_people() {
+        let (_dir, mut app) = shared();
+        select(&mut app, "WK-3");
+        press(&mut app, KeyCode::Char('@'));
+        let Some(Modal::Pick {
+            title,
+            options,
+            selected,
+        }) = &app.modal
+        else {
+            panic!("a person picker");
+        };
+        assert_eq!(title, "Assign WK-3 to");
+        let labels: Vec<_> = options.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["me", "Dana", "tracker-share-1-77777-77777…", "unassigned"],
+            "me first, then the others, then nobody"
+        );
+        assert_eq!(*selected, 3, "the current assignee: nobody");
+
+        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("assigned WK-3 to Dana".to_owned()))
+        );
+        assert_eq!(assignee(&app, "WK-3"), Some(DANA));
+
+        // Out of my Next list now; find it in All to reassign it.
+        assert!(!names(&app).contains(&"WK-3".to_owned()));
+        app.list_view = ListView::All;
+        app.reload().expect("reload");
+        select(&mut app, "WK-3");
+        press(&mut app, KeyCode::Char('@'));
+        let Some(Modal::Pick { selected, .. }) = &app.modal else {
+            panic!("a person picker");
+        };
+        assert_eq!(*selected, 1, "Dana, the current assignee");
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(assignee(&app, "WK-3"), Some(LEE), "by share code");
+
+        press(&mut app, KeyCode::Char('@'));
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("unassigned WK-3".to_owned()))
+        );
+        assert_eq!(assignee(&app, "WK-3"), None);
+    }
+
+    #[test]
+    fn a_project_with_one_person_offers_me_and_nobody() {
+        let (_dir, mut app) = app();
+        add(&mut app, "Inbox", "Alone");
+        press(&mut app, KeyCode::Char('@'));
+        let Some(Modal::Pick { options, .. }) = &app.modal else {
+            panic!("a person picker");
+        };
+        let labels: Vec<_> = options.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, ["me", "unassigned"]);
+        press(&mut app, KeyCode::Char('g'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("assigned INBOX-1 to me".to_owned()))
+        );
+        assert_eq!(assignee(&app, "INBOX-1"), app.me.current);
+    }
+
+    #[test]
+    fn keeping_an_unknown_assignee_changes_nothing() {
+        let (_dir, mut app) = shared();
+        assign_unknown(&mut app, "WK-3");
+        app.list_view = ListView::All;
+        app.reload().expect("reload");
+        select(&mut app, "WK-3");
+        press(&mut app, KeyCode::Char('@'));
+        let Some(Modal::Pick {
+            options, selected, ..
+        }) = &app.modal
+        else {
+            panic!("a person picker");
+        };
+        assert_eq!(options[*selected].0, "unknown person (abababab)");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("nothing changed".to_owned()))
+        );
+        assert_eq!(assignee(&app, "WK-3"), Some(STRANGER));
+    }
+
+    #[test]
+    fn the_forms_choose_an_assignee() {
+        let (_dir, mut app) = shared();
+        // Add, in Work: the assignee field is last, on nobody.
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('A'));
+        type_text(&mut app, "For Dana");
+        press(&mut app, KeyCode::BackTab);
+        let Some(Modal::Form(form)) = &app.modal else {
+            panic!("the add form");
+        };
+        assert_eq!(form.chosen().map(|p| p.label.as_str()), Some("unassigned"));
+        // Typing letters does not change the choice; arrows and space do.
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Char(' '));
+        let Some(Modal::Form(form)) = &app.modal else {
+            panic!("the add form");
+        };
+        assert_eq!(form.chosen().map(|p| p.label.as_str()), Some("Dana"));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.message, Some(Message::Info("added WK-6".to_owned())));
+        assert_eq!(assignee(&app, "WK-6"), Some(DANA));
+
+        // Edit WK-1 (mine): reassign to nobody, and change the title.
+        select(&mut app, "WK-1");
+        press(&mut app, KeyCode::Char('e'));
+        if let Some(Modal::Form(form)) = &mut app.modal {
+            assert_eq!(form.chosen().map(|p| p.label.as_str()), Some("me"));
+            form.fields[0].1 = crate::input::Input::new("Mine, renamed");
+        }
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Left);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("edited WK-1; unassigned WK-1".to_owned()))
+        );
+        assert_eq!(assignee(&app, "WK-1"), None);
+
+        // Only the assignee: back to me.
+        select(&mut app, "WK-1");
+        press(&mut app, KeyCode::Char('e'));
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.message,
+            Some(Message::Info("assigned WK-1 to me".to_owned()))
+        );
+        let me = app.me.current;
+        assert_eq!(assignee(&app, "WK-1"), me);
+    }
+
+    #[test]
+    fn another_connection_assigning_a_task_shows_on_the_next_poll() {
+        let (dir, mut app) = shared();
+        app.list_view = ListView::Mine;
+        app.reload().expect("reload");
+        assert!(!names(&app).contains(&"WK-3".to_owned()));
+        let store = tracker_store::Store::open(dir.path().join("tracker.db")).expect("store");
+        let mut other = Context::with_store(store);
+        tracker_app::tasks::assign_tasks(&mut other, &["WK-3".to_owned()], Some("me"))
+            .expect("assign");
+        assert!(app.refresh_if_changed().expect("poll"));
+        assert!(names(&app).contains(&"WK-3".to_owned()));
+    }
+
+    #[test]
+    fn is_shared_means_someone_besides_me() {
+        let (_dir, app) = shared();
+        let project = |name: &str| app.context.project(Some(name)).expect("project");
+        assert!(is_shared(&app.view, &app.me, project("Work")));
+        assert!(!is_shared(&app.view, &app.me, project("Inbox")));
+        assert_eq!(app.project_label(project("Work")), "Work [shared]");
+        assert_eq!(app.project_label(project("Inbox")), "Inbox");
+    }
+
     pub fn press(app: &mut App, code: KeyCode) {
         app.handle(Event::Key(KeyEvent::from(code))).expect("key");
     }
@@ -1231,10 +1647,13 @@ mod tests {
 
         press(&mut app, KeyCode::Char('2'));
         press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.list_view, ListView::Mine);
+        press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.list_view, ListView::All);
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.list_view, ListView::All, "All is the last view");
         assert_eq!(app.scope, Scope::AllProjects, "the scope stays");
+        press(&mut app, KeyCode::Char('k'));
         press(&mut app, KeyCode::Char('k'));
         assert_eq!(app.list_view, ListView::Next);
 

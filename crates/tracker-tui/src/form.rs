@@ -9,7 +9,7 @@ use tracker_app::{
     recurrence::{parse_recurrence, recurrence_input},
     tasks::{NewTask, TaskEdit},
 };
-use tracker_core::{Priority, Task, TaskId, TaskPatch};
+use tracker_core::{AccountId, Priority, Task, TaskId, TaskPatch};
 
 use crate::input::{Edit, Input};
 
@@ -22,6 +22,18 @@ pub enum Field {
     Recurrence,
     Deps,
     Notes,
+    Assignee,
+}
+
+/// One choice of assignee: a person, or with no `id` nobody.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonChoice {
+    pub id: Option<AccountId>,
+    pub label: String,
+    /// What `assign_tasks` takes for this person; `None` unassigns. A
+    /// current assignee no text names (an unknown person) has `None` and an
+    /// `id`, and choosing them keeps the task as it is.
+    pub value: Option<String>,
 }
 
 impl Field {
@@ -34,6 +46,7 @@ impl Field {
             Self::Recurrence => "Recurrence",
             Self::Deps => "Blocked by",
             Self::Notes => "Notes",
+            Self::Assignee => "Assigned to",
         }
     }
 
@@ -46,6 +59,7 @@ impl Field {
             Self::Recurrence => "daily, weekly:mon,wed, monthly:31, every:3",
             Self::Deps => "task names, comma-separated",
             Self::Notes => "Enter opens $EDITOR",
+            Self::Assignee => "←/→ or Space to choose",
         }
     }
 }
@@ -69,6 +83,9 @@ pub struct Form {
     pub fields: Vec<(Field, Input)>,
     pub focus: usize,
     pub notes: Option<String>,
+    /// Who the task can be assigned to, and which of them is chosen.
+    pub people: Vec<PersonChoice>,
+    pub assignee: usize,
     /// The last parse or store error, shown in the form.
     pub error: Option<String>,
 }
@@ -88,7 +105,8 @@ pub enum Outcome {
 }
 
 impl Form {
-    pub fn add(project: Option<String>) -> Self {
+    /// `people` ends with the choice of nobody, which is chosen.
+    pub fn add(project: Option<String>, people: Vec<PersonChoice>) -> Self {
         let fields = [
             Field::Title,
             Field::Due,
@@ -97,6 +115,7 @@ impl Form {
             Field::Recurrence,
             Field::Deps,
             Field::Notes,
+            Field::Assignee,
         ]
         .into_iter()
         .map(|field| (field, Input::default()))
@@ -106,11 +125,14 @@ impl Form {
             fields,
             focus: 0,
             notes: None,
+            assignee: people.len().saturating_sub(1),
+            people,
             error: None,
         }
     }
 
-    pub fn edit(task: &Task) -> Self {
+    /// `people` includes the task's assignee, who is chosen.
+    pub fn edit(task: &Task, people: Vec<PersonChoice>) -> Self {
         let fields = vec![
             (Field::Title, Input::new(task.title.clone())),
             (
@@ -135,6 +157,7 @@ impl Form {
                 ),
             ),
             (Field::Notes, Input::default()),
+            (Field::Assignee, Input::default()),
         ];
         Self {
             mode: Mode::Edit {
@@ -144,6 +167,11 @@ impl Form {
             fields,
             focus: 0,
             notes: task.notes.clone(),
+            assignee: people
+                .iter()
+                .position(|person| person.id == task.assignee)
+                .unwrap_or(0),
+            people,
             error: None,
         }
     }
@@ -173,6 +201,15 @@ impl Form {
             KeyCode::Enter if self.focused() == Field::Notes => return Outcome::EditNotes,
             KeyCode::Enter => return Outcome::Submit,
             _ => {}
+        }
+        if self.focused() == Field::Assignee {
+            let count = self.people.len().max(1);
+            match key.code {
+                KeyCode::Left => self.assignee = (self.assignee + count - 1) % count,
+                KeyCode::Right | KeyCode::Char(' ') => self.assignee = (self.assignee + 1) % count,
+                _ => {}
+            }
+            return Outcome::Open;
         }
         if self.focused() != Field::Notes
             && let Edit::Changed = self.fields[self.focus].1.handle(key)
@@ -230,7 +267,7 @@ impl Form {
                 .map(parse_recurrence)
                 .transpose()?,
             deps: self.list(Field::Deps),
-            assignee: None,
+            assignee: self.chosen().and_then(|person| person.value.clone()),
         })
     }
 
@@ -273,5 +310,19 @@ impl Form {
             remove_labels: original.labels.difference(&labels).cloned().collect(),
         };
         Ok((*task, edit))
+    }
+
+    pub fn chosen(&self) -> Option<&PersonChoice> {
+        self.people.get(self.assignee)
+    }
+
+    /// In the edit form, the new assignee as `assign_tasks` takes them
+    /// (`None` to unassign), if the choice changed.
+    pub fn assignment(&self) -> Option<Option<String>> {
+        let Mode::Edit { original, .. } = &self.mode else {
+            return None;
+        };
+        let chosen = self.chosen()?;
+        (chosen.id != original.assignee).then(|| chosen.value.clone())
     }
 }

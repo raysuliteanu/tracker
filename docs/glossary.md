@@ -108,6 +108,12 @@ invitations. In code: tables `sync_outgoing_invitations` and
 **Member** *(sharing)*. A person on a project's roster other than its owner.
 User-facing text that says "members" includes the owner.
 
+**Mine view** *(sharing)*. The TUI view of every open task assigned to me,
+waiting ones included, in the order of `tracker list --for me`. It answers
+"what have I taken on", where the next list answers "what should I do now".
+See [sharing design §6.8](2026-12-21-sharing-design.md#68-the-next-list).
+Not: my tasks, assigned view.
+
 **Next list.** The default view: the tasks I can act on now, ranked, with the
 reasons available. See [PRD §7](prd.md#7-the-next-list). In code: `rank` in
 `tracker-core`.

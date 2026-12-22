@@ -4,7 +4,10 @@
 
 use tracker_core::{ProjectId, TaskId};
 
-use crate::{form::Form, input::Input};
+use crate::{
+    form::{Form, PersonChoice},
+    input::Input,
+};
 
 pub enum Modal {
     /// One line of text; `purpose` says what Enter does with it.
@@ -39,6 +42,11 @@ pub enum Choice {
     MoveAll {
         source: ProjectId,
         target: ProjectId,
+    },
+    /// Assign the task to the person, or unassign it.
+    Assign {
+        task: TaskId,
+        person: PersonChoice,
     },
     Ranking {
         project: ProjectId,

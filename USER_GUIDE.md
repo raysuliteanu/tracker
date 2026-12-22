@@ -853,26 +853,33 @@ the same rules and messages: use whichever you prefer, even both at once. A
 change made by a command, another TUI or sync shows up within a second.
 
 ```text
-┌ [1] Projects ──────┐┌ [3] Next ──────────────────────┐┌ [4] INBOX-1 ─────────┐
+┌ [1] Projects ──────┐┌ [3] Next: mine and unassigned ─┐┌ [4] INBOX-1 ─────────┐
 │▸ All projects 3    ││INBOX-1  Inbox  Write the report││Write the report      │
 │  Inbox 2           ││WOR-1    Work   Plan the release││Status: pending       │
-│  Work 1            ││                                ││Priority: high        │
+│  Work [shared] 1   ││                                ││Priority: high        │
 └────────────────────┘│                                ││Why here              │
 ┌ [2] Views ─────────┐│                                ││  Priority: high (300)│
 │▸ Next              ││                                ││                      │
+│  Mine              ││                                ││                      │
 │  All               ││                                ││                      │
 └────────────────────┘└────────────────────────────────┘└──────────────────────┘
-a add  s start  d done  w wait  c cancel  o reopen  h/l column  + zoom  ? help
+a add  s start  d done  w wait  c cancel  o reopen  @ assign  h/l column  + zoom
 ```
 
 - **Projects** (pane 1): *All projects*, then each project with its open
-  tasks. Moving onto a project shows its tasks.
+  tasks. Moving onto a project shows its tasks. A shared project is marked
+  `[shared]`.
 - **Views** (pane 2, below Projects): moving onto a view shows it. *Next* is
-  `tracker next`; *All* is `tracker list`.
+  `tracker next`: your tasks and unassigned ones, or with `E` everyone's,
+  as `--everyone`; the list's title says which. *Mine* is every open task
+  assigned to you, waiting ones too, in the order of `tracker list --for
+  me`; it is empty until something is assigned to you. *All* is
+  `tracker list`.
 - **Tasks** (pane 3): the list. Under All projects it shows each task's
-  project.
-- **Detail** (pane 4): what `tracker view` shows, and in Next why the task
-  ranks where it does.
+  project. An assigned task ends with its person, as `@me` or `@Dana`.
+- **Detail** (pane 4): what `tracker view` shows, including `Assigned to:`,
+  and in Next why the task ranks where it does. A blocker someone has names
+  them, as `next` does.
 
 It opens on the project `tracker add` would use in that directory (a
 `.tracker.toml`, then `default_project`), or on All projects when neither is
@@ -903,10 +910,12 @@ lists every action available there.
 | `e` | Edit the task; only changed fields are saved |
 | `s` `d` `w` `c` `o` | Start, done, wait, cancel (asks first), reopen |
 | `D` | Dependencies: `a` adds a blocker, `x` removes one |
+| `@` | Assign the task: pick one of the project's people (you first) or *unassigned* |
+| `E` | Next shows everyone's tasks, or again yours and unassigned ones |
 | `m` | Move the task to another project (asks first; it gets a new name) |
 | `J` `K` | Move the task down or up, in a project with explicit ranking |
 | `/` | Find in titles and notes, as `tracker find` |
-| `f` | Filters (label, status, due, priority) and sort; Next uses only the label |
+| `f` | Filters (label, status, due, priority) and sort; Next and Mine use only the label |
 | `+` | Zoom the column to the whole screen |
 | `x` | Every action here, and export |
 | `q` | Quit |
@@ -914,8 +923,10 @@ lists every action available there.
 In the projects column: `n` new project, `r` rename, `K` change key, `R`
 ranking mode, `X` archive (asks first), `.` show archived projects, and `m`
 moves every open task in the project. In forms, `Tab` moves between fields,
-`Enter` saves, and `Enter` on *Notes* opens `$EDITOR`. The mouse selects and
-scrolls too.
+`Enter` saves, and `Enter` on *Notes* opens `$EDITOR`. The last field,
+*Assigned to*, offers the same people as `@`: change it with `←` `→` or
+`Space`. People are named as the commands name them ([§4](#assigning)). The
+mouse selects and scrolls too.
 
 **Capture and finish** takes 3 keystrokes plus the title: `a`, the title,
 `Enter`, then `d` on the new task, which quick add selects.
