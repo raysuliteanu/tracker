@@ -1,0 +1,236 @@
+//! A shared project's roster: owner-signed entries, chained by hash. See
+//! "Roster" in `docs/sync-encryption.md`.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::{
+    AccountKey, DeviceId, PersonId, RosterHash, RosterRecordBytes, RosterSignature, Sequence,
+    StreamId, SyncAccountId, UnsupportedVersion, VERSION, message::json_objects,
+};
+
+impl RosterHash {
+    /// The `prev` of the entry at index 1.
+    pub const ZERO: Self = Self::from_bytes([0; 32]);
+}
+
+/// One signed roster entry. Its `record` stays undecoded until
+/// [`RosterEntry::record`], so that an unknown type can be reported as one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct RosterEntry {
+    pub v: u32,
+    /// The account that owns the project.
+    pub owner: SyncAccountId,
+    /// The project stream.
+    pub stream: StreamId,
+    /// The entry's position, from 1.
+    pub index: Sequence,
+    pub prev: RosterHash,
+    /// The owner's device that signs the entry.
+    pub device: DeviceId,
+    pub record: RosterRecordBytes,
+    pub sig: RosterSignature,
+}
+
+fn check_roster_entry(entry: &RosterEntry) -> Result<(), &'static str> {
+    if entry.index == Sequence::ZERO {
+        return Err("a roster entry's index must be positive");
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct RosterPush {
+    pub entry: RosterEntry,
+    /// The roster head that the entry follows.
+    pub if_head: Sequence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
+pub struct RosterPull {
+    pub head: Sequence,
+    pub entries: Vec<RosterEntry>,
+}
+
+json_objects! {
+    RosterEntry(check_roster_entry),
+    RosterPush,
+    RosterPull,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum InvalidRosterRecord {
+    /// A client stops the project and reports that an upgrade is needed; the
+    /// relay answers `unsupported_version`. Never skip it.
+    #[error("roster record type {0:#04x} is not known to this version")]
+    UnknownType(u8),
+    #[error("roster record has the wrong length for its type")]
+    Length,
+    #[error("the owner record is exactly at index 1, and only there")]
+    Position,
+    #[error("a roster record's account key does not hash to its account")]
+    AccountKey,
+    #[error("a roster record's epoch must be at least 1")]
+    Epoch,
+}
+
+/// A decoded roster record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RosterRecord {
+    /// Type `01`: the owner, at index 1.
+    Owner {
+        account_key: AccountKey,
+        person_id: PersonId,
+        epoch: u32,
+    },
+    /// Type `02`: a member added from `epoch`.
+    Member {
+        account_id: SyncAccountId,
+        account_key: AccountKey,
+        person_id: PersonId,
+        epoch: u32,
+    },
+}
+
+const OWNER: u8 = 1;
+const MEMBER: u8 = 2;
+
+impl RosterRecord {
+    pub fn encode(&self) -> RosterRecordBytes {
+        let bytes = match self {
+            Self::Owner {
+                account_key,
+                person_id,
+                epoch,
+            } => [
+                &[OWNER][..],
+                account_key.as_bytes(),
+                person_id.as_bytes(),
+                &epoch.to_be_bytes(),
+            ]
+            .concat(),
+            Self::Member {
+                account_id,
+                account_key,
+                person_id,
+                epoch,
+            } => [
+                &[MEMBER][..],
+                account_id.as_bytes(),
+                account_key.as_bytes(),
+                person_id.as_bytes(),
+                &epoch.to_be_bytes(),
+            ]
+            .concat(),
+        };
+        // A known record has 53 or 85 bytes, within the bounds.
+        RosterRecordBytes(bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, InvalidRosterRecord> {
+        let (&record_type, body) = bytes.split_first().ok_or(InvalidRosterRecord::Length)?;
+        match record_type {
+            OWNER => {
+                let (account_key, person_id, epoch) =
+                    split_body::<32, 16, 4>(body).ok_or(InvalidRosterRecord::Length)?;
+                Ok(Self::Owner {
+                    account_key: AccountKey::from_bytes(account_key),
+                    person_id: PersonId::from_bytes(person_id),
+                    epoch: u32::from_be_bytes(epoch),
+                })
+            }
+            MEMBER => {
+                let (&account_id, body) = body
+                    .split_first_chunk::<32>()
+                    .ok_or(InvalidRosterRecord::Length)?;
+                let (account_key, person_id, epoch) =
+                    split_body::<32, 16, 4>(body).ok_or(InvalidRosterRecord::Length)?;
+                Ok(Self::Member {
+                    account_id: SyncAccountId::from_bytes(account_id),
+                    account_key: AccountKey::from_bytes(account_key),
+                    person_id: PersonId::from_bytes(person_id),
+                    epoch: u32::from_be_bytes(epoch),
+                })
+            }
+            other => Err(InvalidRosterRecord::UnknownType(other)),
+        }
+    }
+}
+
+/// Splits `body` into exactly three fixed-length fields.
+fn split_body<const A: usize, const B: usize, const C: usize>(
+    body: &[u8],
+) -> Option<([u8; A], [u8; B], [u8; C])> {
+    let (&a, body) = body.split_first_chunk::<A>()?;
+    let (&b, body) = body.split_first_chunk::<B>()?;
+    let c = body.try_into().ok()?;
+    Some((a, b, c))
+}
+
+impl RosterEntry {
+    /// The bytes that `device` signs: the `entry` of the specification.
+    pub fn signature_frame(&self) -> Result<Vec<u8>, UnsupportedVersion> {
+        if self.v != VERSION {
+            return Err(UnsupportedVersion(self.v));
+        }
+        let record = self.record.as_bytes();
+        // A record is at most 256 bytes, so its length fits.
+        let record_length = record.len() as u16;
+        Ok([
+            b"tracker/v1/roster-entry".as_slice(),
+            self.owner.as_bytes(),
+            self.stream.as_bytes(),
+            &self.index.get().to_be_bytes(),
+            self.prev.as_bytes(),
+            self.device.as_bytes(),
+            &record_length.to_be_bytes(),
+            record,
+        ]
+        .concat())
+    }
+
+    /// `SHA256(entry || sig)`: the `prev` of the next entry.
+    pub fn chain_hash(&self) -> Result<RosterHash, UnsupportedVersion> {
+        let digest = Sha256::new()
+            .chain_update(self.signature_frame()?)
+            .chain_update(self.sig.as_bytes())
+            .finalize();
+        Ok(RosterHash::from_bytes(digest.into()))
+    }
+
+    /// Decodes the record and checks the conditions that this entry alone
+    /// decides: its length for its type, that the owner record is exactly at
+    /// index 1, that each account key hashes to its account, and that the epoch
+    /// is at least 1. The conditions that need the earlier entries (the next
+    /// index, `prev`, no repeated account or person ID, a non-decreasing epoch)
+    /// and the signature are the caller's.
+    pub fn record(&self) -> Result<RosterRecord, InvalidRosterRecord> {
+        let record = RosterRecord::decode(self.record.as_bytes())?;
+        let at_first = self.index.get() == 1;
+        let (account, account_key, epoch) = match &record {
+            RosterRecord::Owner {
+                account_key, epoch, ..
+            } => (self.owner, account_key, epoch),
+            RosterRecord::Member {
+                account_id,
+                account_key,
+                epoch,
+                ..
+            } => (*account_id, account_key, epoch),
+        };
+        if at_first != matches!(record, RosterRecord::Owner { .. }) {
+            return Err(InvalidRosterRecord::Position);
+        }
+        if account_key.sync_account_id() != account {
+            return Err(InvalidRosterRecord::AccountKey);
+        }
+        if *epoch == 0 {
+            return Err(InvalidRosterRecord::Epoch);
+        }
+        Ok(record)
+    }
+}

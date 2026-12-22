@@ -6,8 +6,11 @@
 
 use serde_json::Value;
 use tracker_proto::{
-    Action, AuthProof, Challenge, Ciphertext, DeviceId, DeviceKey, Envelope, EnvelopeHeader,
-    EnvelopeSignature, Origin, StreamId, SyncAccountId, UnsupportedVersion, WireOpId,
+    AccountKey, Action, AuthProof, BundleKey, BundleKeys, BundleSignature, Certificate, Challenge,
+    Ciphertext, Device, DeviceId, DeviceKey, Envelope, EnvelopeHeader, EnvelopeSignature,
+    Invitation, InvitationHeader, InvitationId, InvitationSignature, KemAlg, KemCiphertext,
+    KemPublicKey, KeyBundle, Origin, PersonId, RosterEntry, RosterHash, RosterRecord,
+    RosterSignature, Sequence, ShareCode, StreamId, SyncAccountId, UnsupportedVersion, WireOpId,
     device_certificate_frame,
 };
 
@@ -26,6 +29,14 @@ fn input<const N: usize>(name: &str) -> [u8; N] {
     unhex(vectors()["inputs"][name].as_str().expect("input"))
         .try_into()
         .expect("input should have the specified length")
+}
+
+fn input_bytes(name: &str) -> Vec<u8> {
+    unhex(vectors()["inputs"][name].as_str().expect("input"))
+}
+
+fn input_number(name: &str) -> u64 {
+    vectors()["inputs"][name].as_u64().expect("input number")
 }
 
 fn frame(name: &str) -> Vec<u8> {
@@ -188,5 +199,194 @@ fn other_origins_are_rejected() {
         &long_host,
     ] {
         assert!(text.parse::<Origin>().is_err(), "{text:?}");
+    }
+}
+
+fn bundle_keys() -> BundleKeys {
+    let other = u8::try_from(input_number("other_alg")).expect("other_alg is a byte");
+    BundleKeys::new(vec![
+        BundleKey {
+            alg: KemAlg::X_WING,
+            kem_public: KemPublicKey::try_from(input_bytes("kem_public")).expect("kem_public"),
+        },
+        BundleKey {
+            alg: KemAlg::new(other).expect("other_alg is not zero"),
+            kem_public: KemPublicKey::try_from(input_bytes("other_kem_public"))
+                .expect("other_kem_public"),
+        },
+    ])
+    .expect("the keys are in order")
+}
+
+#[test]
+fn the_key_bundle_frame_matches_the_vector() {
+    let bundle = KeyBundle {
+        account_id: SyncAccountId::from_bytes(input("sync_account_id")),
+        account_key: AccountKey::from_bytes(input("account_key")),
+        person_id: PersonId::from_bytes(input("person_id")),
+        keys: bundle_keys(),
+        device: Device {
+            device_id: DeviceId::from_bytes(input("device_id")),
+            device_key: DeviceKey::from_bytes(input("device_key")),
+            certificate: Certificate::from_bytes([9; 64]),
+        },
+        sig: BundleSignature::from_bytes([9; 64]),
+    };
+
+    assert_eq!(bundle.signature_frame(), frame("key_bundle"));
+}
+
+#[test]
+fn the_account_key_hashes_to_the_sync_account_id() {
+    assert_eq!(
+        AccountKey::from_bytes(input("account_key")).sync_account_id(),
+        SyncAccountId::from_bytes(input("sync_account_id"))
+    );
+}
+
+fn epoch() -> u32 {
+    u32::try_from(input_number("roster_epoch")).expect("roster_epoch is a u32")
+}
+
+fn owner_record() -> RosterRecord {
+    RosterRecord::Owner {
+        account_key: AccountKey::from_bytes(input("account_key")),
+        person_id: PersonId::from_bytes(input("person_id")),
+        epoch: epoch(),
+    }
+}
+
+fn member_record() -> RosterRecord {
+    RosterRecord::Member {
+        account_id: SyncAccountId::from_bytes(input("member_account")),
+        account_key: AccountKey::from_bytes(input("member_account_key")),
+        person_id: PersonId::from_bytes(input("member_person_id")),
+        epoch: epoch(),
+    }
+}
+
+fn roster_entry(index: u64, prev: RosterHash, record: &RosterRecord, sig: &str) -> RosterEntry {
+    RosterEntry {
+        v: 1,
+        owner: SyncAccountId::from_bytes(input("sync_account_id")),
+        stream: StreamId::from_bytes(input("stream")),
+        index: Sequence::new(index).expect("index"),
+        prev,
+        device: DeviceId::from_bytes(input("device_id")),
+        record: record.encode(),
+        sig: RosterSignature::from_bytes(input(sig)),
+    }
+}
+
+#[test]
+fn the_roster_records_match_the_vectors() {
+    assert_eq!(
+        owner_record().encode().as_bytes(),
+        frame("roster_owner_record")
+    );
+    assert_eq!(
+        member_record().encode().as_bytes(),
+        frame("roster_member_record")
+    );
+}
+
+#[test]
+fn the_roster_entry_frames_and_chain_match_the_vectors() {
+    let owner = roster_entry(1, RosterHash::ZERO, &owner_record(), "owner_entry_sig");
+    assert_eq!(owner.signature_frame(), Ok(frame("roster_entry_owner")));
+    let owner_hash = owner.chain_hash().expect("version 1");
+    assert_eq!(
+        owner_hash.as_bytes().as_slice(),
+        frame("roster_entry_owner_hash")
+    );
+    assert_eq!(owner.record(), Ok(owner_record()));
+
+    let member = roster_entry(2, owner_hash, &member_record(), "member_entry_sig");
+    assert_eq!(member.signature_frame(), Ok(frame("roster_entry_member")));
+    assert_eq!(
+        member.chain_hash().map(|hash| hash.as_bytes().to_vec()),
+        Ok(frame("roster_entry_member_hash"))
+    );
+    assert_eq!(member.record(), Ok(member_record()));
+}
+
+#[test]
+fn a_roster_entry_of_another_version_has_no_frame() {
+    for v in [0, 2] {
+        let mut entry = roster_entry(1, RosterHash::ZERO, &owner_record(), "owner_entry_sig");
+        entry.v = v;
+        assert_eq!(entry.signature_frame(), Err(UnsupportedVersion(v)));
+        assert_eq!(entry.chain_hash(), Err(UnsupportedVersion(v)));
+    }
+}
+
+fn invitation_header() -> InvitationHeader {
+    InvitationHeader {
+        sender: SyncAccountId::from_bytes(input("sync_account_id")),
+        recipient: SyncAccountId::from_bytes(input("member_account")),
+        stream: StreamId::from_bytes(input("stream")),
+        id: InvitationId::from_bytes(input("invite_id")),
+        alg: KemAlg::X_WING,
+        device: DeviceId::from_bytes(input("device_id")),
+    }
+}
+
+fn kem_ct() -> KemCiphertext {
+    KemCiphertext::try_from(input_bytes("kem_ct")).expect("kem_ct")
+}
+
+#[test]
+fn the_invitation_frames_match_the_vectors() {
+    let header = invitation_header();
+
+    assert_eq!(header.key_info(), frame("invitation_key_info"));
+    assert_eq!(header.aad(&kem_ct()), frame("invitation_aad"));
+    assert_eq!(
+        header.signature_frame(&kem_ct(), &ciphertext()),
+        frame("invitation_signature")
+    );
+}
+
+fn invitation(v: u32) -> Invitation {
+    let header = invitation_header();
+    Invitation {
+        v,
+        id: header.id,
+        from: header.sender,
+        to: header.recipient,
+        stream: header.stream,
+        alg: header.alg,
+        device: header.device,
+        kem_ct: kem_ct(),
+        ciphertext: ciphertext(),
+        sig: InvitationSignature::from_bytes([9; 64]),
+    }
+}
+
+#[test]
+fn a_received_invitation_gives_the_header_that_was_signed() {
+    assert_eq!(invitation(1).header(), Ok(invitation_header()));
+    for v in [0, 2] {
+        assert_eq!(invitation(v).header(), Err(UnsupportedVersion(v)));
+    }
+}
+
+#[test]
+fn share_codes_match_the_vectors() {
+    let vectors = vectors();
+    let codes = vectors["share_codes"].as_object().expect("share codes");
+    assert!(!codes.is_empty());
+    for (account, code) in codes {
+        let account = SyncAccountId::from_bytes(
+            unhex(account)
+                .try_into()
+                .expect("an account ID is 32 bytes"),
+        );
+        let code = code.as_str().expect("code");
+        assert_eq!(ShareCode::from(account).to_string(), code);
+        assert_eq!(
+            code.parse::<ShareCode>().map(|code| code.account()),
+            Ok(account)
+        );
     }
 }

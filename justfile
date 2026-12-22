@@ -105,7 +105,7 @@ fuzz seconds="30":
     # cargo-fuzz defaults to the target it was built for, which is musl for
     # prebuilt Linux binaries; the sanitizers need the toolchain's own host.
     host="$(rustc +nightly-2026-11-15 -vV | sed -n 's/^host: //p')"
-    for target in envelope keyring_record phrase; do
+    for target in envelope keyring_record phrase sharing; do
         mkdir -p "corpus/$target"
         cargo +nightly-2026-11-15 fuzz run --target "$host" "$target" "corpus/$target" "seeds/$target" -- -max_total_time={{seconds}}
     done

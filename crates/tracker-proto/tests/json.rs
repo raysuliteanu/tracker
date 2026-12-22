@@ -5,9 +5,10 @@ use std::fmt::Debug;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tracker_proto::{
-    Account, ChallengeRequest, ChallengeResponse, Ciphertext, CreateAccount, Device, DeviceList,
-    Entry, Envelope, Error, ErrorCode, Info, JoinDevice, Proof, Pull, Push, PushResult, Sequence,
-    Session, SessionRequest, SessionToken, Stream, StreamId, StreamList, from_json,
+    Account, BundleKey, ChallengeRequest, ChallengeResponse, Ciphertext, CreateAccount, Device,
+    DeviceList, DeviceRecord, Entry, Envelope, Error, ErrorCode, Info, Invitation, JoinDevice,
+    KeyBundle, Mailbox, Proof, Pull, Push, PushResult, RosterEntry, RosterPull, RosterPush,
+    Sequence, Session, SessionRequest, SessionToken, Stream, StreamId, StreamList, from_json,
 };
 
 const B16: &str = "AwMDAwMDAwMDAwMDAwMDAw";
@@ -86,10 +87,6 @@ fn responses_round_trip() {
     assert_object::<ChallengeResponse>(&json!({"challenge": B32, "expires_in": 60}));
     assert_object::<Account>(&json!({"account_id": B32, "keyring_stream": B32}));
     assert_object::<Session>(&json!({"token": B32, "expires_in": 900}));
-    assert_object::<Info>(&json!({
-        "versions": [1], "invite_required": false, "max_ciphertext_bytes": 65536,
-        "max_batch_envelopes": 256, "max_batch_bytes": 1048576,
-    }));
     assert_object::<Device>(&device);
     assert_object::<DeviceList>(&json!({"devices": [device], "next_after": B16}));
     assert_object::<DeviceList>(&json!({"devices": [], "next_after": null}));
@@ -284,4 +281,193 @@ fn credentials_are_not_printed() {
         "{printed}"
     );
     assert_eq!(token.to_base64url(), B32);
+}
+
+#[test]
+fn info_without_sharing_means_no_sharing() {
+    let info = json!({
+        "versions": [1], "invite_required": false, "max_ciphertext_bytes": 65536,
+        "max_batch_envelopes": 256, "max_batch_bytes": 1048576,
+    });
+    let decoded: Info = decode(&info).expect("info");
+    assert!(!decoded.sharing);
+    assert_eq!(serde_json::to_value(&decoded).expect("encode"), info);
+    let explicit: Info = decode(&with_field(&info, "sharing", json!(false))).expect("info");
+    assert_eq!(explicit, decoded);
+
+    let sharing = with_field(&info, "sharing", json!(true));
+    let decoded: Info = decode(&sharing).expect("info");
+    assert!(decoded.sharing);
+    assert_eq!(serde_json::to_value(&decoded).expect("encode"), sharing);
+
+    assert!(decode::<Info>(&with_field(&info, "sharing", Value::Null)).is_err());
+    for name in info.as_object().expect("object").keys() {
+        let mut partial = sharing.as_object().expect("object").clone();
+        partial.remove(name);
+        assert!(
+            decode::<Info>(&partial.into()).is_err(),
+            "accepted without {name}"
+        );
+    }
+    assert!(decode::<Info>(&with_field(&info, "sharing", json!(1))).is_err());
+}
+
+/// Base64url of `length` zero bytes.
+fn zeros(length: usize) -> String {
+    "A".repeat((4 * length).div_ceil(3))
+}
+
+fn device() -> Value {
+    json!({"device_id": B16, "device_key": B32, "certificate": B64})
+}
+
+fn bundle_key() -> Value {
+    json!({"alg": 1, "kem_public": zeros(1216)})
+}
+
+fn key_bundle() -> Value {
+    json!({
+        "account_id": B32, "account_key": B32, "person_id": B16,
+        "keys": [bundle_key(), {"alg": 66, "kem_public": zeros(5)}],
+        "device": device(), "sig": B64,
+    })
+}
+
+fn roster_entry() -> Value {
+    json!({
+        "v": 1, "owner": B32, "stream": B32, "index": "1", "prev": zeros(32),
+        "device": B16, "record": zeros(53), "sig": B64,
+    })
+}
+
+fn invitation() -> Value {
+    json!({
+        "v": 1, "id": B32, "from": B32, "to": B32, "stream": B32, "alg": 1,
+        "device": B16, "kem_ct": zeros(1120), "ciphertext": zeros(40), "sig": B64,
+    })
+}
+
+#[test]
+fn sharing_objects_round_trip() {
+    assert_object::<BundleKey>(&bundle_key());
+    assert_object::<KeyBundle>(&key_bundle());
+    assert_object::<RosterEntry>(&roster_entry());
+    assert_object::<RosterPush>(&json!({"entry": roster_entry(), "if_head": "0"}));
+    assert_object::<RosterPull>(&json!({"head": "1", "entries": [roster_entry()]}));
+    assert_object::<RosterPull>(&json!({"head": "0", "entries": []}));
+    assert_object::<Invitation>(&invitation());
+    assert_object::<Mailbox>(&json!({"invitations": [invitation()], "next_after": B32}));
+    assert_object::<Mailbox>(&json!({"invitations": [], "next_after": null}));
+    assert_object::<DeviceRecord>(&json!({"device": device()}));
+}
+
+#[test]
+fn sharing_objects_and_requests_reject_unknown_fields() {
+    let extra = |value: &Value| with_field(value, "extra", json!(1));
+
+    assert!(decode::<BundleKey>(&extra(&bundle_key())).is_err());
+    assert!(decode::<KeyBundle>(&extra(&key_bundle())).is_err());
+    assert!(decode::<RosterEntry>(&extra(&roster_entry())).is_err());
+    assert!(decode::<Invitation>(&extra(&invitation())).is_err());
+    assert!(
+        decode::<RosterPush>(&extra(&json!({"entry": roster_entry(), "if_head": "0"}))).is_err()
+    );
+    assert!(decode::<DeviceRecord>(&extra(&json!({"device": device()}))).is_err());
+
+    // Nested objects are as strict as the object that holds them.
+    let keys = json!([extra(&bundle_key())]);
+    assert!(decode::<KeyBundle>(&with_field(&key_bundle(), "keys", keys)).is_err());
+    assert!(decode::<KeyBundle>(&with_field(&key_bundle(), "device", extra(&device()))).is_err());
+    assert!(decode::<DeviceRecord>(&json!({"device": extra(&device())})).is_err());
+    let push = json!({"entry": extra(&roster_entry()), "if_head": "0"});
+    assert!(decode::<RosterPush>(&push).is_err());
+    let pull = json!({"head": "1", "entries": [extra(&roster_entry())]});
+    assert!(decode::<RosterPull>(&pull).is_err());
+    let mailbox = json!({"invitations": [extra(&invitation())], "next_after": null});
+    assert!(decode::<Mailbox>(&mailbox).is_err());
+}
+
+#[test]
+fn sharing_responses_ignore_unknown_fields() {
+    let pull = json!({"head": "1", "entries": [roster_entry()], "new": 1});
+    assert_eq!(decode::<RosterPull>(&pull).expect("pull").entries.len(), 1);
+    let mailbox = json!({"invitations": [], "next_after": null, "new": 1});
+    assert!(decode::<Mailbox>(&mailbox).is_ok());
+}
+
+#[test]
+fn bundle_keys_have_their_form() {
+    let with_keys = |keys: Value| with_field(&key_bundle(), "keys", keys);
+    let other = |alg: u64, length: usize| json!({"alg": alg, "kem_public": zeros(length)});
+
+    assert!(decode::<KeyBundle>(&with_keys(json!([]))).is_err());
+    let nine: Vec<Value> = (1..=9)
+        .map(|alg| {
+            if alg == 1 {
+                bundle_key()
+            } else {
+                other(alg, 4)
+            }
+        })
+        .collect();
+    assert!(decode::<KeyBundle>(&with_keys(nine.into())).is_err());
+    assert!(decode::<KeyBundle>(&with_keys(json!([other(2, 4), bundle_key()]))).is_err());
+    assert!(decode::<KeyBundle>(&with_keys(json!([bundle_key(), bundle_key()]))).is_err());
+
+    assert!(decode::<BundleKey>(&other(1, 1215)).is_err());
+    assert!(decode::<BundleKey>(&other(1, 1217)).is_err());
+    assert!(decode::<BundleKey>(&other(66, 4096)).is_ok());
+    assert!(decode::<BundleKey>(&other(66, 4097)).is_err());
+    assert!(decode::<BundleKey>(&json!({"alg": 66, "kem_public": ""})).is_err());
+    assert!(decode::<BundleKey>(&other(0, 4)).is_err());
+    assert!(decode::<BundleKey>(&other(256, 4)).is_err());
+    assert!(decode::<BundleKey>(&json!({"alg": "1", "kem_public": zeros(1216)})).is_err());
+}
+
+#[test]
+fn roster_entries_have_their_form() {
+    let entry = roster_entry();
+    assert!(decode::<RosterEntry>(&with_field(&entry, "index", json!("0"))).is_err());
+    assert!(decode::<RosterEntry>(&with_field(&entry, "index", json!(1))).is_err());
+    assert!(decode::<RosterEntry>(&with_field(&entry, "record", json!(""))).is_err());
+    assert!(decode::<RosterEntry>(&with_field(&entry, "record", json!(zeros(256)))).is_ok());
+    assert!(decode::<RosterEntry>(&with_field(&entry, "record", json!(zeros(257)))).is_err());
+    assert!(decode::<RosterEntry>(&with_field(&entry, "prev", json!(B16))).is_err());
+    // An unknown record type decodes, so that each side can report it as the
+    // specification says.
+    let unknown = json!(base64_of(&[3, 1, 2, 3]));
+    assert!(decode::<RosterEntry>(&with_field(&entry, "record", unknown)).is_ok());
+}
+
+fn base64_of(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut text = String::new();
+    for chunk in bytes.chunks(3) {
+        let mut word = [0; 3];
+        word[..chunk.len()].copy_from_slice(chunk);
+        let bits = u32::from_be_bytes([0, word[0], word[1], word[2]]);
+        for at in 0..=chunk.len() {
+            text.push(char::from(ALPHABET[(bits >> (18 - 6 * at) & 63) as usize]));
+        }
+    }
+    text
+}
+
+#[test]
+fn invitations_have_their_form() {
+    let invitation = invitation();
+    let with = |name: &str, value: Value| with_field(&invitation, name, value);
+
+    assert!(decode::<Invitation>(&with("kem_ct", json!(zeros(1119)))).is_err());
+    assert!(decode::<Invitation>(&with("kem_ct", json!(zeros(1121)))).is_err());
+    assert!(decode::<Invitation>(&with("ciphertext", json!(zeros(39)))).is_err());
+    assert!(decode::<Invitation>(&with("alg", json!(0))).is_err());
+    assert!(decode::<Invitation>(&with("alg", json!(256))).is_err());
+    assert!(decode::<Invitation>(&with("id", json!(B16))).is_err());
+    assert!(decode::<Invitation>(&with("to", json!(B64))).is_err());
+
+    let unknown_alg = with("alg", json!(66));
+    assert!(decode::<Invitation>(&with_field(&unknown_alg, "kem_ct", json!(zeros(5)))).is_ok());
+    assert!(decode::<Invitation>(&with_field(&unknown_alg, "kem_ct", json!(zeros(4097)))).is_err());
+    assert!(decode::<Invitation>(&with_field(&unknown_alg, "kem_ct", json!(""))).is_err());
 }

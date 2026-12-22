@@ -37,3 +37,10 @@ path = "fuzz_targets/phrase.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sharing"
+path = "fuzz_targets/sharing.rs"
+test = false
+doc = false
+bench = false

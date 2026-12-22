@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -119,6 +120,18 @@ public_bytes! {
     /// A device's signature over an envelope signature frame.
     EnvelopeSignature: 64;
     Challenge: 32;
+    /// The random person ID of an account, as in its keyring and ops.
+    PersonId: 16;
+    InvitationId: 32;
+    /// The SHA-256 of a roster entry frame and its signature: the next entry's
+    /// `prev`.
+    RosterHash: 32;
+    /// A device's signature over a key bundle frame.
+    BundleSignature: 64;
+    /// An owner's device's signature over a roster entry frame.
+    RosterSignature: 64;
+    /// A device's signature over an invitation signature frame.
+    InvitationSignature: 64;
 }
 
 credential_bytes! {
@@ -167,5 +180,71 @@ impl<'de> Deserialize<'de> for Ciphertext {
         decode(&text)
             .and_then(Self::try_from)
             .map_err(de::Error::custom)
+    }
+}
+
+/// A byte string whose decoded length lies within bounds.
+macro_rules! bounded_bytes {
+    ($($(#[$meta:meta])* $name:ident: $min:literal..=$max:literal;)*) => {$(
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct $name(pub(crate) Vec<u8>);
+
+        impl $name {
+            pub const MAX_LENGTH: usize = $max;
+
+            pub fn as_bytes(&self) -> &[u8] {
+                &self.0
+            }
+
+            pub fn into_bytes(self) -> Vec<u8> {
+                self.0
+            }
+        }
+
+        impl TryFrom<Vec<u8>> for $name {
+            type Error = InvalidBytes;
+
+            fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+                if !($min..=$max).contains(&bytes.len()) {
+                    return Err(InvalidBytes::Length);
+                }
+                Ok(Self(bytes))
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&URL_SAFE_NO_PAD.encode(&self.0))
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let text = Cow::<'de, str>::deserialize(deserializer)?;
+                decode(&text)
+                    .and_then(Self::try_from)
+                    .map_err(de::Error::custom)
+            }
+        }
+    )*};
+}
+
+bounded_bytes! {
+    /// A public encryption key in a key bundle. Its `alg` may require an exact
+    /// length; see [`KemAlg`](crate::KemAlg).
+    KemPublicKey: 1..=4096;
+    /// A key encapsulation in an invitation. Its `alg` may require an exact
+    /// length; see [`KemAlg`](crate::KemAlg).
+    KemCiphertext: 1..=4096;
+    /// A roster entry's `record`: a type byte and a body, kept undecoded so
+    /// that an unknown type can be reported as the specification says.
+    RosterRecordBytes: 1..=256;
+}
+
+impl AccountKey {
+    /// `SHA256(account_key)`, the account that this key names.
+    pub fn sync_account_id(&self) -> SyncAccountId {
+        SyncAccountId(Sha256::digest(self.0).into())
     }
 }

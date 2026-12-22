@@ -1,12 +1,7 @@
 //! Request and response objects. Requests and envelopes reject unknown fields.
 //! Responses ignore them, so a relay can add information within v1.
 
-use std::fmt;
-
-use serde::{
-    Deserialize, Deserializer, Serialize, Serializer,
-    de::{Error as _, MapAccess, Visitor, value::MapAccessDeserializer},
-};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     AccountKey, Certificate, Challenge, Ciphertext, DeviceId, DeviceKey, EnvelopeSignature,
@@ -17,29 +12,31 @@ use crate::{
 /// array of field values, which the protocol does not allow.
 macro_rules! json_objects {
     ($($name:ident $(($check:path))?),* $(,)?) => {$(
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        impl ::serde::Serialize for $name {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 Self::serialize(self, serializer)
             }
         }
 
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        impl<'de> ::serde::Deserialize<'de> for $name {
+            fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
                 struct ObjectVisitor;
 
-                impl<'de> Visitor<'de> for ObjectVisitor {
+                impl<'de> ::serde::de::Visitor<'de> for ObjectVisitor {
                     type Value = $name;
 
-                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    fn expecting(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                         formatter.write_str(concat!("a ", stringify!($name), " object"))
                     }
 
-                    fn visit_map<A: MapAccess<'de>>(
+                    fn visit_map<A: ::serde::de::MapAccess<'de>>(
                         self,
                         fields: A,
                     ) -> Result<Self::Value, A::Error> {
-                        let object = $name::deserialize(MapAccessDeserializer::new(fields))?;
-                        $($check(&object).map_err(A::Error::custom)?;)?
+                        let object = $name::deserialize(
+                            ::serde::de::value::MapAccessDeserializer::new(fields),
+                        )?;
+                        $($check(&object).map_err(<A::Error as ::serde::de::Error>::custom)?;)?
                         Ok(object)
                     }
                 }
@@ -49,6 +46,8 @@ macro_rules! json_objects {
         }
     )*};
 }
+
+pub(crate) use json_objects;
 
 json_objects! {
     Envelope,
@@ -69,18 +68,24 @@ json_objects! {
     Entry(check_entry),
     Pull,
     Error,
+    StrictDevice,
+    DeviceRecord,
 }
 
 /// For a field that may be absent but not `null`.
-fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+pub(crate) fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(deserializer).map(Some)
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 /// For a field that may be `null` but not absent. Serde treats a plain `Option`
 /// field as optional; naming any function here makes it required.
-fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+pub(crate) fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     Option::deserialize(deserializer)
@@ -180,6 +185,10 @@ pub struct Info {
     pub max_ciphertext_bytes: u64,
     pub max_batch_envelopes: u64,
     pub max_batch_bytes: u64,
+    /// Whether the relay serves the sharing routes. Absent means `false`, so
+    /// it is written only when `true`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sharing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -188,6 +197,52 @@ pub struct Device {
     pub device_id: DeviceId,
     pub device_key: DeviceKey,
     pub certificate: Certificate,
+}
+
+/// A [`Device`] inside an object that rejects unknown fields, which then holds
+/// for the device's fields too.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+struct StrictDevice {
+    device_id: DeviceId,
+    device_key: DeviceKey,
+    certificate: Certificate,
+}
+
+pub(crate) mod strict_device {
+    use serde::{Deserializer, Serialize, Serializer};
+
+    use super::{Device, StrictDevice};
+
+    pub(crate) fn serialize<S: Serializer>(
+        device: &Device,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        device.serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Device, D::Error> {
+        let StrictDevice {
+            device_id,
+            device_key,
+            certificate,
+        } = StrictDevice::deserialize(deserializer)?;
+        Ok(Device {
+            device_id,
+            device_key,
+            certificate,
+        })
+    }
+}
+
+/// A device of another account to register, for repair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct DeviceRecord {
+    #[serde(with = "strict_device")]
+    pub device: Device,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

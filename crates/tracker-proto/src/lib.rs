@@ -4,26 +4,36 @@
 //! The frames contain no secrets. The client and the relay share these encoders,
 //! so the relay needs no encryption code.
 
+mod bundle;
 mod bytes;
 mod frame;
+mod invitation;
 mod json;
 mod message;
 mod origin;
+mod roster;
 mod sequence;
+mod share_code;
 
+pub use bundle::{BundleKey, BundleKeys, InvalidAlg, InvalidKeyBundle, KemAlg, KeyBundle};
 pub use bytes::{
-    AccountKey, Certificate, Challenge, Ciphertext, DeviceId, DeviceKey, EnvelopeSignature,
-    InvalidBytes, InviteCode, Proof, SessionToken, StreamId, SyncAccountId, WireOpId,
+    AccountKey, BundleSignature, Certificate, Challenge, Ciphertext, DeviceId, DeviceKey,
+    EnvelopeSignature, InvalidBytes, InvitationId, InvitationSignature, InviteCode, KemCiphertext,
+    KemPublicKey, PersonId, Proof, RosterHash, RosterRecordBytes, RosterSignature, SessionToken,
+    StreamId, SyncAccountId, WireOpId,
 };
 pub use frame::{AuthProof, EnvelopeHeader, UnsupportedVersion, device_certificate_frame};
+pub use invitation::{Invitation, InvitationHeader, Mailbox};
 pub use json::{JsonError, from_json};
 pub use message::{
-    Account, Action, ChallengeRequest, ChallengeResponse, CreateAccount, Device, DeviceList, Entry,
-    Envelope, Error, ErrorCode, Info, JoinDevice, Pull, Push, PushResult, Session, SessionRequest,
-    Stream, StreamKind, StreamList,
+    Account, Action, ChallengeRequest, ChallengeResponse, CreateAccount, Device, DeviceList,
+    DeviceRecord, Entry, Envelope, Error, ErrorCode, Info, JoinDevice, Pull, Push, PushResult,
+    Session, SessionRequest, Stream, StreamKind, StreamList,
 };
 pub use origin::{InvalidOrigin, Origin};
+pub use roster::{InvalidRosterRecord, RosterEntry, RosterPull, RosterPush, RosterRecord};
 pub use sequence::{InvalidSequence, Sequence};
+pub use share_code::{InvalidShareCode, ShareCode};
 
 /// The only protocol and envelope version that this crate implements.
 pub const VERSION: u32 = 1;

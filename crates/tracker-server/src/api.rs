@@ -518,6 +518,8 @@ pub(crate) async fn info<S: Storage>(State(state): State<AppState<S>>) -> Json<I
         max_ciphertext_bytes: config.max_ciphertext_bytes,
         max_batch_envelopes: config.max_batch_envelopes,
         max_batch_bytes: config.max_batch_bytes,
+        // The sharing routes are not served yet (TRK-207 onward).
+        sharing: false,
     })
 }
 
