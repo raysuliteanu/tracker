@@ -570,7 +570,9 @@ Names are valid UTF-8 of at most 200 and 50 Unicode scalar values with no
 control characters. `01` is the plaintext version. A front end escapes these
 names when it prints them, since a stranger chose them.
 
-Persist each step before sending it: the intent to invite, the roster entry,
+The intent is recorded after the invitee's key bundle is verified and the
+refusals above pass, since it names the person ID; a refused invitation writes
+nothing. Persist each step before sending it: the intent to invite, the roster entry,
 the `member.invite` op, and the sealed invitation. An interrupted invitation is
 finished by the next sync. Posting a sealed invitation again is not a new
 encryption. Inviting a person who is already on the roster seals a new

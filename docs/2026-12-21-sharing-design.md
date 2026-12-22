@@ -219,7 +219,7 @@ Every step stays idempotent, so several people can run repair in any order and a
 
 ### 6.7 People, names and assignment
 
-- A new op kind, `member.set`, carries a person ID and a display name. The fold keeps one name per person per project, last writer wins. A person's device emits it when it joins a project and when the configured name changes. The owner's device emits its own when it first shares the project.
+- A new op kind, `member.set`, carries a person ID and a display name. A display name is 1 to 50 characters with no control characters. The fold keeps one name per person per project, last writer wins. A person's device emits it when it joins a project and when the configured name changes. The owner's device emits its own when it first shares the project.
 - A second new kind, `member.invite`, is emitted by the owner with each roster entry and carries the invited person ID and account ID. It has no authority, which stays with the roster. It exists so that the activity log records who was invited, by whom and when, as PRD §10.2 requires; the first `member.set` of a person records that they accepted.
 - Leaving is a keyring record of the person who leaves, so that all of their devices stop syncing the project; rejoining is a later record, and the latest one decides. The keys stay in the keyring. Before it stops, the device emits a `member.set` with a "left" flag, and a rejoining device clears it. The flag is information for the other members and has no effect on access.
 - `tracker share members` joins the roster (who has access) with these ops (names and dates), and marks the owner, people who have not accepted yet (on the roster, no `member.set`), and people who left.
