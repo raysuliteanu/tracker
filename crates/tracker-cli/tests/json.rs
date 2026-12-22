@@ -74,6 +74,11 @@ fn every_implemented_data_command_matches_the_schema() {
         .as_str()
         .expect("other task ID");
     validate(temp.path(), &["dep", "add", &id, other_id]);
+    validate(temp.path(), &["activity", &id]);
+    validate(
+        temp.path(),
+        &["activity", "--project", "Inbox", "--limit", "3"],
+    );
     let details = validate(temp.path(), &["view", &id]);
     assert_eq!(details["result"]["kind"], "task_details");
     assert_eq!(details["result"]["data"]["project_name"], "Inbox");

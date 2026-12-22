@@ -367,14 +367,21 @@ def offline_edits_merge(stack):
         title = device.view(same)["title"]
         check(title == "wins: alice-2", f"{device.name}: {same} is titled {title!r}")
     assert_same_state(a1, a2)
-    step("the losing title stays in both devices' history (log export)")
-    # The CLI has no activity view; the log export has every op, and an
-    # op's body holds the title's UTF-8 bytes.
-    loser = "loses: alice-1".encode()
+    step("the losing title stays in both devices' activity log, replaced by the winner")
     for device in (a1, a2):
-        ops = json.loads(device.export("log"))["ops"]
-        check(any(loser in bytes(op["body"]) for op in ops),
-              f"{device.name}: the losing title is not in the log export")
+        titles = {
+            change["to"]: (entry, change)
+            for entry in device.json("activity", same)["entries"]
+            for change in entry["changes"]
+            if change["change"] == "task_field" and change["field"] == "title"
+        }
+        check({"loses: alice-1", "wins: alice-2"} <= titles.keys(),
+              f"{device.name}: the activity log of {same} has the titles {sorted(titles)}")
+        winner, won = titles["wins: alice-2"]
+        _, lost = titles["loses: alice-1"]
+        check(won["replaced_by"] is None, f"{device.name}: the winning title is marked as replaced")
+        check((lost["replaced_by"] or {}).get("op") == winner["op"],
+              f"{device.name}: the losing title is not marked as replaced by the winning one")
 
 
 @scenario("daemon")

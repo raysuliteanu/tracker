@@ -13,9 +13,9 @@ use tracker_core::{
 
 use crate::{
     cli::{
-        AddArgs, AdminCommand, Cli, Command, ConfigCommand, DepCommand, DependencyArgs, EditArgs,
-        ExportFormat, FindArgs, IdArgs, ListArgs, MoveArgs, NextArgs, ProjectArgs, ProjectCommand,
-        RankingModeArg, UnassignArgs,
+        ActivityArgs, AddArgs, AdminCommand, Cli, Command, ConfigCommand, DepCommand,
+        DependencyArgs, EditArgs, ExportFormat, FindArgs, IdArgs, ListArgs, MoveArgs, NextArgs,
+        ProjectArgs, ProjectCommand, RankingModeArg, UnassignArgs,
     },
     context::{Context, find_project},
     dates::{format_date, format_timestamp, parse_due},
@@ -48,6 +48,7 @@ pub fn run(cli: Cli) -> anyhow::Result<()> {
                 | Command::Next(_)
                 | Command::Find(_)
                 | Command::Dep(DepCommand::List(_))
+                | Command::Activity(_)
         )
     );
     let pager = (pageable && !cli.json && !cli.no_pager)
@@ -95,6 +96,7 @@ fn run_command(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Find(args)) => find(args, json),
         Some(Command::Labels(args)) => labels(args, json),
         Some(Command::View(args)) => view_task(args, json),
+        Some(Command::Activity(args)) => show_activity(args, json),
         Some(Command::Dep(command)) => dependency(command, json),
         // Read-only, unlike the other project commands.
         Some(Command::Project(ProjectArgs { command: None })) => current_project(json),
@@ -632,6 +634,213 @@ fn find(args: FindArgs, json: bool) -> anyhow::Result<()> {
         outln!("{} {}", display_ids.get(task.id), task.title)?;
     }
     Ok(())
+}
+
+/// How many characters of a value the text log shows; JSON has them all.
+const ACTIVITY_VALUE_CHARS: usize = 80;
+
+fn show_activity(args: ActivityArgs, json: bool) -> anyhow::Result<()> {
+    use tracker_app::activity::{Describer, Scope};
+
+    let context = Context::open()?;
+    let scope = match &args.task {
+        Some(task) => Scope::Task(context.task(task)?),
+        None => Scope::Project(context.project(args.project.as_deref())?),
+    };
+    let (view, mut entries) = context.activity(scope)?;
+    if let Some(limit) = args.limit {
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        entries.drain(..entries.len().saturating_sub(limit));
+    }
+    let me = context.identity()?;
+    let focus = match scope {
+        Scope::Task(task) => Some(task),
+        Scope::Project(_) => None,
+    };
+    if json {
+        return print_json(ResultData::Activity(activity_json(
+            &view, &me, scope, &entries,
+        )?));
+    }
+    // Values come from other people and devices: shortened, and escaped
+    // so they cannot control the terminal.
+    let describer = Describer::new(&view, &me, Some(ACTIVITY_VALUE_CHARS));
+    for entry in &entries {
+        let line = format!(
+            "{}  {}  {}",
+            format_timestamp(entry.by.hlc.wall_ms())?,
+            describer.person(entry.project, entry.by.actor),
+            describer.entry(entry, focus)?
+        );
+        outln!("{}", tracker_app::text::for_terminal(&line))?;
+    }
+    Ok(())
+}
+
+fn activity_json(
+    view: &tracker_core::View,
+    me: &Me,
+    scope: tracker_app::activity::Scope,
+    entries: &[tracker_app::activity::Entry],
+) -> anyhow::Result<crate::output::ActivityJson> {
+    use crate::output::{ActivityChangeJson, ActivityEntryJson, ActivityJson, ActivityOpJson};
+    use tracker_app::activity::{Describer, OpRef, Scope};
+
+    let describer = Describer::new(view, me, None);
+    let names = TaskNames::new(view);
+    let (project, task) = match scope {
+        Scope::Project(project) => (project, None),
+        Scope::Task(task) => (
+            view.tasks.get(&task).context("task should exist")?.project,
+            Some(task),
+        ),
+    };
+    let op_json = |project: ProjectId, by: &OpRef| ActivityOpJson {
+        op: by.op.to_string(),
+        time: by.hlc.wall_ms(),
+        counter: by.hlc.counter(),
+        actor: by.actor.to_string(),
+        actor_name: people::person_name(view, me, project, by.actor),
+        device: by.device.to_string(),
+    };
+    let entries = entries
+        .iter()
+        .map(|entry| {
+            let changes = entry
+                .changes
+                .iter()
+                .map(|change| {
+                    Ok(ActivityChangeJson {
+                        change: change_json(view, me, entry.project, &names, &change.what),
+                        task: change.task.map(|task| task.to_string()),
+                        task_name: change.task.and_then(|task| names.name(task)),
+                        description: describer.change(entry.project, change)?,
+                        replaced_by: change
+                            .replaced_by
+                            .as_ref()
+                            .map(|by| op_json(entry.project, by)),
+                    })
+                })
+                .collect::<anyhow::Result<_>>()?;
+            Ok(ActivityEntryJson {
+                by: op_json(entry.project, &entry.by),
+                op_kind: entry.kind.as_str().to_owned(),
+                op_version: entry.kind_ver,
+                project: entry.project.to_string(),
+                description: describer.entry(entry, task)?,
+                changes,
+            })
+        })
+        .collect::<anyhow::Result<_>>()?;
+    Ok(ActivityJson {
+        project: project.to_string(),
+        project_name: view
+            .projects
+            .get(&project)
+            .map(|project| project.name.clone())
+            .unwrap_or_default(),
+        task: task.map(|task| task.to_string()),
+        task_name: task.and_then(|task| names.name(task)),
+        entries,
+    })
+}
+
+fn change_json(
+    view: &tracker_core::View,
+    me: &Me,
+    project: ProjectId,
+    names: &TaskNames,
+    what: &tracker_app::activity::What,
+) -> crate::output::ChangeJson {
+    use crate::output::ChangeJson;
+    use tracker_app::activity::{What, person_field_name, project_field_name, task_field_name};
+
+    match what {
+        What::ProjectCreated { name, key } => ChangeJson::ProjectCreated {
+            name: name.clone(),
+            key: key.clone(),
+        },
+        What::Project { field, from, to } => ChangeJson::ProjectField {
+            field: project_field_name(*field).to_owned(),
+            from: from.as_ref().map(field_value_json),
+            to: field_value_json(to),
+        },
+        What::TaskCreated { title, moved_from } => ChangeJson::TaskCreated {
+            title: title.clone(),
+            moved_from: moved_from.map(|task| task.to_string()),
+        },
+        What::Task { field, from, to } => ChangeJson::TaskField {
+            field: task_field_name(*field).to_owned(),
+            from: from.as_ref().map(field_value_json),
+            to: field_value_json(to),
+        },
+        What::LabelAdded { label } => ChangeJson::LabelAdded {
+            label: label.clone(),
+        },
+        What::LabelRemoved { label } => ChangeJson::LabelRemoved {
+            label: label.clone(),
+        },
+        What::DependencyAdded { blocker, dropped } => ChangeJson::DependencyAdded {
+            blocker: blocker.to_string(),
+            blocker_name: names.name(*blocker),
+            dropped: *dropped,
+        },
+        What::DependencyRemoved { blocker } => ChangeJson::DependencyRemoved {
+            blocker: blocker.to_string(),
+            blocker_name: names.name(*blocker),
+        },
+        What::MovedTo { copy, project } => ChangeJson::MovedTo {
+            copy: copy.to_string(),
+            copy_name: names.name(*copy),
+            project: project.to_string(),
+        },
+        What::Person {
+            person,
+            field,
+            from,
+            to,
+        } => ChangeJson::PersonField {
+            person: person.to_string(),
+            person_name: people::person_name(view, me, project, *person),
+            field: person_field_name(*field).to_owned(),
+            from: from.as_ref().map(field_value_json),
+            to: field_value_json(to),
+        },
+        What::PersonInvited { person, account } => ChangeJson::PersonInvited {
+            person: person.to_string(),
+            person_name: people::person_name(view, me, project, *person),
+            account: account
+                .as_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        },
+        What::Unknown => ChangeJson::Unknown,
+    }
+}
+
+/// A field's value as task JSON writes it: IDs and dates as strings,
+/// times as Unix milliseconds, a cleared value as null.
+fn field_value_json(value: &tracker_core::FieldValue) -> serde_json::Value {
+    use serde_json::Value;
+    use tracker_core::FieldValue;
+
+    match value {
+        FieldValue::Text(text) => Value::from(text.as_str()),
+        FieldValue::Status(status) => Value::from(status.as_str()),
+        FieldValue::Date(date) => Value::from(date.to_string()),
+        FieldValue::Priority(priority) => Value::from(priority.as_str()),
+        FieldValue::Account(person) => Value::from(person.to_string()),
+        FieldValue::Timestamp(time) => Value::from(*time),
+        FieldValue::Recurrence(rule) => {
+            serde_json::to_value(crate::output::RecurrenceJson::from(rule)).unwrap_or(Value::Null)
+        }
+        FieldValue::TaskRef(task) => Value::from(task.to_string()),
+        FieldValue::Ranking(mode) => Value::from(projects::mode_name(*mode)),
+        FieldValue::Number(number) => Value::from(*number),
+        FieldValue::Bool(flag) => Value::from(*flag),
+        FieldValue::Null => Value::Null,
+    }
 }
 
 fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {

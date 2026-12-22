@@ -1,0 +1,5 @@
+---
+source: crates/tracker-cli/tests/activity.rs
+expression: "success(home, &[\"activity\", \"HOM-1\"])"
+---
+[time]  me  created the task "Review" by moving WRK-2 from "Work"

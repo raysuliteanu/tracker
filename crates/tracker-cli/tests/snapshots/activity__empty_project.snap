@@ -1,0 +1,5 @@
+---
+source: crates/tracker-cli/tests/activity.rs
+expression: "success(home, &[\"activity\", \"--project\", \"Empty\"])"
+---
+[time]  me  created the project "Empty" with key EMP

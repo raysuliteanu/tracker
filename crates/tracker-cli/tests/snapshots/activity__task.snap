@@ -1,0 +1,11 @@
+---
+source: crates/tracker-cli/tests/activity.rs
+expression: "success(home, &[\"activity\", \"WRK-1\"])"
+---
+[time]  me  created the task "Write docs"; set the priority to high; added label "docs"
+[time]  me  changed the title from "Write docs" to "Write the docs"; set the due date to 2026-12-30; cleared the priority
+[time]  me  removed label "docs"
+[time]  me  added a dependency on WRK-2
+[time]  me  changed status from pending to active
+[time]  me  removed the dependency on WRK-2
+[time]  me  changed status from active to done

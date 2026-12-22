@@ -58,6 +58,8 @@ pub enum Command {
     Labels(LabelsArgs),
     /// Show full details for one task.
     View(IdArgs),
+    /// Show who changed what and when: a task's history, or a project's.
+    Activity(ActivityArgs),
     /// Manage task dependencies.
     #[command(subcommand)]
     Dep(DepCommand),
@@ -136,6 +138,20 @@ pub struct UnassignArgs {
     /// The tasks to unassign.
     #[arg(required = true, value_name = "TASK")]
     pub tasks: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ActivityArgs {
+    /// The task whose history to show. Without it, the project's.
+    #[arg(conflicts_with = "project")]
+    pub task: Option<String>,
+    /// The project whose history to show. Defaults to the project in effect
+    /// here, as for add.
+    #[arg(long)]
+    pub project: Option<String>,
+    /// Only the most recent N changes, still oldest first.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    pub limit: Option<u64>,
 }
 
 #[derive(Debug, Args)]

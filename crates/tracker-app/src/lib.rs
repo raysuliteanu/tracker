@@ -2,6 +2,7 @@
 //! path, name and project lookup, and configuration. It returns data and
 //! errors; printing and terminal handling belong to each front end.
 
+pub mod activity;
 pub mod config;
 pub mod context;
 pub mod dates;
@@ -14,6 +15,7 @@ pub mod people;
 pub mod projects;
 pub mod recurrence;
 pub mod tasks;
+pub mod text;
 pub mod theme;
 
 pub use context::{AfterWrite, Context, Writer, find_project, now_ms, set_after_write};

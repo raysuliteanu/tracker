@@ -46,6 +46,7 @@ pub struct DeviceJson {
 pub enum ResultData {
     Task(Box<TaskJson>),
     TaskDetails(Box<TaskDetailsJson>),
+    Activity(ActivityJson),
     Tasks(Vec<RankedTaskJson>),
     Labels(Vec<LabelJson>),
     Projects(Vec<ProjectSummaryJson>),
@@ -330,6 +331,130 @@ pub struct PathsJson {
     /// The project that file names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+}
+
+/// A task's or a project's activity log, as `activity` shows it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ActivityJson {
+    /// The project whose log this is, or the task's project.
+    pub project: String,
+    pub project_name: String,
+    /// The task whose log this is; null for a project's log.
+    pub task: Option<String>,
+    pub task_name: Option<String>,
+    /// Oldest first by clock; with `--limit`, only the most recent.
+    pub entries: Vec<ActivityEntryJson>,
+}
+
+/// One op and what it changed.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ActivityEntryJson {
+    #[serde(flatten)]
+    pub by: ActivityOpJson,
+    /// The op's kind, such as `task.set`, and its version.
+    pub op_kind: String,
+    pub op_version: u16,
+    /// The project the op belongs to.
+    pub project: String,
+    /// The changes in words, with a note on each value that a change from
+    /// another device replaced. Text values are complete.
+    pub description: String,
+    pub changes: Vec<ActivityChangeJson>,
+}
+
+/// Who made an op, when and on which device.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ActivityOpJson {
+    /// The op's ID.
+    pub op: String,
+    /// The op's clock: Unix milliseconds, and a counter that orders ops of
+    /// one millisecond.
+    pub time: u64,
+    pub counter: u32,
+    /// The person the op is attributed to.
+    pub actor: String,
+    /// The actor as lists name people: `me`, a display name, or a share code.
+    pub actor_name: String,
+    pub device: String,
+}
+
+/// One change of an op. `change` says which; `from` is the value before,
+/// absent when no earlier change set the field, and `to` the value set.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ActivityChangeJson {
+    #[serde(flatten)]
+    pub change: ChangeJson,
+    /// The task the change is about, if any.
+    pub task: Option<String>,
+    pub task_name: Option<String>,
+    pub description: String,
+    /// For a value that is no longer current, the op that replaced it, next
+    /// by clock. From another device, it may have won a conflict.
+    pub replaced_by: Option<ActivityOpJson>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "change", rename_all = "snake_case")]
+pub enum ChangeJson {
+    ProjectCreated {
+        name: String,
+        key: Option<String>,
+    },
+    ProjectField {
+        field: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<serde_json::Value>,
+        to: serde_json::Value,
+    },
+    TaskCreated {
+        title: String,
+        /// The original task, when this one was created by moving it.
+        moved_from: Option<String>,
+    },
+    TaskField {
+        field: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<serde_json::Value>,
+        to: serde_json::Value,
+    },
+    LabelAdded {
+        label: String,
+    },
+    LabelRemoved {
+        label: String,
+    },
+    DependencyAdded {
+        blocker: String,
+        blocker_name: Option<String>,
+        /// Deactivated to resolve a cycle.
+        dropped: bool,
+    },
+    DependencyRemoved {
+        blocker: String,
+        blocker_name: Option<String>,
+    },
+    /// The task was moved: `copy` is the new task in `project`.
+    MovedTo {
+        copy: String,
+        copy_name: Option<String>,
+        project: String,
+    },
+    PersonField {
+        person: String,
+        person_name: String,
+        field: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<serde_json::Value>,
+        to: serde_json::Value,
+    },
+    PersonInvited {
+        person: String,
+        person_name: String,
+        /// The sync account invited, as hexadecimal.
+        account: String,
+    },
+    /// An op this version cannot read: see `op_kind` and `op_version`.
+    Unknown,
 }
 
 pub fn document_schema() -> schemars::Schema {

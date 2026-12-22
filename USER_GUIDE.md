@@ -239,6 +239,35 @@ open blockers. Times are
 shown in your local time zone with its offset, such as
 `2026-12-18 16:57:50 -08:00`.
 
+### History
+
+`tracker activity <task>` shows a task's history, and
+`tracker activity --project <project>` a project's; with neither, the project
+`add` would use here. Each line is one change: when, who made it, and what
+changed, oldest first, with the newest last:
+
+```text
+2026-12-18 16:57:50 -08:00  me  created the task "Write docs"; set the priority to high
+2026-12-18 17:02:11 -08:00  me  changed the title from "Write docs" to "Write the docs"
+2026-12-18 17:05:40 -08:00  me  changed status from pending to active
+```
+
+A project's history names the task of each change, as in
+`WRK-1: changed status from pending to active`, and also shows the project's
+own changes and tasks moved out of it. `--limit <n>` shows only the most recent
+`n` changes.
+
+Nothing is lost when two devices change the same field
+([§9](#9-syncing-your-devices)): the value that lost stays in the history, and
+a value that a change from another device replaced says so, such as
+`(overridden by me on device 1a2b3c4d at 2026-12-18 17:06:02 -08:00)`.
+Tracker cannot tell whether the two changes were made at the same time or one
+after the other, so it notes every value that another device replaced.
+
+Long values are shortened, with their full length, and characters that
+could control the terminal are shown as escapes such as `\u{1b}`. `--json`
+gives every value in full, with IDs and times beside the words.
+
 ### Assigning
 
 A task can be assigned to one person, who is then responsible for it:
@@ -547,7 +576,8 @@ hosted relay or [run your own](docs/self-hosting.md).
 
 Every command keeps working offline. Changes made on several devices merge field
 by field when they meet: when two devices change the same field, the newest
-change wins, and the other value stays in the task's history.
+change wins, and the other value stays in the task's history, which
+`tracker activity <task>` shows ([§4](#history)).
 
 ### Set up the first device
 
@@ -945,6 +975,7 @@ to a new file.
 | `done`, `start`, `wait`, `cancel`, `reopen <task>` | Change a task's status ([§4](#status)) |
 | `edit <task>` | Change a task's fields |
 | `view <task>` | Show everything about a task |
+| `activity [<task> \| --project <project>]` | Who changed what and when, with replaced values ([§4](#history)) |
 | `next` | Open tasks in rank order, mine and unassigned; `--explain` shows why |
 | `list` | Tasks with filters and sorting |
 | `find <text>` | Search titles and notes |

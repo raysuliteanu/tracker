@@ -1,0 +1,15 @@
+---
+source: crates/tracker-cli/tests/activity.rs
+expression: "success(home, &[\"activity\", \"--project\", \"Work\"])"
+---
+[time]  me  created the project "Work" with key WRK
+[time]  me  WRK-1: created the task "Write docs"; set the priority to high; added label "docs"
+[time]  me  WRK-2: created the task "Review"
+[time]  me  WRK-1: changed the title from "Write docs" to "Write the docs"; set the due date to 2026-12-30; cleared the priority
+[time]  me  WRK-1: removed label "docs"
+[time]  me  WRK-1: added a dependency on WRK-2
+[time]  me  WRK-1: changed status from pending to active
+[time]  me  WRK-1: removed the dependency on WRK-2
+[time]  me  WRK-2: moved it to "Home" as HOM-1
+[time]  me  WRK-2: changed status from pending to cancelled
+[time]  me  WRK-1: changed status from active to done

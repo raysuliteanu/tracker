@@ -166,7 +166,7 @@ pub fn decode_body<T: DeserializeOwned>(op: &Op) -> Result<T, Error> {
 }
 
 /// Before version 3, null meant an unchanged field (ADR 0013).
-fn decode_task_set(op: &Op) -> Result<TaskSet, Error> {
+pub(crate) fn decode_task_set(op: &Op) -> Result<TaskSet, Error> {
     let body: TaskSet = decode_body(op)?;
     Ok(if op.kind_ver < 3 {
         body.from_legacy()

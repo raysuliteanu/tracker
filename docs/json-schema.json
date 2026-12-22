@@ -17,6 +17,447 @@
     "result"
   ],
   "$defs": {
+    "ActivityChangeJson": {
+      "description": "One change of an op. `change` says which; `from` is the value before,\nabsent when no earlier change set the field, and `to` the value set.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "replaced_by": {
+          "description": "For a value that is no longer current, the op that replaced it, next\nby clock. From another device, it may have won a conflict.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ActivityOpJson"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "task": {
+          "description": "The task the change is about, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "change": {
+              "type": "string",
+              "const": "project_created"
+            },
+            "key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "change",
+            "name"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "change": {
+              "type": "string",
+              "const": "project_field"
+            },
+            "field": {
+              "type": "string"
+            },
+            "from": true,
+            "to": true
+          },
+          "required": [
+            "change",
+            "field",
+            "to"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "change": {
+              "type": "string",
+              "const": "task_created"
+            },
+            "moved_from": {
+              "description": "The original task, when this one was created by moving it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "change",
+            "title"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "change": {
+              "type": "string",
+              "const": "task_field"
+            },
+            "field": {
+              "type": "string"
+            },
+            "from": true,
+            "to": true
+          },
+          "required": [
+            "change",
+            "field",
+            "to"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "change": {
+              "type": "string",
+              "const": "label_added"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "change",
+            "label"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "change": {
+              "type": "string",
+              "const": "label_removed"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "change",
+            "label"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "blocker": {
+              "type": "string"
+            },
+            "blocker_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "change": {
+              "type": "string",
+              "const": "dependency_added"
+            },
+            "dropped": {
+              "description": "Deactivated to resolve a cycle.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "change",
+            "blocker",
+            "dropped"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "blocker": {
+              "type": "string"
+            },
+            "blocker_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "change": {
+              "type": "string",
+              "const": "dependency_removed"
+            }
+          },
+          "required": [
+            "change",
+            "blocker"
+          ]
+        },
+        {
+          "description": "The task was moved: `copy` is the new task in `project`.",
+          "type": "object",
+          "properties": {
+            "change": {
+              "type": "string",
+              "const": "moved_to"
+            },
+            "copy": {
+              "type": "string"
+            },
+            "copy_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "project": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "change",
+            "copy",
+            "project"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "change": {
+              "type": "string",
+              "const": "person_field"
+            },
+            "field": {
+              "type": "string"
+            },
+            "from": true,
+            "person": {
+              "type": "string"
+            },
+            "person_name": {
+              "type": "string"
+            },
+            "to": true
+          },
+          "required": [
+            "change",
+            "person",
+            "person_name",
+            "field",
+            "to"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "account": {
+              "description": "The sync account invited, as hexadecimal.",
+              "type": "string"
+            },
+            "change": {
+              "type": "string",
+              "const": "person_invited"
+            },
+            "person": {
+              "type": "string"
+            },
+            "person_name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "change",
+            "person",
+            "person_name",
+            "account"
+          ]
+        },
+        {
+          "description": "An op this version cannot read: see `op_kind` and `op_version`.",
+          "type": "object",
+          "properties": {
+            "change": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "change"
+          ]
+        }
+      ],
+      "required": [
+        "description"
+      ]
+    },
+    "ActivityEntryJson": {
+      "description": "One op and what it changed.",
+      "type": "object",
+      "properties": {
+        "actor": {
+          "description": "The person the op is attributed to.",
+          "type": "string"
+        },
+        "actor_name": {
+          "description": "The actor as lists name people: `me`, a display name, or a share code.",
+          "type": "string"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActivityChangeJson"
+          }
+        },
+        "counter": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "description": {
+          "description": "The changes in words, with a note on each value that a change from\nanother device replaced. Text values are complete.",
+          "type": "string"
+        },
+        "device": {
+          "type": "string"
+        },
+        "op": {
+          "description": "The op's ID.",
+          "type": "string"
+        },
+        "op_kind": {
+          "description": "The op's kind, such as `task.set`, and its version.",
+          "type": "string"
+        },
+        "op_version": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "project": {
+          "description": "The project the op belongs to.",
+          "type": "string"
+        },
+        "time": {
+          "description": "The op's clock: Unix milliseconds, and a counter that orders ops of\none millisecond.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "op",
+        "time",
+        "counter",
+        "actor",
+        "actor_name",
+        "device",
+        "op_kind",
+        "op_version",
+        "project",
+        "description",
+        "changes"
+      ]
+    },
+    "ActivityJson": {
+      "description": "A task's or a project's activity log, as `activity` shows it.",
+      "type": "object",
+      "properties": {
+        "entries": {
+          "description": "Oldest first by clock; with `--limit`, only the most recent.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActivityEntryJson"
+          }
+        },
+        "project": {
+          "description": "The project whose log this is, or the task's project.",
+          "type": "string"
+        },
+        "project_name": {
+          "type": "string"
+        },
+        "task": {
+          "description": "The task whose log this is; null for a project's log.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "task_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "project",
+        "project_name",
+        "entries"
+      ]
+    },
+    "ActivityOpJson": {
+      "description": "Who made an op, when and on which device.",
+      "type": "object",
+      "properties": {
+        "actor": {
+          "description": "The person the op is attributed to.",
+          "type": "string"
+        },
+        "actor_name": {
+          "description": "The actor as lists name people: `me`, a display name, or a share code.",
+          "type": "string"
+        },
+        "counter": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "device": {
+          "type": "string"
+        },
+        "op": {
+          "description": "The op's ID.",
+          "type": "string"
+        },
+        "time": {
+          "description": "The op's clock: Unix milliseconds, and a counter that orders ops of\none millisecond.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "op",
+        "time",
+        "counter",
+        "actor",
+        "actor_name",
+        "device"
+      ]
+    },
     "BlockerJson": {
       "type": "object",
       "properties": {
@@ -581,6 +1022,22 @@
             "kind": {
               "type": "string",
               "const": "task_details"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/ActivityJson"
+            },
+            "kind": {
+              "type": "string",
+              "const": "activity"
             }
           },
           "required": [

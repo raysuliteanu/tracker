@@ -1,0 +1,7 @@
+---
+source: crates/tracker-cli/tests/activity.rs
+expression: "success(home, &[\"activity\", \"INBOX-1\"])"
+---
+[time]  me  created the task "conflict check" (overridden by me on device c1c1c1c1 at [time])
+[time]  me  changed the title from "conflict check" to "loses: laptop" (overridden by me on device c2c2c2c2 at [time])
+[time]  me  changed the title from "loses: laptop" to "wins: desktop"
