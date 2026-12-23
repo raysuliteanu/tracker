@@ -490,6 +490,148 @@ cannot read the invitee's mailbox. Every step is idempotent, so the people invol
 repair in any order and again. `tracker sync repair --relay` is refused, before any request, while
 the store holds a shared project; the message names the projects.
 
+### Removing a member
+
+Status: **proposed 2026-12-22, not yet accepted by the owner, and not built.**
+It adds objects and routes for Phase 2a of sharing. The
+[encryption specification](sync-encryption.md#removing-a-member) has the byte
+frames and the client's checks, and
+[ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md) the
+reason for the cut manifest. Until it is accepted and built, the sections above
+stand unchanged; where this one differs from them, it says so.
+
+#### Objects for removal
+
+`Info` gains `removal` (boolean) and `max_cut_digests` (integer). A client
+treats an absent `removal` as `false` and refuses to remove a member on such a
+relay, before any request, since the relay would not enforce it.
+
+| Object | JSON fields |
+| --- | --- |
+| `KeyUpdate` | `v`, `id` (32), `from` (32), `to` (32), `stream` (32), `epoch` (positive integer), `alg` (integer), `kem_key` (32), `device` (16), `kem_ct` (1120 for `alg` 1; 1 to 4096 for another), `ciphertext` (at least 40), `sig` (64) |
+| `KeyUpdates` | `updates` (array of `KeyUpdate`), `next_after` (32 or `null`) |
+| `CutManifest` | `v`, `owner` (32), `stream` (32), `epoch` (positive integer), `digests` (array of 32-byte values, ascending, no repeats, at most `max_cut_digests`) |
+| `CutPage` | `epoch`, `count`, `digests` (array of 32-byte values), `next_after` (integer or `null`) |
+
+Both sides reject unknown fields in `KeyUpdate` and `CutManifest`. Key updates
+have their own routes and are never returned by `GET /v1/mailbox`, so a client
+of the earlier version sees nothing it cannot parse.
+
+#### Access after a removal
+
+A **current member** of a project is an account whose membership the roster
+has not closed; the owner always is. In the earlier sections, "member" now
+means current member, except where this section says otherwise.
+
+| Method and path | Request → success response | Authorization |
+| --- | --- | --- |
+| `POST /v1/accounts/{account}/key-updates` | `KeyUpdate` → `200 KeyUpdate` | Bearer of `from`, which owns a roster for `stream` that lists `account` as a current member |
+| `GET /v1/key-updates?after=ID&limit=N` | → `200 KeyUpdates`, ordered by decoded `id` | Bearer; own key updates |
+| `DELETE /v1/key-updates/{id}` | → `200 {}` | Bearer; own key updates |
+| `PUT /v1/accounts/{owner}/streams/{id}/cuts/{epoch}` | `CutManifest` → `200 {}` | Bearer of `owner`; or of a current member, when the roster holds the `04` for `epoch` |
+| `GET /v1/accounts/{owner}/streams/{id}/cuts/{epoch}?after=N&limit=N` | → `200 CutPage` | Bearer of a current member |
+
+Changes to the existing routes:
+
+- **Roster, read.** Any account that the roster has ever listed may read it,
+  so a removed member's device can verify its own removal.
+- **Roster, append.** "An account that the roster lists" includes accounts it
+  listed and removed. An entry proves itself, so this grants nothing, and
+  repair by any holder of the chain keeps working.
+- **Stream, mailbox and manifests.** A removed account is answered as a
+  non-member: `404 not_found`.
+- **Devices of other accounts.** The bearer must be a current member of a
+  roster that has ever listed the account in the path. A new member can then
+  verify what a removed member wrote before the removal.
+
+#### Roster checks for removal
+
+On `POST`, in addition to the checks above:
+
+- While a closed epoch has no cut, the entry must be its `04`.
+- A `03` names a current member that is not the owner, and its `new_epoch` is
+  the roster epoch + 1. In the same transaction the relay closes that
+  account's membership, raises the roster epoch, and deletes the invitations
+  and key updates it holds for that account and stream.
+- A `04` names the roster epoch − 1. A manifest must be stored for that epoch
+  whose count and hash equal the record's. Every envelope of that epoch that
+  the stream holds must be in it; if one is not, answer `409 head_changed`,
+  and the owner's device pulls and builds the manifest again.
+- A `02` follows the changed conditions in the encryption specification.
+
+#### Cut manifests
+
+A manifest is stored under `(owner, stream, epoch)`. Before the roster holds
+the `04` for that epoch, only the owner may put one, and a later put replaces
+it. Once the `04` is stored, the manifest is immutable; a put must then equal
+the record's count and hash, which lets any current member return a manifest
+that a restored relay lost. The relay checks the order, the absence of repeats
+and the size limit. A manifest counts against the owner's stored bytes. `GET`
+returns the digests in order, `after` being the number already received.
+
+#### Epoch checks on a push
+
+The epoch check on a push becomes, for each envelope with key epoch `e`:
+
+| Case | Answer |
+| --- | --- |
+| `e` is the roster epoch | Accepted if `e` lies in a membership range of an account that has an enrolled device with that ID whose key verifies the signature; the widest range applies, as before |
+| `e` is closed, and its cut is stored | Accepted only if the envelope's digest is in the manifest and `e` lies in such a range. This is how repair returns history |
+| `e` is closed, and its cut is not stored | `403 invalid_envelope` |
+| `e` is above the roster epoch | `403 invalid_envelope`, as before |
+
+The bearer must be a current member in every case. So after a removal record
+the old epoch takes nothing new, and after its cut it takes only what the cut
+lists.
+
+#### Key updates
+
+On `POST`: `to` equals the path account; `from` is the bearer's account and
+`device` its device; `from` owns a roster for `stream` that lists `to` as a
+current member; `epoch` is not above the roster epoch + 1; the signature
+verifies; sizes are within limits. The relay keeps at most one key update for
+each `(from, stream, to, epoch)`: a new one replaces the old. Posting the
+stored one again returns it. Key updates count against the sender's stored
+bytes. `DELETE` of an unknown `id` succeeds.
+
+An owner's device posts a member's key update for an epoch again, sealing it
+anew if another device of the owner sealed the stored one, until it has
+verified an envelope at that epoch or a later one signed by that member's
+account.
+
+#### Repair with removals
+
+Repair with shared projects gains these steps:
+
+- After a roster is restored (step 1), any current member that holds a
+  verified manifest the relay lacks puts it, before pushing envelopes.
+- Envelopes of a closed epoch are pushed like the others (step 2). The relay
+  takes those its manifest lists. One it refuses is reported and stays on the
+  device.
+- The owner's repair posts key updates again, as above, with pending
+  invitations.
+- A removed member's repair restores nothing of the project and reports it as
+  removed.
+
+#### Limits and tests
+
+Bound a key update and a manifest before parsing. Limit key update posts and
+manifest puts per account.
+
+Add to the acceptance tests: every new route called by the owner, a current
+member, a removed member, a non-member and without a bearer; `Info` without
+`removal`; a `03` and a `04` with each condition broken, and any other record
+while a cut is missing; a `04` with no manifest, with one whose hash or count
+differs, and while the stream holds an envelope the manifest lacks; a manifest
+replaced before the `04` and refused after it; a manifest over the limit; a
+push at a closed epoch with no cut, listed by the cut, and not listed; a push,
+pull, mailbox post and device lookup by a removed account; the roster read by
+a removed account; invitations and key updates deleted by a `03`; a key update
+for a non-member, for an epoch too high, replaced and posted again; repair in
+each order after losing the roster, a manifest and envelopes of a closed
+epoch; and the database dump of a scenario with a removal containing no
+plaintext (AC-27).
+
 ### Logs and limits
 
 Bound the size of a key bundle, a roster record and an invitation before parsing.

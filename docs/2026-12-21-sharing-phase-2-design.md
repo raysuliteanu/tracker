@@ -2,6 +2,8 @@
 
 **Status:** approved by the owner on 2026-12-22, with the decisions in section 10. Nothing here is built. Tracked as TRK-228.
 
+**Changed on 2026-12-22 while writing the specifications, and waiting for the owner (TRK-270):** the cut no longer names a stream sequence number. It lists the old epoch's envelopes in a manifest, because sequence numbers change when a relay is restored and repaired ([ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md)). Sections 4, 5.1, 5.2, 5.4, 5.5, 5.7, 5.8 and 6 below are updated to match. The specifications' sections on removing a member are authoritative for the details: [encryption](sync-encryption.md#removing-a-member), [wire protocol](sync-wire-protocol.md#removing-a-member).
+
 **Inputs:** the [sharing design](2026-12-21-sharing-design.md) (§12 outlines this phase), the [encryption specification](sync-encryption.md#sharing), the [wire protocol](sync-wire-protocol.md#sharing), [PRD §10](prd.md#10-sharing-designed-in-v1-shipped-in-m4), ADRs 0014 to 0017, and what building Phase 1 taught.
 
 ## 1. Intent
@@ -47,7 +49,7 @@ The promise is forward-looking only. A removed member keeps every change they al
 
 ### A. Owner-signed removal with a signed cut (recommended)
 
-The owner appends a roster record that removes the account and raises the roster epoch. The relay then refuses the removed account and refuses any new envelope below the new epoch. The owner's device pulls the stream to its head and appends a second record, the **cut**, that states the last sequence number of the old epoch. Devices accept old-epoch envelopes up to the cut and reject them after it.
+The owner appends a roster record that removes the account and raises the roster epoch. The relay then refuses the removed account and refuses any new envelope below the new epoch. The owner's device pulls the stream to its head and appends a second record, the **cut**, which commits to a manifest: the list of the old epoch's envelopes. Devices accept an old-epoch envelope that the manifest lists and reject any other.
 
 - For: one authority, as in Phase 1. Every device decides from signed data, so a relay that cooperates with the removed member cannot extend the old epoch. It reuses the roster chain, the mailbox, record `05` and the authorship rules.
 - Against: two roster records per removal, and the owner must be online to finish it. A removal is not complete until the cut is written.
@@ -74,7 +76,7 @@ Two new record types, both signed by an owner's device like records `01` and `02
 | Type | Body | Meaning |
 | --- | --- | --- |
 | `03` remove | `account[32] \|\| new_epoch_be[4]` | The account's membership ends. The roster epoch becomes `new_epoch`, which must be the roster epoch + 1. Refused for the owner's own account and for an account not currently a member. |
-| `04` cut | `epoch_be[4] \|\| last_seq_be[8] \|\| digest[32]` | Epoch `epoch` ended at stream sequence `last_seq`. `epoch` must be an epoch closed by a `03` and not yet cut. `digest` is described in 5.4. |
+| `04` cut | `epoch_be[4] \|\| count_be[8] \|\| manifest_hash[32]` | Epoch `epoch` holds exactly the `count` envelopes whose digests are in the manifest with that hash (5.4). `epoch` must be the closed epoch, not yet cut. |
 
 A member's membership becomes a list of intervals, since a removed person can be invited again: each `02` opens one at the roster epoch of that moment, and each `03` closes it.
 
@@ -86,7 +88,7 @@ A member's membership becomes a list of intervals, since a removed person can be
 2. Make a new content key for epoch N + 1 and write it to the owner's keyring with the conditional append, so the owner's other devices have it.
 3. Seal the new key to every remaining member's key bundle and post it to each mailbox as a **key update** (5.3).
 4. Append record `03`. From here the relay refuses the removed account on this stream and refuses envelopes below epoch N + 1.
-5. Pull the stream to its head, and append record `04` with that head.
+5. Pull the stream to its head, build the manifest of the old epoch's envelopes, upload it, and append record `04` for it.
 6. Emit `member.remove` in the project log at the new epoch, so the activity log shows who was removed, by whom and when.
 7. Unassign the removed person's open tasks (pending, active and waiting), with ordinary unassign ops at the new epoch (decision 6). They then appear in everyone's next list as unassigned work. Done and cancelled tasks keep the person as their assignee, as history.
 
@@ -100,21 +102,25 @@ A member who was offline for several removals receives one update per epoch and 
 
 ### 5.4 The cut, and what devices accept
 
-For each envelope pulled from the stream at sequence `s` and key epoch `e`, with the signer chosen by rule 1 as today:
+The **cut manifest** of an epoch is the sorted list of the digests of every envelope of that epoch that the stream held when the owner's device made the cut. Record `04` holds its count and hash, so the manifest proves itself. It is a public object on the relay, of 32 bytes per envelope.
+
+For each envelope pulled from the stream at key epoch `e`, with the signer chosen by rule 1 as today:
 
 - If `e` is the current roster epoch: rule 2 as today, against the signer's intervals.
-- If `e` is a closed epoch with a cut: accepted only if `s <= last_seq` of that cut and the signer was a member during `e`. Otherwise rejected, with the same class on every device.
+- If `e` is a closed epoch with a cut: accepted only if the envelope's digest is in the manifest and the signer was a member during `e`. Otherwise rejected, with the same class on every device.
 - If `e` is a closed epoch with no cut yet: the envelope waits for the cut. The stream stalls at that envelope and no further.
 
-The `digest` in the cut is a hash over the hashes of the envelopes at sequences 1 to `last_seq` that carry the closed epoch, in sequence order. A device that has pulled the stream checks it against what it received, and treats a mismatch as a relay fault that stops the project. Without the digest, a relay cooperating with the removed member could serve a device that had not yet reached `last_seq` a different set of old-epoch envelopes than the owner saw. With it, a forged envelope under the cut is detected. The cost is one pass over the stream by the owner at each removal, and by each device when it verifies the cut.
+The verdict does not depend on the order or the sequence numbers in which envelopes arrive, so it survives a relay restore and repair in any order. The relay applies the same test to a push, so history can be returned after a restore and nothing else can be added to a closed epoch.
 
-This needs each kept envelope to record the sequence it was received at. The store does not hold that today; it is an additive column.
+A device that applied an envelope of the old epoch before it learned of the removal checks it again when the cut arrives. One that the manifest lacks becomes a rejected record, and the view is rebuilt. An honest relay never causes this.
+
+The cost is one pass over the stream by the owner at each removal, and a manifest that every device fetches: about 320 KB for 10,000 changes at the first removal, and only what was written since at later ones. The store needs no new column: a kept envelope's digest is computed from it.
 
 ### 5.5 A device's own unsent changes
 
 A remaining member's device may hold changes sealed at the old epoch that it had not pushed when the removal happened. The relay refuses them. Once the device has the new key it seals its own unsent changes again at the new epoch and pushes those.
 
-This is the one case where a device seals an op twice. It is allowed only for an op that the device itself wrote, that the relay never accepted, and whose earlier envelope is below the roster epoch. The "send the exact envelope again" rule gains this exception, and the kept envelope is replaced. An op the relay did accept before the cut is never sealed again.
+This is the one case where a device seals an op twice. It is allowed only for an op that the device itself wrote and sealed, whose envelope the cut's manifest does not list. The device waits for the cut before deciding. The "send the exact envelope again" rule gains this exception, and the kept envelope is replaced. An op whose envelope the manifest lists is never sealed again.
 
 ### 5.6 The removed member
 
@@ -127,14 +133,16 @@ This is the one case where a device seals an op twice. It is allowed only for an
 
 ### 5.7 Withdrawing an invitation
 
-An invited account is on the roster from the moment the invitation is sent, and the owner cannot know whether the invitation was fetched. So withdrawing is a removal with a new epoch, plus deleting the mailbox item, for which the sender gets a new route. `tracker share remove` does both; there is no separate command.
+An invited account is on the roster from the moment the invitation is sent, and the owner cannot know whether the invitation was fetched. So withdrawing is a removal with a new epoch. The relay deletes what its mailbox holds for that account and project when it stores the removal record, so no new route is needed. `tracker share remove` does it; there is no separate command.
 
 ### 5.8 The relay
 
 - Verifies records `03` and `04` with the shared roster verifier.
 - After a `03`: answers the removed account as it answers a non-member for the stream and for mailbox posts to it about that stream, except for reading the roster.
-- Refuses an envelope whose epoch is below the roster epoch.
-- Lets the sender delete an invitation or key update it posted.
+- Refuses an envelope whose epoch is below the roster epoch, unless that epoch's cut is stored and its manifest lists the envelope.
+- Stores the cut manifest, and checks it against the record and against the envelopes it holds.
+- Deletes the removed account's invitations and key updates for the project with the removal record.
+- Keeps key updates apart from invitations, with their own routes, so an earlier client never receives one.
 - Reports the new routes and records through a new field or version in `Info`, so a client refuses to remove a member on a relay that would not enforce it.
 
 ### 5.9 Old clients
@@ -146,7 +154,7 @@ A Phase 1 device stops the project's stream at record `03` and reports that an u
 | Threat | Result |
 | --- | --- |
 | The removed member reads changes written after removal | Prevented: they are sealed with a key delivered only to remaining members, and the relay refuses the account |
-| The removed member, with the relay's help, writes at the old epoch after removal | Rejected on every device after the cut; detected by the cut's digest before it |
+| The removed member, with the relay's help, writes at the old epoch after removal | Rejected on every device once the cut is made: the envelope is not in the manifest. Between the removal record and the cut, a cooperating relay can still let them write; the owner's device closes that window when it finishes the removal |
 | The relay hides a removal from a member | That member keeps sealing at the old epoch and the relay, if honest, refuses it; a dishonest relay can keep the member on the old epoch, readable by the removed person. Not detected by that member until it sees the roster. Same class as the Phase 1 limit on withheld roster entries |
 | The relay serves an older roster to undo a removal | Refused by every device that has verified the removal |
 | The owner's device is lost between the removal and the cut | The removal stands; old-epoch envelopes wait. Another device of the owner finishes the cut. With no owner device, the project stalls at the first old-epoch envelope after the removal: a limit, since only the owner can sign roster records |
@@ -193,7 +201,7 @@ The owner decided these on 2026-12-22.
 | # | Question | Decision |
 | --- | --- | --- |
 | 1 | Approach A, with two roster records, or the simpler B that trusts the relay with order? | A |
-| 2 | Include the digest in the cut? | Yes |
+| 2 | Include the digest in the cut? | Yes. Since ADR 0019 the digest covers a manifest that lists the epoch's envelopes |
 | 3 | Split device removal into its own design (section 9)? | Yes: Phase 2a is member removal, Phase 2b is device removal |
 | 4 | Is the removed member's device told? | Yes, by the signed record it can verify (5.6) |
 | 5 | Does withdrawing an invitation always change the key, or may it only delete the mailbox item? | It always changes the key (5.7) |
