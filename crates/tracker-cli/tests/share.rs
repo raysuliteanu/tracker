@@ -494,6 +494,12 @@ fn doctor_names_what_sharing_needs() {
     assert_eq!(status(&joined, "invitations"), Vec::<String>::new());
     assert_eq!(status(&joined, "sharing"), ["ok"], "{joined}");
     assert_eq!(status(&joined, "display name"), ["ok"], "{joined}");
+    // "set" alone reads as an instruction, so the line says who has what.
+    let text = dana.ok(&["doctor"]);
+    assert!(
+        text.contains("display name    you have one; tracker config get name shows it"),
+        "{text}"
+    );
 
     // Without a name, the people of the shared project see none.
     std::fs::write(ray.home().join("config.toml"), "schema_version = 1\n").expect("write");

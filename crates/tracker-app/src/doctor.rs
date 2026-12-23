@@ -507,7 +507,10 @@ pub fn sharing(local: &Local, checks: &mut Vec<Check>) {
                 )
                 .fix("tracker config set name <name>"),
             ),
-            Some(_) => checks.push(Check::ok("display name", "set")),
+            Some(_) => checks.push(Check::ok(
+                "display name",
+                "you have one; tracker config get name shows it",
+            )),
         }
     }
 
