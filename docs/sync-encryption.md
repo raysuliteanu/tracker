@@ -620,6 +620,7 @@ same project with other keys cannot cause a keyring error.
 | `05` | `project_id[16] \|\| project_epoch_be[4] \|\| content_key[32]` | A later content key of a shared project. The next epoch after those its `04` and earlier `05` records hold; one immutable key per epoch. Not written in this version, which has no rotation; readers accept it so that the next version can. |
 | `06` | `project_id[16] \|\| state[1]` | `01` left, `02` rejoined. The latest in keyring order decides; with none, the project is joined. A record with another `state` is kept, skipped and reported, like an unknown type. |
 | `07` | `project_id[16]` | This account's own project has a roster. Needs its `01`. Repeats are harmless. |
+| `08` | `project_id[16] \|\| new_epoch_be[4] \|\| account_id[32]` | A removal the owner has begun in this account's own project: the content key of `new_epoch` is withheld from `account_id` ([Removing](#removing)). The first record in keyring order for a project and epoch decides; later ones for the same project and epoch are ignored. Not written by a version without removal. |
 
 The rules for known and unknown types above apply. A `05` or `06` without its
 `04`, a `07` without its `01`, a gap or repeat in epochs, and a second `04` that
@@ -785,12 +786,19 @@ it enforces removal, and a manifest of the needed size must be within its
 limit; otherwise the command changes nothing. Each step is persisted before it
 is sent, as for an invitation, and an interrupted removal is finished by the
 next sync of any device of the owner, from the step the roster and keyring
-show it reached.
+show it reached: an `08` whose epoch is the roster epoch + 1 is a removal that
+has not reached step 4, and is continued from step 2 for the account it names.
 
-1. Sync the project stream and the roster. Record the intent.
-2. If the owner's keyring has no content key for the roster epoch + 1, make a
-   random one and append it as keyring type `01` with the conditional append.
-   A key left there by a removal that never reached step 4 is used as it is.
+1. Sync the project stream, the roster and the keyring. Record the intent.
+2. Append keyring type `08` for the roster epoch + 1 and the account, with
+   the conditional append, unless the keyring already holds one for that
+   epoch. If the first `08` for that epoch names **another account**, stop
+   and change nothing: a removal of that account was begun, its key may
+   already have reached every other member, including the one now to be
+   removed, and it must be finished first. Then, if the keyring has no
+   content key for that epoch, make a random one and append it as keyring
+   type `01` with the conditional append. A content key for that epoch with
+   no `08` before it is not used: the command refuses.
 3. Seal that key to every account that stays a current member, as a
    [key update](#key-updates), and post each.
 4. Append record `03`.
@@ -917,6 +925,7 @@ account again ends it.
 | Threat | Result |
 | --- | --- |
 | The removed member reads changes written after the removal | Prevented: they are sealed with a key delivered only to current members, and the relay refuses the account |
+| A removal is begun for one member and its key sent out, then another member is removed instead | Prevented: keyring type `08` records whom the key of an epoch was withheld from, and a removal of anyone else at that epoch is refused until the first is finished. Otherwise the second member would hold the key of the epoch that follows their own removal |
 | The removed member, with the relay's help, writes at the old epoch after the cut | Rejected on every device: the envelope is not in the manifest |
 | The same, after the removal record and before the cut | The owner's cut includes whatever the relay showed the owner. A relay that cooperates can let the removed member write until the cut is made. Bounded by how soon the owner's device finishes the removal |
 | The relay serves a manifest that differs from the one the owner made | Detected: `manifest_hash` is in a signed roster record |
