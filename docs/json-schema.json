@@ -1572,6 +1572,12 @@
           "format": "uint",
           "minimum": 0
         },
+        "key_updates": {
+          "description": "Key updates to them, not posted.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
         "name": {
           "description": "Their display name in the project, when they said one.",
           "type": [
@@ -1597,7 +1603,8 @@
       "required": [
         "account",
         "envelopes",
-        "invitations"
+        "invitations",
+        "key_updates"
       ]
     },
     "ResultData": {
@@ -2425,6 +2432,22 @@
             "null"
           ]
         },
+        "key_updates_reposted": {
+          "description": "People whose key updates, after a removal, were posted again: only on\nthe owner's devices.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepairPersonJson"
+          }
+        },
+        "manifests_restored": {
+          "description": "Key epochs whose cut manifest was put back on the relay.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          }
+        },
         "ops_sealed": {
           "description": "This account's own changes with no kept envelope, sealed anew: only\non the owner's devices.",
           "type": "integer",
@@ -2432,7 +2455,7 @@
           "minimum": 0
         },
         "outcome": {
-          "description": "`repaired`; `waits_for_owner`, when the relay holds nothing of the\nproject that this device may restore, and nothing was uploaded; or\n`stopped`, on a relay fault named in `error`.",
+          "description": "`repaired`; `waits_for_owner`, when the relay holds nothing of the\nproject that this device may restore, or a removal waits for the\nowner's repair, and nothing was uploaded; `removed`, when the project\nremoved this account, so nothing of it was restored; or `stopped`, on\na relay fault named in `error`.",
           "type": "string"
         },
         "owner": {
@@ -2448,6 +2471,10 @@
             "string",
             "null"
           ]
+        },
+        "removal_continued": {
+          "description": "Whether this owner's device finished a removal whose cut was\nmissing, after returning the changes of the epoch it closes.",
+          "type": "boolean"
         },
         "roster_entries_restored": {
           "description": "Indexes of roster entries returned to the relay, unchanged.",
@@ -2466,7 +2493,7 @@
           }
         },
         "waiting": {
-          "description": "People whose changes and invitations wait for their own repair.",
+          "description": "People whose changes, invitations and key updates wait for their own\nrepair.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/RepairWaitingJson"
@@ -2478,10 +2505,13 @@
         "owner",
         "outcome",
         "roster_entries_restored",
+        "manifests_restored",
+        "removal_continued",
         "devices_registered",
         "envelopes_uploaded",
         "ops_sealed",
         "invitations_reposted",
+        "key_updates_reposted",
         "displaced",
         "unrecoverable",
         "waiting"

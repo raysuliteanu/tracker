@@ -24,6 +24,7 @@ fn relay() -> (tokio::runtime::Runtime, String) {
         .expect("runtime");
     let mut config = tracker_server::Config::new(ORIGIN.parse().expect("origin"));
     config.sharing = true;
+    config.removal = true;
     let address = runtime.block_on(async {
         let storage = tracker_server::SqliteStorage::open(":memory:")
             .await
@@ -306,5 +307,66 @@ fn a_repair_with_nothing_lost_says_so_for_each_shared_project() {
     assert!(
         text.contains("YouTube channel (YT): nothing to restore"),
         "{text}"
+    );
+}
+
+#[test]
+fn a_removed_members_repair_says_so_restores_nothing_and_succeeds() {
+    let (_runtime, url) = relay();
+    let (ray, dana) = shared(&url, "Dana");
+    let dana_account = tracker_store::Store::open(dana.home().join("tracker.sqlite3"))
+        .expect("store")
+        .enrollment()
+        .expect("read")
+        .expect("enrolled")
+        .account_id;
+    {
+        let mut store =
+            tracker_store::Store::open(ray.home().join("tracker.sqlite3")).expect("store");
+        let project = store
+            .load_view()
+            .expect("view")
+            .projects
+            .values()
+            .find(|project| project.key.as_deref() == Some("YT"))
+            .expect("the project")
+            .id;
+        let secrets = tracker_sync::FileSecretStore::new(ray.home().join("secrets"), "device");
+        let transport = tracker_sync::HttpTransport::new(&url).expect("transport");
+        let mut engine =
+            tracker_sync::SyncEngine::open(&mut store, &transport, &secrets).expect("engine");
+        let now = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .as_millis(),
+        )
+        .expect("ms");
+        engine
+            .remove_member(
+                project,
+                tracker_core::SyncAccountId::from_bytes(dana_account),
+                &mut tracker_sync::OsRandom,
+                now,
+            )
+            .expect("Dana is removed");
+    }
+    let tasks = dana.ok(&["list", "--project", "YT"]);
+
+    let (code, document) = dana.repair_json();
+
+    assert_eq!(code, Some(0), "{document}");
+    let project = project(&document);
+    assert_eq!(project["outcome"], "removed");
+    assert_eq!(project["envelopes_uploaded"], 0);
+    let text = dana.ok(&["sync", "repair"]);
+    assert!(
+        text.contains("YouTube channel (YT): you were removed from it; nothing to restore"),
+        "{text}"
+    );
+    assert_eq!(
+        dana.ok(&["list", "--project", "YT"]),
+        tasks,
+        "Dana's tasks stay"
     );
 }

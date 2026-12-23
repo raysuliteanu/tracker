@@ -787,6 +787,10 @@ mod shared_repair {
                     outln!("{label} waits for its owner's repair")?;
                     continue;
                 }
+                "removed" => {
+                    outln!("{label}: you were removed from it; nothing to restore")?;
+                    continue;
+                }
                 "stopped" => {
                     let error = project.error.as_deref().unwrap_or("a relay fault");
                     outln!("{label} stopped: {error}")?;
@@ -835,11 +839,34 @@ mod shared_repair {
                 lines.push(done.replace("{}", &count(n, one, many)));
             }
         }
+        if !project.manifests_restored.is_empty() {
+            let epochs: Vec<String> = project
+                .manifests_restored
+                .iter()
+                .map(u32::to_string)
+                .collect();
+            lines.push(format!(
+                "restored the cut manifest of key {} {}",
+                if epochs.len() == 1 { "epoch" } else { "epochs" },
+                epochs.join(", ")
+            ));
+        }
+        if project.removal_continued {
+            lines.push("finished the removal that was in progress".to_owned());
+        }
         if !project.invitations_reposted.is_empty() {
             let people: Vec<String> = project.invitations_reposted.iter().map(who).collect();
             lines.push(format!(
                 "posted {} again, to {}",
                 count(people.len(), "invitation", "invitations"),
+                people.join(", ")
+            ));
+        }
+        if !project.key_updates_reposted.is_empty() {
+            let people: Vec<String> = project.key_updates_reposted.iter().map(who).collect();
+            lines.push(format!(
+                "posted {} again, to {}",
+                count(people.len(), "key update", "key updates"),
                 people.join(", ")
             ));
         }
@@ -874,6 +901,9 @@ mod shared_repair {
             if waiting.invitations > 0 {
                 what.push(count(waiting.invitations, "invitation", "invitations"));
             }
+            if waiting.key_updates > 0 {
+                what.push(count(waiting.key_updates, "key update", "key updates"));
+            }
             lines.push(format!(
                 "waits for {} repair: {}",
                 possessive(&waiting.person),
@@ -888,7 +918,7 @@ mod shared_repair {
         let (waiting, stopped): (Vec<_>, Vec<_>) = repair
             .shared_projects
             .iter()
-            .filter(|project| project.outcome != "repaired")
+            .filter(|project| !matches!(project.outcome.as_str(), "repaired" | "removed"))
             .partition(|project| project.outcome == "waits_for_owner");
         let names = |projects: &[&SharedRepairJson]| {
             projects
@@ -952,6 +982,7 @@ mod shared_repair {
         let (outcome, error) = match &repair.outcome {
             SharedRepairOutcome::Repaired => ("repaired", None),
             SharedRepairOutcome::WaitsForOwner => ("waits_for_owner", None),
+            SharedRepairOutcome::Removed => ("removed", None),
             SharedRepairOutcome::Stopped(error) => ("stopped", Some(error.to_string())),
         };
         SharedRepairJson {
@@ -964,11 +995,18 @@ mod shared_repair {
             outcome: outcome.to_owned(),
             error,
             roster_entries_restored: repair.roster_entries_restored.clone(),
+            manifests_restored: repair.manifests_restored.clone(),
+            removal_continued: repair.removal_continued,
             devices_registered: repair.devices_registered.len(),
             envelopes_uploaded: repair.envelopes_uploaded.len(),
             ops_sealed: repair.ops_sealed.len(),
             invitations_reposted: repair
                 .invitations_reposted
+                .iter()
+                .map(|account| people.get(*account))
+                .collect(),
+            key_updates_reposted: repair
+                .key_updates_reposted
                 .iter()
                 .map(|account| people.get(*account))
                 .collect(),
@@ -995,6 +1033,7 @@ mod shared_repair {
                     person: people.get(waiting.account),
                     envelopes: waiting.envelopes,
                     invitations: waiting.invitations,
+                    key_updates: waiting.key_updates,
                 })
                 .collect(),
         }

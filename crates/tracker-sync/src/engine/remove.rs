@@ -323,6 +323,17 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         Ok(moved)
     }
 
+    /// Step 5 for one own project whose roster holds a removal record with
+    /// no cut, as `tracker sync repair` meets it once the roster is restored.
+    pub(super) fn finish_cut(
+        &mut self,
+        target: &RosterTarget,
+        random: &mut impl SecureRandom,
+    ) -> Result<(), SharingError> {
+        let limit = self.removal_limit()?;
+        self.continue_removal(target, limit, random).map(|_| ())
+    }
+
     /// Steps 2 to 5 for one own project, from where the intent, the keyring
     /// and the roster show the removal is. Before the removal record, whom
     /// to remove is this device's intent, or else the account that the
@@ -680,36 +691,53 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// envelope at the epoch or a later one is verified. One for a removed
     /// recipient is forgotten.
     fn post_key_updates_again(&mut self) -> Result<(), SyncError> {
-        let saved = self.store.outgoing_key_updates()?;
-        if saved.is_empty() {
+        if self.store.outgoing_key_updates()?.is_empty() {
             return Ok(());
         }
         for target in self.synced_roster_targets() {
-            if target.owner != self.account_id {
-                continue;
-            }
-            let chain = self.stored_chain(&target)?;
-            for update in saved
-                .iter()
-                .filter(|update| update.stream == *target.stream.as_bytes())
-            {
-                let recipient =
-                    tracker_proto::SyncAccountId::from_bytes(*update.recipient.as_bytes());
-                // The relay's answer that the recipient is no member is the
-                // same as the roster's.
-                let gone = !chain.is_current_member(&recipient)
-                    || (update.epoch <= chain.epoch()
-                        && !self.post_key_update(&update.key_update)?);
-                if gone {
-                    self.store.forget_key_updates(
-                        target.stream.as_bytes(),
-                        update.recipient,
-                        u32::MAX,
-                    )?;
-                }
+            if target.owner == self.account_id {
+                self.post_saved_key_updates(&target)?;
             }
         }
         Ok(())
+    }
+
+    /// As `post_key_updates_again`, for one own project. Returns the
+    /// recipients it posted to, and those the relay answered as no member:
+    /// since the verified roster lists them, the relay lost their account or
+    /// roster entry, and the key update is kept for their return.
+    pub(super) fn post_saved_key_updates(
+        &mut self,
+        target: &RosterTarget,
+    ) -> Result<
+        (
+            Vec<tracker_core::SyncAccountId>,
+            Vec<tracker_core::SyncAccountId>,
+        ),
+        SyncError,
+    > {
+        let chain = self.stored_chain(target)?;
+        let (mut posted, mut refused) = (Vec::new(), Vec::new());
+        for update in self.store.outgoing_key_updates()? {
+            if update.stream != *target.stream.as_bytes() {
+                continue;
+            }
+            let recipient = tracker_proto::SyncAccountId::from_bytes(*update.recipient.as_bytes());
+            if !chain.is_current_member(&recipient) {
+                self.store.forget_key_updates(
+                    target.stream.as_bytes(),
+                    update.recipient,
+                    u32::MAX,
+                )?;
+            } else if update.epoch <= chain.epoch() {
+                if self.post_key_update(&update.key_update)? {
+                    posted.push(update.recipient);
+                } else {
+                    refused.push(update.recipient);
+                }
+            }
+        }
+        Ok((posted, refused))
     }
 
     /// Step 5: the cut of `epoch`. Builds the manifest from every envelope of

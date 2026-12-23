@@ -887,6 +887,15 @@ themselves. A project that the relay holds nothing of that a member may restore
 prints `waits for its owner's repair`, and nothing is uploaded for it; repair
 then exits with code 5, and running it again after the owner's finishes it.
 
+In a project that has removed someone, the owner's repair also puts back each
+cut manifest (the list of changes that a removal closed) before its cut, and
+posts again the key updates members have not used; a member's repair puts
+back a cut manifest the relay lost. A member whose repair meets a removal the
+owner has not restored, or not finished, waits for the owner's repair; the
+owner's repair finishes a removal that was in progress. On a device of someone
+who was removed, repair prints `you were removed from it; nothing to restore`
+for the project, keeps its tasks and uploads nothing.
+
 #### Restoring a database from a log export
 
 A log export holds every change ([§11](#export-and-import)), so a device can

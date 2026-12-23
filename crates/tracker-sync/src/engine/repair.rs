@@ -1,6 +1,7 @@
 //! `tracker sync repair` with shared projects (docs/sync-wire-protocol.md,
-//! "Repair with shared projects"; docs/sync-encryption.md, "Kept envelopes
-//! and repair"; sharing design §6.6).
+//! "Repair with shared projects" and "Repair with removals";
+//! docs/sync-encryption.md, "Kept envelopes and repair"; sharing design
+//! §6.6; ADR 0019).
 //!
 //! After the steps for the device's own account, each shared project is
 //! repaired on its own: the roster is restored from the stored signed
@@ -12,14 +13,26 @@
 //! be repaired yet is reported and skipped, and the others go on. Everything
 //! is decided again from what the relay holds, so an interrupted repair
 //! resumes by running again.
+//!
+//! With removals, the order follows what the relay accepts. Roster entries
+//! go back in order, and the owner's device puts each cut's manifest just
+//! before the cut, since the relay takes a cut only with its manifest and
+//! only the owner may put one before it. A removal record with no cut,
+//! which the owner's device stopped before, goes back only after the kept
+//! envelopes of the epoch it closes, since from that record until the cut
+//! the relay takes none of them; the owner's device then makes the cut from
+//! what the relay holds. Once the roster is back, any current member puts
+//! back a manifest the relay lost, before envelopes are pushed, so that the
+//! relay takes the envelopes of closed epochs that the manifest lists. A
+//! removed member's repair restores nothing of the project.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tracker_core::{Op, OpId, ProjectId};
 use tracker_crypto::{KemAlgorithm, SecureRandom};
 use tracker_proto::{
-    Device, DeviceId, Envelope, ErrorCode, Info, Push, PushResult, RosterEntry, RosterPull,
-    RosterPush, Sequence, from_json,
+    CutManifest, CutPage, Device, DeviceId, Envelope, EnvelopeDigest, ErrorCode, Info, Push,
+    PushResult, RosterEntry, RosterPull, RosterPush, RosterRecord, Sequence, VERSION, from_json,
 };
 use tracker_store::InvitationStep;
 
@@ -45,11 +58,17 @@ pub struct RepairReport {
 impl RepairReport {
     /// The shared projects that repair skipped: they wait for their owner's
     /// repair, or stopped on a relay fault. `tracker sync repair` exits
-    /// non-zero while there is one.
+    /// non-zero while there is one. A project that removed this account is
+    /// not skipped: there is nothing left to repair in it.
     pub fn skipped(&self) -> Vec<ProjectId> {
         self.projects
             .iter()
-            .filter(|project| !matches!(project.outcome, SharedRepairOutcome::Repaired))
+            .filter(|project| {
+                !matches!(
+                    project.outcome,
+                    SharedRepairOutcome::Repaired | SharedRepairOutcome::Removed
+                )
+            })
             .map(|project| project.project)
             .collect()
     }
@@ -67,6 +86,12 @@ pub struct SharedRepair {
     pub devices_registered: Vec<RegisteredDevice>,
     /// Indexes of roster entries returned to the relay, unchanged.
     pub roster_entries_restored: Vec<u64>,
+    /// Epochs whose verified cut manifest was put back on the relay.
+    pub manifests_restored: Vec<u32>,
+    /// Whether this owner's device finished a removal that had its removal
+    /// record and no cut: it made the cut, after returning the envelopes of
+    /// the closed epoch.
+    pub removal_continued: bool,
     /// Ops whose kept envelope was uploaded unchanged.
     pub envelopes_uploaded: Vec<OpId>,
     /// This account's own ops with no kept envelope, sealed again and
@@ -74,6 +99,9 @@ pub struct SharedRepair {
     pub ops_sealed: Vec<OpId>,
     /// Recipients of invitations not yet accepted, posted again.
     pub invitations_reposted: Vec<Account>,
+    /// Recipients of saved key updates, posted again: only on the owner's
+    /// devices.
+    pub key_updates_reposted: Vec<Account>,
     /// Ops held here whose ID the relay holds with another envelope. The
     /// relay keeps the first; the held op stays here and is not uploaded.
     pub displaced: Vec<DisplacedOp>,
@@ -94,6 +122,9 @@ pub enum SharedRepairOutcome {
     /// or restore: the owner's account, roster or roster signer is gone. It
     /// waits for the owner's repair; nothing was uploaded for it.
     WaitsForOwner,
+    /// The verified roster removed this account: nothing of the project is
+    /// restored or uploaded, and its data stays on this device.
+    Removed,
     /// A relay fault stops the project: a roster entry that conflicts with
     /// a verified one, or a stream that is not authentic.
     Stopped(SyncError),
@@ -126,11 +157,14 @@ pub struct WaitingAccount {
     pub envelopes: usize,
     /// Invitations to the account, not posted.
     pub invitations: usize,
+    /// Key updates to the account, not posted.
+    pub key_updates: usize,
 }
 
 /// Why one project's repair stops before its end.
 enum Halt {
     WaitsForOwner,
+    Removed,
     Sync(SyncError),
 }
 
@@ -220,8 +254,13 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         let targets = self.synced_roster_targets();
         if !targets.is_empty() {
             let info: Info = self.relay.get("/v1/info", None)?;
+            // A member's key of a later epoch, which the owner's repair may
+            // have posted again, so that the stream can be read past it.
+            if self.keyring.encryption_seed(KemAlgorithm::XWing).is_some() {
+                self.apply_key_updates(&mut crate::SharingReport::default(), random)?;
+            }
             for target in targets {
-                let repaired = self.repair_shared(&target, &info, now)?;
+                let repaired = self.repair_shared(&target, &info, random, now)?;
                 report.projects.push(repaired);
             }
         }
@@ -306,6 +345,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         &mut self,
         target: &RosterTarget,
         info: &Info,
+        random: &mut impl SecureRandom,
         now: u64,
     ) -> Result<SharedRepair, SyncError> {
         let mut repair = SharedRepair {
@@ -315,19 +355,23 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             outcome: SharedRepairOutcome::Repaired,
             devices_registered: Vec::new(),
             roster_entries_restored: Vec::new(),
+            manifests_restored: Vec::new(),
+            removal_continued: false,
             envelopes_uploaded: Vec::new(),
             ops_sealed: Vec::new(),
             invitations_reposted: Vec::new(),
+            key_updates_reposted: Vec::new(),
             displaced: Vec::new(),
             unrecoverable: Vec::new(),
             waiting: Vec::new(),
         };
         let mut waiting = BTreeMap::new();
-        let result = self.repair_shared_steps(target, info, now, &mut repair, &mut waiting);
+        let result = self.repair_shared_steps(target, info, random, now, &mut repair, &mut waiting);
         repair.waiting = waiting.into_values().collect();
         match result {
             Ok(()) => {}
             Err(Halt::WaitsForOwner) => repair.outcome = SharedRepairOutcome::WaitsForOwner,
+            Err(Halt::Removed) => repair.outcome = SharedRepairOutcome::Removed,
             Err(Halt::Sync(error)) if error.stops_one_stream() => {
                 repair.outcome = SharedRepairOutcome::Stopped(error);
             }
@@ -340,47 +384,56 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         &mut self,
         target: &RosterTarget,
         info: &Info,
+        random: &mut impl SecureRandom,
         now: u64,
         repair: &mut SharedRepair,
         waiting: &mut BTreeMap<Account, WaitingAccount>,
     ) -> Result<(), Halt> {
-        // Step 1: the roster, which the authorship rules need for the rest.
-        self.restore_roster(target, repair)?;
         let project = target.project;
+        // A removed member's repair restores nothing of the project.
+        if self.is_removed(&project)? {
+            return Err(Halt::Removed);
+        }
+        // Step 1: the roster, which the authorship rules need for the rest.
+        self.restore_roster(target, info, repair)?;
+        if self.is_removed(&project)? {
+            return Err(Halt::Removed);
+        }
+        self.restore_manifests(target, repair)?;
+        // A removal with no cut stalls the closed epoch until the owner's
+        // device makes the cut, from what the relay now holds of it.
+        if self.stored_chain(target)?.uncut_epoch().is_some() {
+            if !repair.is_owner {
+                return Err(Halt::WaitsForOwner);
+            }
+            match self.finish_cut(target, random) {
+                Ok(()) => repair.removal_continued = true,
+                Err(SharingError::Sync(error)) => return Err(error.into()),
+                Err(_) => return Err(SyncError::RemovalInProgress.into()),
+            }
+        }
         let route = self.route(&project).ok_or_else(|| {
             SyncError::Keyring("a shared project's stream is not mapped".to_owned())
         })?;
         let stream = *target.stream.as_bytes();
         let me = Account::from_bytes(*self.account_id.as_bytes());
-        let this_device = tracker_core::DeviceId::from_bytes(*self.device_id.as_bytes());
 
         // Step 2: the devices that signed what this device holds.
-        let mut signers = Vec::new();
-        for (op, _) in self.store.kept_envelopes(&stream)? {
-            if let Some(signer) = self.store.op_signer(op)?
-                && (signer.account, signer.device) != (me, this_device)
-                && !signers.contains(&(signer.account, signer.device))
-            {
-                signers.push((signer.account, signer.device));
-            }
-        }
-        let mut unreachable = HashSet::new();
-        for (account, device) in signers {
-            match self.register_device(account, device)? {
-                Registration::Present => {}
-                Registration::Registered => repair
-                    .devices_registered
-                    .push(RegisteredDevice { account, device }),
-                Registration::Unreachable => {
-                    unreachable.insert((account, device));
-                }
-            }
-        }
+        let unreachable = self.register_signers(target, repair)?;
 
         // The stream, from the start.
         self.store.reset_stream_cursor(&stream)?;
         let mut seen = Seen::default();
-        self.pull_project(project, now, &mut PullReport::default(), Some(&mut seen))?;
+        match self.pull_project(project, now, &mut PullReport::default(), Some(&mut seen)) {
+            Ok(()) => {}
+            // The stream waits at an envelope this device cannot read yet,
+            // for a key update or a cut: what the relay holds after it is
+            // still not returned again.
+            Err(SyncError::Keyring(_) | SyncError::RemovalInProgress) => {
+                seen.ops.extend(self.relay_op_ids(target)?);
+            }
+            Err(error) => return Err(error.into()),
+        }
         repair.displaced.extend(
             seen.conflicts
                 .iter()
@@ -388,48 +441,16 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         );
 
         // Kept envelopes the relay did not return, in log order.
-        let mut ops: Vec<Op> = self
-            .store
-            .all_ops()?
-            .into_iter()
-            .filter(|op| *op.project.as_bytes() == project)
-            .collect();
-        ops.sort_by_key(|op| (op.hlc, op.id));
-        let order: HashMap<OpId, usize> = ops
-            .iter()
-            .enumerate()
-            .map(|(index, op)| (op.id, index))
-            .collect();
-        let mut kept = self
-            .store
-            .kept_envelopes(&stream)?
-            .into_iter()
-            .map(|(op, json)| Ok((op, parse_envelope(&json)?)))
-            .collect::<Result<Vec<(OpId, Envelope)>, SyncError>>()?;
-        kept.sort_by_key(|(op, _)| (order.get(op).copied().unwrap_or(usize::MAX), *op));
-        let mut upload = Vec::new();
-        for (op, envelope) in kept {
-            if seen.ops.contains(envelope.op_id.as_bytes()) {
-                continue;
-            }
-            if let Some(signer) = self.store.op_signer(op)?
-                && unreachable.contains(&(signer.account, signer.device))
-            {
-                wait_for(waiting, signer.account).envelopes += 1;
-                continue;
-            }
-            upload.push((op, envelope));
-        }
-        let path = format!("{}/ops", self.stream_path(&route));
-        let mut rest = upload.as_slice();
-        while !rest.is_empty() {
-            let size = batches(rest, info)
-                .first()
-                .map_or(rest.len(), |batch| batch.len());
-            let (batch, after) = rest.split_at(size);
-            self.upload_kept(target, &path, batch.to_vec(), repair)?;
-            rest = after;
-        }
+        self.upload_missing(
+            target,
+            info,
+            &seen.ops,
+            None,
+            &unreachable,
+            repair,
+            Some(waiting),
+        )?;
+        let ops = self.project_ops(&project)?;
 
         // Ops with no kept envelope: only the owner's devices seal again,
         // and only the account's own ops.
@@ -483,8 +504,224 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
 
         if repair.is_owner {
             self.repost_invitations(target, repair, waiting)?;
+            let (posted, refused) = self.post_saved_key_updates(target)?;
+            repair.key_updates_reposted = posted;
+            for account in refused {
+                wait_for(waiting, account).key_updates += 1;
+            }
         }
         Ok(())
+    }
+
+    /// Registers again the devices, other than this one, that signed the
+    /// envelopes this device keeps for the project. Returns those it cannot
+    /// register: their envelopes wait for their account's own repair.
+    fn register_signers(
+        &mut self,
+        target: &RosterTarget,
+        repair: &mut SharedRepair,
+    ) -> Result<HashSet<(Account, tracker_core::DeviceId)>, Halt> {
+        let me = Account::from_bytes(*self.account_id.as_bytes());
+        let this_device = tracker_core::DeviceId::from_bytes(*self.device_id.as_bytes());
+        let mut signers = Vec::new();
+        for (op, _) in self.store.kept_envelopes(target.stream.as_bytes())? {
+            if let Some(signer) = self.store.op_signer(op)?
+                && (signer.account, signer.device) != (me, this_device)
+                && !signers.contains(&(signer.account, signer.device))
+            {
+                signers.push((signer.account, signer.device));
+            }
+        }
+        let mut unreachable = HashSet::new();
+        for (account, device) in signers {
+            match self.register_device(account, device)? {
+                Registration::Present => {}
+                Registration::Registered => {
+                    let registered = RegisteredDevice { account, device };
+                    if !repair.devices_registered.contains(&registered) {
+                        repair.devices_registered.push(registered);
+                    }
+                }
+                Registration::Unreachable => {
+                    unreachable.insert((account, device));
+                }
+            }
+        }
+        Ok(unreachable)
+    }
+
+    /// The project's ops in the log, in log order.
+    fn project_ops(&self, project: &[u8; 16]) -> Result<Vec<Op>, SyncError> {
+        let mut ops: Vec<Op> = self
+            .store
+            .all_ops()?
+            .into_iter()
+            .filter(|op| op.project.as_bytes() == project)
+            .collect();
+        ops.sort_by_key(|op| (op.hlc, op.id));
+        Ok(ops)
+    }
+
+    /// Uploads unchanged, in log order, the kept envelopes whose wire op ID
+    /// the relay did not return, only those of key epoch `epoch` if one is
+    /// given. One signed by an unreachable device is not sent, and is
+    /// counted for its account in `waiting` if that is given.
+    #[allow(clippy::too_many_arguments)]
+    fn upload_missing(
+        &mut self,
+        target: &RosterTarget,
+        info: &Info,
+        seen: &HashSet<[u8; 32]>,
+        epoch: Option<u32>,
+        unreachable: &HashSet<(Account, tracker_core::DeviceId)>,
+        repair: &mut SharedRepair,
+        mut waiting: Option<&mut BTreeMap<Account, WaitingAccount>>,
+    ) -> Result<(), SyncError> {
+        let route = self.route(&target.project).ok_or_else(|| {
+            SyncError::Keyring("a shared project's stream is not mapped".to_owned())
+        })?;
+        let order: HashMap<OpId, usize> = self
+            .project_ops(&target.project)?
+            .iter()
+            .enumerate()
+            .map(|(index, op)| (op.id, index))
+            .collect();
+        let mut kept = self
+            .store
+            .kept_envelopes(target.stream.as_bytes())?
+            .into_iter()
+            .map(|(op, json)| Ok((op, parse_envelope(&json)?)))
+            .collect::<Result<Vec<(OpId, Envelope)>, SyncError>>()?;
+        kept.sort_by_key(|(op, _)| (order.get(op).copied().unwrap_or(usize::MAX), *op));
+        let mut upload = Vec::new();
+        for (op, envelope) in kept {
+            if seen.contains(envelope.op_id.as_bytes())
+                || epoch.is_some_and(|epoch| envelope.key_epoch != epoch)
+            {
+                continue;
+            }
+            if let Some(signer) = self.store.op_signer(op)?
+                && unreachable.contains(&(signer.account, signer.device))
+            {
+                if let Some(waiting) = waiting.as_deref_mut() {
+                    wait_for(waiting, signer.account).envelopes += 1;
+                }
+                continue;
+            }
+            upload.push((op, envelope));
+        }
+        let path = format!("{}/ops", self.stream_path(&route));
+        let mut rest = upload.as_slice();
+        while !rest.is_empty() {
+            let size = batches(rest, info)
+                .first()
+                .map_or(rest.len(), |batch| batch.len());
+            let (batch, after) = rest.split_at(size);
+            self.upload_kept(target, &path, batch.to_vec(), repair)?;
+            rest = after;
+        }
+        Ok(())
+    }
+
+    /// Before a removal record that this device holds with no cut, and that
+    /// the relay lacks, returns the kept envelopes of the epoch it closes:
+    /// from that record until the cut the relay takes none of them, and the
+    /// cut lists only what the relay holds when the owner's device makes it.
+    fn return_closed_epoch(
+        &mut self,
+        target: &RosterTarget,
+        info: &Info,
+        epoch: u32,
+        repair: &mut SharedRepair,
+    ) -> Result<(), Halt> {
+        let held = self.relay_op_ids(target)?;
+        let unreachable = self.register_signers(target, repair)?;
+        self.upload_missing(target, info, &held, Some(epoch), &unreachable, repair, None)?;
+        Ok(())
+    }
+
+    /// The wire op IDs the project stream holds, read from sequence 0 and
+    /// not verified or applied: only to tell what not to send again.
+    fn relay_op_ids(&self, target: &RosterTarget) -> Result<HashSet<[u8; 32]>, SyncError> {
+        let route = self.route(&target.project).ok_or_else(|| {
+            SyncError::Keyring("a shared project's stream is not mapped".to_owned())
+        })?;
+        let mut held = HashSet::new();
+        let mut cursor = tracker_store::StreamCursor {
+            stream: *target.stream.as_bytes(),
+            kind: tracker_store::StreamKind::Project,
+            seq: 0,
+            op: None,
+        };
+        while let Some(pull) = self.fetch_route_page(&route, &cursor)? {
+            held.extend(
+                pull.entries
+                    .iter()
+                    .map(|entry| *entry.envelope.op_id.as_bytes()),
+            );
+            match pull.entries.last() {
+                Some(last) if last.seq != pull.head => {
+                    cursor.seq = last.seq.get();
+                    cursor.op = Some(*last.envelope.op_id.as_bytes());
+                }
+                _ => break,
+            }
+        }
+        Ok(held)
+    }
+
+    /// Puts back, for each cut of the verified roster, the manifest this
+    /// device verified if the relay lacks it. Only a current member gets
+    /// here, and the relay takes from it only the manifest the cut names.
+    fn restore_manifests(
+        &mut self,
+        target: &RosterTarget,
+        repair: &mut SharedRepair,
+    ) -> Result<(), SyncError> {
+        for cut in self.stored_chain(target)?.cuts() {
+            if repair.manifests_restored.contains(&cut.epoch) {
+                continue;
+            }
+            let path = format!("{}?after=0&limit=1", cut_path(target, cut.epoch));
+            match self.authorized(|token| self.relay.get::<CutPage>(&path, Some(token))) {
+                Ok(_) => {}
+                Err(SyncError::Rejected {
+                    code: ErrorCode::NotFound,
+                    ..
+                }) => {
+                    if self.put_manifest(target, cut.epoch)? {
+                        repair.manifests_restored.push(cut.epoch);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the verified manifest of `epoch` that this device stored, if it
+    /// holds one. Returns whether it did.
+    fn put_manifest(&self, target: &RosterTarget, epoch: u32) -> Result<bool, SyncError> {
+        let Some(digests) =
+            self.store
+                .cut_manifest(target.core_owner(), target.stream.as_bytes(), epoch)?
+        else {
+            return Ok(false);
+        };
+        let manifest = CutManifest {
+            v: VERSION,
+            owner: target.owner,
+            stream: target.stream,
+            epoch,
+            digests: digests
+                .into_iter()
+                .map(EnvelopeDigest::from_bytes)
+                .collect(),
+        };
+        let path = cut_path(target, epoch);
+        let _: serde_json::Value =
+            self.authorized(|token| self.relay.put(&path, &manifest, Some(token)))?;
+        Ok(true)
     }
 
     /// Returns to the relay the verified roster entries it lacks, unchanged
@@ -492,9 +729,16 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// then verifies the roster. A relay entry that differs from a verified
     /// one stops the project; a roster this device may not append to, or an
     /// owner's device it may not register, waits for the owner.
+    ///
+    /// The relay takes a cut only with its manifest stored, and only the
+    /// owner may put one before the cut: so the owner's device puts the
+    /// manifest it verified before each cut, and a member's device whose
+    /// cut the relay refuses waits for the owner. Before a removal record
+    /// with no cut, the envelopes of the epoch it closes go back first.
     fn restore_roster(
         &mut self,
         target: &RosterTarget,
+        info: &Info,
         repair: &mut SharedRepair,
     ) -> Result<(), Halt> {
         let owner = target.core_owner();
@@ -508,6 +752,10 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let uncut = self.stored_chain(target)?.uncut_epoch();
+        let mut returned = false;
+        // The index of a cut the relay refused, to tell a refusal from a race.
+        let mut refused_cut = None;
         let mut attempts = 0;
         'read: while !stored.is_empty() {
             attempts += 1;
@@ -527,8 +775,18 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 .into());
             }
             let missing = stored.get(relayed.len()..).unwrap_or_default();
-            if missing.is_empty() {
+            let Some(next) = missing.first() else {
                 break;
+            };
+            if refused_cut == Some(next.index.get()) {
+                if !repair.is_owner {
+                    return Err(Halt::WaitsForOwner);
+                }
+                return Err(SyncError::RelayFault(format!(
+                    "the relay refuses roster entry {}, a cut this device verified",
+                    next.index
+                ))
+                .into());
             }
             let mut devices: Vec<DeviceId> = Vec::new();
             for entry in missing {
@@ -551,6 +809,25 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             }
             let path = target.path();
             for entry in missing {
+                let record = entry.record().map_err(|_| {
+                    SyncError::InvalidResponse("a stored roster entry is not valid".to_owned())
+                })?;
+                match record {
+                    RosterRecord::Cut { epoch, .. } if repair.is_owner => {
+                        if self.put_manifest(target, epoch)?
+                            && !repair.manifests_restored.contains(&epoch)
+                        {
+                            repair.manifests_restored.push(epoch);
+                        }
+                    }
+                    RosterRecord::Remove { new_epoch, .. }
+                        if !returned && uncut == new_epoch.checked_sub(1) =>
+                    {
+                        self.return_closed_epoch(target, info, new_epoch - 1, repair)?;
+                        returned = true;
+                    }
+                    _ => {}
+                }
                 let if_head = Sequence::new(entry.index.get() - 1).ok_or_else(|| {
                     SyncError::InvalidResponse("a stored roster index is not valid".to_owned())
                 })?;
@@ -570,11 +847,17 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                         )
                         .into());
                     }
-                    // Someone else returned entries meanwhile: read again.
+                    // Someone else returned entries meanwhile, or the relay
+                    // lacks the manifest of this cut: read again.
                     Err(SyncError::Rejected {
                         code: ErrorCode::HeadChanged,
                         ..
-                    }) => continue 'read,
+                    }) => {
+                        if matches!(record, RosterRecord::Cut { .. }) {
+                            refused_cut = Some(entry.index.get());
+                        }
+                        continue 'read;
+                    }
                     // Not in scope: this account is not on what the relay
                     // holds, and the entry does not add it.
                     Err(SyncError::Rejected {
@@ -806,6 +1089,7 @@ fn wait_for(
         account,
         envelopes: 0,
         invitations: 0,
+        key_updates: 0,
     })
 }
 
@@ -814,4 +1098,12 @@ fn sync_error(error: SharingError) -> SyncError {
         SharingError::Sync(error) => error,
         other => SyncError::RelayFault(other.to_string()),
     }
+}
+
+/// The path of the manifest of a cut of the target's stream.
+fn cut_path(target: &RosterTarget, epoch: u32) -> String {
+    format!(
+        "/v1/accounts/{}/streams/{}/cuts/{epoch}",
+        target.owner, target.stream
+    )
 }

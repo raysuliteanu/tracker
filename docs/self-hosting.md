@@ -200,8 +200,13 @@ restores the roster from its signed entries, unchanged, and posts again the
 invitations that were not accepted, so an invitation someone declined can
 reach their other devices again, and the key updates that members have not
 used. If the backup lost a removal's cut and manifest, only the owner's repair
-can put them back; members' repairs wait for it. Each person's repair returns the changes they
-hold, including other people's, unchanged. `tracker sync repair --relay`
+can put them back; members' repairs wait for it. A manifest lost while its cut
+stayed is put back by the repair of any current member. If the backup lost a
+removal that the owner's device had not finished, the owner's repair returns
+the changes of the closed key epoch first, then the removal, and finishes it.
+Each person's repair returns the changes they hold, including other people's,
+unchanged; of a closed key epoch the relay takes only those its manifest lists.
+A removed person's repair restores nothing of that project. `tracker sync repair --relay`
 refuses to move a store that holds a shared project to another relay. To move
 such a relay to another host, move its database and keep its
 `TRACKER_SERVER_ORIGIN`.

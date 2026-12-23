@@ -785,12 +785,19 @@ pub struct SharedRepairJson {
     /// Whether this account owns the project.
     pub owner: bool,
     /// `repaired`; `waits_for_owner`, when the relay holds nothing of the
-    /// project that this device may restore, and nothing was uploaded; or
-    /// `stopped`, on a relay fault named in `error`.
+    /// project that this device may restore, or a removal waits for the
+    /// owner's repair, and nothing was uploaded; `removed`, when the project
+    /// removed this account, so nothing of it was restored; or `stopped`, on
+    /// a relay fault named in `error`.
     pub outcome: String,
     pub error: Option<String>,
     /// Indexes of roster entries returned to the relay, unchanged.
     pub roster_entries_restored: Vec<u64>,
+    /// Key epochs whose cut manifest was put back on the relay.
+    pub manifests_restored: Vec<u32>,
+    /// Whether this owner's device finished a removal whose cut was
+    /// missing, after returning the changes of the epoch it closes.
+    pub removal_continued: bool,
     /// Devices the relay had forgotten, registered again.
     pub devices_registered: usize,
     /// Changes uploaded as their kept envelopes, unchanged.
@@ -800,13 +807,17 @@ pub struct SharedRepairJson {
     pub ops_sealed: usize,
     /// People whose invitations, not accepted yet, were posted again.
     pub invitations_reposted: Vec<RepairPersonJson>,
+    /// People whose key updates, after a removal, were posted again: only on
+    /// the owner's devices.
+    pub key_updates_reposted: Vec<RepairPersonJson>,
     /// Changes held here whose ID the relay holds with another envelope;
     /// `person` signed the relay's.
     pub displaced: Vec<RepairOpJson>,
     /// Changes this device can neither upload nor seal; `person` is their
     /// stored signer.
     pub unrecoverable: Vec<RepairOpJson>,
-    /// People whose changes and invitations wait for their own repair.
+    /// People whose changes, invitations and key updates wait for their own
+    /// repair.
     pub waiting: Vec<RepairWaitingJson>,
 }
 
@@ -837,6 +848,8 @@ pub struct RepairWaitingJson {
     pub envelopes: usize,
     /// Invitations to them, not posted.
     pub invitations: usize,
+    /// Key updates to them, not posted.
+    pub key_updates: usize,
 }
 
 pub fn document_schema() -> schemars::Schema {
