@@ -19,3 +19,4 @@
 | [0015](0015-share-codes-identify-people.md) | Identify people by share code, not by email | accepted |
 | [0016](0016-owner-signed-roster-and-envelope-authorship.md) | Keep membership in an owner-signed roster and prove authorship with the envelope signature | accepted |
 | [0017](0017-one-hybrid-encryption-key-per-account.md) | Give each account one hybrid encryption key, using X-Wing | accepted |
+| [0018](0018-text-accepted-in-names-titles-and-labels.md) | Say which text names, titles and labels accept | proposed |
