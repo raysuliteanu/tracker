@@ -220,8 +220,10 @@ notifications and prompts. It never runs them as commands, and no modeline
 in a task's notes takes effect in a window the plugin opens.
 
 `:Tracker assign` without a person lists the task's project's people: you,
-the owner, and who has not accepted or has left. When two people have the
-same name, the plugin names the one you chose by their share code.
+the owner, and who has not accepted or has left. People the owner removed
+are not listed, since a task cannot be assigned to them, but lists still name
+them on the tasks they had. When two people have the same name, the plugin
+names the one you chose by their share code.
 
 The view of a task in a shared project also says who made it ("Made by:").
 

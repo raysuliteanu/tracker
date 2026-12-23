@@ -152,6 +152,27 @@ fn a_roster_with_removals_cuts_and_an_account_added_again_round_trips() {
 }
 
 #[test]
+fn a_removal_waits_for_its_cut_until_the_roster_holds_it() {
+    let (_home, store) = store();
+    store.replace_shared_projects(&[joined()]).expect("shared");
+    let entries = history();
+    store
+        .commit_roster_entries(OWNER, &STREAM, &entries[..3])
+        .expect("members");
+    assert!(store.removals_without_cut().expect("none").is_empty());
+
+    store
+        .commit_roster_entries(OWNER, &STREAM, &entries[3..4])
+        .expect("removal");
+    assert_eq!(store.removals_without_cut().expect("waiting"), [PROJECT]);
+
+    store
+        .commit_roster_entries(OWNER, &STREAM, &entries[4..5])
+        .expect("cut");
+    assert!(store.removals_without_cut().expect("cut").is_empty());
+}
+
+#[test]
 fn removals_and_additions_that_the_roster_cannot_hold_are_refused() {
     let (_home, store) = store();
     store

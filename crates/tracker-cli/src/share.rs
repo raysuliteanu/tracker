@@ -1,7 +1,8 @@
 //! `tracker share`: inviting a person to a project, answering invitations,
 //! the people of a shared project, and leaving and rejoining one (sharing
-//! design §6.2). Every command talks to the relay, except `members` and
-//! `alias`, which read only the store.
+//! design §6.2), and removing a person from one (sharing phase 2 design
+//! §7). Every command talks to the relay, except `members` and `alias`,
+//! which read only the store.
 
 use anyhow::Context as _;
 use tracker_core::ProjectId;
@@ -18,7 +19,7 @@ use crate::{
     error::AppError,
     output::{
         InvitationsJson, InvitedJson, JoinedJson, MemberJson, MembersJson, ReceivedInvitationJson,
-        ResultData, SentInvitationJson,
+        RemovedJson, ResultData, SentInvitationJson,
     },
     people,
 };
@@ -26,7 +27,9 @@ use crate::{
 /// Printed by `share id` and `share invite` (sharing design §6.10).
 const UPGRADE: &str = "Upgrade Tracker on all of your devices before sharing: an older version stops syncing a shared project until it is upgraded.";
 const WHOLE_PROJECT: &str = "They will be able to read the whole project, including its history.";
-const NO_WITHDRAWAL: &str = "An invitation cannot be withdrawn in this version.";
+const WITHDRAWAL: &str = "tracker share remove withdraws an invitation.";
+/// Printed by `share remove` (sharing phase 2 design §5.9).
+const REMOVE_UPGRADE: &str = "Everyone in the project must upgrade Tracker on all of their devices: an older version stops syncing the project after a removal until it is upgraded.";
 /// Shown for a name another account left empty.
 const NO_NAME: &str = "(no name)";
 
@@ -38,6 +41,7 @@ pub fn command(command: ShareCommand, json: bool) -> anyhow::Result<()> {
         ShareCommand::Accept(args) => accept(args, json),
         ShareCommand::Decline { number } => decline(number, json),
         ShareCommand::Members { project } => members(&project, json),
+        ShareCommand::Remove { project, person } => remove(&project, &person, json),
         ShareCommand::Leave { project } => leave(&project, json),
         ShareCommand::Rejoin { project } => rejoin(&project, json),
         ShareCommand::Alias { project, alias } => change_alias(&project, alias.as_deref(), json),
@@ -217,7 +221,7 @@ fn invite(project: &str, code: &str, json: bool) -> anyhow::Result<()> {
         )
         .into());
     }
-    refuse_if_joined(&session, project)?;
+    refuse_if_joined(&session, project, "invite")?;
     let outcome = session.engine(|engine| {
         engine
             .invite(project, &code, Some(&name), &mut OsRandom, now_ms()?)
@@ -226,7 +230,7 @@ fn invite(project: &str, code: &str, json: bool) -> anyhow::Result<()> {
     let (project_name, key) = session.project_name(project)?;
     let warnings = vec![
         WHOLE_PROJECT.to_owned(),
-        NO_WITHDRAWAL.to_owned(),
+        WITHDRAWAL.to_owned(),
         UPGRADE.to_owned(),
     ];
     if json {
@@ -256,8 +260,9 @@ fn invite(project: &str, code: &str, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Only the owner of a project can invite; a member is told who that is.
-fn refuse_if_joined(session: &Session, project: ProjectId) -> anyhow::Result<()> {
+/// Only the owner of a project can invite or remove; a member is told who
+/// that is.
+fn refuse_if_joined(session: &Session, project: ProjectId, what: &str) -> anyhow::Result<()> {
     let joined = session
         .context
         .store
@@ -284,7 +289,7 @@ fn refuse_if_joined(session: &Session, project: ProjectId) -> anyhow::Result<()>
         })
         .unwrap_or_else(|| (project.to_string(), "its owner".to_owned()));
     Err(AppError::conflict(format!(
-        "{name} is shared with you by {owner}; only its owner can invite"
+        "{name} is shared with you by {owner}; only its owner can {what}"
     ))
     .into())
 }
@@ -586,7 +591,9 @@ fn members(project: &str, json: bool) -> anyhow::Result<()> {
         .filter(|person| person.project == project)
         .map(|person| {
             let said = view.people.get(&(project, person.person));
-            MemberJson {
+            let removed = said.is_some_and(|said| said.removed)
+                || roster_removed(&context, project, person.account)?;
+            Ok(MemberJson {
                 person: person.person.to_string(),
                 name: said.and_then(|said| said.name.clone()),
                 share_code: tracker_sync::share_code(person.account).to_string(),
@@ -594,6 +601,8 @@ fn members(project: &str, json: bool) -> anyhow::Result<()> {
                 owner: person.is_owner,
                 state: if person.is_owner {
                     "owner"
+                } else if removed {
+                    "removed"
                 } else if said.is_some_and(|said| said.left) {
                     "left"
                 } else if said.is_some_and(|said| said.accepted.is_some()) {
@@ -602,9 +611,9 @@ fn members(project: &str, json: bool) -> anyhow::Result<()> {
                     "invited"
                 }
                 .to_owned(),
-            }
+            })
         })
-        .collect();
+        .collect::<anyhow::Result<_>>()?;
     if json {
         return print_json(ResultData::Members(MembersJson {
             project: project.to_string(),
@@ -654,6 +663,174 @@ fn members(project: &str, json: bool) -> anyhow::Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// Whether the project's verified roster removed the account and has not
+/// added it again. It says so before the owner's `member.remove` arrives,
+/// and on the removed person's own device, where it never does.
+fn roster_removed(
+    context: &Context,
+    project: ProjectId,
+    account: tracker_core::SyncAccountId,
+) -> anyhow::Result<bool> {
+    let Some(shared) = context
+        .store
+        .shared_projects()?
+        .into_iter()
+        .find(|shared| shared.project == project)
+    else {
+        return Ok(false);
+    };
+    Ok(context
+        .store
+        .membership(shared.owner, &shared.stream, account)?
+        .last()
+        .is_some_and(|range| range.last.is_some()))
+}
+
+/// Removes a person from one of my shared projects, or withdraws their
+/// invitation (sharing phase 2 design §7). It never prompts.
+fn remove(project: &str, person: &str, json: bool) -> anyhow::Result<()> {
+    let mut session = Session::open()?;
+    let project = session.project(project)?;
+    refuse_if_joined(&session, project, "remove people")?;
+    let (project_name, key) = session.project_name(project)?;
+    let named = shell_word(key.as_deref().unwrap_or(&project_name));
+    let view = session.context.view()?;
+    let me = session.context.identity()?;
+    let codes = session.context.share_codes()?;
+    let id = people::find_person(&view, &me, &codes, Some(project), person)?;
+    if me.is_me(id) {
+        return Err(remove_error(
+            SharingError::RemoveOwner,
+            "",
+            &project_name,
+            &named,
+        ));
+    }
+    let who = people::person_name(&view, &me, &codes, project, id);
+    let listed = session
+        .context
+        .store
+        .shared_people()?
+        .into_iter()
+        .find(|listed| listed.project == project && listed.person == id)
+        .ok_or_else(|| remove_error(SharingError::NotAMember, &who, &project_name, &named))?;
+    let said = view.people.get(&(project, id));
+    if said.is_some_and(|said| said.removed)
+        || roster_removed(&session.context, project, listed.account)?
+    {
+        // Done already, as the people list shows. A removal begun on another
+        // device and not finished is finished by a sync, as asking again
+        // means.
+        let unfinished = said.is_none_or(|said| !said.removed)
+            || session
+                .context
+                .store
+                .removals_without_cut()?
+                .contains(&project);
+        if unfinished {
+            session.sync()?;
+        }
+        let message = format!("{who} was already removed from {project_name}");
+        if json {
+            return print_json(ResultData::Message {
+                message,
+                repair: None,
+            });
+        }
+        outln!("{message}.")?;
+        return Ok(());
+    }
+    let invitation = said.is_none_or(|said| said.accepted.is_none());
+    let name = said.and_then(|said| said.name.clone());
+    let outcome = session.engine(|engine| {
+        engine
+            .remove_member(project, listed.account, &mut OsRandom, now_ms()?)
+            .map_err(|error| remove_error(error, &who, &project_name, &named))
+    })?;
+    let mut warnings = Vec::new();
+    if let Some(step) = outcome.waiting {
+        warnings.push(format!(
+            "Removing {who} from {} is not finished: the relay could not be reached.",
+            with_key(&project_name, key.as_deref())
+        ));
+        if step < tracker_sync::RemovalStep::RemovalAppended {
+            warnings.push(format!("Until it is, {who} can still read the project."));
+        }
+        warnings.push(
+            "The next sync finishes it: run tracker sync now once the relay can be reached; until then tracker doctor lists it."
+                .to_owned(),
+        );
+    }
+    warnings.push(REMOVE_UPGRADE.to_owned());
+    if json {
+        return print_json(ResultData::Removed(RemovedJson {
+            project: project.to_string(),
+            project_name,
+            key,
+            person: id.to_string(),
+            name,
+            share_code: tracker_sync::share_code(listed.account).to_string(),
+            invitation,
+            complete: outcome.waiting.is_none(),
+            unassigned: outcome.unassigned,
+            key_updates: outcome.key_updates,
+            warnings,
+        }));
+    }
+    let shown = with_key(&project_name, key.as_deref());
+    if outcome.waiting.is_none() {
+        if invitation {
+            outln!("Withdrew the invitation of {who} to {shown}.")?;
+        } else {
+            outln!("Removed {who} from {shown}.")?;
+        }
+        outln!(
+            "{who} keeps what they already received, and can read nothing written from now on."
+        )?;
+        match outcome.unassigned {
+            0 => outln!("No open tasks were assigned to {who}.")?,
+            1 => outln!("1 open task that was assigned to {who} is now unassigned.")?,
+            n => outln!("{n} open tasks that were assigned to {who} are now unassigned.")?,
+        }
+        outln!(
+            "Sent the project's new key to {}.",
+            count(outcome.key_updates, "person", "people")
+        )?;
+    }
+    for warning in warnings {
+        outln!("{warning}")?;
+    }
+    Ok(())
+}
+
+/// A refused removal, naming the person and the project. Nothing was
+/// removed.
+fn remove_error(error: SharingError, who: &str, project: &str, named: &str) -> anyhow::Error {
+    match error {
+        SharingError::RemoveOwner => AppError::conflict(format!(
+            "you cannot remove yourself from {project}, which you own"
+        ))
+        .into(),
+        SharingError::NotAMember => AppError::conflict(format!(
+            "{who} is not among the people of {project} now; tracker share members {named} lists them"
+        ))
+        .into(),
+        SharingError::RemovalInProgress => AppError::conflict(format!(
+            "removing someone from {project} is not finished yet; run tracker sync now to finish it, then try again"
+        ))
+        .into(),
+        SharingError::RemovalSuperseded => AppError::conflict(format!(
+            "another of your devices changed the people of {project} first, so nobody was removed; check tracker share members {named}, then try again"
+        ))
+        .into(),
+        SharingError::ManifestTooLarge { count, limit } => AppError::conflict(format!(
+            "{project} has {count} changes since it was shared or since someone was last removed, more than the {limit} the relay accepts for a removal; ask whoever runs the relay to raise TRACKER_SERVER_MAX_CUT_DIGESTS"
+        ))
+        .into(),
+        error => sharing_error(error),
+    }
 }
 
 fn leave(project: &str, json: bool) -> anyhow::Result<()> {
@@ -843,14 +1020,21 @@ fn sharing_error(error: SharingError) -> anyhow::Error {
             "the project is shared with you by its owner; only its owner can invite",
         )
         .into(),
-        SharingError::RelayWithoutRemoval => AppError::Sync(error.to_string()).into(),
-        SharingError::RemoveNotOwner
-        | SharingError::RemoveOwner
+        SharingError::RelayWithoutRemoval => AppError::Sync(
+            "the relay does not support removing people; whoever runs it must upgrade it first"
+                .to_owned(),
+        )
+        .into(),
+        SharingError::RemoveNotOwner => AppError::conflict(
+            "the project is shared with you by its owner; only its owner can remove people",
+        )
+        .into(),
+        SharingError::RemoveOwner
         | SharingError::NotAMember
         | SharingError::RemovalSuperseded
         | SharingError::ManifestTooLarge { .. } => AppError::conflict(error.to_string()).into(),
         SharingError::RemovalInProgress => AppError::conflict(
-            "a removal from this project is not finished; run tracker sync to finish it, then try again",
+            "removing someone from this project is not finished yet; run tracker sync now to finish it, then try again",
         )
         .into(),
         SharingError::RemovalBegun { account, name } => AppError::conflict(format!(

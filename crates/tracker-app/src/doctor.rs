@@ -461,9 +461,15 @@ fn ago(ms: u64) -> String {
 }
 
 /// Sharing as the store last synced it: the display name, shared projects
-/// that need something done, and invitations that wait for an answer. Only
-/// the names of shared projects with a problem are shown.
-pub fn sharing(local: &Local, checks: &mut Vec<Check>) {
+/// that need something done, as a removal that is not finished or the
+/// projects in `waiting_for_keys`, which lack the new key after a removal,
+/// and invitations that wait for an answer. Only the names of shared
+/// projects with a problem are shown.
+pub fn sharing(
+    local: &Local,
+    waiting_for_keys: &[tracker_core::ProjectId],
+    checks: &mut Vec<Check>,
+) {
     let Some(store) = &local.store else {
         return;
     };
@@ -476,9 +482,14 @@ pub fn sharing(local: &Local, checks: &mut Vec<Check>) {
         let outgoing = store.outgoing_invitations()?;
         let view = store.load_summary()?;
         let me = store.local_identity()?.map(|(account, _)| account);
-        Ok((shared, incoming, outgoing, view, me))
+        let removals = store.outgoing_removals()?;
+        let uncut = store.removals_without_cut()?;
+        let removed = store.removed_projects()?;
+        Ok((
+            shared, incoming, outgoing, view, me, removals, uncut, removed,
+        ))
     };
-    let (shared, incoming, outgoing, view, me) = match read() {
+    let (shared, incoming, outgoing, view, me, removals, uncut, removed) = match read() {
         Ok(read) => read,
         Err(error) => {
             checks.push(Check::fail(
@@ -548,6 +559,65 @@ pub fn sharing(local: &Local, checks: &mut Vec<Check>) {
             }
             SharedRole::Own => {}
         }
+    }
+    for removal in &removals {
+        let person = view
+            .people
+            .get(&(removal.project, removal.person))
+            .and_then(|person| person.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "a person".to_owned());
+        attention.push(
+            Check::warn(
+                "shared project",
+                format!(
+                    "removing {person} from {} is not finished on this device",
+                    name(removal.project)
+                ),
+            )
+            .fix("tracker sync now"),
+        );
+    }
+    for project in &uncut {
+        let here = removals.iter().any(|removal| removal.project == *project);
+        let me_removed = removed.iter().any(|removed| removed.project == *project);
+        if here || me_removed {
+            continue;
+        }
+        let own = shared
+            .iter()
+            .any(|shared| shared.project == *project && shared.role == SharedRole::Own);
+        attention.push(if own {
+            Check::warn(
+                "shared project",
+                format!(
+                    "removing a person from {} is not finished",
+                    name(*project)
+                ),
+            )
+            .fix("tracker sync now")
+        } else {
+            Check::warn(
+                "shared project",
+                format!(
+                    "{}: its owner's removal of a person is not finished; its changes wait until the owner's device finishes it",
+                    name(*project)
+                ),
+            )
+            .fix("ask the owner to run tracker sync now; this device catches up at its next sync")
+        });
+    }
+    for project in waiting_for_keys {
+        attention.push(
+            Check::warn(
+                "shared project",
+                format!(
+                    "{} waits for the new key from its owner, after a person was removed",
+                    name(*project)
+                ),
+            )
+            .fix("ask the owner to run tracker sync now, then run tracker sync now here"),
+        );
     }
     for invitation in &outgoing {
         if invitation.step < InvitationStep::Posted {

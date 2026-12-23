@@ -655,7 +655,7 @@ and the other way round.
 | `sign-in` | The relay accepts this device |
 | `daemon` | The daemon runs, is this version, and starts at login |
 | `last sync` | When sync last succeeded, and how many changes wait to be sent; also `held changes`, `rejected` and `newer changes` when there are any ([§9](#when-sync-needs-attention)) |
-| `display name`, `shared project`, `sharing`, `invitations` | A name is set when you have shared projects; shared projects that need something done, by name; invitations that wait for an answer ([§10](#10-sharing-a-project)) |
+| `display name`, `shared project`, `sharing`, `invitations` | A name is set when you have shared projects; shared projects that need something done, by name, such as a removal that is not finished or a project waiting for its owner's new key; invitations that wait for an answer ([§10](#10-sharing-a-project)) |
 | `completions` | Each shell completion script saved where [Shell completions](#shell-completions) puts it (`~/.zsh/completions/_tracker`, `~/.zfunc/_tracker`, `~/.local/share/bash-completion/completions/tracker`, `~/.config/fish/completions/tracker.fish`, or under `XDG_DATA_HOME` and `XDG_CONFIG_HOME` when set) is what this version generates. One that is not is a warning, with the command that rewrites it; when there is none in those places the line is `skip` |
 
 Only `relay` and `sign-in` contact the relay, each request with a five-second
@@ -996,7 +996,7 @@ tracker share id
 tracker share invite youtube tracker-share-1-4k2m9-...-x7q
 #   Invited tracker-share-1-4k2m9-a7c3d… to YouTube channel (YT).
 #   They will be able to read the whole project, including its history.
-#   An invitation cannot be withdrawn in this version.
+#   tracker share remove withdraws an invitation.
 ```
 
 The person must have run `tracker share id` with this relay; otherwise
@@ -1077,7 +1077,7 @@ instead of asking for a new value. To name its tasks by another key on this
 device only, give it an alias with `tracker share alias` (above).
 
 `tracker share members youtube` lists the project's people: the owner, who has
-not accepted yet, and who left. Like the people that lists and `assign` name,
+not accepted yet, who left, and who was removed. Like the people that lists and `assign` name,
 it reads only your store, as this device last synced: it never contacts the
 relay or waits for a sync. `tracker sync now`, or the sync daemon, brings in
 whoever accepted since. With `--json`, `project` and `project list` say of each
@@ -1088,6 +1088,7 @@ project whether it is `shared`, your `role` (`owner` or `member`) and how many
 Ray (me, owner)  tracker-share-1-9d0c1-a2b3c…  owner
 Dana             tracker-share-1-4k2m9-a7c3d…  accepted
 (no name yet)    tracker-share-1-p5r7t-k3m8n…  invited, not accepted
+Lee              tracker-share-1-x2w4q-b6n8m…  removed
 ```
 
 ### Leaving
@@ -1105,6 +1106,61 @@ when you select it. Changes you make to it wait
 until you rejoin. Leaving revokes nothing: you stay among the project's people,
 and `share rejoin` needs no new invitation.
 
+### Removing a person
+
+The owner can remove a person from the project, and withdraw an invitation
+that was not accepted the same way. Name the person as `share members` shows
+them: by name, or by a share code prefix for someone who has no name yet.
+
+```sh
+tracker share remove youtube dana
+#   Removed Dana from YouTube channel (YT).
+#   Dana keeps what they already received, and can read nothing written from now on.
+#   2 open tasks that were assigned to Dana are now unassigned.
+#   Sent the project's new key to 1 person.
+```
+
+The project gets a new key, sent to everyone else in it, so nothing written
+from now on reaches the removed person. They keep what their devices already
+received, history included: removing someone cannot take that back. Their
+pending, active and waiting tasks become unassigned; done and cancelled ones
+keep them as assignee, so the history stays accurate. Their earlier changes
+stay in the project and in everyone's activity log, which says "removed Dana
+from the project". A task cannot be assigned to a removed person. If a device
+that had not synced the removal yet assigned one to them, it stays assigned
+until you unassign it. Inviting them again later works as any invitation.
+
+On the removed person's devices, the next command after a sync says once:
+
+```text
+warning: you were removed from YouTube channel by Ray; its tasks stay on this device and no longer sync
+```
+
+It also says how many changes made there were never sent; they stay on that
+device only. The project stays in their store, left out of `next` and `list`
+unless they name it with `--project`; `project list` marks it `[removed]`, and
+the terminal UI shows it as it shows a project they left.
+
+Removing needs the relay to support it; if it does not, `share remove` fails
+with exit code 5 and changes nothing. **Everyone in the project must upgrade
+first**, on all of their devices: an older version of Tracker stops syncing
+the project after a removal until it is upgraded. `share remove` reminds you.
+The relay also limits how many changes a project may have gathered since it
+was shared, or since someone was last removed; above it, `share remove` fails
+with exit code 4 and names the setting that whoever runs the relay can raise.
+
+If the relay cannot be reached partway, `share remove` says the removal is
+not finished, and whether the person can still read the project until it is.
+The next sync finishes it, on any of your devices once it got far enough;
+until then every command's warning line and `tracker doctor` say it. While a
+removal from the project that was begun, on this or another of your devices,
+is not finished, `share remove` refuses to remove anyone else, with exit code
+4, and names the person whose removal is unfinished; run `tracker sync now` to
+finish it, then try again. Naming the person whose removal is unfinished
+finishes it, and `share remove` says they were already removed. The other people's devices need
+nothing done: they pick up the new key at their next sync, and a project that
+waits for it or for your device to finish shows in their `tracker doctor`.
+
 ### What other people can see
 
 The people of a shared project read everything in it, including its whole
@@ -1119,7 +1175,6 @@ says what a member can and cannot do.
 
 ### Not possible in this version
 
-- Removing a person from a project, or withdrawing an invitation.
 - Sharing with someone whose account is on another relay. While a store holds
   a shared project, `tracker sync repair --relay` refuses to move it, with
   exit code 4, and names the projects.
@@ -1136,7 +1191,7 @@ people are, and the phrase is what makes a device one of them.
 | What was lost | What happens to the shared project | What to do |
 | --- | --- | --- |
 | One of your devices, as owner or member | Nothing for the others; they keep syncing | Join a new device with your phrase ([§9](#recovery)). Your shared projects come back with the rest |
-| All of the owner's devices; the owner has the phrase | Everyone else keeps reading and editing. Nobody can be invited until the owner is back | The owner joins a new device with the phrase |
+| All of the owner's devices; the owner has the phrase | Everyone else keeps reading and editing. Nobody can be invited or removed until the owner is back | The owner joins a new device with the phrase |
 | The owner's phrase; one of the owner's devices still works | Nothing changes while that device works | Keep that device safe and backed up. Starting over ([§9](#recovery)) makes a new account, which does not own the project |
 | The owner's phrase and all of the owner's devices | Everyone else keeps reading and editing what they have. The project's people can never change again | Nothing can restore the owner |
 | The relay's data | Sync stops for the project until it is repaired | Everyone runs `tracker sync repair`, the owner first ([§9](#recovery)) |
@@ -1157,16 +1212,21 @@ exit codes ([§12](#output-errors-and-exit-codes)):
 | Code | Examples |
 | --- | --- |
 | 2 | Sync is not enabled; no name is set; not a share code, or your own; `accept` without `--from` from an unknown sender |
-| 3 | No such project or invitation; no account with that share code on this relay |
-| 4 | Sharing the Inbox; inviting to, renaming, archiving, or changing the ranking mode or key of a project someone else owns; an invitation from another code than `--from`, or one that cannot be accepted; leaving your own project |
-| 5 | The relay cannot be reached, does not support sharing, or is at fault |
+| 3 | No such project, invitation or person among the project's people; no account with that share code on this relay |
+| 4 | Sharing the Inbox; inviting to, removing people from, renaming, archiving, or changing the ranking mode or key of a project someone else owns; an invitation from another code than `--from`, or one that cannot be accepted; leaving your own project; removing yourself; a removal while another from the project, begun on this or another of your devices, is not finished; a project with more changes than the relay accepts for a removal |
+| 5 | The relay cannot be reached, does not support sharing or removing people, or is at fault |
 
 Every command's warning line ([§9](#when-sync-needs-attention)) also says
 when an invitation waits for an answer, and when a project shared with you
 does not show your name yet, as after `share accept` was interrupted; the next
-sync, `tracker sync now` or the daemon's, says it once a name is set. A
+sync, `tracker sync now` or the daemon's, says it once a name is set. It also
+says when a removal you started is not finished, and, once, that you were
+removed from a project. A
 problem with a project's people list on the relay, and records from a newer
-version of Tracker, show as `warning: sync is failing`. So does a change
+version of Tracker, show as `warning: sync is failing`. So does a project
+shared with you that waits for its owner's new key after a removal, or for the
+owner's device to finish one; it syncs again by itself once the owner's
+device has synced. So does a change
 to a shared project that only its owner may make, such as one an older version
 of Tracker let you write: it is never sent, and shows on this device only. The
 warning says so once, and the next sync clears it. Ask the owner to make the

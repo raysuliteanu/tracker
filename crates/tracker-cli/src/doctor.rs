@@ -50,7 +50,14 @@ pub fn checks(offline: bool) -> Report {
             &mut checks,
         );
         #[cfg(feature = "sharing")]
-        tracker_app::doctor::sharing(&local, &mut checks);
+        {
+            let waiting = if keys {
+                sync_checks::waiting_for_keys(&local)
+            } else {
+                Vec::new()
+            };
+            tracker_app::doctor::sharing(&local, &waiting, &mut checks);
+        }
     }
     #[cfg(not(feature = "sync"))]
     {
@@ -350,6 +357,37 @@ mod sync_checks {
                 false
             }
         }
+    }
+
+    /// The shared projects that lack the new key after a removal, as the
+    /// keyring this device last synced shows them. It reads the keyring with
+    /// the device keys and never contacts the relay; empty if it cannot, as
+    /// while a sync runs.
+    #[cfg(feature = "sharing")]
+    pub(super) fn waiting_for_keys(local: &Local) -> Vec<tracker_core::ProjectId> {
+        let (Some(paths), Some(enrollment)) = (&local.paths, &local.enrollment) else {
+            return Vec::new();
+        };
+        if enrollment.state != EnrollmentState::Enrolled {
+            return Vec::new();
+        }
+        let Ok(Some(mut store)) = tracker_store::Store::peek(paths.database()) else {
+            return Vec::new();
+        };
+        let Ok(origin) = enrollment.relay.parse::<Origin>() else {
+            return Vec::new();
+        };
+        let Ok(transport) = HttpTransport::with_timeout(origin.as_str(), RELAY_TIMEOUT) else {
+            return Vec::new();
+        };
+        let backend = enrollment
+            .secret_backend
+            .parse::<SecretBackend>()
+            .unwrap_or(SecretBackend::File);
+        let secrets = crate::sync::secret_store(paths, backend);
+        tracker_sync::SyncEngine::open(&mut store, &transport, secrets.as_ref())
+            .and_then(|engine| engine.waiting_for_keys())
+            .unwrap_or_default()
     }
 
     /// Whether the relay answers, over a trusted connection, in this

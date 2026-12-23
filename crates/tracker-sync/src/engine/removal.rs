@@ -535,7 +535,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
 
     /// Shared projects, joined and not left or removed, whose keyring lacks
     /// the key of the roster epoch: a key update has not arrived.
-    pub(super) fn waiting_for_keys(&self) -> Result<Vec<ProjectId>, SyncError> {
+    pub fn waiting_for_keys(&self) -> Result<Vec<ProjectId>, SyncError> {
         let mut waiting = Vec::new();
         for target in self.synced_roster_targets() {
             if target.owner == self.account_id || self.is_removed(&target.project)? {

@@ -267,7 +267,10 @@ fn ray_shares_a_project_with_dana_and_both_work_in_it() {
         invite.contains("read the whole project, including its history"),
         "{invite}"
     );
-    assert!(invite.contains("cannot be withdrawn"), "{invite}");
+    assert!(
+        invite.contains("tracker share remove withdraws"),
+        "{invite}"
+    );
 
     let invites = dana.ok(&["share", "invites"]);
     assert!(invites.contains("YouTube channel"), "{invites}");

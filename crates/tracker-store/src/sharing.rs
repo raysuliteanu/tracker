@@ -713,6 +713,25 @@ impl Store {
         Ok(())
     }
 
+    /// The shared projects whose verified roster holds a removal and not yet
+    /// the cut of the epoch it closed, in project order: a removal that the
+    /// owner's device has not finished, as doctor reports it.
+    pub fn removals_without_cut(&self) -> Result<Vec<ProjectId>, Error> {
+        let mut statement = self.connection().prepare(
+            "SELECT DISTINCT p.project FROM sync_shared_projects p
+             JOIN sync_roster_removals r ON r.owner = p.owner AND r.stream = p.stream
+             JOIN sync_roster_entries e
+               ON e.owner = r.owner AND e.stream = r.stream AND e.idx = r.idx
+             WHERE NOT EXISTS (SELECT 1 FROM sync_roster_cuts c
+                               WHERE c.owner = r.owner AND c.stream = r.stream
+                                 AND c.epoch = e.epoch - 1)
+             ORDER BY p.project",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.map(|row| Ok(ProjectId::from(Uuid::parse_str(&row?)?)))
+            .collect()
+    }
+
     /// Saves a sealed key update before it is posted, so a retry posts the
     /// same bytes. Saving the same one again is harmless; another for the
     /// same recipient and epoch is refused, since the first is posted again.

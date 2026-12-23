@@ -149,6 +149,9 @@ pub struct App {
     /// Shared projects this account left: All projects leaves their tasks
     /// out, as `tracker next` and `list` do; selecting one shows them.
     pub left: std::collections::BTreeSet<ProjectId>,
+    /// Shared projects whose owner removed this account, shown as left ones
+    /// are.
+    pub removed: std::collections::BTreeSet<ProjectId>,
     /// The rows of the projects pane.
     pub entries: Vec<Scope>,
     pub entry: usize,
@@ -225,6 +228,7 @@ impl App {
             everyone: false,
             projects: Vec::new(),
             left: std::collections::BTreeSet::new(),
+            removed: std::collections::BTreeSet::new(),
             entries: Vec::new(),
             entry: 0,
             scope: project.map_or(Scope::AllProjects, Scope::Project),
@@ -272,6 +276,7 @@ impl App {
         self.projects =
             tracker_app::projects::project_summaries(&self.context, self.show_archived)?;
         self.left = tracker_app::projects::left_projects(&self.context)?;
+        self.removed = tracker_app::projects::removed_projects(&self.context)?;
         if let Scope::Project(project) = self.scope
             && !self.projects.iter().any(|p| p.project.id == project)
         {
@@ -379,12 +384,12 @@ impl App {
             }
         };
         if project.is_none() {
-            let left = &self.left;
+            let (left, removed) = (&self.left, &self.removed);
             let view = &self.view;
             self.rows.retain(|row| {
-                view.tasks
-                    .get(&row.task)
-                    .is_none_or(|task| !left.contains(&task.project))
+                view.tasks.get(&row.task).is_none_or(|task| {
+                    !left.contains(&task.project) && !removed.contains(&task.project)
+                })
             });
         }
         Ok(())

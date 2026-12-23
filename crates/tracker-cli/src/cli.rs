@@ -503,6 +503,13 @@ pub enum ShareCommand {
     },
     /// List the people of a shared project.
     Members { project: String },
+    /// Remove a person from one of your shared projects, or withdraw their
+    /// invitation.
+    Remove {
+        project: String,
+        /// Their name, or a share code prefix, as share members shows them.
+        person: String,
+    },
     /// Stop syncing a project shared with you, on all your devices.
     Leave { project: String },
     /// Sync a project you left again.

@@ -789,7 +789,7 @@
           "type": "string"
         },
         "warnings": {
-          "description": "The warnings the text output prints: the invitee reads the whole\nproject and its history, the invitation cannot be withdrawn, and\nevery device must be upgraded before sharing.",
+          "description": "The warnings the text output prints: the invitee reads the whole\nproject and its history, `share remove` withdraws the invitation,\nand every device must be upgraded before sharing.",
           "type": "array",
           "items": {
             "type": "string"
@@ -905,7 +905,7 @@
           "type": "string"
         },
         "state": {
-          "description": "`owner`, `invited` (not accepted yet), `accepted` or `left`.",
+          "description": "`owner`, `invited` (not accepted yet), `accepted`, `left` or\n`removed` (by the owner, or an invitation withdrawn).",
           "type": "string"
         }
       },
@@ -1209,6 +1209,10 @@
         "ranking": {
           "type": "string"
         },
+        "removed": {
+          "description": "True for a shared project its owner removed you from; present only\nthen.",
+          "type": "boolean"
+        },
         "role": {
           "description": "`member` for a project shared with you by its owner, else `owner`.",
           "type": "string"
@@ -1495,6 +1499,77 @@
             "days"
           ]
         }
+      ]
+    },
+    "RemovedJson": {
+      "description": "What `share remove` did.",
+      "type": "object",
+      "properties": {
+        "complete": {
+          "description": "False when the relay could not be reached partway: the next sync\nfinishes the removal.",
+          "type": "boolean"
+        },
+        "invitation": {
+          "description": "True when they had not accepted: their invitation was withdrawn.",
+          "type": "boolean"
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key_updates": {
+          "description": "The other people who were sent the project's new key.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "name": {
+          "description": "Their display name; null if they never accepted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "person": {
+          "description": "The removed person's ID, as in a task's `assignee`.",
+          "type": "string"
+        },
+        "project": {
+          "type": "string"
+        },
+        "project_name": {
+          "type": "string"
+        },
+        "share_code": {
+          "description": "Their share code, in full.",
+          "type": "string"
+        },
+        "unassigned": {
+          "description": "Their pending, active and waiting tasks that are now unassigned.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "warnings": {
+          "description": "What the text output says besides the counts, such as the notice to\nupgrade every device.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "project",
+        "project_name",
+        "person",
+        "share_code",
+        "invitation",
+        "complete",
+        "unassigned",
+        "key_updates",
+        "warnings"
       ]
     },
     "RepairOpJson": {
@@ -2206,6 +2281,23 @@
             "kind": {
               "type": "string",
               "const": "members"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "description": "`share remove`.",
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/RemovedJson"
+            },
+            "kind": {
+              "type": "string",
+              "const": "removed"
             }
           },
           "required": [

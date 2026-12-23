@@ -30,6 +30,28 @@ pub fn left_projects(context: &Context) -> anyhow::Result<std::collections::BTre
         .collect())
 }
 
+/// Shared projects whose owner removed this account. Like left ones, their
+/// tasks stay in the store and `next` and `list` leave them out unless the
+/// project is named (sharing phase 2 design §5.6).
+pub fn removed_projects(
+    context: &Context,
+) -> anyhow::Result<std::collections::BTreeSet<ProjectId>> {
+    Ok(context
+        .store
+        .removed_projects()?
+        .into_iter()
+        .map(|removed| removed.project)
+        .collect())
+}
+
+/// The shared projects that `next` and `list` leave out unless named: those
+/// this account left and those it was removed from.
+pub fn hidden_projects(context: &Context) -> anyhow::Result<std::collections::BTreeSet<ProjectId>> {
+    let mut hidden = left_projects(context)?;
+    hidden.extend(removed_projects(context)?);
+    Ok(hidden)
+}
+
 /// A project setting that only the project's owner may change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting {

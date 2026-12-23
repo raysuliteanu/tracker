@@ -275,7 +275,10 @@ local function choose_person(name, callback)
       if found == nil then
         return notify_error(failed.error)
       end
-      local choices = found or { { me = true } }
+      -- tracker assign refuses a person the owner removed.
+      local choices = found and vim.tbl_filter(function(person)
+        return person.state ~= "removed"
+      end, found) or { { me = true } }
       vim.ui.select(choices, {
         prompt = "Tracker: assign " .. escape(name) .. " to",
         format_item = people.choice,

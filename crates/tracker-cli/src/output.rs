@@ -129,6 +129,8 @@ pub enum ResultData {
     Joined(JoinedJson),
     /// `share members`.
     Members(MembersJson),
+    /// `share remove`.
+    Removed(RemovedJson),
     /// `share leave`.
     Left {
         project: String,
@@ -210,8 +212,8 @@ pub struct InvitedJson {
     /// finished by the next sync.
     pub step: String,
     /// The warnings the text output prints: the invitee reads the whole
-    /// project and its history, the invitation cannot be withdrawn, and
-    /// every device must be upgraded before sharing.
+    /// project and its history, `share remove` withdraws the invitation,
+    /// and every device must be upgraded before sharing.
     pub warnings: Vec<String>,
 }
 
@@ -302,8 +304,35 @@ pub struct MemberJson {
     pub share_code: String,
     pub me: bool,
     pub owner: bool,
-    /// `owner`, `invited` (not accepted yet), `accepted` or `left`.
+    /// `owner`, `invited` (not accepted yet), `accepted`, `left` or
+    /// `removed` (by the owner, or an invitation withdrawn).
     pub state: String,
+}
+
+/// What `share remove` did.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RemovedJson {
+    pub project: String,
+    pub project_name: String,
+    pub key: Option<String>,
+    /// The removed person's ID, as in a task's `assignee`.
+    pub person: String,
+    /// Their display name; null if they never accepted.
+    pub name: Option<String>,
+    /// Their share code, in full.
+    pub share_code: String,
+    /// True when they had not accepted: their invitation was withdrawn.
+    pub invitation: bool,
+    /// False when the relay could not be reached partway: the next sync
+    /// finishes the removal.
+    pub complete: bool,
+    /// Their pending, active and waiting tasks that are now unassigned.
+    pub unassigned: usize,
+    /// The other people who were sent the project's new key.
+    pub key_updates: usize,
+    /// What the text output says besides the counts, such as the notice to
+    /// upgrade every device.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -601,6 +630,10 @@ pub struct ProjectSummaryJson {
     /// True for a shared project you left; present only then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
+    /// True for a shared project its owner removed you from; present only
+    /// then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

@@ -471,7 +471,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
         },
     );
     if project.is_none() {
-        let left = projects::left_projects(&context)?;
+        let left = projects::hidden_projects(&context)?;
         ranked.retain(|task| !left.contains(&task.task.project));
     }
     if json {
@@ -548,7 +548,7 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
     let mut tasks = tasks::list_tasks(&context, &filter, args.sort.into(), args.reverse)?;
     tasks.retain(|task| assignees.includes(task));
     if filter.project.is_none() {
-        let left = projects::left_projects(&context)?;
+        let left = projects::hidden_projects(&context)?;
         tasks.retain(|task| !left.contains(&task.project));
     }
     if json {
@@ -586,11 +586,13 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
 fn list_projects(all: bool, json: bool) -> anyhow::Result<()> {
     let context = Context::open()?;
     let left = projects::left_projects(&context)?;
+    let removed = projects::removed_projects(&context)?;
     let sharing = project_sharing(&context)?;
     let projects: Vec<_> = projects::project_summaries(&context, all)?
         .into_iter()
         .map(|summary| crate::output::ProjectSummaryJson {
             left: left.contains(&summary.project.id),
+            removed: removed.contains(&summary.project.id),
             project: ProjectJson {
                 owner_key: summary.owner_key.clone(),
                 ..ProjectJson::new(
@@ -644,6 +646,9 @@ fn list_projects(all: bool, json: bool) -> anyhow::Result<()> {
         }
         if project.left {
             line.push_str(" [left]");
+        }
+        if project.removed {
+            line.push_str(" [removed]");
         }
         outln!("{line}")?;
     }

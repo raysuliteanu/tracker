@@ -130,12 +130,26 @@ fn record(
     if result.is_ok() {
         store.alias_joined_projects()?;
     }
+    #[cfg(feature = "sharing")]
+    let removal = match result {
+        Ok(outcome) => removal_message(store, outcome)?,
+        Err(_) => None,
+    };
     // Being offline, or another sync running, is normal and not a failure.
     match result {
         #[cfg(feature = "sharing")]
         Ok(outcome) if !outcome.sharing.faults.is_empty() => {
             let (project, fault) = &outcome.sharing.faults[0];
             store.record_sync_failure(&format!("roster of project {project}: {fault}"))?;
+        }
+        // Commands read only the store, so a removal that waits is said
+        // here, before the stream it stops.
+        #[cfg(feature = "sharing")]
+        Ok(outcome) if removal.is_some() => {
+            if waits_only(store, outcome)? {
+                store.record_sync_success(now)?;
+            }
+            store.record_sync_failure(removal.as_deref().unwrap_or_default())?;
         }
         Ok(outcome) => match outcome.pull.faults.first() {
             None => {
@@ -214,6 +228,100 @@ fn refused_message(push: &PushReport) -> Option<String> {
              make the changes, and their newer values replace them here"
         ),
     })
+}
+
+/// The streams of shared projects that wait for a removal: their owner's
+/// device has not finished one, or this device lacks the new key after one.
+#[cfg(feature = "sharing")]
+fn waiting_streams(
+    store: &Store,
+    outcome: &SyncOutcome,
+) -> Result<Vec<(tracker_core::ProjectId, bool)>, SyncError> {
+    let shared = store.shared_projects()?;
+    let mut waiting = Vec::new();
+    for (stream, error) in &outcome.pull.faults {
+        let Some(project) = shared
+            .iter()
+            .find(|shared| shared.stream == *stream.as_bytes())
+            .map(|shared| shared.project)
+        else {
+            continue;
+        };
+        match error {
+            SyncError::RemovalInProgress => waiting.push((project, false)),
+            SyncError::Keyring(_) if outcome.sharing.waiting_for_keys.contains(&project) => {
+                waiting.push((project, true));
+            }
+            _ => {}
+        }
+    }
+    Ok(waiting)
+}
+
+/// Whether every stream that stopped waits for a removal, so the rest of
+/// the sync succeeded.
+#[cfg(feature = "sharing")]
+fn waits_only(store: &Store, outcome: &SyncOutcome) -> Result<bool, SyncError> {
+    Ok(waiting_streams(store, outcome)?.len() == outcome.pull.faults.len())
+}
+
+/// A removal that waits, in words for the person at this device, or `None`:
+/// one of this account's own that did not go on, a key update that failed
+/// its checks, a project waiting for its owner's new key, or one whose
+/// owner has not finished a removal.
+#[cfg(feature = "sharing")]
+fn removal_message(store: &Store, outcome: &SyncOutcome) -> Result<Option<String>, SyncError> {
+    let sharing = &outcome.sharing;
+    let view = store.load_summary()?;
+    let name = |project: &tracker_core::ProjectId| {
+        view.projects
+            .get(project)
+            .map_or_else(|| format!("project {project}"), |found| found.name.clone())
+    };
+    if let Some((project, error)) = sharing.unfinished_removals.first() {
+        let from = project
+            .as_ref()
+            .map(name)
+            .unwrap_or_else(|| "a project".to_owned());
+        return Ok(Some(format!(
+            "removing a person from {from} did not finish: {error}; the next sync tries again"
+        )));
+    }
+    if let Some((_, fault)) = sharing.key_update_faults.first() {
+        return Ok(Some(format!(
+            "a new key for a shared project failed its checks and was not applied: {fault}; the relay may be at fault, so tell whoever runs it"
+        )));
+    }
+    let mut waiting = sharing.waiting_for_keys.clone();
+    let mut stalled = Vec::new();
+    for (project, keys) in waiting_streams(store, outcome)? {
+        if !keys && !stalled.contains(&project) {
+            stalled.push(project);
+        } else if keys && !waiting.contains(&project) {
+            waiting.push(project);
+        }
+    }
+    let names = |projects: &[tracker_core::ProjectId]| {
+        projects.iter().map(name).collect::<Vec<_>>().join(", ")
+    };
+    if !waiting.is_empty() {
+        let (verb, key) = if waiting.len() == 1 {
+            ("waits", "the new key from its owner")
+        } else {
+            ("wait", "new keys from their owners")
+        };
+        return Ok(Some(format!(
+            "{} {verb} for {key}, after a person was removed; it syncs again once the owner's device has synced",
+            names(&waiting)
+        )));
+    }
+    if !stalled.is_empty() {
+        return Ok(Some(format!(
+            "{}: its owner's removal of a person is not finished; its changes wait until the owner's device finishes it",
+            names(&stalled)
+        )));
+    }
+    Ok(None)
 }
 
 /// Keyring records kept and not applied, or `None` if there are none.

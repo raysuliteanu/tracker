@@ -353,6 +353,9 @@ pub fn warning() -> Option<String> {
     if !enrolled {
         return None;
     }
+    if let Some(removed) = removed_warning(&store, &paths) {
+        return Some(removed);
+    }
     let status = store.sync_status().ok()?;
     if let Some(error) = status.last_error {
         return Some(format!(
@@ -384,11 +387,70 @@ pub fn warning() -> Option<String> {
     })
 }
 
-/// An invitation that waits for an answer, or a project shared with me that
-/// does not show my name yet. Roster faults and keyring records kept for a
-/// newer version are recorded as the sync's error, so the line above names
-/// them.
+/// That the owner of a project shared with me removed me, said once: the
+/// first command after a sync learned of it shows it, then marks it shown
+/// (sharing phase 2 design §5.6). Only then is the store opened to write,
+/// and `peek` already found its schema this version's.
+fn removed_warning(store: &tracker_store::Store, paths: &StorePaths) -> Option<String> {
+    let removed = store
+        .removed_projects()
+        .ok()?
+        .into_iter()
+        .find(|removed| !removed.reported)?;
+    let view = store.load_summary().ok()?;
+    let project = view.projects.get(&removed.project);
+    let name = project.map_or_else(|| removed.project.to_string(), |found| found.name.clone());
+    let owner = project
+        .and_then(|found| view.people.get(&(found.id, found.owner)))
+        .and_then(|owner| owner.name.clone())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "its owner".to_owned());
+    let unsent = store
+        .outbox()
+        .ok()?
+        .iter()
+        .filter(|entry| entry.op.project == removed.project)
+        .count();
+    let mut line = format!(
+        "warning: you were removed from {name} by {owner}; its tasks stay on this device and no longer sync"
+    );
+    match unsent {
+        0 => {}
+        1 => line.push_str("; 1 change made here was never sent and stays here only"),
+        n => line.push_str(&format!(
+            "; {n} changes made here were never sent and stay here only"
+        )),
+    }
+    tracker_store::Store::open(paths.database())
+        .and_then(|store| {
+            store.mark_removal_reported(removed.owner, &removed.stream, removed.index)
+        })
+        .ok()?;
+    Some(line)
+}
+
+/// A removal from one of my projects that this device has not finished, an
+/// invitation that waits for an answer, or a project shared with me that
+/// does not show my name yet. Roster faults, keyring records kept for a
+/// newer version and removals that wait are recorded as the sync's error,
+/// so the line above names them.
 fn sharing_warning(store: &tracker_store::Store) -> Option<String> {
+    if let Some(removal) = store.outgoing_removals().ok()?.first() {
+        let view = store.load_summary().ok()?;
+        let project = view
+            .projects
+            .get(&removal.project)
+            .map_or_else(|| removal.project.to_string(), |found| found.name.clone());
+        let person = view
+            .people
+            .get(&(removal.project, removal.person))
+            .and_then(|person| person.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "a person".to_owned());
+        return Some(format!(
+            "warning: removing {person} from {project} is not finished; run tracker sync now"
+        ));
+    }
     let waiting = store
         .incoming_invitations()
         .ok()?
@@ -619,7 +681,13 @@ pub fn now(json: bool) -> anyhow::Result<()> {
     let mut context = Context::open()?;
     let enrollment = enrolled(&context)?;
     let (_, outcome) = sync_recorded(&paths, &mut context, &enrollment)?;
-    if let Some((stream, error)) = outcome.pull.faults.first() {
+    let waiting = waiting_streams(&context, &outcome)?;
+    if let Some((stream, error)) = outcome
+        .pull
+        .faults
+        .iter()
+        .find(|(stream, _)| !waiting.contains(stream.as_bytes()))
+    {
         return Err(AppError::Sync(format!("sync failed for stream {stream}: {error}")).into());
     }
     let (pushed, pulled) = (
@@ -651,6 +719,39 @@ pub fn now(json: bool) -> anyhow::Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// The streams that stopped only to wait for a removal: its owner's device
+/// has not finished it, or the project's new key has not arrived. They are
+/// not a failure of `sync now`; the warning line says what they wait for.
+#[cfg(feature = "sharing")]
+fn waiting_streams(
+    context: &Context,
+    outcome: &tracker_sync::SyncOutcome,
+) -> anyhow::Result<Vec<[u8; 32]>> {
+    let shared = context.store.shared_projects()?;
+    Ok(outcome
+        .pull
+        .faults
+        .iter()
+        .filter(|(stream, error)| match error {
+            SyncError::RemovalInProgress => true,
+            SyncError::Keyring(_) => shared.iter().any(|shared| {
+                shared.stream == *stream.as_bytes()
+                    && outcome.sharing.waiting_for_keys.contains(&shared.project)
+            }),
+            _ => false,
+        })
+        .map(|(stream, _)| *stream.as_bytes())
+        .collect())
+}
+
+#[cfg(not(feature = "sharing"))]
+fn waiting_streams(
+    _context: &Context,
+    _outcome: &tracker_sync::SyncOutcome,
+) -> anyhow::Result<Vec<[u8; 32]>> {
+    Ok(Vec::new())
 }
 
 /// The phrase from one line of standard input, or a hidden prompt.

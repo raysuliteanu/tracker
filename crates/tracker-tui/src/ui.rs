@@ -226,6 +226,9 @@ fn render_projects(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                         if app.left.contains(id) {
                             label.push_str(" [left]");
                         }
+                        if app.removed.contains(id) {
+                            label.push_str(" [removed]");
+                        }
                         label
                     }),
                     summary.map(|s| s.open_tasks),
@@ -977,5 +980,114 @@ mod tests {
         let text = draw_wide(&app);
         assert!(text.contains("Work [shared] [left]"), "{text}");
         assert!(text.contains("WK-1"), "shown when selected: {text}");
+    }
+
+    /// Records, as a verified roster would, that Work's owner removed this
+    /// store's account.
+    fn removed_from_work(app: &mut App) {
+        use tracker_store::{Enrollment, EnrollmentState, RosterEntryRecord, RosterRecord};
+        join_work(app, false);
+        let me = tracker_core::SyncAccountId::from_bytes([9; 32]);
+        let store = &app.context.store;
+        store
+            .begin_enrollment(&Enrollment {
+                relay: "https://relay.example".to_owned(),
+                account_id: *me.as_bytes(),
+                account_key: [10; 32],
+                keyring_stream: [11; 32],
+                device_key: [12; 32],
+                certificate: [13; 64],
+                secret_backend: "file".to_owned(),
+                state: EnrollmentState::Registering,
+            })
+            .expect("enroll");
+        store.complete_enrollment().expect("enrolled");
+        let entry = |index: u64, record: RosterRecord| RosterEntryRecord {
+            index,
+            record,
+            entry: format!(r#"{{"index":{index}}}"#),
+        };
+        store
+            .commit_roster_entries(
+                tracker_core::SyncAccountId::from_bytes([2; 32]),
+                &[1; 32],
+                &[
+                    entry(
+                        1,
+                        RosterRecord::Owner {
+                            account_key: [3; 32],
+                            person: tracker_core::AccountId::from_bytes([4; 16]),
+                            epoch: 1,
+                        },
+                    ),
+                    entry(
+                        2,
+                        RosterRecord::Add {
+                            account: me,
+                            account_key: [10; 32],
+                            person: app.me.current.expect("me"),
+                            epoch: 1,
+                        },
+                    ),
+                    entry(
+                        3,
+                        RosterRecord::Remove {
+                            account: me,
+                            new_epoch: 2,
+                        },
+                    ),
+                ],
+            )
+            .expect("roster");
+        app.reload().expect("reload");
+    }
+
+    #[test]
+    fn a_project_the_owner_removed_me_from_is_hidden_until_it_is_selected() {
+        let (_dir, mut app) = shared_app();
+        press(&mut app, KeyCode::Char('E'));
+        removed_from_work(&mut app);
+
+        assert!(!draw_wide(&app).contains("WK-"), "Next leaves it out");
+        press(&mut app, KeyCode::Char('2'));
+        press(&mut app, KeyCode::Char('G'));
+        assert!(!draw_wide(&app).contains("WK-"), "All leaves it out");
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('G'));
+        let text = draw_wide(&app);
+        // The projects pane cuts the label at its width.
+        assert!(text.contains("Work [shared] [remov"), "{text}");
+        assert!(!text.contains("[left]"), "{text}");
+        assert!(text.contains("WK-1"), "shown when selected: {text}");
+    }
+
+    #[test]
+    fn a_removed_person_is_not_offered_and_their_tasks_still_name_them() {
+        let (_dir, mut app) = shared_app();
+        let work = app.context.project(Some("Work")).expect("project");
+        commit_as(&mut app, None, |view, meta| {
+            tracker_core::remove_member(
+                view,
+                work,
+                crate::app::tests::DANA,
+                tracker_core::SyncAccountId::from_bytes([0x00; 32]),
+                meta,
+            )
+            .expect("remove")
+        });
+        app.reload().expect("reload");
+        press(&mut app, KeyCode::Char('E'));
+
+        assert!(
+            draw_wide(&app).contains("WK-2    Work       Dana's  @Dana"),
+            "a task assigned before the removal names them"
+        );
+        select(&mut app, "WK-3");
+        press(&mut app, KeyCode::Char('@'));
+        let Some(crate::modal::Modal::Pick { options, .. }) = &app.modal else {
+            panic!("a person picker");
+        };
+        let labels: Vec<_> = options.iter().map(|(label, _)| label.as_str()).collect();
+        assert_eq!(labels, ["me", "tracker-share-1-77777-77777…", "unassigned"]);
     }
 }

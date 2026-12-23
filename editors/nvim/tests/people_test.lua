@@ -237,6 +237,29 @@ return {
     h.eq(table.concat(find_call(calls(), "assign"), " "), "assign -- YT-3 Dana")
   end,
 
+  a_removed_person_is_not_offered_but_still_named_in_lists = function(h)
+    local removed = members({
+      person(ME, "Ray", "tracker-share-1-9d0c1-aaaaa", "owner", true),
+      person(DANA, "Dana", DANA_CODE, "removed"),
+      person(PAT, vim.NIL, PAT_CODE, "removed"),
+    })
+    h.fake({
+      { args = "--json view -- YT-3", stdout = json("task_details", task("YT-3", "x")) },
+      { args = "share members -- " .. PROJECT, stdout = removed },
+      { args = "--json next", stdout = json("tasks", { task("YT-4", "Dana's", DANA) }) },
+    })
+    local shown = stub_select()
+    tracker().assign("YT-3")
+    wait_shown(h, shown)
+    h.eq(table.concat(shown.texts, "|"), "me (Ray, owner)")
+
+    require("tracker.people").cache = {}
+    shown = stub_select()
+    tracker().next()
+    wait_shown(h, shown)
+    h.eq(shown.texts[1], "YT-4 Dana's [assigned to Dana]")
+  end,
+
   a_name_two_people_share_is_passed_as_a_share_code = function(h)
     local calls = h.fake({
       { args = "--json view -- YT-3", stdout = json("task_details", task("YT-3", "x")) },
