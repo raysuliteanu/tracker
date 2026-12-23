@@ -732,23 +732,21 @@ fn remove(project: &str, person: &str, json: bool) -> anyhow::Result<()> {
         if unfinished {
             session.sync()?;
         }
-        let message = format!("{who} was already removed from {project_name}");
-        if json {
-            return print_json(ResultData::Message {
-                message,
-                repair: None,
-            });
-        }
-        outln!("{message}.")?;
-        return Ok(());
+        return already_removed(&who, &project_name, json);
     }
     let invitation = said.is_none_or(|said| said.accepted.is_none());
     let name = said.and_then(|said| said.name.clone());
     let outcome = session.engine(|engine| {
-        engine
-            .remove_member(project, listed.account, &mut OsRandom, now_ms()?)
-            .map_err(|error| remove_error(error, &who, &project_name, &named))
+        match engine.remove_member(project, listed.account, &mut OsRandom, now_ms()?) {
+            Ok(outcome) => Ok(Some(outcome)),
+            // Its sync finished a removal of them that another device began.
+            Err(SharingError::AlreadyRemoved) => Ok(None),
+            Err(error) => Err(remove_error(error, &who, &project_name, &named)),
+        }
     })?;
+    let Some(outcome) = outcome else {
+        return already_removed(&who, &project_name, json);
+    };
     let mut warnings = Vec::new();
     if let Some(step) = outcome.waiting {
         warnings.push(format!(
@@ -805,6 +803,18 @@ fn remove(project: &str, person: &str, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn already_removed(who: &str, project_name: &str, json: bool) -> anyhow::Result<()> {
+    let message = format!("{who} was already removed from {project_name}");
+    if json {
+        return print_json(ResultData::Message {
+            message,
+            repair: None,
+        });
+    }
+    outln!("{message}.")?;
+    Ok(())
+}
+
 /// A refused removal, naming the person and the project. Nothing was
 /// removed.
 fn remove_error(error: SharingError, who: &str, project: &str, named: &str) -> anyhow::Error {
@@ -823,6 +833,11 @@ fn remove_error(error: SharingError, who: &str, project: &str, named: &str) -> a
         .into(),
         SharingError::RemovalSuperseded => AppError::conflict(format!(
             "another of your devices changed the people of {project} first, so nobody was removed; check tracker share members {named}, then try again"
+        ))
+        .into(),
+        SharingError::RemovalBegun { account, name } => AppError::conflict(format!(
+            "the removal of {} from {project} was begun and is not finished, so nobody else can be removed yet; run tracker sync now to finish it, then try again",
+            name.unwrap_or_else(|| short_code(&tracker_sync::share_code(account)))
         ))
         .into(),
         SharingError::ManifestTooLarge { count, limit } => AppError::conflict(format!(
@@ -1031,6 +1046,7 @@ fn sharing_error(error: SharingError) -> anyhow::Error {
         .into(),
         SharingError::RemoveOwner
         | SharingError::NotAMember
+        | SharingError::AlreadyRemoved
         | SharingError::RemovalSuperseded
         | SharingError::ManifestTooLarge { .. } => AppError::conflict(error.to_string()).into(),
         SharingError::RemovalInProgress => AppError::conflict(
@@ -1038,7 +1054,7 @@ fn sharing_error(error: SharingError) -> anyhow::Error {
         )
         .into(),
         SharingError::RemovalBegun { account, name } => AppError::conflict(format!(
-            "the removal of {} from this project was begun and is not finished; run tracker sync to finish it, then try again",
+            "the removal of {} from this project was begun and is not finished; run tracker sync now to finish it, then try again",
             name.unwrap_or_else(|| short_code(&tracker_sync::share_code(account)))
         ))
         .into(),

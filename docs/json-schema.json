@@ -2072,6 +2072,13 @@
                 "state": {
                   "description": "`never_enabled`, `enrolling`, `enabled` or `disabled`.",
                   "type": "string"
+                },
+                "waiting": {
+                  "description": "What the last sync, which otherwise succeeded, waits for, as a\nshared project that waits for its owner's device after a removal.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 }
               },
               "required": [

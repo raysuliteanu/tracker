@@ -403,7 +403,9 @@ pub fn sync_health(local: &Local, now: u64, checks: &mut Vec<Check>) {
         (None, Some(success)) => {
             let since = now.saturating_sub(success);
             let message = format!("{}; {waiting}", ago(since));
-            if pending > 0 && since > OFFLINE_LIMIT_MS {
+            if let Some(wait) = status.waiting {
+                Check::warn("last sync", format!("{message}; {wait}"))
+            } else if pending > 0 && since > OFFLINE_LIMIT_MS {
                 Check::warn("last sync", message)
                     .fix("check the network, then run tracker sync now")
             } else {

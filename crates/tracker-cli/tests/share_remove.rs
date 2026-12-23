@@ -188,7 +188,12 @@ impl Person {
 
     /// Enables sync, sets the name and publishes the share code.
     fn ready(&self, name: &str) -> String {
-        self.ok(&[
+        self.ready_with_phrase(name).0
+    }
+
+    /// As `ready`, with the account's recovery phrase, for another device.
+    fn ready_with_phrase(&self, name: &str) -> (String, String) {
+        let enabled: serde_json::Value = serde_json::from_str(&self.ok(&[
             "--json",
             "sync",
             "enable",
@@ -196,12 +201,48 @@ impl Person {
             ORIGIN,
             "--secret-store",
             "file",
-        ]);
+        ]))
+        .expect("JSON");
         self.ok(&["config", "set", "name", name]);
-        self.json(&["share", "id"])["share_code"]
+        let code = self.json(&["share", "id"])["share_code"]
             .as_str()
             .expect("share code")
-            .to_owned()
+            .to_owned();
+        let phrase = enabled["result"]["data"]["phrase"]
+            .as_str()
+            .expect("phrase")
+            .to_owned();
+        (code, phrase)
+    }
+
+    /// Another device of the account whose recovery phrase is `phrase`.
+    fn join(url: &str, phrase: &str) -> Self {
+        use std::io::Write as _;
+        let device = Self::new(url);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tracker"))
+            .args([
+                "sync",
+                "enable",
+                "--relay",
+                ORIGIN,
+                "--secret-store",
+                "file",
+                "--join",
+                "--phrase-stdin",
+            ])
+            .env("TRACKER_HOME", device.home())
+            .env("TRACKER_RELAY_URL", url)
+            .env("HOME", device.home())
+            .env("TRACKER_DAEMON", "off")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("tracker should run");
+        writeln!(child.stdin.take().expect("stdin"), "{phrase}").expect("phrase");
+        let output = child.wait_with_output().expect("tracker should finish");
+        assert!(output.status.success(), "join: {output:?}");
+        device
     }
 
     fn sync(&self) {
@@ -212,12 +253,21 @@ impl Person {
     fn doctor(&self) -> String {
         String::from_utf8(self.run(&["doctor", "--offline"]).stdout).expect("UTF-8")
     }
+
+    /// `doctor --offline`'s text, which must find no problem.
+    fn doctor_passes(&self) -> String {
+        let output = self.run(&["doctor", "--offline"]);
+        let text = String::from_utf8(output.stdout).expect("UTF-8");
+        assert!(output.status.success(), "{text}");
+        text
+    }
 }
 
 /// Ray owns `PROJECT` (key YT), shared with Dana and Lee, who accepted; Pat
 /// is invited and has not accepted. Everyone has synced.
 struct Team {
     ray: Person,
+    ray_phrase: String,
     dana: Person,
     lee: Person,
     pat_code: String,
@@ -227,7 +277,7 @@ fn team(url: &str) -> Team {
     let ray = Person::new(url);
     ray.ok(&["project", "add", PROJECT, "--key", "YT"]);
     ray.ok(&["add", "Write the script", "--project", PROJECT]);
-    let ray_code = ray.ready("Ray");
+    let (ray_code, ray_phrase) = ray.ready_with_phrase("Ray");
     let dana = Person::new(url);
     let dana_code = dana.ready("Dana");
     let lee = Person::new(url);
@@ -246,6 +296,7 @@ fn team(url: &str) -> Team {
     lee.sync();
     Team {
         ray,
+        ray_phrase,
         dana,
         lee,
         pat_code,
@@ -500,6 +551,9 @@ fn an_interrupted_removal_is_reported_and_finished_by_the_next_sync() {
 fn a_member_whose_owner_has_not_finished_a_removal_is_told_by_doctor() {
     let relay = relay();
     let Team { ray, lee, .. } = team(&relay.url);
+    // Sent before the removal, and not yet on Lee's device, which needs the
+    // cut to apply it.
+    ray.ok(&["add", "Before the removal", "--project", "YT"]);
     // The removal reaches the people list, not the list of what stays.
     relay.set(Fault::Drop("PUT", "/cuts/"));
     let text = ray.ok(&["share", "remove", "YT", "Dana"]);
@@ -507,9 +561,16 @@ fn a_member_whose_owner_has_not_finished_a_removal_is_told_by_doctor() {
     assert!(!text.contains("can still read"), "{text}");
     relay.set(Fault::None);
 
-    lee.sync();
+    let warning = lee.warns(&["sync", "now"]);
 
-    let doctor = lee.doctor();
+    // A wait is not a failure.
+    assert!(
+        warning
+            .contains("warning: YouTube channel: its owner's removal of a person is not finished"),
+        "{warning}"
+    );
+    assert!(!warning.contains("failing"), "{warning}");
+    let doctor = lee.doctor_passes();
     assert!(
         doctor.contains("YouTube channel: its owner's removal of a person is not finished"),
         "{doctor}"
@@ -532,16 +593,29 @@ fn a_member_waiting_for_the_new_key_is_told_by_doctor_and_the_warning() {
     let warning = lee.warns(&["sync", "now"]);
 
     assert!(
-        warning.contains("YouTube channel waits for the new key from its owner"),
+        warning.contains("warning: YouTube channel waits for the new key from its owner"),
         "{warning}"
     );
     assert!(
         warning.contains("the owner can run tracker sync repair to send the key again"),
         "{warning}"
     );
+    assert!(!warning.contains("failing"), "{warning}");
     let status = lee.ok(&["sync", "status"]);
-    assert!(status.contains("waits for the new key"), "{status}");
-    let doctor = lee.doctor();
+    assert!(
+        status.contains("waiting: YouTube channel waits for the new key"),
+        "{status}"
+    );
+    assert!(!status.contains("last error"), "{status}");
+    let json = lee.json(&["sync", "status"]);
+    assert!(json["last_error"].is_null(), "{json}");
+    assert!(
+        json["waiting"]
+            .as_str()
+            .is_some_and(|waiting| waiting.contains("waits for the new key")),
+        "{json}"
+    );
+    let doctor = lee.doctor_passes();
     assert!(
         doctor.contains("YouTube channel waits for the new key from its owner"),
         "{doctor}"
@@ -550,4 +624,73 @@ fn a_member_waiting_for_the_new_key_is_told_by_doctor_and_the_warning() {
     lee.sync();
     assert!(!lee.doctor().contains("new key"));
     assert!(!lee.warns(&["list"]).contains("new key"));
+}
+
+#[test]
+fn a_removal_begun_on_another_device_refuses_removing_anyone_else_until_a_sync() {
+    let relay = relay();
+    let Team {
+        ray,
+        ray_phrase,
+        lee,
+        ..
+    } = team(&relay.url);
+    let laptop = Person::join(&relay.url, &ray_phrase);
+    // The laptop begins removing Dana and stops before the people list
+    // changes on the relay.
+    relay.set(Fault::Drop("POST", "/roster"));
+    let text = laptop.ok(&["share", "remove", "YT", "Dana"]);
+    assert!(text.contains("is not finished"), "{text}");
+    relay.set(Fault::None);
+
+    let refused = ray.fails(&["share", "remove", "YT", "Lee"], 4);
+
+    assert!(
+        refused.contains("the removal of Dana from YouTube channel was begun and is not finished"),
+        "{refused}"
+    );
+    assert!(refused.contains("tracker sync now"), "{refused}");
+    assert_eq!(
+        members(&ray)[1],
+        pair("Dana", "accepted"),
+        "nothing changed"
+    );
+    assert_eq!(members(&ray)[2], pair("Lee", "accepted"), "nothing changed");
+
+    ray.sync();
+    assert_eq!(members(&ray)[1], pair("Dana", "removed"));
+    let text = ray.ok(&["share", "remove", "YT", "Lee"]);
+    assert!(
+        text.starts_with("Removed Lee from YouTube channel (YT)."),
+        "{text}"
+    );
+    laptop.sync();
+    assert_eq!(members(&laptop)[1], pair("Dana", "removed"));
+    assert_eq!(members(&laptop)[2], pair("Lee", "removed"));
+    assert!(!laptop.doctor().contains("not finished"));
+    lee.sync();
+    assert_eq!(members(&lee)[2], pair("Lee", "removed"));
+}
+
+#[test]
+fn naming_the_person_whose_removal_another_device_began_finishes_it() {
+    let relay = relay();
+    let Team {
+        ray, ray_phrase, ..
+    } = team(&relay.url);
+    let laptop = Person::join(&relay.url, &ray_phrase);
+    relay.set(Fault::Drop("POST", "/roster"));
+    laptop.ok(&["share", "remove", "YT", "Dana"]);
+    relay.set(Fault::None);
+
+    let text = ray.ok(&["share", "remove", "YT", "Dana"]);
+
+    assert_eq!(text, "Dana was already removed from YouTube channel.\n");
+    assert_eq!(members(&ray)[1], pair("Dana", "removed"));
+    assert!(!ray.doctor().contains("not finished"));
+    let activity = ray.ok(&["activity", "--project", "YT"]);
+    assert!(
+        activity.contains("removed Dana from the project"),
+        "{activity}"
+    );
 }

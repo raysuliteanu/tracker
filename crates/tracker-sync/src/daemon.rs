@@ -143,13 +143,14 @@ fn record(
             store.record_sync_failure(&format!("roster of project {project}: {fault}"))?;
         }
         // Commands read only the store, so a removal that waits is said
-        // here, before the stream it stops.
+        // here, before the stream it stops. A pure wait is no failure.
         #[cfg(feature = "sharing")]
-        Ok(outcome) if removal.is_some() => {
-            if waits_only(store, outcome)? {
-                store.record_sync_success(now)?;
+        Ok(outcome) if let Some((message, wait)) = &removal => {
+            if *wait && waits_only(store, outcome)? {
+                store.record_sync_wait(now, message)?;
+            } else {
+                store.record_sync_failure(message)?;
             }
-            store.record_sync_failure(removal.as_deref().unwrap_or_default())?;
         }
         Ok(outcome) => match outcome.pull.faults.first() {
             None => {
@@ -268,9 +269,13 @@ fn waits_only(store: &Store, outcome: &SyncOutcome) -> Result<bool, SyncError> {
 /// A removal that waits, in words for the person at this device, or `None`:
 /// one of this account's own that did not go on, a key update that failed
 /// its checks, a project waiting for its owner's new key, or one whose
-/// owner has not finished a removal.
+/// owner has not finished a removal. With `true` for the last two, which
+/// only wait.
 #[cfg(feature = "sharing")]
-fn removal_message(store: &Store, outcome: &SyncOutcome) -> Result<Option<String>, SyncError> {
+fn removal_message(
+    store: &Store,
+    outcome: &SyncOutcome,
+) -> Result<Option<(String, bool)>, SyncError> {
     let sharing = &outcome.sharing;
     let view = store.load_summary()?;
     let name = |project: &tracker_core::ProjectId| {
@@ -283,13 +288,19 @@ fn removal_message(store: &Store, outcome: &SyncOutcome) -> Result<Option<String
             .as_ref()
             .map(name)
             .unwrap_or_else(|| "a project".to_owned());
-        return Ok(Some(format!(
-            "removing a person from {from} did not finish: {error}; the next sync tries again"
+        return Ok(Some((
+            format!(
+                "removing a person from {from} did not finish: {error}; the next sync tries again"
+            ),
+            false,
         )));
     }
     if let Some((_, fault)) = sharing.key_update_faults.first() {
-        return Ok(Some(format!(
-            "a new key for a shared project failed its checks and was not applied: {fault}; the relay may be at fault, so tell whoever runs it"
+        return Ok(Some((
+            format!(
+                "a new key for a shared project failed its checks and was not applied: {fault}; the relay may be at fault, so tell whoever runs it"
+            ),
+            false,
         )));
     }
     let mut waiting = sharing.waiting_for_keys.clone();
@@ -310,15 +321,21 @@ fn removal_message(store: &Store, outcome: &SyncOutcome) -> Result<Option<String
         } else {
             ("wait", "new keys from their owners")
         };
-        return Ok(Some(format!(
-            "{} {verb} for {key}, after a person was removed; it syncs again once the owner's device has synced, and if it still waits, the owner can run tracker sync repair to send the key again",
-            names(&waiting)
+        return Ok(Some((
+            format!(
+                "{} {verb} for {key}, after a person was removed; it syncs again once the owner's device has synced, and if it still waits, the owner can run tracker sync repair to send the key again",
+                names(&waiting)
+            ),
+            true,
         )));
     }
     if !stalled.is_empty() {
-        return Ok(Some(format!(
-            "{}: its owner's removal of a person is not finished; its changes wait until the owner's device finishes it",
-            names(&stalled)
+        return Ok(Some((
+            format!(
+                "{}: its owner's removal of a person is not finished; its changes wait until the owner's device finishes it",
+                names(&stalled)
+            ),
+            true,
         )));
     }
     Ok(None)

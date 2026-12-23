@@ -5,7 +5,10 @@
 //! verdicts for envelopes of closed epochs, waiting for a cut, checking
 //! applied envelopes again when one arrives, key updates and each of the
 //! recipient's checks, invitations that hold fewer epochs, a removed member
-//! invited again, and the removed member's own device.
+//! invited again, and the removed member's own device. Last, a property
+//! test: over random adds, removals, adds again and writes, with a removed
+//! member who keeps writing with a relay's help and a relay that delivers
+//! late, every honest device ends with the same project and verdicts.
 //!
 //! What a correct relay never serves comes from `RemovalRelay`
 //! (tests/support/removal.rs), a wrong manifest or a key update that the
@@ -17,6 +20,7 @@
 
 mod support;
 
+use proptest::prelude::*;
 use std::{
     path::PathBuf,
     sync::{
@@ -979,7 +983,7 @@ fn a_removal_is_refused_before_anything_changes() {
     let error = party
         .remove_via(&relay, carol)
         .expect_err("removed already");
-    assert!(matches!(error, SharingError::NotAMember), "{error}");
+    assert!(matches!(error, SharingError::AlreadyRemoved), "{error}");
     assert_eq!(party.roster().len(), before);
     // A removal this device has not finished.
     let dave = party.dave.as_ref().expect("Dave").account();
@@ -1105,6 +1109,42 @@ fn a_removal_begun_for_one_member_is_finished_before_another_member_is_removed()
             .outgoing_removals()
             .expect("intents")
             .is_empty()
+    );
+}
+
+#[test]
+fn removing_a_member_whose_removal_another_device_began_finishes_it_and_says_so() {
+    let mut party = party();
+    let mut laptop = second_device(&party.relay, 1);
+    let relay = party.relay.clone();
+    let carol = party.carol.account();
+    // The phone begins removing Carol and stops before the removal record.
+    let failing = fail_once(&relay, Method::Post, "/roster", 0, false);
+    let outcome = party.remove_via(&failing, carol).expect("interrupted");
+    assert_eq!(outcome.waiting, Some(RemovalStep::KeyUpdatesPosted));
+
+    // The laptop, which holds no intent, is asked to remove Carol too: its
+    // first sync finishes the phone's removal.
+    let result = laptop
+        .engine(&relay)
+        .remove_member(project(), core(carol), &mut random(), now());
+
+    assert!(
+        matches!(result, Err(SharingError::AlreadyRemoved)),
+        "{result:?}"
+    );
+    assert!(has_removal(&mut party, carol, 2));
+    assert!(shown_removed(&laptop, party.carol.person()));
+    assert_eq!(count_kind(&laptop, OpKind::MemberRemove), 1);
+    // Never a member is still not a member.
+    let stranger = invitee(&relay, 9).account();
+    let result =
+        laptop
+            .engine(&relay)
+            .remove_member(project(), core(stranger), &mut random(), now());
+    assert!(
+        matches!(result, Err(SharingError::NotAMember)),
+        "{result:?}"
     );
 }
 
@@ -1420,10 +1460,11 @@ fn an_envelope_of_a_closed_epoch_waits_for_its_cut_then_applies() {
             .contains(&"Before the cut".to_owned())
     );
     let status = party.carol.store.sync_status().expect("status");
+    assert_eq!(status.last_error, None, "a wait is not a failure");
     assert!(
         status
-            .last_error
-            .is_some_and(|error| error.contains("removal")),
+            .waiting
+            .is_some_and(|waiting| waiting.contains("removal")),
         "reported as a removal in progress"
     );
 
@@ -2264,4 +2305,442 @@ fn a_relays_404_keeps_the_saved_key_update_of_a_member_the_roster_lists() {
     party.bob.sync(&relay);
     let key = party.key(2);
     assert_eq!(held_key(&mut party.bob, &relay, 2), Some(key));
+}
+
+// Honest devices end alike: a property test over adding, removing, adding
+// again and writing by every party, with a hostile removed member and a relay
+// that delivers to each device in its own order and late.
+
+/// Serves the project stream without its last `lag` entries, and no key
+/// updates if `hide_updates`: a relay that delivers to one device later than
+/// to another.
+struct Delaying<'a> {
+    inner: &'a InProcess,
+    stream: StreamId,
+    lag: usize,
+    hide_updates: bool,
+}
+
+impl Transport for Delaying<'_> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        if self.hide_updates
+            && request.method == Method::Get
+            && request.path.starts_with("/v1/key-updates")
+        {
+            let page = KeyUpdates {
+                updates: Vec::new(),
+                next_after: None,
+            };
+            return Ok(Response {
+                status: 200,
+                body: serde_json::to_vec(&page).expect("JSON"),
+                retry_after: None,
+                request_id: None,
+            });
+        }
+        let stream_pull = request.method == Method::Get
+            && request
+                .path
+                .split_once('?')
+                .is_some_and(|(base, _)| base.ends_with(&format!("streams/{}", self.stream)));
+        if !stream_pull || self.lag == 0 {
+            return self.inner.send(request);
+        }
+        let after: u64 = request
+            .path
+            .split_once('?')
+            .and_then(|(_, query)| {
+                query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("after="))
+            })
+            .expect("after")
+            .parse()
+            .expect("a number");
+        let mut response = self.inner.send(request)?;
+        if response.status != 200 {
+            return Ok(response);
+        }
+        let mut pull: Pull = from_json(&response.body).expect("pull");
+        let kept = pull.entries.len().saturating_sub(self.lag);
+        pull.entries.truncate(kept);
+        pull.head = pull
+            .entries
+            .last()
+            .map_or(Sequence::new(after).expect("a cursor"), |entry| entry.seq);
+        response.body = serde_json::to_vec(&pull).expect("JSON");
+        Ok(response)
+    }
+}
+
+/// Appends `envelope` to the project stream in the relay's database, past
+/// the relay's own checks: a relay that helps a removed member.
+fn append_to_relay(party: &Party, envelope: &Envelope) {
+    let mut connection = rusqlite::Connection::open(&party.database).expect("open");
+    connection
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .expect("timeout");
+    let transaction = connection.transaction().expect("transaction");
+    let owner = party.owner();
+    let head: i64 = transaction
+        .query_row(
+            "SELECT head FROM streams WHERE account_id = ?1 AND stream_id = ?2",
+            rusqlite::params![owner.as_bytes(), party.stream.as_bytes()],
+            |row| row.get(0),
+        )
+        .expect("head");
+    transaction
+        .execute(
+            "INSERT INTO entries
+                (account_id, stream_id, seq, op_id, v, key_epoch, device, ciphertext, sig)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            rusqlite::params![
+                party.owner().as_bytes(),
+                party.stream.as_bytes(),
+                head + 1,
+                envelope.op_id.as_bytes(),
+                envelope.v,
+                envelope.key_epoch,
+                envelope.device.as_bytes(),
+                envelope.ciphertext.as_bytes(),
+                envelope.sig.as_bytes(),
+            ],
+        )
+        .expect("insert");
+    transaction
+        .execute(
+            "UPDATE streams SET head = ?3, head_op = ?4 WHERE account_id = ?1 AND stream_id = ?2",
+            rusqlite::params![
+                party.owner().as_bytes(),
+                party.stream.as_bytes(),
+                head + 1,
+                envelope.op_id.as_bytes(),
+            ],
+        )
+        .expect("head");
+    transaction.commit().expect("commit");
+}
+
+/// One step of a scenario. Devices are numbered: 0 and 1 are Alice's, 2 is
+/// Bob's and 3 Carol's.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// The device adds a task; Carol's, while she is removed, injects instead.
+    Write(usize),
+    /// The device syncs through a relay that holds back the last `lag`
+    /// entries of the stream, and the key updates if `hide_updates`.
+    Sync {
+        device: usize,
+        lag: usize,
+        hide_updates: bool,
+    },
+    /// Alice's device `by` removes member 0 (Bob) or 1 (Carol), or invites
+    /// them again if removed, and they accept.
+    Toggle { member: usize, by: usize },
+    /// Carol, removed, writes at the epoch of the last key she held, and
+    /// the relay appends her envelope; while a member she adds a task.
+    Inject,
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        3 => (0..4usize).prop_map(Step::Write),
+        4 => (0..4usize, 0..3usize, any::<bool>()).prop_map(|(device, lag, hide_updates)| {
+            Step::Sync {
+                device,
+                lag,
+                hide_updates,
+            }
+        }),
+        2 => (0..2usize, 0..2usize).prop_map(|(member, by)| Step::Toggle { member, by }),
+        1 => Just(Step::Inject),
+    ]
+}
+
+/// A task an honest device added: its title, its writer and whether its
+/// writer was removed before the relay took it, so that it may stay local.
+struct Written {
+    title: String,
+    device: usize,
+    wire: WireOpId,
+    may_stay_local: bool,
+}
+
+/// Each task's title and status, and the stream entries rejected.
+type ProjectState = (Vec<String>, Vec<u64>);
+
+struct World {
+    party: Party,
+    laptop: Device,
+    /// Whether Bob and Carol are members now.
+    members: [bool; 2],
+    written: Vec<Written>,
+    injected: usize,
+}
+
+impl World {
+    fn device(&mut self, index: usize) -> &mut Device {
+        match index {
+            0 => &mut self.party.alice,
+            1 => &mut self.laptop,
+            2 => &mut self.party.bob,
+            _ => &mut self.party.carol,
+        }
+    }
+
+    fn is_member(&self, device: usize) -> bool {
+        device < 2 || self.members[device - 2]
+    }
+
+    fn accepted(&self, wire: WireOpId) -> bool {
+        self.party
+            .relay
+            .entries(
+                *self.party.owner().as_bytes(),
+                *self.party.stream.as_bytes(),
+            )
+            .iter()
+            .any(|entry| entry.envelope.op_id == wire)
+    }
+
+    fn write(&mut self, device: usize) {
+        let title = format!("Task {} by device {device}", self.written.len());
+        let store = &mut self.device(device).store;
+        let before: Vec<OpId> = store
+            .outbox()
+            .expect("outbox")
+            .iter()
+            .map(|entry| entry.op.id)
+            .collect();
+        add_task(store, PROJECT, &title);
+        let op = store
+            .outbox()
+            .expect("outbox")
+            .into_iter()
+            .map(|entry| entry.op)
+            .find(|op| !before.contains(&op.id))
+            .expect("the new op");
+        let wire = WireOpId::from_bytes(
+            keys(&self.party.alice)
+                .op_id_key
+                .for_stream(self.party.stream.as_bytes())
+                .wire_op_id(op.id.as_bytes()),
+        );
+        let may_stay_local = !self.is_member(device);
+        self.written.push(Written {
+            title,
+            device,
+            wire,
+            may_stay_local,
+        });
+    }
+
+    fn sync(&mut self, device: usize, lag: usize, hide_updates: bool) {
+        let relay = self.party.relay.clone();
+        let delaying = Delaying {
+            inner: &relay,
+            stream: self.party.stream,
+            lag,
+            hide_updates,
+        };
+        self.device(device).sync(&delaying);
+    }
+
+    fn toggle(&mut self, member: usize, by: usize) {
+        let relay = self.party.relay.clone();
+        let account = [&self.party.bob, &self.party.carol][member].account();
+        if self.members[member] {
+            let outcome = self
+                .device(by)
+                .engine(&relay)
+                .remove_member(project(), core(account), &mut random(), now())
+                .expect("removed");
+            assert_eq!(outcome.waiting, None, "complete");
+            self.party.epoch += 1;
+            self.members[member] = false;
+            // What the relay has not taken by now stays on the device.
+            for index in 0..self.written.len() {
+                let written = &self.written[index];
+                if written.device == member + 2 && !self.accepted(written.wire) {
+                    self.written[index].may_stay_local = true;
+                }
+            }
+        } else {
+            let code = [&self.party.bob, &self.party.carol][member].code();
+            self.device(by)
+                .invite(&relay, &code)
+                .expect("invited again");
+            let device = self.device(member + 2);
+            device.sync(&relay);
+            let id = device.invitation(&relay);
+            device
+                .accept(&relay, &id, SenderCheck::KnownOwner)
+                .expect("accepted again");
+            self.members[member] = true;
+        }
+    }
+
+    fn inject(&mut self) {
+        if self.members[1] {
+            self.write(3);
+            return;
+        }
+        let relay = self.party.relay.clone();
+        let Some((epoch, key)) = (1..self.party.epoch).rev().find_map(|epoch| {
+            held_key(&mut self.party.carol, &relay, epoch).map(|key| (epoch, key))
+        }) else {
+            return;
+        };
+        let op = retitle(
+            &self.party.carol,
+            &self.party.carol,
+            &format!("Hostile {}", self.injected),
+        );
+        self.injected += 1;
+        let envelope = seal(&self.party, &op, epoch, &self.party.carol, key);
+        append_to_relay(&self.party, &envelope);
+    }
+
+    /// The project as `device` holds it: each task's title and status, and
+    /// the stream entries it rejected.
+    fn project_state(&mut self, device: usize) -> ProjectState {
+        let stream = *self.party.stream.as_bytes();
+        let device = self.device(device);
+        let view = device.store.load_summary().expect("view");
+        let mut tasks: Vec<String> = view
+            .tasks
+            .values()
+            .filter(|task| *task.project.as_bytes() == PROJECT)
+            .map(|task| format!("{} [{:?}]", task.title, task.status))
+            .collect();
+        tasks.sort();
+        let mut rejected: Vec<u64> = device
+            .store
+            .rejected_records()
+            .expect("rejected")
+            .into_iter()
+            .filter(|record| record.stream == stream)
+            .map(|record| record.seq)
+            .collect();
+        rejected.sort_unstable();
+        rejected.dedup();
+        (tasks, rejected)
+    }
+}
+
+fn honest_devices_end_alike(steps: &[Step]) {
+    let party = party();
+    let laptop = second_device(&party.relay, 1);
+    let mut world = World {
+        party,
+        laptop,
+        members: [true, true],
+        written: Vec::new(),
+        injected: 0,
+    };
+    for step in steps {
+        match *step {
+            Step::Write(device) if device == 3 && !world.members[1] => world.inject(),
+            Step::Write(device) => world.write(device),
+            Step::Sync {
+                device,
+                lag,
+                hide_updates,
+            } => world.sync(device, lag, hide_updates),
+            Step::Toggle { member, by } => world.toggle(member, by),
+            Step::Inject => world.inject(),
+        }
+    }
+
+    // Every device syncs with the relay as it is, until nothing changes.
+    let relay = world.party.relay.clone();
+    let mut last = Vec::new();
+    for _ in 0..4 {
+        last.clear();
+        for device in 0..4 {
+            let outcome = world.device(device).sync(&relay);
+            last.push(outcome);
+        }
+    }
+    let honest: Vec<usize> = (0..4).filter(|device| world.is_member(*device)).collect();
+    for &device in &honest {
+        let outcome = &last[device];
+        assert!(
+            outcome.pull.faults.is_empty(),
+            "device {device}: {:?}",
+            fault_reasons(outcome)
+        );
+        assert!(
+            outcome.sharing.faults.is_empty(),
+            "device {device}: {:?}",
+            outcome.sharing.faults
+        );
+        assert!(
+            outcome.sharing.waiting_for_keys.is_empty(),
+            "device {device} waits for keys"
+        );
+    }
+
+    let states: Vec<(usize, ProjectState)> = honest
+        .iter()
+        .map(|&device| (device, world.project_state(device)))
+        .collect();
+    let (_, first) = &states[0];
+    for (device, state) in &states[1..] {
+        assert_eq!(
+            state.0, first.0,
+            "device {device}'s tasks differ from Alice's"
+        );
+        assert_eq!(
+            state.1, first.1,
+            "device {device}'s verdicts differ from Alice's"
+        );
+    }
+    let titles = &first.0;
+    assert!(
+        titles
+            .iter()
+            .any(|title| title.starts_with("Write the script ")),
+        "{titles:?}"
+    );
+    for written in &world.written {
+        let accepted = world.accepted(written.wire);
+        let shown = titles
+            .iter()
+            .any(|title| title.starts_with(&format!("{} [", written.title)));
+        if accepted {
+            assert!(shown, "{} was taken by the relay and lost", written.title);
+        } else {
+            assert!(
+                written.may_stay_local,
+                "{}, by a member, never reached the relay",
+                written.title
+            );
+            assert!(
+                !shown,
+                "{} applied without reaching the relay",
+                written.title
+            );
+        }
+    }
+    for device in 0..4 {
+        let (tasks, _) = world.project_state(device);
+        assert!(
+            !tasks.iter().any(|title| title.starts_with("Hostile")),
+            "device {device} applied a removed member's write: {tasks:?}"
+        );
+    }
+}
+
+proptest! {
+    // Each case enrolls four devices and runs removals on them: a few cases
+    // keep `just ci` quick, as the in-process tests above cover each step.
+    #![proptest_config(ProptestConfig::with_cases(12))]
+
+    #[test]
+    fn honest_devices_end_alike_after_removals_adds_and_a_hostile_member(
+        steps in proptest::collection::vec(step(), 4..20),
+    ) {
+        honest_devices_end_alike(&steps);
+    }
 }

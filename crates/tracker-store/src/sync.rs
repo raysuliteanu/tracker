@@ -461,7 +461,15 @@ pub struct SyncStatus {
     /// Unix milliseconds.
     pub last_success: Option<u64>,
     pub last_error: Option<String>,
+    /// What the last sync, which otherwise succeeded, waits for, as a shared
+    /// project that waits for its owner's device after a removal.
+    pub waiting: Option<String>,
 }
+
+// A wait is kept in `last_error` behind this prefix, so that recording it
+// needs no new column, accepting that a build from before it shows a wait as
+// failing; readers here get it only as `waiting`.
+const WAITING_PREFIX: &str = "waiting: ";
 
 /// A record the store kept but did not apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -657,13 +665,28 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let (success, last_error) = row.unwrap_or_default();
+        let (success, recorded) = row.unwrap_or_default();
+        let (last_error, waiting) = match recorded {
+            Some(text) => match text.strip_prefix(WAITING_PREFIX) {
+                Some(waiting) => (None, Some(waiting.to_owned())),
+                None => (Some(text), None),
+            },
+            None => (None, None),
+        };
         Ok(SyncStatus {
             last_success: success
                 .map(|ms| u64::try_from(ms).map_err(|_| Error::ValueOutOfRange("last_success")))
                 .transpose()?,
             last_error,
+            waiting,
         })
+    }
+
+    /// Records a sync at `now` that succeeded except for what waits, which
+    /// `sync_status` returns as `waiting` until the next sync records again.
+    pub fn record_sync_wait(&self, now: u64, waiting: &str) -> Result<(), Error> {
+        self.record_sync_success(now)?;
+        self.record_sync_failure(&format!("{WAITING_PREFIX}{waiting}"))
     }
 
     /// Records a successful sync at `now`, clearing the last error.

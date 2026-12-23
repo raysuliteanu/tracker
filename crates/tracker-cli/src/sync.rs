@@ -291,6 +291,7 @@ pub fn status(json: bool) -> anyhow::Result<()> {
             relay,
             last_success,
             last_error: recorded.last_error,
+            waiting: recorded.waiting,
             pending,
             quarantined,
             rejected,
@@ -317,6 +318,9 @@ pub fn status(json: bool) -> anyhow::Result<()> {
     }
     if let Some(error) = recorded.last_error {
         outln!("last error: {error}")?;
+    }
+    if let Some(waiting) = recorded.waiting {
+        outln!("waiting: {waiting}")?;
     }
     Ok(())
 }
@@ -361,6 +365,9 @@ pub fn warning() -> Option<String> {
         return Some(format!(
             "warning: sync is failing: {error}; run tracker sync status"
         ));
+    }
+    if let Some(waiting) = status.waiting {
+        return Some(format!("warning: {waiting}"));
     }
     let unsupported = store.unsupported_op_count().ok()?;
     if unsupported > 0 {

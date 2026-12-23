@@ -201,3 +201,25 @@ fn peeking_at_sync_status_never_migrates_or_creates_a_store() {
     let (_home, store) = store();
     assert!(Store::peek(store.path()).expect("peek").is_some());
 }
+
+#[test]
+fn a_wait_is_a_success_with_what_it_waits_for_not_an_error() {
+    let (_home, store) = store();
+
+    store
+        .record_sync_wait(7, "YT waits for the new key")
+        .expect("wait");
+
+    let status = store.sync_status().expect("status");
+    assert_eq!(status.last_success, Some(7));
+    assert_eq!(status.last_error, None);
+    assert_eq!(status.waiting.as_deref(), Some("YT waits for the new key"));
+    store
+        .record_sync_failure("relay error: 503")
+        .expect("failure");
+    let status = store.sync_status().expect("status");
+    assert_eq!(status.last_error.as_deref(), Some("relay error: 503"));
+    assert_eq!(status.waiting, None);
+    store.record_sync_success(8).expect("success");
+    assert_eq!(store.sync_status().expect("status").waiting, None);
+}

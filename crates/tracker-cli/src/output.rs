@@ -87,6 +87,9 @@ pub enum ResultData {
         /// RFC 3339.
         last_success: Option<String>,
         last_error: Option<String>,
+        /// What the last sync, which otherwise succeeded, waits for, as a
+        /// shared project that waits for its owner's device after a removal.
+        waiting: Option<String>,
         /// Local changes waiting to upload.
         pending: u64,
         quarantined: u64,

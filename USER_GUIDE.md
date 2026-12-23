@@ -740,7 +740,7 @@ every `sync_poll` (five minutes by default), and when it starts. Only
 themselves, so a slow or unreachable relay never slows other commands down.
 
 ```sh
-tracker sync status    # state, relay, last success, last error, pending changes
+tracker sync status    # state, relay, last success, last error or what it waits for, pending changes
 tracker sync now       # sync at once; exit code 5 if it cannot
 tracker sync devices   # the account's devices, this one marked
 tracker sync disable   # stop all network use; data and pending changes are kept
@@ -1233,14 +1233,15 @@ sync, `tracker sync now` or the daemon's, says it once a name is set. It also
 says when a removal you started is not finished, and, once, that you were
 removed from a project. A
 problem with a project's people list on the relay, and records from a newer
-version of Tracker, show as `warning: sync is failing`. So does a project
-shared with you that waits for its owner's new key after a removal, or for the
-owner's device to finish one; it syncs again by itself once the owner's
-device has synced. So does a change
+version of Tracker, show as `warning: sync is failing`. So does a change
 to a shared project that only its owner may make, such as one an older version
 of Tracker let you write: it is never sent, and shows on this device only. The
 warning says so once, and the next sync clears it. Ask the owner to make the
-change; their newer value then replaces yours here.
+change; their newer value then replaces yours here. A project shared with you
+that waits for its owner's new key after a removal, or for the owner's device
+to finish one, is not a failure: the warning says what it waits for,
+`tracker sync status` shows it as `waiting:`, and `tracker doctor` warns; it
+syncs again by itself once the owner's device has synced.
 
 ## 11. Your data
 

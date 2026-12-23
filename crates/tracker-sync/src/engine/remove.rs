@@ -91,7 +91,10 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// project that this device has not finished, a removal of another
     /// account that the keyring shows begun, and a closed epoch with more
     /// changes than the relay's manifest limit. Withdrawing an
-    /// invitation that was not accepted is the same removal.
+    /// invitation that was not accepted is the same removal. An account the
+    /// roster shows removed, as when step 1 finished a removal of it that
+    /// another device began, is `AlreadyRemoved`, its removal completed in
+    /// the log.
     pub fn remove_member(
         &mut self,
         project: ProjectId,
@@ -151,7 +154,20 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             .filter(|_| chain.is_current_member(&wire_account))
             .copied()
         else {
-            return Err(SharingError::NotAMember);
+            // Step 1 may have just finished a removal of this account that
+            // another device began: that removal is the one asked for.
+            let removed = chain
+                .removals()
+                .iter()
+                .any(|removal| removal.account_id == wire_account);
+            if !removed {
+                return Err(SharingError::NotAMember);
+            }
+            // As a sync's step 6 would, so that the log shows it too.
+            if self.complete_removal(&target, account, now)?.is_some() {
+                self.push(random)?;
+            }
+            return Err(SharingError::AlreadyRemoved);
         };
         let count = self.stream_digests(&target, chain.epoch())?.len() as u64;
         if count > limit {

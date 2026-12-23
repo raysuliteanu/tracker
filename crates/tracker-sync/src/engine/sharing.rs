@@ -97,6 +97,10 @@ pub enum SharingError {
     RemoveOwner,
     #[error("that account is not a current member of the project")]
     NotAMember,
+    /// The roster shows the account removed: before the call, or by the
+    /// call's own sync, which finished a removal begun on another device.
+    #[error("that account was already removed from the project")]
+    AlreadyRemoved,
     #[error(
         "a removal from this project is not finished on this device; sync to finish it before removing anyone else"
     )]

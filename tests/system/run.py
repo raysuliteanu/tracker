@@ -30,9 +30,11 @@ finds them by name, as stack.device("bob-1").
 
 The share-* scenarios have two people with two devices each, Alice (alice-1,
 alice-2) who owns the shared project and Bob (bob-1, bob-2), and Carol
-(carol-1). share-old-client also uses alice-old, a device with the released
-0.2.0 client, which the run builds from the v0.2.0 tag, so that tag must be
-fetched; alice-upgraded is that device after an upgrade.
+(carol-1). share-remove-twice-offline enrolls bob-2 as a person of its own,
+Dave. share-old-client and share-remove-old-client also use alice-old, a
+device with the released 0.2.0 client, which the run builds from the v0.2.0
+tag, so that tag must be fetched; alice-upgraded is that device after an
+upgrade.
 """
 
 import argparse
@@ -108,15 +110,19 @@ def wait_until(probe, what, timeout=60, interval=1):
         time.sleep(interval)
 
 
-def run(command, stdin=None, check_exit=True):
-    """Runs a host command and captures its output."""
-    process = subprocess.run(
-        command,
-        input=stdin,
-        stdin=None if stdin is not None else subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-    )
+def run(command, stdin=None, check_exit=True, timeout=None):
+    """Runs a host command and captures its output; a timeout in seconds is a failure."""
+    try:
+        process = subprocess.run(
+            command,
+            input=stdin,
+            stdin=None if stdin is not None else subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise Failure(f"`{' '.join(command)}` did not finish within {timeout}s")
     if check_exit and process.returncode != 0:
         raise Failure(
             f"`{' '.join(command)}` exited {process.returncode}\n{process.stderr.strip()}"
@@ -130,17 +136,19 @@ class Device:
     def __init__(self, name):
         self.name = name
 
-    def tracker(self, *args, stdin=None, expect=0, env=None, wrap=(), secrets=(), quiet_stdout=False):
+    def tracker(self, *args, stdin=None, expect=0, env=None, wrap=(), secrets=(), quiet_stdout=False,
+                timeout=None):
         """Runs `tracker ARGS` and checks its exit code (any code if expect is None).
 
         Arguments in `secrets` are masked in messages; with quiet_stdout,
         the output is never shown, because it holds a recovery phrase.
+        A command that may stall gets a timeout, in seconds.
         """
         command = [*COMPOSE, "exec", "-T"]
         for key, value in (env or {}).items():
             command += ["-e", f"{key}={value}"]
         command += [self.name, *wrap, "tracker", *args]
-        process = run(command, stdin=stdin, check_exit=False)
+        process = run(command, stdin=stdin, check_exit=False, timeout=timeout)
         if expect is not None and process.returncode != expect:
             shown = " ".join(
                 "***" if any(secret in arg for secret in secrets) else arg
@@ -171,8 +179,8 @@ class Device:
     def status(self):
         return self.json("sync", "status")
 
-    def sync_now(self, expect=0):
-        return self.tracker("sync", "now", expect=expect)
+    def sync_now(self, expect=0, timeout=None):
+        return self.tracker("sync", "now", expect=expect, timeout=timeout)
 
     def export(self, format="state"):
         return self.tracker("export", "--format", format).stdout
@@ -452,6 +460,42 @@ def converge(project, people):
     a1, a2, b1, b2 = people
     assert_same_state(a1, a2)
     assert_same_state(b1, b2)
+
+
+def person(stack, device, name):
+    """`device` with an account of its own, as the person `name`."""
+    stack.enroll(device)
+    device.tracker("config", "set", "name", name)
+
+
+def members(device, project):
+    return {person["name"]: person["state"] for person in device.json("share", "members", project)["people"]}
+
+
+def remove(owner, project, name):
+    """`share remove`, which must finish: the relay can be reached."""
+    step(f"{owner.name} removes {name} from {project}")
+    removed = owner.json("share", "remove", project, name)
+    check(removed["complete"] and removed["name"] == name, f"{owner.name}: share remove: {removed}")
+    return removed
+
+
+def told_removed(device, project, owner, unsent=0):
+    """The device's next sync says once that `owner` removed it from
+    `project`, with the count of its changes that were never sent."""
+    step(f"{device.name} syncs and is told once that {owner} removed it from {project}")
+    said = device.sync_now().stderr
+    line = (f"warning: you were removed from {project} by {owner}; "
+            "its tasks stay on this device and no longer sync")
+    if unsent == 1:
+        line += "; 1 change made here was never sent and stays here only"
+    elif unsent:
+        line += f"; {unsent} changes made here were never sent and stay here only"
+    check(line in said and (unsent or "never sent" not in said), f"{device.name}: sync now said: {said.strip()}")
+    again = device.tracker("list").stderr
+    check("removed" not in again, f"{device.name}: said again: {again.strip()}")
+    marked = [item for item in device.json("project", "list") if item["name"] == project]
+    check(marked and marked[0].get("removed"), f"{device.name}: project list shows {marked}")
 
 
 # Scenarios
@@ -1032,6 +1076,226 @@ def share_repair_mailbox(stack):
     project = project_id(a1, "Garden")
     repaired(a2)
     converge(project, people)
+
+
+@scenario("share-remove-offline")
+def share_remove_offline(stack):
+    """A member removed while offline is told once, keeps the tasks, and syncs the project no more."""
+    people = two_people(stack)
+    a1, a2, b1, b2 = people
+    c1 = stack.device("carol-1")
+    person(stack, c1, "Carol")
+    project = share(a1, b1, "Garden", "water the roses")
+    invite(a1, "Garden", c1)
+    accept(c1, a1)
+    b1.add("Bob's task", "--project", "Garden")
+    sync_round(*people, c1)
+    step("Bob's devices leave the network; bob-1 writes a task that is not sent")
+    for device in (b1, b2):
+        stack.disconnect(device)
+    b1.add("written offline by Bob", "--project", "Garden")
+    removed = remove(a1, "Garden", "Bob")
+    check(removed["key_updates"] == 1, f"alice-1: the new key went to {removed['key_updates']} people, not Carol alone")
+    a1.add("after Bob's removal", "--project", "Garden")
+    sync_round(a1, a2, c1)
+    step("Alice's other device and Carol list Bob as removed and get the change after it")
+    for device in (a2, c1):
+        check(members(device, project).get("Bob") == "removed", f"{device.name} lists {members(device, project)}")
+        check("after Bob's removal" in project_titles(device, project), f"{device.name} has {project_titles(device, project)}")
+    step("Bob's devices come back")
+    for device in (b1, b2):
+        stack.connect(device)
+    told_removed(b1, "Garden", "Alice", unsent=1)
+    told_removed(b2, "Garden", "Alice")
+    step("Bob keeps the project's tasks, without the change written after the removal")
+    for device in (b1, b2):
+        titles = {task["title"] for task in device.json("list", "--project", "Garden")}
+        check({"water the roses", "Bob's task"} <= titles and "after Bob's removal" not in titles,
+              f"{device.name}: list --project Garden has {titles}")
+        listed = {task["title"] for task in device.json("list", "--all-projects")}
+        check("water the roses" not in listed, f"{device.name}: list leaves the project out, but has {listed}")
+    step("bob-2 writes to the project after the removal; sync succeeds and the change stays unsent")
+    b2.add("written by Bob after the removal", "--project", "Garden")
+    process = b2.sync_now()
+    status = b2.status()
+    check("warning" not in process.stderr and status["last_error"] is None and status["pending"] == 1,
+          f"bob-2: sync now said {process.stderr.strip()!r}; status {status}")
+    step("nothing Bob wrote after the removal reaches Alice or Carol")
+    sync_round(a1, a2, c1)
+    for device in (a1, a2, c1):
+        titles = project_titles(device, project)
+        check(not {"written offline by Bob", "written by Bob after the removal"} & titles,
+              f"{device.name} has {titles}")
+    step("Alice and Carol hold the same project, with Bob's task from before the removal")
+    assert_same_project(project, a1, a2, c1)
+    check("Bob's task" in project_titles(c1, project), "Bob's task before the removal is lost")
+
+
+@scenario("share-remove-twice-offline")
+def share_remove_twice_offline(stack):
+    """A member offline through two removals catches up with both keys, and its offline change is sealed again."""
+    a1, a2, b1, d1, c1 = (stack.device(name) for name in ("alice-1", "alice-2", "bob-1", "bob-2", "carol-1"))
+    stack.join(a2, stack.enroll(a1))
+    for device in (a1, a2):
+        device.tracker("config", "set", "name", "Alice")
+    # bob-2 is a third member, Dave, with an account of his own.
+    for device, name in ((b1, "Bob"), (d1, "Dave"), (c1, "Carol")):
+        person(stack, device, name)
+    project = share(a1, b1, "Garden", "water the roses")
+    for member in (c1, d1):
+        invite(a1, "Garden", member)
+        accept(member, a1)
+    for device, name in ((b1, "Bob"), (d1, "Dave"), (c1, "Carol")):
+        device.add(f"{name}'s task", "--project", "Garden")
+    everyone = (a1, a2, b1, d1, c1)
+    sync_round(*everyone)
+    assert_same_project(project, *everyone)
+    step("carol-1 leaves the network and writes a task that is not sent")
+    stack.disconnect(c1)
+    c1.add("written offline by Carol", "--project", "Garden")
+    remove(a1, "Garden", "Bob")
+    a1.add("between the removals", "--project", "Garden")
+    a1.sync_now()
+    remove(a1, "Garden", "Dave")
+    a1.add("after both removals", "--project", "Garden")
+    sync_round(a1, a2)
+    told_removed(b1, "Garden", "Alice")
+    told_removed(d1, "Garden", "Alice")
+    step("Bob and Dave write to the project after their removal, and sync")
+    for device, name in ((b1, "Bob"), (d1, "Dave")):
+        device.add(f"written by {name} after the removal", "--project", "Garden")
+        device.sync_now()
+    step("carol-1 comes back and syncs")
+    stack.connect(c1)
+    sync_round(c1, a1, a2)
+    step("Carol has every change after both removals, and Alice has Carol's offline task")
+    titles = project_titles(c1, project)
+    check({"between the removals", "after both removals"} <= titles, f"carol-1 has {titles}")
+    check("written offline by Carol" in project_titles(a1, project), f"alice-1 has {project_titles(a1, project)}")
+    listed = members(c1, project)
+    check((listed.get("Bob"), listed.get("Dave"), listed.get("Carol")) == ("removed", "removed", "accepted"),
+          f"carol-1 lists {listed}")
+    status = c1.status()
+    check(status["last_error"] is None and status["pending"] == 0, f"carol-1 status: {status}")
+    step("nothing Bob or Dave wrote after the removals is on Alice's or Carol's devices")
+    for device in (a1, a2, c1):
+        titles = project_titles(device, project)
+        check(not {"written by Bob after the removal", "written by Dave after the removal"} & titles,
+              f"{device.name} has {titles}")
+    assert_same_project(project, a1, a2, c1)
+    assert_same_state(a1, a2)
+
+
+@scenario("share-remove-old-client")
+def share_remove_old_client(stack):
+    """A 0.2.0 device of the owner meets removals without hanging; after the upgrade it catches up."""
+    a1, old, upgraded, b1, c1 = (
+        stack.device(name) for name in ("alice-1", "alice-old", "alice-upgraded", "bob-1", "carol-1"))
+    version = old.tracker("--version").stdout.strip()
+    check(version.startswith("tracker 0.2."), f"alice-old runs {version!r}")
+    phrase = stack.enroll(a1)
+    a1.tracker("config", "set", "name", "Alice")
+    stack.join(old, phrase)
+    for device, name in ((b1, "Bob"), (c1, "Carol")):
+        person(stack, device, name)
+    # A withdrawn invitation is a removal whose every change is signed by
+    # Alice's devices, so alice-old meets the removal's records and the new
+    # epoch without first stalling on a change by another person.
+    step("alice-1 invites Carol to Shed and withdraws the invitation before she accepts")
+    a1.tracker("project", "add", "Shed")
+    a1.add("oil the hinges", "--project", "Shed")
+    invite(a1, "Shed", c1)
+    withdrawn = a1.json("share", "remove", "Shed", share_code(c1)[:30])
+    check(withdrawn["invitation"] and withdrawn["complete"], f"alice-1: share remove: {withdrawn}")
+    a1.add("after the withdrawal", "--project", "Shed")
+    a1.sync_now()
+    shed = project_id(a1, "Shed")
+    step("alice-old applies Alice's change at the new key, and keeps the removal's changes for an upgrade")
+    process = old.sync_now(timeout=120)
+    check("changes from a newer version of Tracker are kept but not applied; upgrade tracker" in process.stderr,
+          f"alice-old: sync now said {process.stderr.strip()!r}")
+    check({"oil the hinges", "after the withdrawal"} <= task_titles(old), f"alice-old has {task_titles(old)}")
+    step("a change alice-old writes to Shed reaches alice-1")
+    old.add("written on alice-old", "--project", "Shed")
+    old.sync_now(timeout=120)
+    a1.sync_now()
+    check("written on alice-old" in project_titles(a1, shed), f"alice-1 has {project_titles(a1, shed)}")
+    project = share(a1, b1, "Garden", "water the roses")
+    invite(a1, "Garden", c1)
+    accept(c1, a1)
+    sync_round(a1, b1, c1)
+    step("alice-old stalls on Garden, which has changes by Bob and Carol, before the removal")
+    old.sync_now(expect=5, timeout=120)
+    remove(a1, "Garden", "Bob")
+    a1.add("after Bob's removal", "--project", "Garden")
+    a1.add("Inbox after the removal")
+    sync_round(a1, c1)
+    step("alice-old meets the removal: each sync ends within the timeout with exit 5 and an error")
+    for _ in range(2):
+        old.sync_now(expect=5, timeout=120)
+    status = old.json("sync", "status", timeout=60)
+    check(status["last_error"], f"alice-old status: {status}")
+    check("after Bob's removal" not in task_titles(old), "alice-old applied a change after the removal")
+    step("alice-old still gets changes to the projects that are not shared")
+    check("Inbox after the removal" in task_titles(old), "alice-old stopped pulling the Inbox too")
+    step("the same device, upgraded, resumes, lists Bob as removed and catches up")
+    upgraded.sync_now(timeout=120)
+    status = upgraded.status()
+    check(status["last_error"] is None and status["pending"] == 0, f"alice-upgraded status: {status}")
+    check(members(upgraded, project).get("Bob") == "removed", f"alice-upgraded lists {members(upgraded, project)}")
+    sync_round(a1, upgraded, c1)
+    assert_same_state(a1, upgraded)
+    assert_same_project(project, a1, upgraded, c1)
+    assert_same_project(shed, a1, upgraded)
+
+
+@scenario("share-remove-repair")
+def share_remove_repair(stack):
+    """The relay loses everything after a removal: everyone repairs, and the removed member stays removed."""
+    step("snapshot the empty relay")
+    stack.snapshot_relay("empty")
+    people = two_people(stack)
+    a1, a2, b1, b2 = people
+    c1 = stack.device("carol-1")
+    person(stack, c1, "Carol")
+    project = share(a1, b1, "Garden", "water the roses")
+    invite(a1, "Garden", c1)
+    accept(c1, a1)
+    b1.add("Bob's task", "--project", "Garden")
+    c1.add("Carol's task", "--project", "Garden")
+    sync_round(*people, c1)
+    remove(a1, "Garden", "Carol")
+    a1.add("after Carol's removal", "--project", "Garden")
+    sync_round(*people)
+    told_removed(c1, "Garden", "Alice")
+    step("restore the empty relay: every account is lost")
+    stack.restore_relay("empty")
+    step("alice-1 repairs first, with a new invite code")
+    owner = repaired(a1, "--invite", stack.invite())
+    check(owner["manifests_restored"] and waiting_names(owner) == {"Bob", "Carol"}, f"alice-1 repair: {owner}")
+    step("bob-1 repairs with a new invite code; Carol's changes from before the removal wait for her")
+    member = repaired(b1, "--invite", stack.invite())
+    check(waiting_names(member) == {"Carol"}, f"bob-1 repair: {member}")
+    repair_the_others(people, (a1, b1))
+    step("carol-1, who was removed, repairs: nothing of the project is restored")
+    removed = repair(c1, "--invite", stack.invite())
+    check(removed["outcome"] == "removed" and removed["envelopes_uploaded"] == 0, f"carol-1 repair: {removed}")
+    step("alice-1 repairs again: nobody waits, and Carol's earlier changes are uploaded")
+    again = repaired(a1)
+    check(not again["waiting"] and again["envelopes_uploaded"] >= 1, f"alice-1 repair: {again}")
+    converge(project, people)
+    titles = project_titles(a2, project)
+    check({"water the roses", "Bob's task", "Carol's task", "after Carol's removal"} <= titles,
+          f"alice-2 has {titles}")
+    check(members(b2, project).get("Carol") == "removed", f"bob-2 lists {members(b2, project)}")
+    step("Carol stays removed: what Alice writes after the repair does not reach her")
+    a1.add("after the repair", "--project", "Garden")
+    a1.sync_now()
+    process = c1.sync_now()
+    check("removed" not in process.stderr, f"carol-1 is told again: {process.stderr.strip()}")
+    check("after the repair" not in project_titles(c1, project), "carol-1 got a change after the repair")
+    marked = [item for item in c1.json("project", "list") if item["id"] == project]
+    check(marked and marked[0].get("removed"), f"carol-1: project list shows {marked}")
 
 
 def main():
