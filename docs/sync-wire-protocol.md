@@ -321,7 +321,7 @@ In the table, "member" includes the owner.
 | --- | --- | --- |
 | `PUT /v1/keys` | `KeyBundle` → `200 KeyBundle` | Bearer of that account; `device` is the bearer's device |
 | `GET /v1/accounts/{account}/keys` | → `200 KeyBundle` | Any bearer |
-| `GET /v1/accounts/{account}/devices/{device}` | → `200 Device` | Bearer of the account or of a co-member |
+| `GET /v1/accounts/{account}/devices/{device}` | → `200 Device` | Bearer of the account or of a co-member; or of an account that a roster owned by `account` has ever listed |
 | `POST /v1/accounts/{account}/devices` | `DeviceRecord` → `200 Device` | Bearer of the account or of a co-member |
 | `GET /v1/accounts/{owner}/streams/{id}?after=N&after_op=ID&limit=N` | → `200 Pull`, as for the owner's own route | Bearer of a member of that project |
 | `POST /v1/accounts/{owner}/streams/{id}/ops` | `Push` → `200 PushResult` | Bearer of a member of that project |
@@ -547,7 +547,11 @@ Changes to the existing routes:
 - **Devices of other accounts.** For a lookup and for a registration, the
   bearer must be a current member of a roster that has ever listed the account
   in the path. A new member can then verify what a removed member wrote
-  before the removal, and repair can return it.
+  before the removal, and repair can return it. In addition, an account
+  that a roster has ever listed may look up, but not register, the devices
+  of that roster's owner, and of no other account. A removed member's
+  device needs them to verify the owner's signatures on its own removal,
+  which a device it has not met before may have signed.
 
 #### Roster checks for removal
 
@@ -635,6 +639,20 @@ current member. A `404` does not end it: the verified roster still lists the
 member, so the relay has lost their account or roster entry
 ([Removing](sync-encryption.md#removing)).
 
+The device that sealed a key update may be lost, and the relay's copy with
+it. So the owner's repair, on any of the owner's devices, also seals a key
+update again from the keyring's keys: for each current member, for each
+epoch after the first of that member's current membership range, up to the
+roster epoch. It leaves out an epoch when the device has verified an
+envelope signed by that member at that epoch or later, and an epoch whose
+keyring record `08` names that member. It never seals one to an account
+that is not a current member. When the relay refuses a post for its limits,
+the device stops, and the rest stay saved for a later sync or repair.
+
+A device that has verified its own removal no longer pulls that roster or
+checks it against the relay's head. An invitation back reads it again when
+it is accepted.
+
 #### Repair with removals
 
 Repair with shared projects follows what the relay accepts, in this order:
@@ -660,7 +678,8 @@ Repair with shared projects follows what the relay accepts, in this order:
 - **Envelopes** of a closed epoch are pushed like the others (step 2). The
   relay takes those its manifest lists. One it refuses is reported and stays
   on the device.
-- **Key updates.** The owner's repair posts its saved key updates again, as
+- **Key updates.** The owner's repair seals and posts key updates again,
+  including those that a lost device had saved, as
   above, with pending invitations. One the relay answers with `404` is kept,
   and its recipient is reported as waiting for their own repair.
 
