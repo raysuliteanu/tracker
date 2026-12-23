@@ -130,14 +130,15 @@ The command prints the code once; the relay stores only its digest.
 The relay limits each client address to 600 requests and 20 challenges a
 minute, and each account to 1 GiB of ciphertext and 100,000 new ops an hour.
 For sharing, it also limits each account to 600 key bundle fetches, 100
-device registrations from another device's record, 100 roster creations and
-600 invitations posted to mailboxes an hour; it refuses such a registration
-once the account has 100 devices, a new roster once it owns 1,000, and a new
-invitation once 1,000 it sent wait in mailboxes. Roster entries and every
-change pushed to a shared project count against the owner's 1 GiB, and
-invitations against the sender's until the recipient deletes them. New changes
-count against the hourly limit of the account that pushes them, owner or
-member.
+device registrations from another device's record, 100 roster creations,
+600 invitations posted to mailboxes, 600 key updates and 100 cut manifests an
+hour; it refuses such a registration once the account has 100 devices, a new
+roster once it owns 1,000, a new invitation once 1,000 it sent wait in
+mailboxes, and a new key update once 1,000 it sent wait for their recipients.
+Roster entries, cut manifests and every change pushed to a shared project
+count against the owner's 1 GiB, and invitations and key updates against the
+sender's until the recipient deletes them. New changes count against the
+hourly limit of the account that pushes them, owner or member.
 Like the address limits, the hourly ones are counted in each relay process.
 
 ## Sharing
@@ -166,18 +167,29 @@ wait on their device.
 signed by its owner: the account ID, account public key and person ID of the
 owner and every member, when each was added, and when one was removed. It also stores each account's
 key bundle (its public encryption key and person ID), invitations waiting in
-mailboxes with their sender, recipient, project stream and size, and, for each
-change, the device that signed it. So your database shows which accounts share
+mailboxes with their sender, recipient, project stream and size, key updates
+waiting for members with the same and the key epoch they are for, and, for each
+change, the device that signed it. When a member is removed, it also stores the
+cut manifest of the key epoch that the removal closed: a list of 32-byte
+digests, one for each change of that epoch, which tells nothing beyond the
+changes it already holds. So your database shows which accounts share
 which project streams, and how much each of them writes there, and when. Accounts are random
 keys: nothing in the database ties one to a person, but network addresses in
 full-detail logs could. You cannot see task content, project names, people's
-names, or what an invitation holds. Log lines record sharing decisions with
+names, or what an invitation or a key update holds. Log lines record sharing decisions with
 shortened IDs, and no line names both an owner and a member.
 
 **Removing a member.** When an owner removes a member, the relay records it
 in the roster and from then on answers the removed account as if it had never
 been on the project, except that it can still read the roster, so its devices
-learn of the removal. Invitations waiting for it in that project are deleted.
+learn of the removal. Invitations and key updates waiting for it in that
+project are deleted. The owner's device then uploads the cut manifest of the
+closed key epoch and records the cut in the roster; the relay accepts the cut
+only once the manifest lists every change of that epoch it holds. From the
+removal on, the relay takes no new change of the closed epoch, and after the
+cut only those the manifest lists, which lets repair return them. A manifest
+cannot be changed once its cut is recorded. `TRACKER_SERVER_MAX_CUT_DIGESTS`
+bounds its size.
 
 **Backups and restores.** Restoring an older backup loses what came after it,
 and devices tell their people to run `tracker sync repair`. For a shared
@@ -186,7 +198,9 @@ of that project reports that it waits for its owner, skips it and exits
 non-zero; running it again afterwards restores the rest. The owner's repair
 restores the roster from its signed entries, unchanged, and posts again the
 invitations that were not accepted, so an invitation someone declined can
-reach their other devices again. Each person's repair returns the changes they
+reach their other devices again, and the key updates that members have not
+used. If the backup lost a removal's cut and manifest, only the owner's repair
+can put them back; members' repairs wait for it. Each person's repair returns the changes they
 hold, including other people's, unchanged. `tracker sync repair --relay`
 refuses to move a store that holds a shared project to another relay. To move
 such a relay to another host, move its database and keep its
@@ -203,7 +217,8 @@ their projects recoverable.
 
 **Postgres.** The sharing tables are created by the same automatic upgrade as
 the others. Several relay processes can share one database: quotas and the
-caps on rosters, devices and waiting invitations are kept in it, while the
+caps on rosters, devices, waiting invitations and key updates are kept in it,
+while the
 hourly sharing limits are counted in each process.
 
 ## Logs

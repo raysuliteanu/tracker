@@ -1,9 +1,10 @@
-//! AC-27 on the relay side, with sharing: after a scenario with two accounts,
-//! key bundles, a roster, an invitation in the mailbox, pushes by the owner
-//! and the member and a device registration, every table holds no seeded
-//! plaintext and no secret identifier, and its columns are those the relay is
-//! meant to see (docs/sync-wire-protocol.md, "Sharing";
-//! docs/sync-encryption.md, "What the relay sees").
+//! AC-27 on the relay side, with sharing: after a scenario with three
+//! accounts, key bundles, a roster, an invitation in the mailbox, pushes by
+//! the owner and the member, a device registration, and the removal of a
+//! second member with its key update, cut and manifest, every table holds no
+//! seeded plaintext and no secret identifier, and its columns are those the
+//! relay is meant to see (docs/sync-wire-protocol.md, "Sharing" and "Removing
+//! a member"; docs/sync-encryption.md, "What the relay sees").
 //!
 //! The ciphertext is sealed by the test with the real keys and formats, and
 //! the seeded strings sit inside it. On Postgres, set
@@ -22,14 +23,18 @@ use axum::{Router, http::StatusCode};
 use ed25519_dalek::Signer as _;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use support::client::{Client, ORIGIN, call, post_invitation, post_roster};
+use support::client::{
+    Client, ORIGIN, call, cut_of, post_invitation, post_key_update, post_roster, put_manifest,
+};
 use tracker_crypto::{
     EntropyError, EpochKeys, InvitationContent, InvitationHeader, KemAlgorithm, KemSeed, KeyEpoch,
-    KeyringKey, KeyringRecord, ProjectKey, ProjectOpIdKey, SecureRandom,
+    KeyUpdateContent, KeyUpdateHeader, KeyringKey, KeyringRecord, ProjectKey, ProjectOpIdKey,
+    SecureRandom,
 };
 use tracker_proto::{
     BundleKey, BundleKeys, Ciphertext, DeviceId, Envelope, EnvelopeHeader, EnvelopeSignature,
-    Invitation, InvitationId, InvitationSignature, KemAlg, KemCiphertext, RosterHash, StreamId,
+    Invitation, InvitationId, InvitationSignature, KemAlg, KemCiphertext, KemKeyHash, KeyUpdate,
+    KeyUpdateId, KeyUpdateSignature, RosterEntry, RosterHash, RosterRecord, StreamId,
     SyncAccountId, WireOpId,
 };
 use tracker_server::{Config, PostgresStorage, SqliteStorage, Storage, router};
@@ -132,13 +137,19 @@ async fn scenario<S: Storage + Clone + 'static>(storage: S) -> Secrets {
     let random = &mut TestRandom(0);
     let owner = Client::new(1, 11);
     let member = Client::new(2, 21);
+    let removed = Client::new(3, 31);
     let owners = enroll(&app, &owner).await;
     let members = enroll(&app, &member).await;
+    let removeds = enroll(&app, &removed).await;
     let owner_id = owner.account_id();
 
     // Key bundles with real X-Wing keys.
     let mut kem_seeds = Vec::new();
-    for (client, token, person) in [(&owner, &owners, 7), (&member, &members, 8)] {
+    for (client, token, person) in [
+        (&owner, &owners, 7),
+        (&member, &members, 8),
+        (&removed, &removeds, 9),
+    ] {
         let seed = KemSeed::generate(KemAlgorithm::XWing, random).expect("seed");
         let mut bundle = client.bundle(person, &[(1, 0, 1216)]);
         bundle.keys = BundleKeys::new(vec![BundleKey {
@@ -168,7 +179,8 @@ async fn scenario<S: Storage + Clone + 'static>(storage: S) -> Secrets {
     let stream = StreamId::from_bytes(tracker_crypto::random_bytes(random).expect("random"));
     let keyring_key = KeyringKey::from_bytes(tracker_crypto::random_bytes(random).expect("key"));
     let op_id_key = ProjectOpIdKey::from_bytes(tracker_crypto::random_bytes(random).expect("key"));
-    let content_keys: Vec<[u8; 32]> = (0..2)
+    // Epochs 1 and 2, and 3 for after the removal.
+    let content_keys: Vec<[u8; 32]> = (0..3)
         .map(|_| tracker_crypto::random_bytes(random).expect("key"))
         .collect();
     let keyring = StreamId::from_bytes(tracker_crypto::keyring_stream(owner_id.as_bytes()));
@@ -193,15 +205,22 @@ async fn scenario<S: Storage + Clone + 'static>(storage: S) -> Secrets {
         )
         .await;
     }
-    let first = owner.roster_entry(stream, 1, RosterHash::ZERO, &owner.owner_record(7, 2));
-    let second = owner.roster_entry(
-        stream,
-        2,
-        first.chain_hash().expect("version 1"),
-        &member.member_record(8, 2),
-    );
-    ok(post_roster(&app, &owners, &first, 0).await).await;
-    ok(post_roster(&app, &owners, &second, 1).await).await;
+    let mut entries: Vec<RosterEntry> = Vec::new();
+    let mut append = async |record: &RosterRecord| {
+        let prev = entries.last().map_or(RosterHash::ZERO, |last| {
+            last.chain_hash().expect("version 1")
+        });
+        let entry = owner.roster_entry(stream, entries.len() as u64 + 1, prev, record);
+        ok(post_roster(&app, &owners, &entry, entries.len() as u64).await).await;
+        entries.push(entry);
+    };
+    for record in [
+        owner.owner_record(7, 2),
+        member.member_record(8, 2),
+        removed.member_record(9, 2),
+    ] {
+        append(&record).await;
+    }
 
     // The invitation, sealed to the member's bundle key, waiting in its mailbox.
     let invite_id: [u8; 32] = tracker_crypto::random_bytes(random).expect("random");
@@ -354,6 +373,61 @@ async fn scenario<S: Storage + Clone + 'static>(storage: S) -> Secrets {
     .await)
     .await;
 
+    // The removal: the epoch-3 key sealed to the member that stays, the
+    // removal record, and the cut of epoch 2 with its manifest.
+    let update_id: [u8; 32] = tracker_crypto::random_bytes(random).expect("random");
+    let update_header = KeyUpdateHeader {
+        sender_account: *owner_id.as_bytes(),
+        recipient_account: *member.account_id().as_bytes(),
+        project_stream: *stream.as_bytes(),
+        update_id,
+        alg: KemAlgorithm::XWing.tag(),
+        kem_key: recipient_key.hash(),
+        device: owner.device_id,
+        epoch: KeyEpoch::new(3).expect("epoch"),
+    };
+    let sealed_update = KeyUpdateContent {
+        project_id,
+        epoch: KeyEpoch::new(3).expect("epoch"),
+        content_key: ProjectKey::from_bytes(content_keys[2]),
+    }
+    .seal(&update_header, &recipient_key, random)
+    .expect("seal");
+    let mut update = KeyUpdate {
+        v: 1,
+        id: KeyUpdateId::from_bytes(update_id),
+        from: owner_id,
+        to: member.account_id(),
+        stream,
+        epoch: 3,
+        alg: KemAlg::X_WING,
+        kem_key: KemKeyHash::from_bytes(recipient_key.hash()),
+        device: DeviceId::from_bytes(owner.device_id),
+        kem_ct: KemCiphertext::try_from(sealed_update.kem_ct().to_vec()).expect("kem_ct"),
+        ciphertext: Ciphertext::try_from(sealed_update.ciphertext().to_vec()).expect("ciphertext"),
+        sig: KeyUpdateSignature::from_bytes([0; 64]),
+    };
+    owner.sign_key_update(&mut update);
+    ok(post_key_update(&app, &owners, &update).await).await;
+    ok(call(&app, "GET", "/v1/key-updates", None, Some(&members)).await).await;
+    append(&RosterRecord::Remove {
+        account_id: removed.account_id(),
+        new_epoch: 3,
+    })
+    .await;
+    let manifest = owner.manifest(stream, 2, &[&owner_ops[1], &member_ops[0], &member_ops[1]]);
+    ok(put_manifest(&app, &owners, &manifest).await).await;
+    append(&cut_of(&manifest)).await;
+    ok(call(
+        &app,
+        "GET",
+        &format!("{shared}/cuts/2?after=0"),
+        None,
+        Some(&members),
+    )
+    .await)
+    .await;
+
     let mut bytes: Vec<(&'static str, Vec<u8>)> = vec![
         ("project ID", project_id.to_vec()),
         ("task ID", task_id.to_vec()),
@@ -366,6 +440,14 @@ async fn scenario<S: Storage + Clone + 'static>(storage: S) -> Secrets {
         (
             "member's second device seed",
             second_device.device.to_bytes().to_vec(),
+        ),
+        (
+            "removed member's account seed",
+            removed.account.to_bytes().to_vec(),
+        ),
+        (
+            "removed member's device seed",
+            removed.device.to_bytes().to_vec(),
         ),
     ];
     for key in &content_keys {
@@ -382,6 +464,7 @@ async fn scenario<S: Storage + Clone + 'static>(storage: S) -> Secrets {
         text: vec![
             ("owner's session token", owners),
             ("member's session token", members),
+            ("removed member's session token", removeds),
         ],
     }
 }
@@ -518,6 +601,38 @@ const SCHEMA: &[(&str, &[&str])] = &[
             "head_hash",
             "owner_id",
             "stream_id",
+        ],
+    ),
+    // Manifests of closed epochs: digests of envelopes the relay holds, and
+    // their hash.
+    (
+        "cut_manifests",
+        &[
+            "created_at",
+            "digests",
+            "epoch",
+            "manifest_hash",
+            "owner_id",
+            "stream_id",
+        ],
+    ),
+    // Sealed key updates: who gives whom which epoch's key for which stream.
+    (
+        "key_updates",
+        &[
+            "alg",
+            "ciphertext",
+            "created_at",
+            "device",
+            "epoch",
+            "kem_ct",
+            "kem_key",
+            "recipient_id",
+            "sender_id",
+            "sig",
+            "stream_id",
+            "update_id",
+            "v",
         ],
     ),
     // Session token digests, never the tokens.

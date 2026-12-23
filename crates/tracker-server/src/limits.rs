@@ -59,6 +59,13 @@ pub struct SharingLimits {
     /// envelopes that one key epoch of a project may hold when a member is
     /// removed. `Info` reports it.
     pub max_cut_digests: u64,
+    /// Cut manifests that one account's devices put.
+    pub manifest_puts_per_hour: u32,
+    /// Key updates that one account's devices post.
+    pub key_update_posts_per_hour: u32,
+    /// The key updates an account may have waiting for their recipients at
+    /// once.
+    pub max_key_updates: u32,
 }
 
 impl Default for SharingLimits {
@@ -74,6 +81,9 @@ impl Default for SharingLimits {
             max_project_bytes: 256 * 1024 * 1024,
             // 8 MiB of digests.
             max_cut_digests: 256 * 1024,
+            manifest_puts_per_hour: 100,
+            key_update_posts_per_hour: 600,
+            max_key_updates: 1000,
         }
     }
 }
@@ -86,6 +96,8 @@ enum Kind {
     DeviceRegistration,
     RosterCreation,
     MailboxPost,
+    ManifestPut,
+    KeyUpdatePost,
 }
 
 /// Whose rate a bucket counts.
@@ -187,6 +199,34 @@ impl Limiter {
         self.take(
             (Subject::Account(*account), Kind::MailboxPost),
             limits.mailbox_posts_per_hour,
+            HOUR,
+            Instant::now(),
+        )
+    }
+
+    /// Takes a cut manifest put for `account`.
+    pub(crate) fn manifest_put(
+        &self,
+        account: &[u8; 32],
+        limits: SharingLimits,
+    ) -> Result<(), Duration> {
+        self.take(
+            (Subject::Account(*account), Kind::ManifestPut),
+            limits.manifest_puts_per_hour,
+            HOUR,
+            Instant::now(),
+        )
+    }
+
+    /// Takes a key update post for `account`.
+    pub(crate) fn key_update_post(
+        &self,
+        account: &[u8; 32],
+        limits: SharingLimits,
+    ) -> Result<(), Duration> {
+        self.take(
+            (Subject::Account(*account), Kind::KeyUpdatePost),
+            limits.key_update_posts_per_hour,
             HOUR,
             Instant::now(),
         )

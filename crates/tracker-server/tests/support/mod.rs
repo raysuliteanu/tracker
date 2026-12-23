@@ -6,15 +6,16 @@ pub mod client;
 
 use tracker_proto::{
     AccountKey, Action, BundleKey, BundleKeys, BundleSignature, Certificate, Challenge,
-    ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey, Envelope, EnvelopeSignature,
-    Invitation, InvitationId, InvitationSignature, KemAlg, KemCiphertext, KemPublicKey, KeyBundle,
-    ManifestHash, MembershipRange, PersonId, RosterAccount, RosterCut, RosterEntry, RosterHash,
-    RosterRecord, RosterRemoval, RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId,
-    WireOpId,
+    ChallengeRequest, Ciphertext, CutManifest, Device, DeviceId, DeviceKey, Envelope,
+    EnvelopeDigest, EnvelopeSignature, Invitation, InvitationId, InvitationSignature, KemAlg,
+    KemCiphertext, KemKeyHash, KemPublicKey, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdateSignature,
+    MembershipRange, PersonId, RosterAccount, RosterCut, RosterEntry, RosterHash, RosterRecord,
+    RosterRemoval, RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
+    manifest_hash,
 };
 use tracker_server::{
-    ChallengeUse, Charge, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota, Registered,
-    RosterPage, RosterQuota, Storage, StorageError,
+    ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, MailboxQuota, NewAccount, NewSession,
+    Quota, Registered, RosterPage, RosterQuota, Storage, StorageError,
 };
 
 pub fn account_id(n: u8) -> SyncAccountId {
@@ -1052,14 +1053,44 @@ pub fn removal(removed: u8, new_epoch: u32) -> RosterRecord {
     }
 }
 
-/// The cut of `epoch`, for a manifest of no digests. Storage checks no
-/// manifest.
-pub fn cut(epoch: u32) -> RosterRecord {
-    RosterRecord::Cut {
+/// The manifest of `owner`'s project `stream` at `epoch` that lists
+/// `envelopes`, of that stream.
+pub fn manifest(owner: u8, stream: StreamId, epoch: u32, envelopes: &[&Envelope]) -> CutManifest {
+    let mut digests: Vec<EnvelopeDigest> = envelopes
+        .iter()
+        .map(|envelope| envelope.digest(sharing_id(owner)).expect("version 1"))
+        .collect();
+    digests.sort();
+    CutManifest {
+        v: 1,
+        owner: sharing_id(owner),
+        stream,
         epoch,
-        count: 0,
-        manifest_hash: ManifestHash::from_bytes([epoch as u8; 32]),
+        digests,
     }
+}
+
+/// The cut that names `manifest`.
+pub fn cut(manifest: &CutManifest) -> RosterRecord {
+    RosterRecord::Cut {
+        epoch: manifest.epoch,
+        count: manifest.digests.len() as u64,
+        manifest_hash: manifest.hash().expect("version 1"),
+    }
+}
+
+/// Puts `manifest` with no quota.
+pub async fn put_manifest(
+    storage: &impl Storage,
+    manifest: &CutManifest,
+) -> Result<(), StorageError> {
+    storage
+        .put_cut_manifest(
+            manifest,
+            manifest.hash().expect("version 1"),
+            Quota::UNLIMITED,
+        )
+        .await
 }
 
 pub const NO_ROSTER_LIMITS: RosterQuota = RosterQuota {
@@ -1564,6 +1595,7 @@ pub async fn a_shared_append_charges_bytes_to_the_owner_and_ops_to_the_pusher(
         pusher: account_id(pusher),
         quota,
         max_stream_bytes: None,
+        roster_head: None,
     };
     let append = |op: u8, pusher: u8| async move {
         storage
@@ -1634,6 +1666,7 @@ pub async fn a_shared_streams_bytes_are_limited(storage: &impl Storage) {
         pusher: account_id(1),
         quota: Quota::UNLIMITED,
         max_stream_bytes: Some(max),
+        roster_head: None,
     };
     let stream = project(1);
     // Bytes stored before the limit applied count against it.
@@ -1807,7 +1840,9 @@ pub async fn a_removal_closes_a_membership_until_the_account_is_added_again(
         "a removed account's device still verifies what it signed"
     );
 
-    append(5, cut(1)).await.expect("cut");
+    let empty = manifest(1, stream, 1, &[]);
+    put_manifest(storage, &empty).await.expect("manifest");
+    append(5, cut(&empty)).await.expect("cut");
     let roster = chain().await;
     assert_eq!(roster.uncut_epoch(), None);
     assert_eq!(
@@ -1815,7 +1850,7 @@ pub async fn a_removal_closes_a_membership_until_the_account_is_added_again(
         [RosterCut {
             epoch: 1,
             count: 0,
-            manifest_hash: ManifestHash::from_bytes([1; 32]),
+            manifest_hash: manifest_hash(sharing_id(1), stream, 1, &[]),
             index: seq(5),
         }]
     );
@@ -1884,6 +1919,32 @@ pub async fn a_removal_deletes_the_invitations_waiting_for_the_removed_account(
             .collect::<Vec<_>>()
     };
 
+    let update = |to: u8, stream: StreamId, epoch: u32, id: u8| KeyUpdate {
+        from: sharing_id(1),
+        to: sharing_id(to),
+        ..key_update(1, to, stream, epoch, id, 93)
+    };
+    for update in [
+        update(2, project(1), 2, 1),
+        update(2, project(1), 3, 2),
+        update(3, project(1), 2, 3),
+        update(2, project(2), 2, 4),
+    ] {
+        storage
+            .post_key_update(&update, NO_KEY_UPDATE_LIMITS)
+            .await
+            .expect("post");
+    }
+    let updates = |account: u8| async move {
+        storage
+            .key_updates(&sharing_id(account), None, 100)
+            .await
+            .expect("key updates")
+            .iter()
+            .map(|update| update.id.as_bytes()[0])
+            .collect::<Vec<_>>()
+    };
+
     storage
         .append_roster(
             &roster_record_entry(1, project(1), 4, &removal(2, 2)),
@@ -1898,9 +1959,25 @@ pub async fn a_removal_deletes_the_invitations_waiting_for_the_removed_account(
         "only the removed account's, for the project"
     );
     assert_eq!(held(3).await, [2]);
-    // Entries 1 to 3 count 173 + 2 * 205 bytes, the removal 157, and each
-    // invitation left 1273: the deleted one's bytes were released.
-    let stored = 173 + 2 * 205 + 157 + 2 * invitation_bytes(40);
+    assert_eq!(updates(2).await, [4], "and its key updates");
+    assert_eq!(updates(3).await, [3]);
+    // A post that the API checked before the removal was stored.
+    assert_eq!(
+        storage
+            .post_invitation(&sent(2, project(1), 5), NO_MAILBOX_LIMITS)
+            .await,
+        Err(StorageError::NotFound)
+    );
+    assert_eq!(
+        storage
+            .post_key_update(&update(2, project(1), 2, 6), NO_KEY_UPDATE_LIMITS)
+            .await,
+        Err(StorageError::NotFound)
+    );
+    // Entries 1 to 3 count 173 + 2 * 205 bytes, the removal 157, each
+    // invitation left 1273 and each key update 1362: the deleted ones' bytes
+    // were released.
+    let stored = 173 + 2 * 205 + 157 + 2 * invitation_bytes(40) + 2 * key_update_bytes(93);
     let limits = MailboxQuota {
         quota: Quota {
             max_bytes: stored + invitation_bytes(40),
@@ -1912,6 +1989,367 @@ pub async fn a_removal_deletes_the_invitations_waiting_for_the_removed_account(
         .post_invitation(&sent(3, project(3), 4), limits)
         .await
         .expect("the released bytes are free");
+}
+
+/// A key update from account `from` to account `to` for `stream` at `epoch`,
+/// with ID `id` and a ciphertext of `length` bytes. Storage checks no
+/// signature.
+pub fn key_update(
+    from: u8,
+    to: u8,
+    stream: StreamId,
+    epoch: u32,
+    id: u8,
+    length: usize,
+) -> KeyUpdate {
+    KeyUpdate {
+        v: 1,
+        id: KeyUpdateId::from_bytes([id; 32]),
+        from: account_id(from),
+        to: account_id(to),
+        stream,
+        epoch,
+        alg: KemAlg::X_WING,
+        kem_key: KemKeyHash::from_bytes([id; 32]),
+        device: DeviceId::from_bytes([from; 16]),
+        kem_ct: KemCiphertext::try_from(vec![id; 1120]).expect("kem_ct"),
+        ciphertext: Ciphertext::try_from(vec![id; length]).expect("ciphertext"),
+        sig: KeyUpdateSignature::from_bytes([id; 64]),
+    }
+}
+
+/// What a key update with a ciphertext of `length` bytes counts against its
+/// sender: ID, epoch, alg, key hash, device, key encapsulation, ciphertext
+/// and signature.
+pub fn key_update_bytes(length: u64) -> u64 {
+    32 + 4 + 1 + 32 + 16 + 1120 + length + 64
+}
+
+pub const NO_KEY_UPDATE_LIMITS: KeyUpdateQuota = KeyUpdateQuota {
+    quota: Quota::UNLIMITED,
+    max_key_updates: u32::MAX,
+};
+
+async fn key_update_ids(storage: &impl Storage, account: u8) -> Vec<u8> {
+    storage
+        .key_updates(&account_id(account), None, 100)
+        .await
+        .expect("key updates")
+        .iter()
+        .map(|update| update.id.as_bytes()[0])
+        .collect()
+}
+
+pub async fn key_updates_keep_one_per_sender_stream_recipient_and_epoch(storage: &impl Storage) {
+    for n in 1..=3 {
+        create(storage, &new_account(n)).await.expect("create");
+    }
+    let post = |update: KeyUpdate| async move {
+        storage.post_key_update(&update, NO_KEY_UPDATE_LIMITS).await
+    };
+    let first = key_update(1, 2, project(1), 2, 10, 93);
+
+    assert_eq!(post(first.clone()).await, Ok(first.clone()));
+    assert_eq!(post(first.clone()).await, Ok(first.clone()), "posted again");
+    assert_eq!(
+        post(key_update(1, 2, project(1), 2, 10, 100)).await,
+        Ok(first.clone()),
+        "the same identity returns the stored key update"
+    );
+    let replacement = key_update(1, 2, project(1), 2, 20, 93);
+    assert_eq!(post(replacement.clone()).await, Ok(replacement));
+    assert_eq!(key_update_ids(storage, 2).await, [20], "replaced");
+    let next_epoch = key_update(1, 2, project(1), 3, 30, 93);
+    assert_eq!(post(next_epoch.clone()).await, Ok(next_epoch.clone()));
+    assert_eq!(
+        post(key_update(3, 2, project(3), 2, 30, 93)).await,
+        Err(StorageError::IdentityConflict),
+        "another sender's ID"
+    );
+    let theirs = key_update(3, 2, project(3), 2, 5, 93);
+    assert_eq!(post(theirs.clone()).await, Ok(theirs.clone()));
+    assert_eq!(key_update_ids(storage, 2).await, [5, 20, 30], "in ID order");
+    assert_eq!(
+        storage
+            .key_updates(&account_id(2), Some(&KeyUpdateId::from_bytes([5; 32])), 1)
+            .await
+            .map(|updates| updates.len()),
+        Ok(1)
+    );
+    assert_eq!(key_update_ids(storage, 1).await, Vec::<u8>::new());
+    assert_eq!(
+        mailbox_ids(storage, 2).await,
+        Vec::<u8>::new(),
+        "never in the mailbox"
+    );
+
+    // Only the recipient deletes, and an unknown ID succeeds.
+    let id = KeyUpdateId::from_bytes([20; 32]);
+    assert_eq!(storage.delete_key_update(&account_id(3), &id).await, Ok(()));
+    assert_eq!(key_update_ids(storage, 2).await, [5, 20, 30]);
+    for _ in 0..2 {
+        assert_eq!(storage.delete_key_update(&account_id(2), &id).await, Ok(()));
+    }
+    assert_eq!(key_update_ids(storage, 2).await, [5, 30]);
+
+    assert_eq!(
+        post(key_update(1, 9, project(1), 2, 40, 93)).await,
+        Err(StorageError::NotFound),
+        "the recipient must exist"
+    );
+    assert_eq!(
+        post(key_update(9, 2, project(1), 2, 41, 93)).await,
+        Err(StorageError::NotFound),
+        "the sender must exist"
+    );
+}
+
+pub async fn key_updates_count_against_the_sender_and_are_capped(storage: &impl Storage) {
+    for n in 1..=4 {
+        create(storage, &new_account(n)).await.expect("create");
+    }
+    let limits = KeyUpdateQuota {
+        quota: Quota {
+            max_bytes: key_update_bytes(100),
+            max_ops_per_hour: 100,
+        },
+        max_key_updates: 2,
+    };
+    let post = |update: KeyUpdate| async move { storage.post_key_update(&update, limits).await };
+
+    post(key_update(1, 2, project(1), 2, 1, 60))
+        .await
+        .expect("fits");
+    assert_eq!(
+        post(key_update(1, 3, project(1), 2, 2, 41)).await,
+        Err(StorageError::QuotaExceeded),
+        "the sender's bytes are used"
+    );
+    post(key_update(1, 2, project(1), 2, 3, 100))
+        .await
+        .expect("a replacement is charged the difference");
+    post(key_update(1, 2, project(1), 2, 4, 40))
+        .await
+        .expect("a smaller replacement releases bytes");
+    storage
+        .delete_key_update(&account_id(2), &KeyUpdateId::from_bytes([4; 32]))
+        .await
+        .expect("delete");
+    post(key_update(1, 3, project(1), 2, 5, 100))
+        .await
+        .expect("a deleted key update releases its bytes");
+
+    let roomy = KeyUpdateQuota {
+        max_key_updates: 2,
+        ..NO_KEY_UPDATE_LIMITS
+    };
+    let post = |update: KeyUpdate| async move { storage.post_key_update(&update, roomy).await };
+    post(key_update(1, 2, project(1), 2, 7, 40))
+        .await
+        .expect("second");
+    assert_eq!(
+        post(key_update(1, 4, project(1), 2, 8, 40)).await,
+        Err(StorageError::QuotaExceeded),
+        "two at most"
+    );
+    post(key_update(1, 2, project(1), 2, 9, 40))
+        .await
+        .expect("a replacement needs no room");
+}
+
+/// The owner's project 1 shared with accounts 2 and 3 at epoch 1, holding
+/// two envelopes of epoch 1, and account 2 removed: epoch 1 waits for its
+/// cut. Returns the two envelopes.
+async fn a_closed_epoch(storage: &impl Storage) -> [Envelope; 2] {
+    for n in 1..=3 {
+        create(storage, &sharing_account(n)).await.expect("create");
+    }
+    roster(storage, 1, project(1), &[2, 3]).await;
+    let held = [envelope(project(1), 1), envelope(project(1), 2)];
+    append(storage, &sharing_id(1), &project(1), &held, None)
+        .await
+        .expect("append");
+    storage
+        .append_roster(
+            &roster_record_entry(1, project(1), 4, &removal(2, 2)),
+            NO_ROSTER_LIMITS,
+        )
+        .await
+        .expect("removal");
+    held
+}
+
+pub async fn a_cut_needs_a_manifest_that_lists_its_epoch(storage: &impl Storage) {
+    let [first, second] = a_closed_epoch(storage).await;
+    let append_cut = |manifest: CutManifest| async move {
+        storage
+            .append_roster(
+                &roster_record_entry(1, project(1), 5, &cut(&manifest)),
+                NO_ROSTER_LIMITS,
+            )
+            .await
+    };
+    let both = manifest(1, project(1), 1, &[&first, &second]);
+    assert_eq!(
+        append_cut(both.clone()).await,
+        Err(StorageError::HeadChanged),
+        "no manifest is stored"
+    );
+    let partial = manifest(1, project(1), 1, &[&first]);
+    put_manifest(storage, &partial).await.expect("put");
+    assert_eq!(
+        append_cut(partial).await,
+        Err(StorageError::HeadChanged),
+        "the stream holds an envelope that the manifest lacks"
+    );
+    assert_eq!(
+        append_cut(both.clone()).await,
+        Err(StorageError::HeadChanged),
+        "the stored manifest is not the cut's"
+    );
+    let lost = envelope(project(1), 3);
+    let more = manifest(1, project(1), 1, &[&first, &second, &lost]);
+    put_manifest(storage, &more).await.expect("replace");
+    append_cut(more).await.expect("a manifest may list more");
+}
+
+pub async fn a_manifest_is_replaced_until_its_cut_and_then_immutable(storage: &impl Storage) {
+    let [first, second] = a_closed_epoch(storage).await;
+    // Entries 1 to 3 count 173 + 2 * 205 bytes, the removal 157 and the
+    // envelopes 80; a manifest of two digests counts 96.
+    let stored: u64 = 173 + 2 * 205 + 157 + 80;
+    let put = |manifest: CutManifest, max_bytes: u64| async move {
+        let quota = Quota {
+            max_bytes,
+            max_ops_per_hour: 100,
+        };
+        let hash = manifest.hash().expect("version 1");
+        storage.put_cut_manifest(&manifest, hash, quota).await
+    };
+    let both = manifest(1, project(1), 1, &[&first, &second]);
+    let one = manifest(1, project(1), 1, &[&first]);
+    assert_eq!(
+        put(both.clone(), stored + 95).await,
+        Err(StorageError::QuotaExceeded),
+        "a manifest counts against the owner's bytes"
+    );
+    put(both.clone(), stored + 96).await.expect("fits");
+    put(one.clone(), stored + 96)
+        .await
+        .expect("a later put replaces it");
+    put(both.clone(), stored + 96)
+        .await
+        .expect("the replaced one's bytes were released");
+    assert_eq!(
+        storage
+            .put_cut_manifest(
+                &manifest(4, project(1), 1, &[]),
+                manifest_hash(sharing_id(4), project(1), 1, &[]),
+                Quota::UNLIMITED
+            )
+            .await,
+        Err(StorageError::NotFound),
+        "no roster"
+    );
+
+    storage
+        .append_roster(
+            &roster_record_entry(1, project(1), 5, &cut(&both)),
+            NO_ROSTER_LIMITS,
+        )
+        .await
+        .expect("cut");
+    assert_eq!(
+        put(one, u64::MAX).await,
+        Err(StorageError::IdentityConflict),
+        "immutable once cut"
+    );
+    put(both.clone(), stored + 96)
+        .await
+        .expect("the same again changes nothing");
+    assert_eq!(
+        storage.cut_digests(&sharing_id(1), &project(1), 1).await,
+        Ok(Some(both.digests.clone()))
+    );
+    assert_eq!(
+        storage.cut_digests(&sharing_id(1), &project(1), 2).await,
+        Ok(None)
+    );
+}
+
+pub async fn a_manifest_is_read_in_pages(storage: &impl Storage) {
+    let [first, second] = a_closed_epoch(storage).await;
+    let lost = envelope(project(1), 3);
+    let all = manifest(1, project(1), 1, &[&first, &second, &lost]);
+    put_manifest(storage, &all).await.expect("put");
+    let page = |after: u64, limit: u32| async move {
+        storage
+            .cut_page(&sharing_id(1), &project(1), 1, after, limit)
+            .await
+            .expect("read")
+    };
+    assert_eq!(page(0, 2).await, Some((3, all.digests[..2].to_vec())));
+    assert_eq!(page(2, 2).await, Some((3, all.digests[2..].to_vec())));
+    assert_eq!(page(3, 2).await, Some((3, Vec::new())));
+    assert_eq!(page(9, 2).await, Some((3, Vec::new())));
+    assert_eq!(
+        storage.cut_page(&sharing_id(1), &project(1), 2, 0, 2).await,
+        Ok(None)
+    );
+}
+
+pub async fn a_push_checked_against_an_old_roster_stores_nothing(storage: &impl Storage) {
+    for n in 1..=2 {
+        create(storage, &sharing_account(n)).await.expect("create");
+    }
+    roster(storage, 1, project(1), &[2]).await;
+    let at = |head: u64| Charge {
+        pusher: sharing_id(2),
+        quota: Quota::UNLIMITED,
+        max_stream_bytes: None,
+        roster_head: Some(seq(head)),
+    };
+    let push = |op: u8, head: u64| async move {
+        storage
+            .append_charged(
+                &sharing_id(1),
+                &project(1),
+                &[envelope(project(1), op)],
+                None,
+                at(head),
+                NOW,
+            )
+            .await
+    };
+    assert_eq!(push(1, 1).await, Err(StorageError::HeadChanged));
+    assert_eq!(
+        storage
+            .read(&sharing_id(1), &project(1), Sequence::ZERO, 10)
+            .await
+            .map(|page| page.map_or(0, |page| page.entries.len())),
+        Ok(0),
+        "nothing was stored"
+    );
+    push(1, 2).await.expect("the current head");
+    assert_eq!(
+        push(1, 1).await.map(|entries| entries.len()),
+        Ok(1),
+        "a retry stores nothing new, so it needs no check"
+    );
+    assert_eq!(
+        storage
+            .append_charged(
+                &sharing_id(1),
+                &project(2),
+                &[envelope(project(2), 1)],
+                None,
+                at(1),
+                NOW,
+            )
+            .await,
+        Err(StorageError::HeadChanged),
+        "a stream with no roster"
+    );
 }
 
 /// The state that [`a_migrated_roster_keeps_its_members`] checks after the
@@ -1952,6 +2390,25 @@ pub async fn a_migrated_roster_keeps_its_members(storage: &impl Storage) {
         .expect("read")
         .expect("roster");
     assert_eq!((roster.head(), roster.epoch()), (seq(4), 2));
+    // The tables of manifests and key updates exist.
+    let empty = manifest(1, project(1), 1, &[]);
+    put_manifest(storage, &empty).await.expect("manifest");
+    storage
+        .append_roster(
+            &roster_record_entry(1, project(1), 5, &cut(&empty)),
+            NO_ROSTER_LIMITS,
+        )
+        .await
+        .expect("cut");
+    let update = KeyUpdate {
+        from: sharing_id(1),
+        to: sharing_id(3),
+        ..key_update(1, 3, project(1), 3, 1, 93)
+    };
+    storage
+        .post_key_update(&update, NO_KEY_UPDATE_LIMITS)
+        .await
+        .expect("key update");
 }
 
 /// A charge to `pusher` with no account limits, for a stream that may hold at
@@ -1961,6 +2418,7 @@ pub fn limited_to(pusher: u8, max: u64) -> Charge {
         pusher: account_id(pusher),
         quota: Quota::UNLIMITED,
         max_stream_bytes: Some(max),
+        roster_head: None,
     }
 }
 
@@ -1983,6 +2441,7 @@ pub async fn cross_pushes<S: Storage + Clone + 'static>(first: S, second: S) {
                 pusher: account_id(pusher),
                 quota,
                 max_stream_bytes: Some(u64::MAX),
+                roster_head: None,
             };
             storage
                 .append_charged(&account_id(owner), &stream, &batch, None, charge, NOW)
@@ -2013,6 +2472,7 @@ pub async fn cross_pushes<S: Storage + Clone + 'static>(first: S, second: S) {
             pusher: account_id(pusher),
             quota,
             max_stream_bytes: None,
+            roster_head: None,
         };
         let stream = project(3);
         assert_eq!(
@@ -2107,6 +2567,12 @@ macro_rules! storage_suite {
             roster_devices_are_found_among_the_rosters_accounts,
             a_removal_closes_a_membership_until_the_account_is_added_again,
             a_removal_deletes_the_invitations_waiting_for_the_removed_account,
+            key_updates_keep_one_per_sender_stream_recipient_and_epoch,
+            key_updates_count_against_the_sender_and_are_capped,
+            a_cut_needs_a_manifest_that_lists_its_epoch,
+            a_manifest_is_replaced_until_its_cut_and_then_immutable,
+            a_manifest_is_read_in_pages,
+            a_push_checked_against_an_old_roster_stores_nothing,
         );
     };
     ($fresh:expr; $($case:ident,)*) => {$(

@@ -12,10 +12,11 @@ use sha2::{Digest, Sha256};
 use tower::ServiceExt as _;
 use tracker_proto::{
     AccountKey, Action, AuthProof, BundleKey, BundleKeys, BundleSignature, Challenge, Ciphertext,
-    Device, DeviceId, DeviceKey, Envelope, EnvelopeHeader, EnvelopeSignature, Invitation,
-    InvitationId, InvitationSignature, KemAlg, KemCiphertext, KemPublicKey, KeyBundle, Origin,
+    CutManifest, Device, DeviceId, DeviceKey, Envelope, EnvelopeDigest, EnvelopeHeader,
+    EnvelopeSignature, Invitation, InvitationId, InvitationSignature, KemAlg, KemCiphertext,
+    KemKeyHash, KemPublicKey, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdateSignature, Origin,
     PersonId, RosterEntry, RosterHash, RosterRecord, RosterSignature, Sequence, StreamId,
-    SyncAccountId, WireOpId, device_certificate_frame,
+    SyncAccountId, WireOpId, device_certificate_frame, manifest_hash,
 };
 use tracker_server::{Config, SqliteStorage, router};
 
@@ -344,6 +345,106 @@ impl Client {
             .signature_frame(&invitation.kem_ct, &invitation.ciphertext);
         invitation.sig = InvitationSignature::from_bytes(self.device.sign(&frame).to_bytes());
     }
+}
+
+impl Client {
+    /// A key update from this account to `to` for `stream` at `epoch`, with
+    /// ID `id`, signed by this device. Its key encapsulation and ciphertext
+    /// are filler.
+    pub fn key_update(&self, to: SyncAccountId, stream: StreamId, epoch: u32, id: u8) -> KeyUpdate {
+        let mut update = KeyUpdate {
+            v: 1,
+            id: KeyUpdateId::from_bytes([id; 32]),
+            from: self.account_id(),
+            to,
+            stream,
+            epoch,
+            alg: KemAlg::X_WING,
+            kem_key: KemKeyHash::from_bytes([id; 32]),
+            device: DeviceId::from_bytes(self.device_id),
+            kem_ct: KemCiphertext::try_from(vec![id; 1120]).expect("kem_ct"),
+            ciphertext: Ciphertext::try_from(vec![id; 93]).expect("ciphertext"),
+            sig: KeyUpdateSignature::from_bytes([0; 64]),
+        };
+        self.sign_key_update(&mut update);
+        update
+    }
+
+    /// Signs `update` again with this device's key, as it stands.
+    pub fn sign_key_update(&self, update: &mut KeyUpdate) {
+        let frame = update
+            .header()
+            .expect("version 1")
+            .signature_frame(&update.kem_ct, &update.ciphertext);
+        update.sig = KeyUpdateSignature::from_bytes(self.device.sign(&frame).to_bytes());
+    }
+
+    /// The manifest of this account's project `stream` at `epoch` that lists
+    /// `envelopes`, in their owner's stream.
+    pub fn manifest(&self, stream: StreamId, epoch: u32, envelopes: &[&Envelope]) -> CutManifest {
+        let mut digests: Vec<EnvelopeDigest> = envelopes
+            .iter()
+            .map(|envelope| envelope.digest(self.account_id()).expect("version 1"))
+            .collect();
+        digests.sort();
+        CutManifest {
+            v: 1,
+            owner: self.account_id(),
+            stream,
+            epoch,
+            digests,
+        }
+    }
+}
+
+/// The cut record that names `manifest`.
+pub fn cut_of(manifest: &CutManifest) -> RosterRecord {
+    RosterRecord::Cut {
+        epoch: manifest.epoch,
+        count: manifest.digests.len() as u64,
+        manifest_hash: manifest_hash(
+            manifest.owner,
+            manifest.stream,
+            manifest.epoch,
+            &manifest.digests,
+        ),
+    }
+}
+
+pub fn cut_uri(owner: SyncAccountId, stream: StreamId, epoch: u32) -> String {
+    format!("/v1/accounts/{owner}/streams/{stream}/cuts/{epoch}")
+}
+
+/// Puts `manifest` at its own owner, stream and epoch.
+pub async fn put_manifest(
+    app: &Router,
+    token: &str,
+    manifest: &CutManifest,
+) -> (StatusCode, Value) {
+    call(
+        app,
+        "PUT",
+        &cut_uri(manifest.owner, manifest.stream, manifest.epoch),
+        Some(json!(manifest)),
+        Some(token),
+    )
+    .await
+}
+
+pub fn key_updates_uri(account: SyncAccountId) -> String {
+    format!("/v1/accounts/{account}/key-updates")
+}
+
+/// Posts `update` for its `to`.
+pub async fn post_key_update(app: &Router, token: &str, update: &KeyUpdate) -> (StatusCode, Value) {
+    call(
+        app,
+        "POST",
+        &key_updates_uri(update.to),
+        Some(json!(update)),
+        Some(token),
+    )
+    .await
 }
 
 pub fn mailbox_uri(account: SyncAccountId) -> String {

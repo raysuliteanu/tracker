@@ -205,7 +205,9 @@ async fn a_migrated_stream_counts_the_bytes_it_held() {
     rusqlite::Connection::open(&path)
         .expect("connect")
         .execute_batch(
-            "ALTER TABLE streams DROP COLUMN stored_bytes;
+            "DROP TABLE cut_manifests;
+             DROP TABLE key_updates;
+             ALTER TABLE streams DROP COLUMN stored_bytes;
              ALTER TABLE roster_members DROP COLUMN removed_idx;
              PRAGMA user_version = 6;",
         )
@@ -248,11 +250,14 @@ async fn a_migrated_roster_keeps_its_members() {
     let storage = SqliteStorage::open(&path).await.expect("open");
     support::a_roster_from_before_removal(&storage).await;
     drop(storage);
-    // Back to the schema before the relay stored removals.
+    // Back to the schema before the relay stored removals, manifests and
+    // key updates.
     rusqlite::Connection::open(&path)
         .expect("connect")
         .execute_batch(
-            "ALTER TABLE roster_members DROP COLUMN removed_idx;
+            "DROP TABLE cut_manifests;
+             DROP TABLE key_updates;
+             ALTER TABLE roster_members DROP COLUMN removed_idx;
              PRAGMA user_version = 7;",
         )
         .expect("downgrade");

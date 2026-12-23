@@ -9,19 +9,21 @@ use std::{
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use tracker_proto::{
-    AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
-    Entry, Envelope, EnvelopeSignature, Invitation, InvitationId, KeyBundle, RosterChain,
-    RosterChange, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
+    AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, CutManifest, Device,
+    DeviceId, DeviceKey, Entry, Envelope, EnvelopeDigest, EnvelopeSignature, Invitation,
+    InvitationId, KeyBundle, KeyUpdate, KeyUpdateId, ManifestHash, RosterChain, RosterChange,
+    RosterCut, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
-    BundlePut, ChallengeUse, Charge, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota,
-    Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage, Usage,
-    action_from, action_name, backend, charge_append, charge_bytes, check_stream_bytes,
-    check_unique_op_ids, count_from_db, fixed, from_db, invitation_bytes, kind_from, new_bytes,
-    plan_append, plan_bundle_put, recharge_bytes, resumed_roster, roster_change,
-    roster_entry_bytes, roster_epoch, stored_bundle, stored_invitation, stored_roster_entry,
-    time_to_db, to_db,
+    BundlePut, ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, MailboxQuota, NewAccount,
+    NewSession, Quota, Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount,
+    StoredManifest, StreamPage, Usage, action_from, action_name, backend, charge_append,
+    charge_bytes, check_listed, check_stream_bytes, check_unique_op_ids, count_from_db,
+    digests_from_db, digests_to_db, fixed, from_db, invitation_bytes, key_update_bytes, kind_from,
+    manifest_bytes, manifest_for_cut, new_bytes, plan_append, plan_bundle_put, recharge_bytes,
+    resumed_roster, roster_change, roster_entry_bytes, roster_epoch, stored_bundle,
+    stored_invitation, stored_key_update, stored_roster_entry, time_to_db, to_db,
 };
 
 /// Applied in order, by `PRAGMA user_version`, and never edited once released.
@@ -173,6 +175,35 @@ UPDATE streams SET stored_bytes = (
     // those of the entry that first added it.
     r#"
 ALTER TABLE roster_members ADD COLUMN removed_idx INTEGER;
+"#,
+    // Cut manifests, their digests stored one after another; and key updates.
+    r#"
+CREATE TABLE cut_manifests (
+    owner_id BLOB NOT NULL REFERENCES accounts,
+    stream_id BLOB NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch > 0),
+    manifest_hash BLOB NOT NULL,
+    digests BLOB NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (owner_id, stream_id, epoch)
+);
+CREATE TABLE key_updates (
+    sender_id BLOB NOT NULL REFERENCES accounts,
+    stream_id BLOB NOT NULL,
+    recipient_id BLOB NOT NULL REFERENCES accounts,
+    epoch INTEGER NOT NULL,
+    update_id BLOB NOT NULL,
+    v INTEGER NOT NULL,
+    alg INTEGER NOT NULL,
+    kem_key BLOB NOT NULL,
+    device BLOB NOT NULL,
+    kem_ct BLOB NOT NULL,
+    ciphertext BLOB NOT NULL,
+    sig BLOB NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (sender_id, stream_id, recipient_id, epoch),
+    UNIQUE (recipient_id, update_id)
+);
 "#,
 ];
 
@@ -618,6 +649,19 @@ impl Storage for SqliteStorage {
             let plan = plan_append(from_db(head)?, &envelopes, &existing, if_head)?;
             let added_bytes = new_bytes(&plan);
             if !plan.new.is_empty() {
+                if let Some(checked) = charge.roster_head {
+                    let roster_head: Option<i64> = transaction
+                        .query_row(
+                            "SELECT head FROM rosters WHERE owner_id = ?1 AND stream_id = ?2",
+                            params![account.as_bytes(), stream.as_bytes()],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(backend)?;
+                    if roster_head != Some(to_db(checked)) {
+                        return Err(StorageError::HeadChanged);
+                    }
+                }
                 check_stream_bytes(count_from_db(stream_bytes), added_bytes, charge.max_stream_bytes)?;
                 let owner = usage_from(&transaction, &account)?;
                 let pusher = if charge.pusher == account {
@@ -1108,24 +1152,36 @@ impl Storage for SqliteStorage {
             if head == 0 && count_from_db(rosters) >= u64::from(limits.max_rosters) {
                 return Err(StorageError::QuotaExceeded);
             }
-            // The invitation that the owner left a removed account for the
-            // project, deleted below. (When the relay stores key updates,
-            // those for the account and project go with it.)
+            if let RosterChange::Cut(cut) = &change {
+                check_cut(&transaction, &owner, &stream, cut)?;
+            }
+            // The invitation and key updates that the owner left a removed
+            // account for the project, deleted below.
             let withdrawn = match change {
-                RosterChange::Removed(removal) => invitation_where(
-                    &transaction,
-                    "sender_id = ?1 AND stream_id = ?2 AND recipient_id = ?3",
-                    params![
+                RosterChange::Removed(removal) => {
+                    let removed = params![
                         owner.as_bytes(),
                         stream.as_bytes(),
                         removal.account_id.as_bytes()
-                    ],
-                )?,
-                _ => None,
+                    ];
+                    let invitation = invitation_where(
+                        &transaction,
+                        "sender_id = ?1 AND stream_id = ?2 AND recipient_id = ?3",
+                        removed,
+                    )?;
+                    let updates = key_updates_where(
+                        &transaction,
+                        "sender_id = ?1 AND stream_id = ?2 AND recipient_id = ?3",
+                        removed,
+                    )?;
+                    invitation.as_ref().map_or(0, invitation_bytes)
+                        + updates.iter().map(key_update_bytes).sum::<u64>()
+                }
+                _ => 0,
             };
             let stored_bytes = recharge_bytes(
                 count_from_db(stored_bytes),
-                withdrawn.as_ref().map_or(0, invitation_bytes),
+                withdrawn,
                 roster_entry_bytes(&entry),
                 limits.quota,
             )?;
@@ -1205,17 +1261,21 @@ impl Storage for SqliteStorage {
                             ],
                         )
                         .map_err(backend)?;
-                    transaction
-                        .execute(
-                            "DELETE FROM invitations
-                             WHERE sender_id = ?1 AND stream_id = ?2 AND recipient_id = ?3",
-                            params![
-                                owner.as_bytes(),
-                                stream.as_bytes(),
-                                removal.account_id.as_bytes(),
-                            ],
-                        )
-                        .map_err(backend)?;
+                    for table in ["invitations", "key_updates"] {
+                        transaction
+                            .execute(
+                                &format!(
+                                    "DELETE FROM {table}
+                                     WHERE sender_id = ?1 AND stream_id = ?2 AND recipient_id = ?3"
+                                ),
+                                params![
+                                    owner.as_bytes(),
+                                    stream.as_bytes(),
+                                    removal.account_id.as_bytes(),
+                                ],
+                            )
+                            .map_err(backend)?;
+                    }
                 }
                 RosterChange::Cut(_) => {}
             }
@@ -1249,6 +1309,9 @@ impl Storage for SqliteStorage {
                 .optional()
                 .map_err(backend)?
                 .ok_or(StorageError::NotFound)?;
+            if is_removed(&transaction, &sender, &invitation.stream, &recipient)? {
+                return Err(StorageError::NotFound);
+            }
             let stored = invitation_where(
                 &transaction,
                 "sender_id = ?1 AND stream_id = ?2 AND recipient_id = ?3",
@@ -1441,6 +1504,402 @@ impl Storage for SqliteStorage {
         })
         .await
     }
+
+    async fn put_cut_manifest(
+        &self,
+        manifest: &CutManifest,
+        hash: ManifestHash,
+        quota: Quota,
+    ) -> Result<(), StorageError> {
+        let manifest = manifest.clone();
+        self.run(move |connection| {
+            // The write lock orders puts with the roster append that cuts.
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let (owner, stream, epoch) = (manifest.owner, manifest.stream, manifest.epoch);
+            let roster =
+                roster_from(&transaction, &owner, &stream)?.ok_or(StorageError::NotFound)?;
+            let count = manifest.digests.len() as u64;
+            let stored: Option<(Vec<u8>, i64)> = transaction
+                .query_row(
+                    "SELECT manifest_hash, length(digests) / 32 FROM cut_manifests
+                     WHERE owner_id = ?1 AND stream_id = ?2 AND epoch = ?3",
+                    params![owner.as_bytes(), stream.as_bytes(), epoch],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(backend)?;
+            match roster.cut(epoch) {
+                Some(cut) if cut.count != count || cut.manifest_hash != hash => {
+                    return Err(StorageError::IdentityConflict);
+                }
+                Some(_) if stored.is_some() => return Ok(()),
+                _ => {}
+            }
+            if stored
+                .as_ref()
+                .is_some_and(|(stored, _)| stored.as_slice() == hash.as_bytes())
+            {
+                return Ok(());
+            }
+            let stored_bytes = usage_from(&transaction, &owner)?.bytes;
+            let stored_bytes = recharge_bytes(
+                stored_bytes,
+                stored.map_or(0, |(_, count)| manifest_bytes(count_from_db(count))),
+                manifest_bytes(count),
+                quota,
+            )?;
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = ?2 WHERE account_id = ?1",
+                    params![owner.as_bytes(), time_to_db(stored_bytes)],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "INSERT INTO cut_manifests (owner_id, stream_id, epoch, manifest_hash, digests)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT (owner_id, stream_id, epoch) DO UPDATE SET
+                        manifest_hash = excluded.manifest_hash,
+                        digests = excluded.digests,
+                        created_at = unixepoch()",
+                    params![
+                        owner.as_bytes(),
+                        stream.as_bytes(),
+                        epoch,
+                        hash.as_bytes(),
+                        digests_to_db(&manifest.digests),
+                    ],
+                )
+                .map_err(backend)?;
+            transaction.commit().map_err(backend)
+        })
+        .await
+    }
+
+    async fn cut_page(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        epoch: u32,
+        after: u64,
+        limit: u32,
+    ) -> Result<Option<(u64, Vec<EnvelopeDigest>)>, StorageError> {
+        let (owner, stream) = (*owner, *stream);
+        self.run(move |connection| {
+            // Past the end, substr returns nothing.
+            let start = after.saturating_mul(32).saturating_add(1);
+            let row: Option<(i64, Vec<u8>)> = connection
+                .query_row(
+                    "SELECT length(digests) / 32, substr(digests, ?4, ?5) FROM cut_manifests
+                     WHERE owner_id = ?1 AND stream_id = ?2 AND epoch = ?3",
+                    params![
+                        owner.as_bytes(),
+                        stream.as_bytes(),
+                        epoch,
+                        time_to_db(start),
+                        i64::from(limit) * 32,
+                    ],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(backend)?;
+            row.map(|(count, digests)| Ok((count_from_db(count), digests_from_db(&digests)?)))
+                .transpose()
+        })
+        .await
+    }
+
+    async fn cut_digests(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        epoch: u32,
+    ) -> Result<Option<Vec<EnvelopeDigest>>, StorageError> {
+        let (owner, stream) = (*owner, *stream);
+        self.run(move |connection| {
+            manifest_from(connection, &owner, &stream, epoch)?
+                .map(|(_, digests)| digests_from_db(&digests))
+                .transpose()
+        })
+        .await
+    }
+
+    async fn post_key_update(
+        &self,
+        update: &KeyUpdate,
+        limits: KeyUpdateQuota,
+    ) -> Result<KeyUpdate, StorageError> {
+        let update = update.clone();
+        self.run(move |connection| {
+            // The write lock orders posts, deletions, removals and the checks
+            // below across processes.
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let (sender, recipient) = (update.from, update.to);
+            let (stored_bytes, sent): (i64, i64) = transaction
+                .query_row(
+                    "SELECT stored_bytes,
+                        (SELECT COUNT(*) FROM key_updates WHERE sender_id = ?1)
+                     FROM accounts WHERE account_id = ?1",
+                    [sender.as_bytes()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(backend)?
+                .ok_or(StorageError::NotFound)?;
+            if is_removed(&transaction, &sender, &update.stream, &recipient)? {
+                return Err(StorageError::NotFound);
+            }
+            let stored = key_updates_where(
+                &transaction,
+                "sender_id = ?1 AND stream_id = ?2 AND recipient_id = ?3 AND epoch = ?4",
+                params![
+                    sender.as_bytes(),
+                    update.stream.as_bytes(),
+                    recipient.as_bytes(),
+                    update.epoch
+                ],
+            )?
+            .pop();
+            if let Some(stored) = &stored
+                && stored.id == update.id
+            {
+                return Ok(stored.clone());
+            }
+            let held = key_updates_where(
+                &transaction,
+                "recipient_id = ?1 AND update_id = ?2",
+                params![recipient.as_bytes(), update.id.as_bytes()],
+            )?;
+            if !held.is_empty() {
+                return Err(StorageError::IdentityConflict);
+            }
+            if stored.is_none() && count_from_db(sent) >= u64::from(limits.max_key_updates) {
+                return Err(StorageError::QuotaExceeded);
+            }
+            let stored_bytes = recharge_bytes(
+                count_from_db(stored_bytes),
+                stored.as_ref().map_or(0, key_update_bytes),
+                key_update_bytes(&update),
+                limits.quota,
+            )?;
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = ?2 WHERE account_id = ?1",
+                    params![sender.as_bytes(), time_to_db(stored_bytes)],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "INSERT INTO key_updates
+                        (sender_id, stream_id, recipient_id, epoch, update_id, v, alg, kem_key,
+                         device, kem_ct, ciphertext, sig)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                     ON CONFLICT (sender_id, stream_id, recipient_id, epoch) DO UPDATE SET
+                        update_id = excluded.update_id,
+                        v = excluded.v,
+                        alg = excluded.alg,
+                        kem_key = excluded.kem_key,
+                        device = excluded.device,
+                        kem_ct = excluded.kem_ct,
+                        ciphertext = excluded.ciphertext,
+                        sig = excluded.sig,
+                        created_at = unixepoch()",
+                    params![
+                        sender.as_bytes(),
+                        update.stream.as_bytes(),
+                        recipient.as_bytes(),
+                        update.epoch,
+                        update.id.as_bytes(),
+                        update.v,
+                        update.alg.get(),
+                        update.kem_key.as_bytes(),
+                        update.device.as_bytes(),
+                        update.kem_ct.as_bytes(),
+                        update.ciphertext.as_bytes(),
+                        update.sig.as_bytes(),
+                    ],
+                )
+                .map_err(|error| {
+                    if is_constraint(&error, rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY) {
+                        StorageError::NotFound
+                    } else {
+                        backend(error)
+                    }
+                })?;
+            transaction.commit().map_err(backend)?;
+            Ok(update)
+        })
+        .await
+    }
+
+    async fn key_updates(
+        &self,
+        account: &SyncAccountId,
+        after: Option<&KeyUpdateId>,
+        limit: u32,
+    ) -> Result<Vec<KeyUpdate>, StorageError> {
+        let (account, after) = (*account, after.copied());
+        self.run(move |connection| {
+            key_updates_where(
+                connection,
+                "recipient_id = ?1 AND (?2 IS NULL OR update_id > ?2)
+                 ORDER BY update_id LIMIT ?3",
+                params![
+                    account.as_bytes(),
+                    after.as_ref().map(|id| id.as_bytes().as_slice()),
+                    limit,
+                ],
+            )
+        })
+        .await
+    }
+
+    async fn delete_key_update(
+        &self,
+        account: &SyncAccountId,
+        id: &KeyUpdateId,
+    ) -> Result<(), StorageError> {
+        let (account, id) = (*account, *id);
+        self.run(move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let Some(stored) = key_updates_where(
+                &transaction,
+                "recipient_id = ?1 AND update_id = ?2",
+                params![account.as_bytes(), id.as_bytes()],
+            )?
+            .pop() else {
+                return Ok(());
+            };
+            transaction
+                .execute(
+                    "DELETE FROM key_updates WHERE recipient_id = ?1 AND update_id = ?2",
+                    params![account.as_bytes(), id.as_bytes()],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = max(stored_bytes - ?2, 0)
+                     WHERE account_id = ?1",
+                    params![
+                        stored.from.as_bytes(),
+                        time_to_db(key_update_bytes(&stored))
+                    ],
+                )
+                .map_err(backend)?;
+            transaction.commit().map_err(backend)
+        })
+        .await
+    }
+}
+
+/// The columns that [`key_update_from`] reads, in order.
+const KEY_UPDATE_COLUMNS: &str = "v, alg, epoch, sender_id, recipient_id, stream_id, update_id, \
+    kem_key, device, kem_ct, ciphertext, sig";
+
+fn key_update_from(row: &Row<'_>) -> Result<KeyUpdate, StorageError> {
+    let get = |index| row.get::<_, Vec<u8>>(index).map_err(backend);
+    stored_key_update(
+        row.get(0).map_err(backend)?,
+        row.get(1).map_err(backend)?,
+        row.get(2).map_err(backend)?,
+        [
+            get(3)?,
+            get(4)?,
+            get(5)?,
+            get(6)?,
+            get(7)?,
+            get(8)?,
+            get(9)?,
+            get(10)?,
+            get(11)?,
+        ],
+    )
+}
+
+/// The key updates that `condition` selects, and orders.
+fn key_updates_where(
+    connection: &Connection,
+    condition: &str,
+    parameters: impl rusqlite::Params,
+) -> Result<Vec<KeyUpdate>, StorageError> {
+    connection
+        .prepare(&format!(
+            "SELECT {KEY_UPDATE_COLUMNS} FROM key_updates WHERE {condition}"
+        ))
+        .map_err(backend)?
+        .query_map(parameters, |row| Ok(key_update_from(row)))
+        .map_err(backend)?
+        .map(|row| row.map_err(backend)?)
+        .collect()
+}
+
+/// Whether `sender`'s roster for `stream` lists `recipient` as removed.
+fn is_removed(
+    connection: &Connection,
+    sender: &SyncAccountId,
+    stream: &StreamId,
+    recipient: &SyncAccountId,
+) -> Result<bool, StorageError> {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM roster_members
+                WHERE owner_id = ?1 AND stream_id = ?2 AND account_id = ?3
+                    AND removed_idx IS NOT NULL)",
+            params![sender.as_bytes(), stream.as_bytes(), recipient.as_bytes()],
+            |row| row.get(0),
+        )
+        .map_err(backend)
+}
+
+/// The stored manifest of `epoch`: its hash and its digests.
+fn manifest_from(
+    connection: &Connection,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+    epoch: u32,
+) -> Result<Option<StoredManifest>, StorageError> {
+    connection
+        .query_row(
+            "SELECT manifest_hash, digests FROM cut_manifests
+             WHERE owner_id = ?1 AND stream_id = ?2 AND epoch = ?3",
+            params![owner.as_bytes(), stream.as_bytes(), epoch],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(backend)
+}
+
+/// Refuses `cut` unless the stored manifest of its epoch has its count and
+/// hash and lists every envelope of that epoch that the stream holds.
+fn check_cut(
+    connection: &Connection,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+    cut: &RosterCut,
+) -> Result<(), StorageError> {
+    let digests = manifest_for_cut(manifest_from(connection, owner, stream, cut.epoch)?, cut)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT seq, op_id, v, key_epoch, device, ciphertext, sig FROM entries
+             WHERE account_id = ?1 AND stream_id = ?2 AND key_epoch = ?3",
+        )
+        .map_err(backend)?;
+    let rows = statement
+        .query_map(
+            params![owner.as_bytes(), stream.as_bytes(), cut.epoch],
+            |row| Ok(entry_from(row, *stream)),
+        )
+        .map_err(backend)?;
+    for row in rows {
+        check_listed(&digests, *owner, &row.map_err(backend)??.envelope)?;
+    }
+    Ok(())
 }
 
 /// The columns that [`invitation_from`] reads, in order.

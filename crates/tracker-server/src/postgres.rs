@@ -5,19 +5,21 @@ use std::collections::HashMap;
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use tokio_postgres::{NoTls, Row, error::SqlState};
 use tracker_proto::{
-    AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
-    Entry, Envelope, EnvelopeSignature, Invitation, InvitationId, KeyBundle, RosterChain,
-    RosterChange, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
+    AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, CutManifest, Device,
+    DeviceId, DeviceKey, Entry, Envelope, EnvelopeDigest, EnvelopeSignature, Invitation,
+    InvitationId, KeyBundle, KeyUpdate, KeyUpdateId, ManifestHash, RosterChain, RosterChange,
+    RosterCut, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
-    BundlePut, ChallengeUse, Charge, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota,
-    Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage, Usage,
-    action_from, action_name, backend, charge_append, charge_bytes, check_stream_bytes,
-    check_unique_op_ids, count_from_db, fixed, from_db, invitation_bytes, kind_from, new_bytes,
-    plan_append, plan_bundle_put, recharge_bytes, resumed_roster, roster_change,
-    roster_entry_bytes, roster_epoch, stored_bundle, stored_invitation, stored_roster_entry,
-    time_to_db, to_db,
+    BundlePut, ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, MailboxQuota, NewAccount,
+    NewSession, Quota, Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount,
+    StoredManifest, StreamPage, Usage, action_from, action_name, backend, charge_append,
+    charge_bytes, check_listed, check_stream_bytes, check_unique_op_ids, count_from_db,
+    digests_from_db, digests_to_db, fixed, from_db, invitation_bytes, key_update_bytes, kind_from,
+    manifest_bytes, manifest_for_cut, new_bytes, plan_append, plan_bundle_put, recharge_bytes,
+    resumed_roster, roster_change, roster_entry_bytes, roster_epoch, stored_bundle,
+    stored_invitation, stored_key_update, stored_roster_entry, time_to_db, to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
@@ -177,6 +179,35 @@ UPDATE streams s SET stored_bytes = COALESCE((
     // those of the entry that first added it.
     r#"
 ALTER TABLE roster_members ADD COLUMN removed_idx BIGINT;
+"#,
+    // Cut manifests, their digests stored one after another; and key updates.
+    r#"
+CREATE TABLE cut_manifests (
+    owner_id BYTEA NOT NULL REFERENCES accounts,
+    stream_id BYTEA NOT NULL,
+    epoch BIGINT NOT NULL CHECK (epoch > 0),
+    manifest_hash BYTEA NOT NULL,
+    digests BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (owner_id, stream_id, epoch)
+);
+CREATE TABLE key_updates (
+    sender_id BYTEA NOT NULL REFERENCES accounts,
+    stream_id BYTEA NOT NULL,
+    recipient_id BYTEA NOT NULL REFERENCES accounts,
+    epoch BIGINT NOT NULL,
+    update_id BYTEA NOT NULL,
+    v BIGINT NOT NULL,
+    alg BIGINT NOT NULL,
+    kem_key BYTEA NOT NULL,
+    device BYTEA NOT NULL,
+    kem_ct BYTEA NOT NULL,
+    ciphertext BYTEA NOT NULL,
+    sig BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (sender_id, stream_id, recipient_id, epoch),
+    UNIQUE (recipient_id, update_id)
+);
 "#,
 ];
 
@@ -609,6 +640,22 @@ impl Storage for PostgresStorage {
                         window_ops: count_from_db(row.get(3)),
                     },
                 );
+            }
+            // The owner's row lock, taken above, also orders this append
+            // with the owner's roster appends, so the head read here is
+            // current, and a cut that follows sees these entries.
+            if let Some(checked) = charge.roster_head {
+                let roster_head: Option<i64> = transaction
+                    .query_opt(
+                        "SELECT head FROM rosters WHERE owner_id = $1 AND stream_id = $2",
+                        &[&account_bytes, &stream_bytes],
+                    )
+                    .await
+                    .map_err(backend)?
+                    .map(|row| row.get(0));
+                if roster_head != Some(to_db(checked)) {
+                    return Err(StorageError::HeadChanged);
+                }
             }
             let mut usage_of = |id: &[u8]| usages.remove(id).ok_or(StorageError::NotFound);
             let owner = usage_of(account_bytes)?;
@@ -1105,28 +1152,41 @@ impl Storage for PostgresStorage {
                 return Err(StorageError::QuotaExceeded);
             }
         }
-        // The invitation that the owner left a removed account for the
-        // project, deleted below; the owner's row lock orders it with the
-        // owner's posts. (When the relay stores key updates, those for the
-        // account and project go with it.)
+        // The owner's row lock orders a cut with the owner's manifest puts
+        // and with every append to the stream that adds an entry.
+        if let RosterChange::Cut(cut) = &change {
+            check_cut(&transaction, owner, stream, cut).await?;
+        }
+        // The invitation and key updates that the owner left a removed
+        // account for the project, deleted below; the owner's row lock orders
+        // them with the owner's posts.
         let withdrawn = match change {
             RosterChange::Removed(removal) => {
-                invitation_where(
+                let removed: [&(dyn tokio_postgres::types::ToSql + Sync); 3] = [
+                    &owner_bytes,
+                    &stream_bytes,
+                    &removal.account_id.as_bytes().as_slice(),
+                ];
+                let invitation = invitation_where(
                     &transaction,
                     "sender_id = $1 AND stream_id = $2 AND recipient_id = $3",
-                    &[
-                        &owner_bytes,
-                        &stream_bytes,
-                        &removal.account_id.as_bytes().as_slice(),
-                    ],
+                    &removed,
                 )
-                .await?
+                .await?;
+                let updates = key_updates_where(
+                    &transaction,
+                    "sender_id = $1 AND stream_id = $2 AND recipient_id = $3",
+                    &removed,
+                )
+                .await?;
+                invitation.as_ref().map_or(0, invitation_bytes)
+                    + updates.iter().map(key_update_bytes).sum::<u64>()
             }
-            _ => None,
+            _ => 0,
         };
         let stored_bytes = recharge_bytes(
             count_from_db(stored_bytes),
-            withdrawn.as_ref().map_or(0, invitation_bytes),
+            withdrawn,
             roster_entry_bytes(entry),
             limits.quota,
         )?;
@@ -1206,14 +1266,18 @@ impl Storage for PostgresStorage {
                     )
                     .await
                     .map_err(backend)?;
-                transaction
-                    .execute(
-                        "DELETE FROM invitations
-                         WHERE sender_id = $1 AND stream_id = $2 AND recipient_id = $3",
-                        &[&owner_bytes, &stream_bytes, &removed],
-                    )
-                    .await
-                    .map_err(backend)?;
+                for table in ["invitations", "key_updates"] {
+                    transaction
+                        .execute(
+                            &format!(
+                                "DELETE FROM {table}
+                                 WHERE sender_id = $1 AND stream_id = $2 AND recipient_id = $3"
+                            ),
+                            &[&owner_bytes, &stream_bytes, &removed],
+                        )
+                        .await
+                        .map_err(backend)?;
+                }
             }
             RosterChange::Cut(_) => {}
         }
@@ -1246,6 +1310,17 @@ impl Storage for PostgresStorage {
             .map_err(backend)?
             .ok_or(StorageError::NotFound)?
             .get(0);
+        // After the sender's row lock, which a removal takes too.
+        if is_removed(
+            &transaction,
+            &invitation.from,
+            &invitation.stream,
+            &invitation.to,
+        )
+        .await?
+        {
+            return Err(StorageError::NotFound);
+        }
         let stored = invitation_where(
             &transaction,
             "sender_id = $1 AND stream_id = $2 AND recipient_id = $3",
@@ -1441,6 +1516,445 @@ impl Storage for PostgresStorage {
                 .map_err(backend)?;
         }
         transaction.commit().await.map_err(backend)
+    }
+
+    async fn put_cut_manifest(
+        &self,
+        manifest: &CutManifest,
+        hash: ManifestHash,
+        quota: Quota,
+    ) -> Result<(), StorageError> {
+        let (owner, stream) = (&manifest.owner, &manifest.stream);
+        let (owner_bytes, stream_bytes) =
+            (owner.as_bytes().as_slice(), stream.as_bytes().as_slice());
+        let epoch = i64::from(manifest.epoch);
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        // The owner's row lock, as a roster append takes it, orders puts with
+        // the cut that makes a manifest immutable.
+        let stored_bytes: i64 = transaction
+            .query_opt(
+                "SELECT stored_bytes FROM accounts WHERE account_id = $1 FOR UPDATE",
+                &[&owner_bytes],
+            )
+            .await
+            .map_err(backend)?
+            .ok_or(StorageError::NotFound)?
+            .get(0);
+        let roster = roster_from(&transaction, owner, stream)
+            .await?
+            .ok_or(StorageError::NotFound)?;
+        let count = manifest.digests.len() as u64;
+        let stored: Option<(Vec<u8>, i64)> = transaction
+            .query_opt(
+                "SELECT manifest_hash, octet_length(digests)::BIGINT / 32 FROM cut_manifests
+                 WHERE owner_id = $1 AND stream_id = $2 AND epoch = $3",
+                &[&owner_bytes, &stream_bytes, &epoch],
+            )
+            .await
+            .map_err(backend)?
+            .map(|row| (row.get(0), row.get(1)));
+        match roster.cut(manifest.epoch) {
+            Some(cut) if cut.count != count || cut.manifest_hash != hash => {
+                return Err(StorageError::IdentityConflict);
+            }
+            Some(_) if stored.is_some() => return Ok(()),
+            _ => {}
+        }
+        if stored
+            .as_ref()
+            .is_some_and(|(stored, _)| stored.as_slice() == hash.as_bytes())
+        {
+            return Ok(());
+        }
+        let stored_bytes = recharge_bytes(
+            count_from_db(stored_bytes),
+            stored.map_or(0, |(_, count)| manifest_bytes(count_from_db(count))),
+            manifest_bytes(count),
+            quota,
+        )?;
+        transaction
+            .execute(
+                "UPDATE accounts SET stored_bytes = $2 WHERE account_id = $1",
+                &[&owner_bytes, &time_to_db(stored_bytes)],
+            )
+            .await
+            .map_err(backend)?;
+        transaction
+            .execute(
+                "INSERT INTO cut_manifests (owner_id, stream_id, epoch, manifest_hash, digests)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT (owner_id, stream_id, epoch) DO UPDATE SET
+                    manifest_hash = excluded.manifest_hash,
+                    digests = excluded.digests,
+                    created_at = now()",
+                &[
+                    &owner_bytes,
+                    &stream_bytes,
+                    &epoch,
+                    &hash.as_bytes().as_slice(),
+                    &digests_to_db(&manifest.digests),
+                ],
+            )
+            .await
+            .map_err(backend)?;
+        transaction.commit().await.map_err(backend)
+    }
+
+    async fn cut_page(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        epoch: u32,
+        after: u64,
+        limit: u32,
+    ) -> Result<Option<(u64, Vec<EnvelopeDigest>)>, StorageError> {
+        // Past the end, substring returns nothing.
+        let start = time_to_db(after.saturating_mul(32).saturating_add(1));
+        let client = self.pool.get().await.map_err(backend)?;
+        client
+            .query_opt(
+                "SELECT octet_length(digests)::BIGINT / 32,
+                    substring(digests FROM LEAST($4::BIGINT, 2147483647)::INT FOR ($5::BIGINT)::INT)
+                 FROM cut_manifests WHERE owner_id = $1 AND stream_id = $2 AND epoch = $3",
+                &[
+                    &owner.as_bytes().as_slice(),
+                    &stream.as_bytes().as_slice(),
+                    &i64::from(epoch),
+                    &start,
+                    &(i64::from(limit) * 32),
+                ],
+            )
+            .await
+            .map_err(backend)?
+            .map(|row| {
+                let digests: Vec<u8> = row.get(1);
+                Ok((count_from_db(row.get(0)), digests_from_db(&digests)?))
+            })
+            .transpose()
+    }
+
+    async fn cut_digests(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        epoch: u32,
+    ) -> Result<Option<Vec<EnvelopeDigest>>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        manifest_from(&client, owner, stream, epoch)
+            .await?
+            .map(|(_, digests)| digests_from_db(&digests))
+            .transpose()
+    }
+
+    async fn post_key_update(
+        &self,
+        update: &KeyUpdate,
+        limits: KeyUpdateQuota,
+    ) -> Result<KeyUpdate, StorageError> {
+        let sender = update.from.as_bytes().as_slice();
+        let recipient = update.to.as_bytes().as_slice();
+        let stream = update.stream.as_bytes().as_slice();
+        let epoch = i64::from(update.epoch);
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        // As for an invitation: the sender's row lock orders its posts,
+        // deletions of its key updates and its removals, across instances.
+        let stored_bytes: i64 = transaction
+            .query_opt(
+                "SELECT stored_bytes FROM accounts WHERE account_id = $1 FOR NO KEY UPDATE",
+                &[&sender],
+            )
+            .await
+            .map_err(backend)?
+            .ok_or(StorageError::NotFound)?
+            .get(0);
+        if is_removed(&transaction, &update.from, &update.stream, &update.to).await? {
+            return Err(StorageError::NotFound);
+        }
+        let stored = key_updates_where(
+            &transaction,
+            "sender_id = $1 AND stream_id = $2 AND recipient_id = $3 AND epoch = $4",
+            &[&sender, &stream, &recipient, &epoch],
+        )
+        .await?
+        .pop();
+        if let Some(stored) = &stored
+            && stored.id == update.id
+        {
+            return Ok(stored.clone());
+        }
+        let held = key_updates_where(
+            &transaction,
+            "recipient_id = $1 AND update_id = $2",
+            &[&recipient, &update.id.as_bytes().as_slice()],
+        )
+        .await?;
+        if !held.is_empty() {
+            return Err(StorageError::IdentityConflict);
+        }
+        if stored.is_none() {
+            let sent: i64 = transaction
+                .query_one(
+                    "SELECT COUNT(*) FROM key_updates WHERE sender_id = $1",
+                    &[&sender],
+                )
+                .await
+                .map_err(backend)?
+                .get(0);
+            if count_from_db(sent) >= u64::from(limits.max_key_updates) {
+                return Err(StorageError::QuotaExceeded);
+            }
+        }
+        let stored_bytes = recharge_bytes(
+            count_from_db(stored_bytes),
+            stored.as_ref().map_or(0, key_update_bytes),
+            key_update_bytes(update),
+            limits.quota,
+        )?;
+        transaction
+            .execute(
+                "UPDATE accounts SET stored_bytes = $2 WHERE account_id = $1",
+                &[&sender, &time_to_db(stored_bytes)],
+            )
+            .await
+            .map_err(backend)?;
+        transaction
+            .execute(
+                "INSERT INTO key_updates
+                    (sender_id, stream_id, recipient_id, epoch, update_id, v, alg, kem_key,
+                     device, kem_ct, ciphertext, sig)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                 ON CONFLICT (sender_id, stream_id, recipient_id, epoch) DO UPDATE SET
+                    update_id = excluded.update_id,
+                    v = excluded.v,
+                    alg = excluded.alg,
+                    kem_key = excluded.kem_key,
+                    device = excluded.device,
+                    kem_ct = excluded.kem_ct,
+                    ciphertext = excluded.ciphertext,
+                    sig = excluded.sig,
+                    created_at = now()",
+                &[
+                    &sender,
+                    &stream,
+                    &recipient,
+                    &epoch,
+                    &update.id.as_bytes().as_slice(),
+                    &i64::from(update.v),
+                    &i64::from(update.alg.get()),
+                    &update.kem_key.as_bytes().as_slice(),
+                    &update.device.as_bytes().as_slice(),
+                    &update.kem_ct.as_bytes(),
+                    &update.ciphertext.as_bytes(),
+                    &update.sig.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(|error| match error.code() {
+                Some(&SqlState::FOREIGN_KEY_VIOLATION) => StorageError::NotFound,
+                Some(&SqlState::UNIQUE_VIOLATION) => StorageError::IdentityConflict,
+                _ => backend(error),
+            })?;
+        transaction.commit().await.map_err(backend)?;
+        Ok(update.clone())
+    }
+
+    async fn key_updates(
+        &self,
+        account: &SyncAccountId,
+        after: Option<&KeyUpdateId>,
+        limit: u32,
+    ) -> Result<Vec<KeyUpdate>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        let after: Option<&[u8]> = after.map(|id| id.as_bytes().as_slice());
+        key_updates_where(
+            &client,
+            "recipient_id = $1 AND ($2::BYTEA IS NULL OR update_id > $2)
+             ORDER BY update_id LIMIT $3",
+            &[&account.as_bytes().as_slice(), &after, &i64::from(limit)],
+        )
+        .await
+    }
+
+    async fn delete_key_update(
+        &self,
+        account: &SyncAccountId,
+        id: &KeyUpdateId,
+    ) -> Result<(), StorageError> {
+        let (recipient, id) = (account.as_bytes().as_slice(), id.as_bytes().as_slice());
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        let Some(stored) = key_updates_where(
+            &transaction,
+            "recipient_id = $1 AND update_id = $2",
+            &[&recipient, &id],
+        )
+        .await?
+        .pop() else {
+            return Ok(());
+        };
+        // The sender's row first, as a post takes it, so the two cannot
+        // deadlock. The row is deleted only if the sender still holds it.
+        let sender = stored.from.as_bytes().as_slice();
+        transaction
+            .execute(
+                "SELECT 1 FROM accounts WHERE account_id = $1 FOR NO KEY UPDATE",
+                &[&sender],
+            )
+            .await
+            .map_err(backend)?;
+        let deleted = transaction
+            .query_opt(
+                &format!(
+                    "DELETE FROM key_updates
+                     WHERE recipient_id = $1 AND update_id = $2 AND sender_id = $3
+                     RETURNING {KEY_UPDATE_COLUMNS}"
+                ),
+                &[&recipient, &id, &sender],
+            )
+            .await
+            .map_err(backend)?
+            .map(|row| key_update_from(&row))
+            .transpose()?;
+        if let Some(deleted) = deleted {
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = GREATEST(stored_bytes - $2, 0)
+                     WHERE account_id = $1",
+                    &[&sender, &time_to_db(key_update_bytes(&deleted))],
+                )
+                .await
+                .map_err(backend)?;
+        }
+        transaction.commit().await.map_err(backend)
+    }
+}
+
+/// The columns that [`key_update_from`] reads, in order.
+const KEY_UPDATE_COLUMNS: &str = "v, alg, epoch, sender_id, recipient_id, stream_id, update_id, \
+    kem_key, device, kem_ct, ciphertext, sig";
+
+fn key_update_from(row: &Row) -> Result<KeyUpdate, StorageError> {
+    stored_key_update(
+        row.get(0),
+        row.get(1),
+        row.get(2),
+        [
+            row.get(3),
+            row.get(4),
+            row.get(5),
+            row.get(6),
+            row.get(7),
+            row.get(8),
+            row.get(9),
+            row.get(10),
+            row.get(11),
+        ],
+    )
+}
+
+/// The key updates that `condition` selects, and orders.
+async fn key_updates_where(
+    client: &impl deadpool_postgres::GenericClient,
+    condition: &str,
+    parameters: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<Vec<KeyUpdate>, StorageError> {
+    client
+        .query(
+            &format!("SELECT {KEY_UPDATE_COLUMNS} FROM key_updates WHERE {condition}"),
+            parameters,
+        )
+        .await
+        .map_err(backend)?
+        .iter()
+        .map(key_update_from)
+        .collect()
+}
+
+/// Whether `sender`'s roster for `stream` lists `recipient` as removed.
+async fn is_removed(
+    client: &impl deadpool_postgres::GenericClient,
+    sender: &SyncAccountId,
+    stream: &StreamId,
+    recipient: &SyncAccountId,
+) -> Result<bool, StorageError> {
+    Ok(client
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM roster_members
+                WHERE owner_id = $1 AND stream_id = $2 AND account_id = $3
+                    AND removed_idx IS NOT NULL)",
+            &[
+                &sender.as_bytes().as_slice(),
+                &stream.as_bytes().as_slice(),
+                &recipient.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(backend)?
+        .get(0))
+}
+
+/// The stored manifest of `epoch`: its hash and its digests.
+async fn manifest_from(
+    client: &impl deadpool_postgres::GenericClient,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+    epoch: u32,
+) -> Result<Option<StoredManifest>, StorageError> {
+    Ok(client
+        .query_opt(
+            "SELECT manifest_hash, digests FROM cut_manifests
+             WHERE owner_id = $1 AND stream_id = $2 AND epoch = $3",
+            &[
+                &owner.as_bytes().as_slice(),
+                &stream.as_bytes().as_slice(),
+                &i64::from(epoch),
+            ],
+        )
+        .await
+        .map_err(backend)?
+        .map(|row| (row.get(0), row.get(1))))
+}
+
+/// The envelopes of a closed epoch read at once by [`check_cut`].
+const CUT_CHECK_PAGE: i64 = 1000;
+
+/// Refuses `cut` unless the stored manifest of its epoch has its count and
+/// hash and lists every envelope of that epoch that the stream holds.
+async fn check_cut(
+    client: &impl deadpool_postgres::GenericClient,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+    cut: &RosterCut,
+) -> Result<(), StorageError> {
+    let digests = manifest_for_cut(manifest_from(client, owner, stream, cut.epoch).await?, cut)?;
+    // In pages, so that a large epoch is not held in memory at once.
+    let mut after = 0_i64;
+    loop {
+        let rows = client
+            .query(
+                "SELECT seq, op_id, v, key_epoch, device, ciphertext, sig FROM entries
+                 WHERE account_id = $1 AND stream_id = $2 AND key_epoch = $3 AND seq > $4
+                 ORDER BY seq LIMIT $5",
+                &[
+                    &owner.as_bytes().as_slice(),
+                    &stream.as_bytes().as_slice(),
+                    &i64::from(cut.epoch),
+                    &after,
+                    &CUT_CHECK_PAGE,
+                ],
+            )
+            .await
+            .map_err(backend)?;
+        for row in &rows {
+            let entry = entry_from(row, *stream)?;
+            check_listed(&digests, *owner, &entry.envelope)?;
+            after = to_db(entry.seq);
+        }
+        if (rows.len() as i64) < CUT_CHECK_PAGE {
+            return Ok(());
+        }
     }
 }
 

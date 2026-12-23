@@ -270,7 +270,9 @@ async fn a_migrated_stream_counts_the_bytes_it_held() {
     // Back to the schema before streams counted their bytes.
     client
         .batch_execute(
-            "ALTER TABLE streams DROP COLUMN stored_bytes;
+            "DROP TABLE cut_manifests;
+             DROP TABLE key_updates;
+             ALTER TABLE streams DROP COLUMN stored_bytes;
              ALTER TABLE roster_members DROP COLUMN removed_idx;
              DELETE FROM schema_migrations WHERE version >= 7;",
         )
@@ -321,11 +323,14 @@ async fn a_migrated_roster_keeps_its_members() {
         .await
         .expect("connect");
     tokio::spawn(connection);
-    // Back to the schema before the relay stored removals.
+    // Back to the schema before the relay stored removals, manifests and
+    // key updates.
     client
         .batch_execute(
-            "ALTER TABLE roster_members DROP COLUMN removed_idx;
-             DELETE FROM schema_migrations WHERE version = 8;",
+            "DROP TABLE cut_manifests;
+             DROP TABLE key_updates;
+             ALTER TABLE roster_members DROP COLUMN removed_idx;
+             DELETE FROM schema_migrations WHERE version >= 8;",
         )
         .await
         .expect("downgrade");

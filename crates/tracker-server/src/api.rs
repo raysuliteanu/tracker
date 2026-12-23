@@ -1,7 +1,8 @@
 //! Enrollment, sessions, devices and streams (docs/sync-wire-protocol.md,
-//! "Enrollment and sessions" and "Streams and sequences"), and the sharing
+//! "Enrollment and sessions" and "Streams and sequences"), the sharing
 //! routes for key bundles, devices of other accounts, rosters, members' pulls
-//! of shared project streams and mailboxes ("Sharing").
+//! of shared project streams and mailboxes ("Sharing"), and the routes of
+//! removal: cut manifests and key updates ("Removing a member").
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,19 +22,20 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use tracker_proto::{
     Account, AccountKey, Action, AuthProof, Challenge, ChallengeRequest, ChallengeResponse,
-    CreateAccount, Device, DeviceId, DeviceKey, DeviceList, DeviceRecord, ErrorCode, Info,
-    InvalidRosterEntry, InvalidRosterRecord, Invitation, InvitationId, JoinDevice, KeyBundle,
-    Mailbox, MembershipRange, Origin, Pull, Push, PushResult, RosterChain, RosterEntry, RosterPull,
-    RosterPush, RosterRecord, RosterSignature, RosterSigners, Sequence, Session, SessionRequest,
-    SessionToken, StreamId, StreamList, SyncAccountId, VERSION, WireOpId, device_certificate_frame,
-    from_json,
+    CreateAccount, CutManifest, CutPage, Device, DeviceId, DeviceKey, DeviceList, DeviceRecord,
+    EnvelopeDigest, ErrorCode, Info, InvalidRosterEntry, InvalidRosterRecord, Invitation,
+    InvitationId, JoinDevice, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdates, Mailbox,
+    MembershipRange, Origin, Pull, Push, PushResult, RosterChain, RosterChange, RosterEntry,
+    RosterPull, RosterPush, RosterRecord, RosterSignature, RosterSigners, Sequence, Session,
+    SessionRequest, SessionToken, StreamId, StreamList, SyncAccountId, VERSION, WireOpId,
+    device_certificate_frame, from_json,
 };
 
 use crate::{
     limits::{RateLimits, SharingLimits},
     storage::{
-        ChallengeUse, Charge, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota,
-        RosterQuota, Storage, StorageError,
+        ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, MailboxQuota, NewAccount,
+        NewSession, Quota, RosterQuota, Storage, StorageError,
     },
 };
 
@@ -55,6 +57,20 @@ pub(crate) const MAX_ROSTER_PUSH_BYTES: usize = 2 * 1024;
 /// an X-Wing encapsulation is about 2 KiB with one epoch key and 8 KiB with
 /// about 190; a key encapsulation of another `alg` may take up to 5.5 KiB.
 pub(crate) const MAX_INVITATION_BYTES: usize = 16 * 1024;
+/// The largest `KeyUpdate` body read, checked before parsing. A valid one with
+/// an X-Wing encapsulation is about 2 KiB; a key encapsulation of another
+/// `alg` may take up to 5.5 KiB.
+pub(crate) const MAX_KEY_UPDATE_BYTES: usize = 8 * 1024;
+/// The digests of a manifest returned in one page, at most and by default.
+const MAX_CUT_PAGE: u32 = 16 * 1024;
+
+/// The largest `CutManifest` body read, checked before parsing: room for
+/// `max_cut_digests` digests of 43 base64url characters, quoted and separated.
+pub(crate) fn max_cut_manifest_bytes(max_cut_digests: u64) -> usize {
+    usize::try_from(max_cut_digests.saturating_mul(46))
+        .unwrap_or(usize::MAX)
+        .saturating_add(1024)
+}
 
 /// How this relay is deployed.
 #[derive(Debug, Clone)]
@@ -719,7 +735,7 @@ pub(crate) async fn push<S: Storage>(
     let push = checked_push(&state, &body)?;
     // The bearer's own stream: shared, if it has a roster.
     match state.storage.roster(&bearer, &stream).await? {
-        Some(roster) => push_shared(&state, &bearer, &roster, push).await,
+        Some(roster) => push_shared(&state, &bearer, roster, push).await,
         None => push_own(&state, &bearer, &device, &stream, push).await,
     }
     .map(Json)
@@ -739,16 +755,27 @@ pub(crate) async fn shared_push<S: Storage>(
     let owner: SyncAccountId = owner.parse().map_err(|_| invalid_request())?;
     let stream: StreamId = stream.parse().map_err(|_| invalid_request())?;
     let push = checked_push(&state, &body)?;
-    let roster = state
+    let roster = member_roster(&state, &owner, &stream, &bearer).await?;
+    push_shared(&state, &bearer, roster, push).await.map(Json)
+}
+
+/// The roster of `owner`'s project `stream`, for a bearer that it lists as a
+/// current member; to anyone else, the stream does not exist.
+async fn member_roster<S: Storage>(
+    state: &AppState<S>,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+    bearer: &SyncAccountId,
+) -> Result<RosterChain, ApiError> {
+    state
         .storage
-        .roster(&owner, &stream)
+        .roster(owner, stream)
         .await?
-        .filter(|roster| roster.is_current_member(&bearer));
-    let Some(roster) = roster else {
-        crate::logging::record_reason("no roster for the stream lists the bearer as a member");
-        return Err(not_found());
-    };
-    push_shared(&state, &bearer, &roster, push).await.map(Json)
+        .filter(|roster| roster.is_current_member(bearer))
+        .ok_or_else(|| {
+            crate::logging::record_reason("no roster for the stream lists the bearer as a member");
+            not_found()
+        })
 }
 
 /// A push with each envelope's version, and the batch's sizes, checked: the
@@ -841,30 +868,61 @@ async fn push_own<S: Storage>(
     Ok(PushResult { entries })
 }
 
+/// How many times a push to a shared stream is checked against a roster that
+/// changed while it was being stored, before the relay gives up.
+const ROSTER_ATTEMPTS: usize = 3;
+
 /// A push to a shared project stream by `bearer`, a current member, through
-/// either route. In place of "matching signer and bearer device": each
-/// envelope is signed by an enrolled device of some account that the roster
-/// has listed, at a key epoch within one of that account's membership ranges
-/// and not above the roster epoch. So a member can return another member's
-/// envelope unchanged, a removed one's included, which repair needs.
-///
-/// A closed epoch takes any envelope that lies in its signer's range: the
-/// relay does not yet hold cut manifests to restrict it to the ones its cut
-/// lists.
+/// either route. If the roster changes before the push is stored, it is
+/// checked again against the new one.
 async fn push_shared<S: Storage>(
     state: &AppState<S>,
     bearer: &SyncAccountId,
-    roster: &RosterChain,
+    roster: RosterChain,
     push: Push,
 ) -> Result<PushResult, ApiError> {
+    let mut roster = roster;
+    for _ in 0..ROSTER_ATTEMPTS {
+        if let Some(result) = push_checked(state, bearer, &roster, &push).await? {
+            return Ok(result);
+        }
+        roster = member_roster(state, &roster.owner(), &roster.stream(), bearer).await?;
+    }
+    crate::logging::record_reason("the roster kept changing while the push was stored");
+    Err(unavailable())
+}
+
+/// A push to a shared project stream, checked against `roster`
+/// (docs/sync-wire-protocol.md, "Shared project streams" and "Epoch checks
+/// on a push"). In place of "matching signer and bearer device": each
+/// envelope is signed by an enrolled device of some account that the roster
+/// has listed, at a key epoch within one of that account's membership ranges
+/// and not above the roster epoch. So a member can return another member's
+/// envelope unchanged, a removed one's included, which repair needs. An epoch
+/// that a removal closed takes only what its cut's manifest lists, and
+/// nothing before the cut. `None` if the roster changed before the push was
+/// stored.
+async fn push_checked<S: Storage>(
+    state: &AppState<S>,
+    bearer: &SyncAccountId,
+    roster: &RosterChain,
+    push: &Push,
+) -> Result<Option<PushResult>, ApiError> {
     let (owner, stream) = (roster.owner(), roster.stream());
     // A roster's stream is never a keyring, so a push to it has no head.
     if push.if_head.is_some() {
         return Err(invalid_request());
     }
+    let roster_epoch = roster.epoch();
+    // Epochs below that of entry 1 are from before sharing: no removal
+    // closed them, and they need no cut.
+    let first_shared = roster.accounts().first().map_or(0, |owner| owner.epoch);
     // The enrolled devices with each ID among the roster's accounts, with
     // the membership of each one's account.
     let mut signers: std::collections::HashMap<DeviceId, Vec<(DeviceKey, Vec<MembershipRange>)>> =
+        std::collections::HashMap::new();
+    // The manifests of closed epochs, as stored.
+    let mut manifests: std::collections::HashMap<u32, Option<Vec<EnvelopeDigest>>> =
         std::collections::HashMap::new();
     for (index, envelope) in push.envelopes.iter().enumerate() {
         if envelope.stream != stream {
@@ -885,55 +943,87 @@ async fn push_shared<S: Storage>(
             slot.insert(devices);
         }
         let frame = header.signature_frame(&envelope.ciphertext);
+        let epoch = envelope.key_epoch;
         // If several accounts have a device that verifies, the widest of
-        // their ranges applies; clients decide the signer.
-        let mut verifying = signers
-            .get(&envelope.device)
-            .into_iter()
-            .flatten()
-            .filter(|(key, _)| {
-                VerifyingKey::from_bytes(key.as_bytes())
-                    .and_then(|key| {
-                        key.verify_strict(&frame, &Signature::from_bytes(envelope.sig.as_bytes()))
-                    })
-                    .is_ok()
-            })
-            .peekable();
-        if verifying.peek().is_none() {
-            crate::logging::record_reason(
-                "envelope is not signed by an enrolled device of an account on the roster",
-            );
-            return Err(invalid_envelope().at(index));
-        }
-        let in_range = verifying
-            .flat_map(|(_, membership)| membership)
-            .any(|range| range.contains(envelope.key_epoch));
-        if !in_range || envelope.key_epoch > roster.epoch() {
+        // their ranges applies; clients decide the signer. In a block of its
+        // own, so that no borrowing iterator is held across an await.
+        let in_range = {
+            let mut verifying = signers
+                .get(&envelope.device)
+                .into_iter()
+                .flatten()
+                .filter(|(key, _)| {
+                    VerifyingKey::from_bytes(key.as_bytes())
+                        .and_then(|key| {
+                            key.verify_strict(
+                                &frame,
+                                &Signature::from_bytes(envelope.sig.as_bytes()),
+                            )
+                        })
+                        .is_ok()
+                })
+                .peekable();
+            if verifying.peek().is_none() {
+                crate::logging::record_reason(
+                    "envelope is not signed by an enrolled device of an account on the roster",
+                );
+                return Err(invalid_envelope().at(index));
+            }
+            verifying
+                .flat_map(|(_, membership)| membership)
+                .any(|range| range.contains(epoch))
+        };
+        if !in_range || epoch > roster_epoch {
             crate::logging::record_reason(
                 "envelope key epoch is outside its signer's membership or above the roster epoch",
             );
             return Err(invalid_envelope().at(index));
+        }
+        if epoch < roster_epoch && epoch >= first_shared {
+            if roster.cut(epoch).is_none() {
+                crate::logging::record_reason(
+                    "envelope key epoch was closed by a removal and has no cut yet",
+                );
+                return Err(invalid_envelope().at(index));
+            }
+            if let std::collections::hash_map::Entry::Vacant(slot) = manifests.entry(epoch) {
+                slot.insert(state.storage.cut_digests(&owner, &stream, epoch).await?);
+            }
+            let digest = header.digest(&envelope.ciphertext, &envelope.sig);
+            let listed = manifests
+                .get(&epoch)
+                .and_then(Option::as_ref)
+                .is_some_and(|digests| digests.binary_search(&digest).is_ok());
+            if !listed {
+                crate::logging::record_reason(
+                    "envelope of a closed key epoch is not in its cut's manifest",
+                );
+                return Err(invalid_envelope().at(index));
+            }
         }
     }
     let charge = Charge {
         pusher: *bearer,
         quota: state.config.quota,
         max_stream_bytes: Some(state.config.sharing_limits.max_project_bytes),
+        roster_head: Some(roster.head()),
     };
-    let entries = state
+    match state
         .storage
         .append_charged(&owner, &stream, &push.envelopes, None, charge, now()?)
         .await
-        .map_err(|error| {
-            refused(
-                error,
-                &[(
-                    StorageError::QuotaExceeded,
-                    "owner's stored bytes, project's bytes or bearer's new ops are used",
-                )],
-            )
-        })?;
-    Ok(PushResult { entries })
+    {
+        Ok(entries) => Ok(Some(PushResult { entries })),
+        // With no `if_head`, only the roster's head can have changed.
+        Err(StorageError::HeadChanged) => Ok(None),
+        Err(error) => Err(refused(
+            error,
+            &[(
+                StorageError::QuotaExceeded,
+                "owner's stored bytes, project's bytes or bearer's new ops are used",
+            )],
+        )),
+    }
 }
 
 /// A body read up to its route's limit. A longer one is `413 too_large`.
@@ -1400,9 +1490,16 @@ async fn append_roster_entry<S: Storage>(
             None,
         )));
     }
-    // The roster rules of a removal and a cut are the chain's. A cut is
-    // taken on those alone: the relay holds no manifest to check it against.
-    verdict.map_err(|error| refuse(invalid_roster_entry(error)))?;
+    // The roster rules of a removal and a cut are the chain's. A cut's
+    // manifest is checked by storage, in the append's transaction, so that
+    // no push or manifest put falls between the check and the cut.
+    let change = verdict.map_err(|error| refuse(invalid_roster_entry(error)))?;
+    let head_changed = if matches!(change, RosterChange::Cut(_)) {
+        "roster head changed, or the cut's manifest is missing, differs from the cut, \
+         or lacks an envelope of its epoch"
+    } else {
+        "roster head is not the one the append expected"
+    };
     let limits = RosterQuota {
         quota: state.config.quota,
         max_rosters: state.config.sharing_limits.max_rosters,
@@ -1414,10 +1511,7 @@ async fn append_roster_entry<S: Storage>(
             refuse(refused(
                 error,
                 &[
-                    (
-                        StorageError::HeadChanged,
-                        "roster head is not the one the append expected",
-                    ),
+                    (StorageError::HeadChanged, head_changed),
                     (
                         StorageError::QuotaExceeded,
                         "owner has its most rosters or stored bytes",
@@ -1587,5 +1681,295 @@ pub(crate) async fn delete_invitation<S: Storage>(
     let (account, _) = authenticate(&state, &headers).await?;
     let id: InvitationId = id.parse().map_err(|_| invalid_request())?;
     state.storage.delete_invitation(&account, &id).await?;
+    Ok(Json(serde_json::json!({})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CutQuery {
+    after: Option<String>,
+    limit: Option<u32>,
+}
+
+/// A cut manifest's epoch, from the path: a positive number.
+fn path_epoch(epoch: &str) -> Result<u32, ApiError> {
+    epoch
+        .parse()
+        .ok()
+        .filter(|epoch| *epoch > 0)
+        .ok_or_else(invalid_request)
+}
+
+/// Stores the manifest of a closed epoch (docs/sync-wire-protocol.md, "Cut
+/// manifests"): the owner's before its cut, which a later put replaces; once
+/// the cut is stored, any current member's that equals it.
+pub(crate) async fn put_cut_manifest<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path((owner, stream, epoch)): Path<(String, String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let (bearer, _) = authenticate(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    // Counted before any other check, so a flood of invalid puts is limited
+    // too.
+    if let Err(wait) = state
+        .limiter
+        .manifest_put(bearer.as_bytes(), state.config.sharing_limits)
+    {
+        crate::logging::record_reason("manifest puts over the account's rate");
+        return Err(crate::limits::rate_limited(wait));
+    }
+    store_manifest(&state, &bearer, &owner, &stream, &epoch, body)
+        .await
+        .map(|()| Json(serde_json::json!({})))
+        .map_err(IntoResponse::into_response)
+}
+
+async fn store_manifest<S: Storage>(
+    state: &AppState<S>,
+    bearer: &SyncAccountId,
+    owner: &str,
+    stream: &str,
+    epoch: &str,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<(), ApiError> {
+    let owner: SyncAccountId = owner.parse().map_err(|_| invalid_request())?;
+    let stream: StreamId = stream.parse().map_err(|_| invalid_request())?;
+    let epoch = path_epoch(epoch)?;
+    // Parsing checks the order and the absence of repeats.
+    let manifest: CutManifest = parse(&bounded(body)?)?;
+    let hash = manifest.hash().map_err(|_| {
+        crate::logging::record_reason("cut manifest of an unsupported version");
+        unsupported_version()
+    })?;
+    if manifest.digests.len() as u64 > state.config.sharing_limits.max_cut_digests {
+        crate::logging::record_reason("cut manifest holds more digests than the relay's limit");
+        return Err(too_large());
+    }
+    if manifest.owner != owner || manifest.stream != stream || manifest.epoch != epoch {
+        crate::logging::record_reason("cut manifest names another owner, stream or epoch");
+        return Err(invalid_request());
+    }
+    // The owner may put one at any time; a current member only once the cut
+    // is stored, to return one that a restored relay lost. To anyone else,
+    // the roster does not exist.
+    let roster = member_roster(state, &owner, &stream, bearer).await?;
+    if *bearer != owner && roster.cut(epoch).is_none() {
+        crate::logging::record_reason("a member puts a manifest only after its cut");
+        return Err(not_found());
+    }
+    state
+        .storage
+        .put_cut_manifest(&manifest, hash, state.config.quota)
+        .await
+        .map_err(|error| {
+            refused(
+                error,
+                &[
+                    (
+                        StorageError::IdentityConflict,
+                        "cut manifest differs from the stored cut",
+                    ),
+                    (StorageError::QuotaExceeded, "owner's stored bytes are used"),
+                ],
+            )
+        })
+}
+
+/// A page of a stored cut manifest, for a current member.
+pub(crate) async fn cut_page<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path((owner, stream, epoch)): Path<(String, String, String)>,
+    query: Result<Query<CutQuery>, QueryRejection>,
+) -> Result<Json<CutPage>, ApiError> {
+    let (bearer, _) = authenticate(&state, &headers).await?;
+    let owner: SyncAccountId = owner.parse().map_err(|_| invalid_request())?;
+    let stream: StreamId = stream.parse().map_err(|_| invalid_request())?;
+    let epoch = path_epoch(&epoch)?;
+    on_roster(&state, &owner, &stream, &bearer).await?;
+    let Query(query) = query.map_err(|_| invalid_request())?;
+    let after: u64 = query
+        .after
+        .ok_or_else(invalid_request)?
+        .parse()
+        .map_err(|_| invalid_request())?;
+    let limit = query.limit.unwrap_or(MAX_CUT_PAGE);
+    if !(1..=MAX_CUT_PAGE).contains(&limit) {
+        return Err(invalid_request());
+    }
+    let (count, digests) = state
+        .storage
+        .cut_page(&owner, &stream, epoch, after, limit)
+        .await?
+        .ok_or_else(|| {
+            crate::logging::record_reason("no manifest is stored for the epoch");
+            not_found()
+        })?;
+    if after > count {
+        return Err(invalid_cursor());
+    }
+    let received = after + digests.len() as u64;
+    Ok(Json(CutPage {
+        epoch,
+        count,
+        digests,
+        next_after: (received < count).then_some(received),
+    }))
+}
+
+/// Leaves a key update for a current member (docs/sync-wire-protocol.md,
+/// "Key updates").
+pub(crate) async fn post_key_update<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<KeyUpdate>, Response> {
+    let (bearer, device) = authenticate(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    // Counted before any other check, as for a mailbox post.
+    if let Err(wait) = state
+        .limiter
+        .key_update_post(bearer.as_bytes(), state.config.sharing_limits)
+    {
+        crate::logging::record_reason("key update posts over the account's rate");
+        return Err(crate::limits::rate_limited(wait));
+    }
+    deliver_key_update(&state, &bearer, &device, &account, body)
+        .await
+        .map(Json)
+        .map_err(IntoResponse::into_response)
+}
+
+async fn deliver_key_update<S: Storage>(
+    state: &AppState<S>,
+    bearer: &SyncAccountId,
+    device: &DeviceId,
+    account: &str,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<KeyUpdate, ApiError> {
+    let recipient: SyncAccountId = account.parse().map_err(|_| invalid_request())?;
+    // Parsing checks the length of a key encapsulation whose `alg` is known.
+    let update: KeyUpdate = parse(&bounded(body)?)?;
+    let header = update.header().map_err(|_| {
+        crate::logging::record_reason("key update of an unsupported version");
+        unsupported_version()
+    })?;
+    // These name only the bearer's own account and device, so they come
+    // before the recipient is looked at.
+    if update.to != recipient {
+        return Err(invalid_invitation(
+            "key update's recipient is not the path's account",
+        ));
+    }
+    if update.from != *bearer {
+        return Err(invalid_invitation(
+            "key update names a sender other than the bearer",
+        ));
+    }
+    if update.device != *device {
+        return Err(invalid_invitation(
+            "key update's device is not the bearer's",
+        ));
+    }
+    let enrolled = state
+        .storage
+        .device(bearer, device)
+        .await?
+        .ok_or_else(invalid_token)?;
+    verify(
+        enrolled.device_key.as_bytes(),
+        &header.signature_frame(&update.kem_ct, &update.ciphertext),
+        update.sig.as_bytes(),
+        "key update signature does not verify",
+    )
+    .map_err(|_| invalid_request())?;
+    // To a sender whose roster does not list the recipient as a current
+    // member, the recipient looks exactly like one that does not exist.
+    const OUT_OF_SCOPE: &str =
+        "no roster of the bearer for the stream lists the recipient as a member";
+    let roster = state
+        .storage
+        .roster(bearer, &update.stream)
+        .await?
+        .filter(|roster| roster.is_current_member(&recipient))
+        .ok_or_else(|| {
+            crate::logging::record_reason(OUT_OF_SCOPE);
+            not_found()
+        })?;
+    if u64::from(update.epoch) > u64::from(roster.epoch()) + 1 {
+        return Err(invalid_invitation(
+            "key update's epoch is above the roster epoch + 1",
+        ));
+    }
+    let limits = KeyUpdateQuota {
+        quota: state.config.quota,
+        max_key_updates: state.config.sharing_limits.max_key_updates,
+    };
+    state
+        .storage
+        .post_key_update(&update, limits)
+        .await
+        .map_err(|error| {
+            refused(
+                error,
+                &[
+                    (
+                        StorageError::IdentityConflict,
+                        "key update ID is another key update's for the recipient",
+                    ),
+                    (
+                        StorageError::QuotaExceeded,
+                        "sender has its most key updates or stored bytes",
+                    ),
+                    (StorageError::NotFound, OUT_OF_SCOPE),
+                ],
+            )
+        })
+}
+
+/// The bearer's own key updates, in pages ordered by ID.
+pub(crate) async fn key_updates<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    query: Result<Query<Page>, QueryRejection>,
+) -> Result<Json<KeyUpdates>, ApiError> {
+    let (account, _) = authenticate(&state, &headers).await?;
+    let Query(page) = query.map_err(|_| invalid_request())?;
+    let limit = page_limit(page.limit)?;
+    let after: Option<KeyUpdateId> = page
+        .after
+        .map(|after| after.parse())
+        .transpose()
+        .map_err(|_| invalid_request())?;
+    let mut updates = state
+        .storage
+        .key_updates(&account, after.as_ref(), limit + 1)
+        .await?;
+    let next_after = if updates.len() > limit as usize {
+        updates.truncate(limit as usize);
+        updates.last().map(|update| update.id)
+    } else {
+        None
+    };
+    Ok(Json(KeyUpdates {
+        updates,
+        next_after,
+    }))
+}
+
+/// Removes one of the bearer's own key updates. An unknown ID succeeds.
+pub(crate) async fn delete_key_update<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let (account, _) = authenticate(&state, &headers).await?;
+    let id: KeyUpdateId = id.parse().map_err(|_| invalid_request())?;
+    state.storage.delete_key_update(&account, &id).await?;
     Ok(Json(serde_json::json!({})))
 }

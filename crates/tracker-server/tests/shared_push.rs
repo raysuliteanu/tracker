@@ -9,10 +9,10 @@ mod support;
 
 use axum::{Router, http::StatusCode};
 use serde_json::{Value, json};
-use support::client::{Client, ORIGIN, app_with, call, code, keyring_stream, post_roster};
-use tracker_proto::{
-    Envelope, RosterEntry, RosterHash, RosterRecord, StreamId, SyncAccountId, manifest_hash,
+use support::client::{
+    Client, ORIGIN, app_with, call, code, cut_of, keyring_stream, post_roster, put_manifest,
 };
+use tracker_proto::{Envelope, RosterEntry, RosterHash, RosterRecord, StreamId, SyncAccountId};
 use tracker_server::{Config, Quota, SharingLimits};
 
 const PROJECT: StreamId = StreamId::from_bytes([200; 32]);
@@ -61,7 +61,9 @@ fn seqs(body: &Value) -> Vec<&str> {
 
 /// The owner's project with Bob added at epoch 2, Dave added at epoch 2 and
 /// removed, and Carol added at epoch 3, so the owner's membership is epochs 1
-/// to 3, Bob's 2 to 3, Dave's 2 and Carol's 3; and a stranger.
+/// to 3, Bob's 2 to 3, Dave's 2 and Carol's 3; and a stranger. Epoch 2 is
+/// closed, and its cut lists `listed`: an envelope of Bob's, one of Dave's and
+/// one of Carol's, none of them stored.
 struct People {
     app: Router,
     owner: Client,
@@ -74,6 +76,7 @@ struct People {
     carols: String,
     daves: String,
     strangers: String,
+    listed: [Envelope; 3],
 }
 
 impl People {
@@ -109,6 +112,13 @@ async fn people_with(config: Config) -> People {
     let carols = enroll(&app, &carol).await;
     let daves = enroll(&app, &dave).await;
     let strangers = enroll(&app, &stranger).await;
+    let in_epoch_2 = |client: &Client, op| client.envelope_for(owner.account_id(), PROJECT, op, 2);
+    let listed = [
+        in_epoch_2(&bob, 100),
+        in_epoch_2(&dave, 101),
+        in_epoch_2(&carol, 102),
+    ];
+    let manifest = owner.manifest(PROJECT, 2, &listed.iter().collect::<Vec<_>>());
     let records: [RosterRecord; 6] = [
         owner.owner_record(1, 2),
         bob.member_record(2, 2),
@@ -117,15 +127,15 @@ async fn people_with(config: Config) -> People {
             account_id: dave.account_id(),
             new_epoch: 3,
         },
-        RosterRecord::Cut {
-            epoch: 2,
-            count: 0,
-            manifest_hash: manifest_hash(owner.account_id(), PROJECT, 2, &[]),
-        },
+        cut_of(&manifest),
         carol.member_record(4, 3),
     ];
     let mut entries: Vec<RosterEntry> = Vec::new();
     for record in &records {
+        if matches!(record, RosterRecord::Cut { .. }) {
+            let (status, body) = put_manifest(&app, &owners, &manifest).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
         let prev = entries.last().map_or(RosterHash::ZERO, |last| {
             last.chain_hash().expect("version 1")
         });
@@ -146,6 +156,7 @@ async fn people_with(config: Config) -> People {
         carols,
         daves,
         strangers,
+        listed,
     }
 }
 
@@ -156,7 +167,7 @@ async fn people() -> People {
 #[tokio::test]
 async fn the_owner_addressed_push_needs_a_bearer() {
     let people = people().await;
-    let body = json!({ "envelopes": [people.envelope(&people.bob, 1, 2)] });
+    let body = json!({ "envelopes": [people.envelope(&people.bob, 1, 3)] });
     for token in [None, Some("not-a-token")] {
         let response = call(
             &people.app,
@@ -187,7 +198,7 @@ async fn members_push_through_the_owner_addressed_route_and_the_owner_through_ei
         ..
     } = &people;
 
-    let response = push(app, bobs, &people.shared(), &[people.envelope(bob, 1, 2)]).await;
+    let response = push(app, bobs, &people.shared(), &[people.envelope(bob, 1, 3)]).await;
     assert_eq!((response.0, seqs(&response.1)), (StatusCode::OK, vec!["1"]));
     let response = push(
         app,
@@ -245,7 +256,7 @@ async fn any_member_returns_another_members_envelope_unchanged() {
         bobs,
         ..
     } = &people;
-    let bobs_envelope = people.envelope(bob, 1, 2);
+    let bobs_envelope = people.envelope(bob, 1, 3);
     let (status, first) = push(
         app,
         bobs,
@@ -296,30 +307,30 @@ async fn an_envelope_that_no_member_device_signed_is_refused() {
     let mut cases: Vec<(&str, Envelope)> = vec![
         (
             "signed by a device of an account not on the roster",
-            people.envelope(stranger, 1, 2),
+            people.envelope(stranger, 1, 3),
         ),
         (
             "signed by a device the relay does not know",
-            people.envelope(&Client::new(2, 29), 1, 2),
+            people.envelope(&Client::new(2, 29), 1, 3),
         ),
         (
             "signed for the member's own account",
-            bob.envelope(PROJECT, 1, 2),
+            bob.envelope(PROJECT, 1, 3),
         ),
         (
             "for another stream",
-            bob.envelope_for(owner.account_id(), StreamId::from_bytes([9; 32]), 1, 2),
+            bob.envelope_for(owner.account_id(), StreamId::from_bytes([9; 32]), 1, 3),
         ),
     ];
-    let mut wrong_key = people.envelope(bob, 1, 2);
-    wrong_key.sig = people.envelope(stranger, 1, 2).sig;
+    let mut wrong_key = people.envelope(bob, 1, 3);
+    wrong_key.sig = people.envelope(stranger, 1, 3).sig;
     cases.push(("a member's device ID with another key", wrong_key));
-    let mut altered = people.envelope(bob, 1, 2);
-    altered.key_epoch = 3;
+    let mut altered = people.envelope(bob, 1, 3);
+    altered.key_epoch = 2;
     cases.push(("a field other than the one signed", altered));
 
     for (case, envelope) in cases {
-        let batch = [people.envelope(bob, 7, 2), envelope];
+        let batch = [people.envelope(bob, 7, 3), envelope];
         let response = push(app, bobs, &people.shared(), &batch).await;
         assert_eq!(refused(&response), INVALID_ENVELOPE, "{case}");
         assert_eq!(response.1["index"], 1, "{case}");
@@ -338,24 +349,26 @@ async fn key_epochs_must_lie_in_the_signers_membership() {
         dave,
         owners,
         bobs,
+        listed,
         ..
     } = &people;
     let cases = [
         (owner, 0, false),
+        // Before sharing: no removal closed epoch 1, and it needs no cut.
         (owner, 1, true),
         (owner, 3, true),
         (owner, 4, false),
         (bob, 1, false),
-        (bob, 2, true),
         (bob, 3, true),
         (bob, 4, false),
         (carol, 2, false),
         (carol, 3, true),
-        // A removed account's range is closed: its envelopes of the closed
-        // epoch are still returned, and none after it is taken.
         (dave, 1, false),
-        (dave, 2, true),
         (dave, 3, false),
+        // Epoch 2 is closed, and these are not in its cut.
+        (owner, 2, false),
+        (bob, 2, false),
+        (dave, 2, false),
     ];
     for (op, (signer, epoch, accepted)) in cases.into_iter().enumerate() {
         let envelope = people.envelope(signer, op as u8 + 1, epoch);
@@ -366,6 +379,12 @@ async fn key_epochs_must_lie_in_the_signers_membership() {
             assert_eq!(refused(&response), INVALID_ENVELOPE, "epoch {epoch}");
         }
     }
+    // The cut's envelopes are taken, a removed account's included, but not
+    // Carol's: epoch 2 is outside her membership.
+    let response = push(app, bobs, &people.shared(), &listed[..2]).await;
+    assert_eq!(response.0, StatusCode::OK, "{}", response.1);
+    let response = push(app, bobs, &people.shared(), &listed[2..]).await;
+    assert_eq!(refused(&response), INVALID_ENVELOPE);
     // Through the owner's own route too.
     let response = push(
         app,
@@ -381,9 +400,14 @@ async fn key_epochs_must_lie_in_the_signers_membership() {
 async fn a_device_on_two_member_accounts_gets_the_wider_membership() {
     let people = people().await;
     let People {
-        app, carol, bobs, ..
+        app,
+        carol,
+        bobs,
+        listed,
+        ..
     } = &people;
-    let early = people.envelope(carol, 1, 2);
+    // Carol's envelope that the cut of epoch 2 lists.
+    let early = listed[2].clone();
     assert_eq!(
         refused(&push(app, bobs, &people.shared(), std::slice::from_ref(&early)).await),
         INVALID_ENVELOPE,
@@ -421,7 +445,7 @@ async fn to_a_non_member_a_shared_stream_looks_like_one_that_does_not_exist() {
         strangers,
         ..
     } = &people;
-    let envelope = [people.envelope(bob, 1, 2)];
+    let envelope = [people.envelope(bob, 1, 3)];
     let missing = push(
         app,
         strangers,
@@ -436,7 +460,7 @@ async fn to_a_non_member_a_shared_stream_looks_like_one_that_does_not_exist() {
         missing,
         "a stranger"
     );
-    let strangers_own = [people.envelope(stranger, 1, 2)];
+    let strangers_own = [people.envelope(stranger, 1, 3)];
     assert_eq!(
         push(app, strangers, &people.shared(), &strangers_own).await,
         missing,
@@ -488,7 +512,7 @@ async fn a_member_pushing_through_its_own_route_reaches_only_its_own_stream() {
     let people = people().await;
     let People { app, bob, bobs, .. } = &people;
 
-    let response = push(app, bobs, &own_ops(PROJECT), &[people.envelope(bob, 1, 2)]).await;
+    let response = push(app, bobs, &own_ops(PROJECT), &[people.envelope(bob, 1, 3)]).await;
     assert_eq!(refused(&response), INVALID_ENVELOPE);
     assert!(people.pulled().await.is_empty());
     let (status, streams) = call(app, "GET", "/v1/streams", None, Some(bobs)).await;
@@ -536,10 +560,11 @@ async fn an_unshared_stream_keeps_the_rule_of_the_bearers_own_device() {
 #[tokio::test]
 async fn stored_bytes_are_charged_to_the_owner() {
     // The roster's entries count 173 bytes for the owner's, 205 for each
-    // addition, 157 for the removal and 165 for the cut; each op 40.
+    // addition, 157 for the removal and 165 for the cut, and the cut's
+    // manifest of three digests 128; each op 40.
     let people = people_with(Config {
         quota: Quota {
-            max_bytes: 173 + 3 * 205 + 157 + 165 + 80,
+            max_bytes: 173 + 3 * 205 + 157 + 165 + 128 + 80,
             max_ops_per_hour: 100,
         },
         ..Config::new(ORIGIN.parse().expect("origin"))
@@ -553,14 +578,14 @@ async fn stored_bytes_are_charged_to_the_owner() {
         bobs,
         ..
     } = &people;
-    let batch = [people.envelope(bob, 1, 2), people.envelope(bob, 2, 2)];
+    let batch = [people.envelope(bob, 1, 3), people.envelope(bob, 2, 3)];
     assert_eq!(
         push(app, bobs, &people.shared(), &batch).await.0,
         StatusCode::OK
     );
 
     assert_eq!(
-        refused(&push(app, bobs, &people.shared(), &[people.envelope(bob, 3, 2)]).await),
+        refused(&push(app, bobs, &people.shared(), &[people.envelope(bob, 3, 3)]).await),
         QUOTA,
         "the owner's bytes are used"
     );
@@ -603,14 +628,14 @@ async fn new_ops_are_charged_to_the_pusher() {
         carols,
         ..
     } = &people;
-    let batch = [people.envelope(bob, 1, 2), people.envelope(bob, 2, 2)];
+    let batch = [people.envelope(bob, 1, 3), people.envelope(bob, 2, 3)];
     assert_eq!(
         push(app, bobs, &people.shared(), &batch).await.0,
         StatusCode::OK
     );
 
     assert_eq!(
-        refused(&push(app, bobs, &people.shared(), &[people.envelope(bob, 3, 2)]).await),
+        refused(&push(app, bobs, &people.shared(), &[people.envelope(bob, 3, 3)]).await),
         QUOTA,
         "Bob's new ops are used"
     );
@@ -635,7 +660,7 @@ async fn new_ops_are_charged_to_the_pusher() {
         app,
         owners,
         &own_ops(PROJECT),
-        &[people.envelope(bob, 6, 2)],
+        &[people.envelope(bob, 6, 3)],
     )
     .await;
     assert_eq!(response.0, StatusCode::OK);
@@ -671,14 +696,14 @@ async fn a_shared_project_has_its_own_byte_limit() {
         bobs,
         ..
     } = &people;
-    let batch = [people.envelope(bob, 1, 2), people.envelope(bob, 2, 2)];
+    let batch = [people.envelope(bob, 1, 3), people.envelope(bob, 2, 3)];
     assert_eq!(
         push(app, bobs, &people.shared(), &batch).await.0,
         StatusCode::OK
     );
 
     assert_eq!(
-        refused(&push(app, bobs, &people.shared(), &[people.envelope(bob, 3, 2)]).await),
+        refused(&push(app, bobs, &people.shared(), &[people.envelope(bob, 3, 3)]).await),
         QUOTA,
         "a member reaches the project's limit"
     );

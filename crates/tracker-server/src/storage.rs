@@ -7,10 +7,11 @@ use std::{collections::HashMap, future::Future};
 use thiserror::Error;
 use tracker_proto::{
     AccountKey, BundleKeys, BundleSignature, Certificate, Challenge, ChallengeRequest, Ciphertext,
-    Device, DeviceId, DeviceKey, Entry, Envelope, Invitation, InvitationId, InvitationSignature,
-    KemAlg, KemCiphertext, KeyBundle, PersonId, RosterAccount, RosterChain, RosterChange,
-    RosterCut, RosterEntry, RosterHash, RosterRecord, RosterRecordBytes, RosterRemoval,
-    RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
+    CutManifest, Device, DeviceId, DeviceKey, Entry, Envelope, EnvelopeDigest, Invitation,
+    InvitationId, InvitationSignature, KemAlg, KemCiphertext, KemKeyHash, KeyBundle, KeyUpdate,
+    KeyUpdateId, KeyUpdateSignature, ManifestHash, PersonId, RosterAccount, RosterChain,
+    RosterChange, RosterCut, RosterEntry, RosterHash, RosterRecord, RosterRecordBytes,
+    RosterRemoval, RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
 };
 
 /// An account with its first device and empty keyring, created together.
@@ -95,6 +96,16 @@ pub struct MailboxQuota {
     /// The invitations that one sender may have in mailboxes at once; posting
     /// one more is refused.
     pub max_invitations: u32,
+}
+
+/// The limits that a key update post is checked against, in its transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyUpdateQuota {
+    /// The sender's stored bytes, which key updates count against.
+    pub quota: Quota,
+    /// The key updates that one sender may have waiting at once; posting one
+    /// more is refused.
+    pub max_key_updates: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -239,6 +250,7 @@ pub trait Storage: Send + Sync {
             pusher: *account,
             quota,
             max_stream_bytes: None,
+            roster_head: None,
         };
         self.append_charged(account, stream, envelopes, if_head, charge, now)
     }
@@ -366,13 +378,88 @@ pub trait Storage: Send + Sync {
     /// `limits.max_rosters` (`QuotaExceeded` for either).
     ///
     /// An entry that removes an account closes its membership, and deletes
-    /// the invitation that the owner left it for the project, releasing its
-    /// bytes from the owner's.
+    /// the invitation and the key updates that the owner left it for the
+    /// project, releasing their bytes from the owner's.
+    ///
+    /// An entry that cuts an epoch needs, in the same transaction, a stored
+    /// manifest for that epoch whose count and hash are the cut's, listing
+    /// every envelope of that epoch that the stream holds; otherwise it is
+    /// `HeadChanged`, and the owner's device builds the manifest again.
     fn append_roster(
         &self,
         entry: &RosterEntry,
         limits: RosterQuota,
     ) -> impl Future<Output = Result<RosterEntry, StorageError>> + Send;
+
+    /// Stores `manifest`, whose hash the caller computed as `hash`, under its
+    /// owner, stream and epoch (docs/sync-wire-protocol.md, "Cut manifests").
+    /// In one transaction, by the roster's state: before the roster holds the
+    /// cut of that epoch, the manifest replaces any stored one; once it does,
+    /// the manifest must have the cut's count and hash (`IdentityConflict`
+    /// otherwise), and is stored only if it was lost. A missing roster is
+    /// `NotFound`. The change in bytes is charged to the owner under `quota`.
+    /// The caller has checked that the bearer may put it.
+    fn put_cut_manifest(
+        &self,
+        manifest: &CutManifest,
+        hash: ManifestHash,
+        quota: Quota,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
+
+    /// The number of digests in the stored manifest of `epoch`, and up to
+    /// `limit` of them after the first `after`, or `None` if none is stored.
+    fn cut_page(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        epoch: u32,
+        after: u64,
+        limit: u32,
+    ) -> impl Future<Output = Result<Option<(u64, Vec<EnvelopeDigest>)>, StorageError>> + Send;
+
+    /// Every digest of the stored manifest of `epoch`, in order, or `None` if
+    /// none is stored.
+    fn cut_digests(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        epoch: u32,
+    ) -> impl Future<Output = Result<Option<Vec<EnvelopeDigest>>, StorageError>> + Send;
+
+    /// Leaves `update` for its recipient and returns the key update held
+    /// afterwards (docs/sync-wire-protocol.md, "Key updates"). One is kept for
+    /// each sender, stream, recipient and epoch: a stored one with the same ID
+    /// is returned unchanged, and one with another ID is replaced. An ID that
+    /// the recipient holds for another key update is `IdentityConflict`. A
+    /// missing sender or recipient, or a recipient that the sender's roster
+    /// for the stream has removed, is `NotFound`: the removal may have been
+    /// stored after the caller checked membership.
+    ///
+    /// In one transaction, the change in bytes is charged to the sender under
+    /// `limits.quota`, and a new key update is admitted only within
+    /// `limits.max_key_updates` of the sender (`QuotaExceeded` for either).
+    fn post_key_update(
+        &self,
+        update: &KeyUpdate,
+        limits: KeyUpdateQuota,
+    ) -> impl Future<Output = Result<KeyUpdate, StorageError>> + Send;
+
+    /// Up to `limit` key updates held for `account`, in ID order, after
+    /// `after`.
+    fn key_updates(
+        &self,
+        account: &SyncAccountId,
+        after: Option<&KeyUpdateId>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<KeyUpdate>, StorageError>> + Send;
+
+    /// Removes the key update with `id` held for `account`, if there is one,
+    /// and releases its bytes from its sender's usage.
+    fn delete_key_update(
+        &self,
+        account: &SyncAccountId,
+        id: &KeyUpdateId,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
 
     /// Puts `invitation` in its recipient's mailbox and returns the invitation
     /// held there afterwards (docs/sync-wire-protocol.md, "Mailbox"). The
@@ -385,7 +472,8 @@ pub trait Storage: Send + Sync {
     /// In one transaction, the change in bytes is charged to the sender under
     /// `limits.quota`, and a new invitation is admitted only within
     /// `limits.max_invitations` of the sender (`QuotaExceeded` for either).
-    /// The caller has checked that the sender may post it.
+    /// The caller has checked that the sender may post it; a recipient that
+    /// the sender's roster for the stream has removed since is `NotFound`.
     fn post_invitation(
         &self,
         invitation: &Invitation,
@@ -426,6 +514,118 @@ pub(crate) fn invitation_bytes(invitation: &Invitation) -> u64 {
     // ID, alg, device, key encapsulation, ciphertext and signature.
     (32 + 1 + 16 + invitation.kem_ct.as_bytes().len() + invitation.ciphertext.as_bytes().len() + 64)
         as u64
+}
+
+/// The bytes a stored key update counts against its sender: what is kept
+/// beside the sender, recipient and stream, which place it.
+pub(crate) fn key_update_bytes(update: &KeyUpdate) -> u64 {
+    // ID, epoch, alg, key hash, device, key encapsulation, ciphertext and
+    // signature.
+    (32 + 4
+        + 1
+        + 32
+        + 16
+        + update.kem_ct.as_bytes().len()
+        + update.ciphertext.as_bytes().len()
+        + 64) as u64
+}
+
+/// A key update from its stored columns: `v`, `alg`, `epoch`, then sender,
+/// recipient, stream, ID, key hash, device, key encapsulation, ciphertext and
+/// signature.
+pub(crate) fn stored_key_update(
+    v: i64,
+    alg: i64,
+    epoch: i64,
+    columns: [Vec<u8>; 9],
+) -> Result<KeyUpdate, StorageError> {
+    let [
+        from,
+        to,
+        stream,
+        id,
+        kem_key,
+        device,
+        kem_ct,
+        ciphertext,
+        sig,
+    ] = columns;
+    Ok(KeyUpdate {
+        v: u32::try_from(v).map_err(backend)?,
+        id: KeyUpdateId::from_bytes(fixed(id)?),
+        from: SyncAccountId::from_bytes(fixed(from)?),
+        to: SyncAccountId::from_bytes(fixed(to)?),
+        stream: StreamId::from_bytes(fixed(stream)?),
+        epoch: u32::try_from(epoch).map_err(backend)?,
+        alg: u8::try_from(alg)
+            .ok()
+            .and_then(KemAlg::new)
+            .ok_or_else(|| backend("stored key update has an invalid alg"))?,
+        kem_key: KemKeyHash::from_bytes(fixed(kem_key)?),
+        device: DeviceId::from_bytes(fixed(device)?),
+        kem_ct: KemCiphertext::try_from(kem_ct).map_err(backend)?,
+        ciphertext: Ciphertext::try_from(ciphertext).map_err(backend)?,
+        sig: KeyUpdateSignature::from_bytes(fixed(sig)?),
+    })
+}
+
+/// The bytes a stored manifest of `count` digests counts against its owner:
+/// the digests and the hash.
+pub(crate) fn manifest_bytes(count: u64) -> u64 {
+    count.saturating_mul(32).saturating_add(32)
+}
+
+/// A manifest's digests as stored: one after another, 32 bytes each.
+pub(crate) fn digests_to_db(digests: &[EnvelopeDigest]) -> Vec<u8> {
+    digests
+        .iter()
+        .flat_map(|digest| *digest.as_bytes())
+        .collect()
+}
+
+pub(crate) fn digests_from_db(bytes: &[u8]) -> Result<Vec<EnvelopeDigest>, StorageError> {
+    let (digests, rest) = bytes.as_chunks::<32>();
+    if !rest.is_empty() {
+        return Err(backend("stored manifest has a partial digest"));
+    }
+    Ok(digests
+        .iter()
+        .map(|digest| EnvelopeDigest::from_bytes(*digest))
+        .collect())
+}
+
+/// A stored manifest as read: its hash, and its digests as stored.
+pub(crate) type StoredManifest = (Vec<u8>, Vec<u8>);
+
+/// The digests of the manifest stored for a cut, if its count and hash are
+/// the cut's: the ones that a cut may be taken on. `stored` is the stored
+/// manifest's hash and digests.
+pub(crate) fn manifest_for_cut(
+    stored: Option<StoredManifest>,
+    cut: &RosterCut,
+) -> Result<Vec<EnvelopeDigest>, StorageError> {
+    let Some((hash, digests)) = stored else {
+        return Err(StorageError::HeadChanged);
+    };
+    let digests = digests_from_db(&digests)?;
+    if digests.len() as u64 != cut.count || hash.as_slice() != cut.manifest_hash.as_bytes() {
+        return Err(StorageError::HeadChanged);
+    }
+    Ok(digests)
+}
+
+/// Refuses a cut while the stream holds an envelope of its epoch that its
+/// manifest's `digests` lack.
+pub(crate) fn check_listed(
+    digests: &[EnvelopeDigest],
+    owner: SyncAccountId,
+    envelope: &Envelope,
+) -> Result<(), StorageError> {
+    let digest = envelope.digest(owner).map_err(backend)?;
+    if digests.binary_search(&digest).is_err() {
+        return Err(StorageError::HeadChanged);
+    }
+    Ok(())
 }
 
 /// Stored bytes after replacing `released` bytes with `added`, or
@@ -748,6 +948,11 @@ pub struct Charge {
     /// For a shared project, the most ciphertext bytes its stream may hold,
     /// so that its members cannot use up the owner's quota.
     pub max_stream_bytes: Option<u64>,
+    /// For a shared project, the roster head that the push was checked
+    /// against. If the roster has changed since, nothing new is stored
+    /// (`HeadChanged`) and the caller checks the push again, so that no
+    /// envelope of an epoch that a removal closed slips in after its cut.
+    pub roster_head: Option<Sequence>,
 }
 
 /// Per-account limits, enforced in the append transaction so that every server

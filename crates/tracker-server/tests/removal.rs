@@ -1,6 +1,7 @@
 //! Removing a member over HTTP (docs/sync-wire-protocol.md, "Removing a
-//! member"): the roster checks of records `03` and `04`, and what a removed
-//! account may still reach.
+//! member"): the roster checks of records `03` and `04`, cut manifests, the
+//! epoch checks on a push, key updates, and what a removed account may still
+//! reach.
 
 #![allow(clippy::expect_used)]
 
@@ -9,10 +10,12 @@ mod support;
 use axum::{Router, http::StatusCode};
 use serde_json::{Value, json};
 use support::client::{
-    Client, ORIGIN, app_with, call, code, post_invitation, post_roster, roster_uri, share,
+    Client, ORIGIN, app_with, call, code, cut_of, cut_uri, key_updates_uri, post_invitation,
+    post_key_update, post_roster, put_manifest, roster_uri, share,
 };
 use tracker_proto::{
-    AccountKey, DeviceId, PersonId, RosterEntry, RosterHash, RosterRecord, StreamId, manifest_hash,
+    AccountKey, CutManifest, DeviceId, Envelope, PersonId, RosterEntry, RosterHash, RosterRecord,
+    StreamId, manifest_hash,
 };
 use tracker_server::{Config, SharingLimits};
 
@@ -21,6 +24,9 @@ const OTHER_PROJECT: StreamId = StreamId::from_bytes([201; 32]);
 
 const NOT_FOUND: (StatusCode, &str) = (StatusCode::NOT_FOUND, "not_found");
 const INVALID: (StatusCode, &str) = (StatusCode::BAD_REQUEST, "invalid_request");
+const HEAD_CHANGED: (StatusCode, &str) = (StatusCode::CONFLICT, "head_changed");
+const INVALID_ENVELOPE: (StatusCode, &str) = (StatusCode::FORBIDDEN, "invalid_envelope");
+const NO_TOKEN: (StatusCode, &str) = (StatusCode::UNAUTHORIZED, "invalid_token");
 
 async fn enroll(app: &Router, client: &Client) -> String {
     let (status, body) = client.create(app, None).await;
@@ -93,12 +99,45 @@ impl People {
         }
     }
 
-    /// Removes Bob and cuts epoch 1.
+    /// Removes Bob and cuts epoch 1, with a manifest of no digests.
     async fn remove_bob(&mut self) {
         let removal = self.removal(&self.bob, 2);
         self.append(&removal).await;
-        let cut = self.cut(1);
-        self.append(&cut).await;
+        self.cut_with(&[]).await;
+    }
+
+    /// Puts the manifest of epoch 1 that lists `envelopes`, and cuts it.
+    async fn cut_with(&mut self, envelopes: &[&Envelope]) -> CutManifest {
+        let manifest = self.owner.manifest(PROJECT, 1, envelopes);
+        let (status, body) = put_manifest(&self.app, &self.owners, &manifest).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        self.append(&cut_of(&manifest)).await;
+        manifest
+    }
+
+    /// `client`'s envelope of the project.
+    fn envelope(&self, client: &Client, op: u8, epoch: u32) -> Envelope {
+        client.envelope_for(self.owner.account_id(), PROJECT, op, epoch)
+    }
+
+    /// Pushes `envelopes` to the project as `token`'s bearer.
+    async fn push(&self, token: &str, envelopes: &[&Envelope]) -> (StatusCode, Value) {
+        let uri = format!(
+            "/v1/accounts/{}/streams/{PROJECT}/ops",
+            self.owner.account_id()
+        );
+        call(
+            &self.app,
+            "POST",
+            &uri,
+            Some(json!({ "envelopes": envelopes })),
+            Some(token),
+        )
+        .await
+    }
+
+    fn cut_uri(&self, epoch: u32) -> String {
+        cut_uri(self.owner.account_id(), PROJECT, epoch)
     }
 
     async fn roster_head(&self) -> Value {
@@ -185,13 +224,34 @@ async fn a_removal_is_followed_only_by_its_cut() {
     ] {
         assert_eq!(refused(&people.post(&record).await), INVALID, "{case}");
     }
-    let mut wrong_hash = people.cut(1);
-    if let RosterRecord::Cut { count, .. } = &mut wrong_hash {
+    assert_eq!(
+        refused(&people.post(&people.cut(1)).await),
+        HEAD_CHANGED,
+        "no manifest is stored"
+    );
+    let empty = people.owner.manifest(PROJECT, 1, &[]);
+    let (status, body) = put_manifest(&people.app, &people.owners, &empty).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut wrong_count = people.cut(1);
+    if let RosterRecord::Cut { count, .. } = &mut wrong_count {
         *count = 1;
     }
-    // The relay checks no manifest yet, so any count and hash for the
-    // closed epoch is its cut.
-    people.append(&wrong_hash).await;
+    assert_eq!(
+        refused(&people.post(&wrong_count).await),
+        HEAD_CHANGED,
+        "the manifest's count differs"
+    );
+    let mut wrong_hash = people.cut(1);
+    if let RosterRecord::Cut { manifest_hash, .. } = &mut wrong_hash {
+        *manifest_hash = tracker_proto::ManifestHash::from_bytes([9; 32]);
+    }
+    assert_eq!(
+        refused(&people.post(&wrong_hash).await),
+        HEAD_CHANGED,
+        "the manifest's hash differs"
+    );
+    assert_eq!(people.roster_head().await, "4");
+    people.append(&people.cut(1)).await;
     assert_eq!(people.roster_head().await, "5");
 
     let stranger_added = people.stranger.member_record(4, 2);
@@ -276,7 +336,10 @@ async fn a_removed_account_reads_the_roster_and_nothing_else() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    people.remove_bob().await;
+    let removal = people.removal(&people.bob, 2);
+    people.append(&removal).await;
+    let pushed = people.bob.envelope_for(owner, PROJECT, 1, 1);
+    people.cut_with(&[&pushed]).await;
 
     let roster = format!("{}?after=0", roster_uri(owner, PROJECT));
     let (status, read) = call(&people.app, "GET", &roster, None, Some(&people.bobs)).await;
@@ -376,4 +439,437 @@ async fn a_removal_deletes_the_invitations_waiting_for_the_removed_account() {
     };
     assert_eq!(held(people.bobs.clone()).await, json!([invitations[2]]));
     assert_eq!(held(people.carols.clone()).await, json!([invitations[1]]));
+}
+
+#[tokio::test]
+async fn a_cut_needs_a_manifest_that_lists_every_envelope_of_its_epoch() {
+    let mut people = people().await;
+    let early = people.envelope(&people.bob, 1, 1);
+    assert_eq!(people.push(&people.bobs, &[&early]).await.0, StatusCode::OK);
+    let removal = people.removal(&people.bob, 2);
+    people.append(&removal).await;
+
+    let empty = people.owner.manifest(PROJECT, 1, &[]);
+    assert_eq!(
+        put_manifest(&people.app, &people.owners, &empty).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        refused(&people.post(&cut_of(&empty)).await),
+        HEAD_CHANGED,
+        "the stream holds an envelope that the manifest lacks"
+    );
+    people.cut_with(&[&early]).await;
+    assert_eq!(people.roster_head().await, "5");
+}
+
+#[tokio::test]
+async fn a_manifest_is_replaced_before_its_cut_and_refused_after_it() {
+    let mut people = people().await;
+    let removal = people.removal(&people.bob, 2);
+    people.append(&removal).await;
+    let lost = people.envelope(&people.carol, 1, 1);
+    let other = people.envelope(&people.carol, 2, 1);
+    let first = people.owner.manifest(PROJECT, 1, &[&other]);
+    let uri = people.cut_uri(1);
+    let body = |manifest: &CutManifest| Some(json!(manifest));
+
+    // Before the cut: only the owner puts one, and a later put replaces it.
+    for token in [&people.carols, &people.bobs, &people.strangers] {
+        let response = call(&people.app, "PUT", &uri, body(&first), Some(token)).await;
+        assert_eq!(refused(&response), NOT_FOUND);
+    }
+    let response = call(&people.app, "PUT", &uri, body(&first), None).await;
+    assert_eq!(refused(&response), NO_TOKEN);
+    assert_eq!(
+        put_manifest(&people.app, &people.owners, &first).await,
+        (StatusCode::OK, json!({}))
+    );
+    let manifest = people.cut_with(&[&lost, &other]).await;
+
+    // After it: immutable, and returned by any current member.
+    assert_eq!(
+        refused(&put_manifest(&people.app, &people.owners, &first).await),
+        (StatusCode::CONFLICT, "identity_conflict"),
+        "another manifest after the cut"
+    );
+    for token in [&people.owners, &people.carols] {
+        assert_eq!(
+            put_manifest(&people.app, token, &manifest).await,
+            (StatusCode::OK, json!({}))
+        );
+    }
+    for token in [&people.bobs, &people.strangers] {
+        assert_eq!(
+            refused(&put_manifest(&people.app, token, &manifest).await),
+            NOT_FOUND
+        );
+    }
+
+    // Read by current members only, in pages.
+    let page = |after: u64, limit: u32| format!("{uri}?after={after}&limit={limit}");
+    for token in [&people.owners, &people.carols] {
+        let (status, read) = call(&people.app, "GET", &page(0, 1), None, Some(token)).await;
+        assert_eq!(
+            (status, read),
+            (
+                StatusCode::OK,
+                json!({ "epoch": 1, "count": 2, "digests": [manifest.digests[0]], "next_after": 1 })
+            )
+        );
+    }
+    let (_, read) = call(
+        &people.app,
+        "GET",
+        &format!("{uri}?after=1"),
+        None,
+        Some(&people.carols),
+    )
+    .await;
+    assert_eq!(
+        read,
+        json!({ "epoch": 1, "count": 2, "digests": [manifest.digests[1]], "next_after": null })
+    );
+    let (status, read) = call(&people.app, "GET", &page(2, 5), None, Some(&people.carols)).await;
+    assert_eq!(
+        (status, &read["digests"], &read["next_after"]),
+        (StatusCode::OK, &json!([]), &Value::Null)
+    );
+    assert_eq!(
+        refused(&call(&people.app, "GET", &page(3, 5), None, Some(&people.carols)).await),
+        (StatusCode::CONFLICT, "invalid_cursor")
+    );
+    for token in [&people.bobs, &people.strangers] {
+        assert_eq!(
+            refused(&call(&people.app, "GET", &page(0, 5), None, Some(token)).await),
+            NOT_FOUND
+        );
+    }
+    assert_eq!(
+        refused(&call(&people.app, "GET", &page(0, 5), None, None).await),
+        NO_TOKEN
+    );
+    assert_eq!(
+        refused(
+            &call(
+                &people.app,
+                "GET",
+                &format!("{}?after=0", people.cut_uri(2)),
+                None,
+                Some(&people.owners)
+            )
+            .await
+        ),
+        NOT_FOUND,
+        "no manifest for the epoch"
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_or_oversized_manifest_is_refused() {
+    let people = people_with(Config {
+        sharing_limits: SharingLimits {
+            max_cut_digests: 2,
+            ..SharingLimits::default()
+        },
+        ..Config::new(ORIGIN.parse().expect("origin"))
+    })
+    .await;
+    let envelopes: Vec<Envelope> = (1..=3)
+        .map(|op| people.envelope(&people.carol, op, 1))
+        .collect();
+    let all: Vec<&Envelope> = envelopes.iter().collect();
+    let three = people.owner.manifest(PROJECT, 1, &all);
+    assert_eq!(
+        refused(&put_manifest(&people.app, &people.owners, &three).await),
+        (StatusCode::PAYLOAD_TOO_LARGE, "too_large")
+    );
+
+    let two = people.owner.manifest(PROJECT, 1, &all[..2]);
+    let mut unordered = two.clone();
+    unordered.digests.reverse();
+    let mut repeated = two.clone();
+    repeated.digests[1] = repeated.digests[0];
+    let mut zero = two.clone();
+    zero.epoch = 0;
+    for (case, manifest, uri) in [
+        ("unordered", unordered, people.cut_uri(1)),
+        ("a repeated digest", repeated, people.cut_uri(1)),
+        (
+            "another epoch than the path",
+            two.clone(),
+            people.cut_uri(2),
+        ),
+        ("epoch 0", zero, people.cut_uri(0)),
+    ] {
+        let response = call(
+            &people.app,
+            "PUT",
+            &uri,
+            Some(json!(manifest)),
+            Some(&people.owners),
+        )
+        .await;
+        assert_eq!(refused(&response), INVALID, "{case}");
+    }
+    let mut later = two.clone();
+    later.v = 2;
+    assert_eq!(
+        refused(&put_manifest(&people.app, &people.owners, &later).await),
+        (StatusCode::BAD_REQUEST, "unsupported_version")
+    );
+    assert_eq!(
+        put_manifest(&people.app, &people.owners, &two).await.0,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_closed_epoch_takes_only_what_its_cut_lists() {
+    let mut people = people().await;
+    let bobs = people.envelope(&people.bob, 1, 1);
+    assert_eq!(people.push(&people.bobs, &[&bobs]).await.0, StatusCode::OK);
+    let removal = people.removal(&people.bob, 2);
+    people.append(&removal).await;
+
+    // Between the removal and its cut, the closed epoch takes nothing.
+    let lost = people.envelope(&people.carol, 2, 1);
+    for token in [&people.carols, &people.owners] {
+        assert_eq!(
+            refused(&people.push(token, &[&lost]).await),
+            INVALID_ENVELOPE
+        );
+    }
+    // A cut listing an envelope that the relay never stored, as after a
+    // restore: it is returned, by anyone who holds it.
+    people.cut_with(&[&bobs, &lost]).await;
+    let response = people.push(&people.owners, &[&lost]).await;
+    assert_eq!(response.0, StatusCode::OK, "{}", response.1);
+    let unlisted = people.envelope(&people.carol, 3, 1);
+    let response = people.push(&people.carols, &[&bobs, &unlisted]).await;
+    assert_eq!(
+        (refused(&response), &response.1["index"]),
+        (INVALID_ENVELOPE, &json!(1)),
+        "an envelope the cut does not list"
+    );
+    let response = people.push(&people.carols, &[&bobs, &lost]).await;
+    assert_eq!(
+        response.0,
+        StatusCode::OK,
+        "listed ones, returned again: {}",
+        response.1
+    );
+    let current = people.envelope(&people.carol, 4, 2);
+    assert_eq!(
+        people.push(&people.carols, &[&current]).await.0,
+        StatusCode::OK,
+        "the roster epoch takes new envelopes"
+    );
+}
+
+#[tokio::test]
+async fn key_updates_reach_current_members_only() {
+    let mut people = people().await;
+    let carol = people.carol.account_id();
+    let for_carol = people.owner.key_update(carol, PROJECT, 2, 1);
+    let app = people.app.clone();
+    let held = |token: String| {
+        let app = app.clone();
+        async move {
+            let (status, body) = call(&app, "GET", "/v1/key-updates", None, Some(&token)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+    };
+
+    assert_eq!(
+        post_key_update(&people.app, &people.owners, &for_carol).await,
+        (StatusCode::OK, json!(for_carol))
+    );
+    assert_eq!(
+        post_key_update(&people.app, &people.owners, &for_carol).await,
+        (StatusCode::OK, json!(for_carol)),
+        "posted again"
+    );
+    let replacement = people.owner.key_update(carol, PROJECT, 2, 2);
+    assert_eq!(
+        post_key_update(&people.app, &people.owners, &replacement).await,
+        (StatusCode::OK, json!(replacement)),
+        "a new one for the epoch replaces it"
+    );
+    assert_eq!(
+        held(people.carols.clone()).await,
+        json!({ "updates": [replacement], "next_after": null })
+    );
+
+    let mut unsigned = people.owner.key_update(carol, PROJECT, 2, 3);
+    unsigned.ciphertext = tracker_proto::Ciphertext::try_from(vec![0; 93]).expect("ciphertext");
+    let mut later = people.owner.key_update(carol, PROJECT, 2, 4);
+    later.v = 2;
+    let cases = [
+        (
+            "an epoch above the roster epoch + 1",
+            people.owner.key_update(carol, PROJECT, 3, 5),
+            &people.owners,
+            INVALID,
+        ),
+        ("a signature that fails", unsigned, &people.owners, INVALID),
+        (
+            "another version",
+            later,
+            &people.owners,
+            (StatusCode::BAD_REQUEST, "unsupported_version"),
+        ),
+        (
+            "to a stranger",
+            people
+                .owner
+                .key_update(people.stranger.account_id(), PROJECT, 2, 6),
+            &people.owners,
+            NOT_FOUND,
+        ),
+        (
+            "for a project the sender does not own",
+            people
+                .carol
+                .key_update(people.bob.account_id(), PROJECT, 2, 7),
+            &people.carols,
+            NOT_FOUND,
+        ),
+        (
+            "naming another sender than the bearer",
+            people.owner.key_update(carol, PROJECT, 2, 8),
+            &people.carols,
+            INVALID,
+        ),
+        (
+            "for a project that is not shared",
+            people.owner.key_update(carol, OTHER_PROJECT, 1, 11),
+            &people.owners,
+            NOT_FOUND,
+        ),
+    ];
+    for (case, update, token, expected) in cases {
+        assert_eq!(
+            refused(&post_key_update(&people.app, token, &update).await),
+            expected,
+            "{case}"
+        );
+    }
+    let response = call(
+        &people.app,
+        "POST",
+        &key_updates_uri(carol),
+        Some(json!(people.owner.key_update(carol, PROJECT, 2, 9))),
+        None,
+    )
+    .await;
+    assert_eq!(refused(&response), NO_TOKEN);
+    // An ID that the recipient holds from another key update.
+    share(
+        &people.app,
+        &people.owners,
+        &people.owner,
+        OTHER_PROJECT,
+        &[&people.carol],
+    )
+    .await;
+    assert_eq!(
+        refused(
+            &post_key_update(
+                &people.app,
+                &people.owners,
+                &people.owner.key_update(carol, OTHER_PROJECT, 2, 2)
+            )
+            .await
+        ),
+        (StatusCode::CONFLICT, "identity_conflict")
+    );
+
+    // Bob's update goes with his removal; he can post none after it.
+    let for_bob = people
+        .owner
+        .key_update(people.bob.account_id(), PROJECT, 2, 10);
+    assert_eq!(
+        post_key_update(&people.app, &people.owners, &for_bob)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    people.remove_bob().await;
+    assert_eq!(
+        held(people.bobs.clone()).await,
+        json!({ "updates": [], "next_after": null })
+    );
+    assert_eq!(
+        refused(&post_key_update(&people.app, &people.owners, &for_bob).await),
+        NOT_FOUND
+    );
+
+    // Only the recipient deletes, and an unknown ID succeeds.
+    let delete = format!("/v1/key-updates/{}", replacement.id);
+    for token in [&people.owners, &people.carols, &people.carols] {
+        assert_eq!(
+            call(&people.app, "DELETE", &delete, None, Some(token)).await,
+            (StatusCode::OK, json!({}))
+        );
+    }
+    assert_eq!(
+        held(people.carols.clone()).await,
+        json!({ "updates": [], "next_after": null })
+    );
+    assert_eq!(
+        refused(&call(&people.app, "GET", "/v1/key-updates", None, None).await),
+        NO_TOKEN
+    );
+}
+
+#[tokio::test]
+async fn key_updates_and_manifests_are_limited_in_rate_and_number() {
+    let people = people_with(Config {
+        sharing_limits: SharingLimits {
+            key_update_posts_per_hour: 3,
+            max_key_updates: 1,
+            manifest_puts_per_hour: 2,
+            ..SharingLimits::default()
+        },
+        ..Config::new(ORIGIN.parse().expect("origin"))
+    })
+    .await;
+    let (bob, carol) = (people.bob.account_id(), people.carol.account_id());
+    let post = |update: tracker_proto::KeyUpdate| {
+        let (app, token) = (people.app.clone(), people.owners.clone());
+        async move { post_key_update(&app, &token, &update).await }
+    };
+    assert_eq!(
+        post(people.owner.key_update(bob, PROJECT, 2, 1)).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        refused(&post(people.owner.key_update(carol, PROJECT, 2, 2)).await),
+        (StatusCode::FORBIDDEN, "quota_exceeded"),
+        "one key update at most"
+    );
+    assert_eq!(
+        post(people.owner.key_update(bob, PROJECT, 2, 3)).await.0,
+        StatusCode::OK,
+        "a replacement needs no room"
+    );
+    let response = post(people.owner.key_update(bob, PROJECT, 2, 3)).await;
+    assert_eq!(
+        refused(&response),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    );
+
+    let manifest = people.owner.manifest(PROJECT, 1, &[]);
+    for _ in 0..2 {
+        assert_eq!(
+            put_manifest(&people.app, &people.owners, &manifest).await.0,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        refused(&put_manifest(&people.app, &people.owners, &manifest).await),
+        (StatusCode::TOO_MANY_REQUESTS, "rate_limited")
+    );
 }

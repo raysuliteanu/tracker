@@ -27,14 +27,15 @@ pub use postgres::PostgresStorage;
 pub use settings::{Command, Database, ProxyNetwork, Settings, USAGE, wants_help};
 pub use sqlite::SqliteStorage;
 pub use storage::{
-    ChallengeUse, Charge, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota, Registered,
-    RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage,
+    ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, MailboxQuota, NewAccount, NewSession,
+    Quota, Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage,
 };
 
 /// The relay's routes, serving `storage` as `config` describes.
 pub fn router<S: Storage + Clone + 'static>(storage: S, config: Config) -> Router {
     let body_limit =
         usize::try_from(config.max_batch_bytes.saturating_mul(2)).unwrap_or(usize::MAX) + 64 * 1024;
+    let manifest_limit = api::max_cut_manifest_bytes(config.sharing_limits.max_cut_digests);
     let state = api::AppState {
         storage,
         config: std::sync::Arc::new(config),
@@ -87,6 +88,18 @@ pub fn router<S: Storage + Clone + 'static>(storage: S, config: Config) -> Route
         )
         .route("/v1/mailbox", get(api::mailbox::<S>))
         .route("/v1/mailbox/{id}", delete(api::delete_invitation::<S>))
+        .route(
+            "/v1/accounts/{account}/streams/{stream}/cuts/{epoch}",
+            get(api::cut_page::<S>)
+                .put(api::put_cut_manifest::<S>)
+                .layer(DefaultBodyLimit::max(manifest_limit)),
+        )
+        .route(
+            "/v1/accounts/{account}/key-updates",
+            post(api::post_key_update::<S>).layer(DefaultBodyLimit::max(api::MAX_KEY_UPDATE_BYTES)),
+        )
+        .route("/v1/key-updates", get(api::key_updates::<S>))
+        .route("/v1/key-updates/{id}", delete(api::delete_key_update::<S>))
         .fallback(not_found)
         // Room for a full batch as base64 JSON.
         .layer(DefaultBodyLimit::max(body_limit))
