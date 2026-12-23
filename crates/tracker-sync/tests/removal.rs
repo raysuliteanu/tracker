@@ -32,7 +32,9 @@ use tracker_core::{
     AccountId, ActorId, Hlc, HlcClock, Op, OpId, OpKind, OpMeta, TaskId, TaskPatch, TaskStatus,
     change_status, set_task_fields,
 };
-use tracker_crypto::{KeyEpoch, KeyUpdateContent, KeyUpdateHeader, ProjectKey, SealedKeyUpdate};
+use tracker_crypto::{
+    KeyEpoch, KeyUpdateContent, KeyUpdateHeader, ProjectKey, SealedKeyUpdate, SharingRecord,
+};
 use tracker_proto::{
     Ciphertext, DeviceId, Entry, Envelope, EnvelopeDigest, EnvelopeHeader, EnvelopeSignature,
     InvalidManifest, KemAlg, KemCiphertext, KemKeyHash, KeyUpdate, KeyUpdateId, KeyUpdateSignature,
@@ -520,14 +522,9 @@ enum Finisher {
 #[test]
 fn an_interrupted_removal_is_finished_by_any_device_of_the_owner() {
     for interruption in interruptions() {
-        // Before the removal record, only the device that holds the intent
-        // knows whom to remove.
-        let finishers: &[Finisher] = if interruption.path == "/key-updates" {
-            &[Finisher::Same]
-        } else {
-            &[Finisher::Same, Finisher::Other, Finisher::Fresh]
-        };
-        for finisher in finishers {
+        // Before the removal record, the keyring's type `08` says whom to
+        // remove.
+        for finisher in &[Finisher::Same, Finisher::Other, Finisher::Fresh] {
             let what = format!("{} by {finisher:?}", interruption.what);
             let mut party = party();
             let mut laptop =
@@ -994,6 +991,293 @@ fn a_removal_is_refused_before_anything_changes() {
     let error = party.remove_via(&relay, bob).expect_err("in progress");
     assert!(matches!(error, SharingError::RemovalInProgress), "{error}");
     assert_eq!(party.roster().len(), before);
+}
+
+/// Opens a key update to `to` with their seed: the content key it carries.
+fn carried_key(update: &KeyUpdate, to: &Device) -> [u8; 32] {
+    let header = KeyUpdateHeader {
+        sender_account: *update.from.as_bytes(),
+        recipient_account: *update.to.as_bytes(),
+        project_stream: *update.stream.as_bytes(),
+        update_id: *update.id.as_bytes(),
+        alg: update.alg.get(),
+        kem_key: *update.kem_key.as_bytes(),
+        device: *update.device.as_bytes(),
+        epoch: KeyEpoch::new(update.epoch).expect("epoch"),
+    };
+    let sealed = SealedKeyUpdate::new(
+        header,
+        update.kem_ct.as_bytes().to_vec(),
+        update.ciphertext.as_bytes().to_vec(),
+    )
+    .expect("lengths");
+    *sealed
+        .open(&to.seed(), &PROJECT)
+        .expect("opens")
+        .content_key
+        .expose()
+}
+
+/// The keys the relay holds in key updates to `to`, by epoch.
+fn carried_keys(relay: &impl Transport, to: &Device) -> Vec<(u32, [u8; 32])> {
+    pending_updates(relay, to)
+        .iter()
+        .map(|update| (update.epoch, carried_key(update, to)))
+        .collect()
+}
+
+#[test]
+fn a_removal_begun_for_one_member_is_finished_before_another_member_is_removed() {
+    let mut party = party();
+    let mut laptop = second_device(&party.relay, 1);
+    let relay = party.relay.clone();
+    let (bob, carol) = (party.bob.account(), party.carol.account());
+    // The phone begins removing Carol and stops before the removal record:
+    // Bob already holds a key update for epoch 2.
+    let failing = fail_once(&relay, Method::Post, "/roster", 0, false);
+    let outcome = party.remove_via(&failing, carol).expect("interrupted");
+    assert_eq!(outcome.waiting, Some(RemovalStep::KeyUpdatesPosted));
+    let sent_to_bob = carried_keys(&relay, &party.bob);
+    assert_eq!(sent_to_bob.len(), 1);
+    assert_eq!(sent_to_bob[0].0, 2);
+
+    // The laptop, which holds no intent, is asked to remove Bob.
+    let result = laptop
+        .engine(&relay)
+        .remove_member(project(), core(bob), &mut random(), now());
+
+    if result.is_ok() {
+        let key = held_key(&mut laptop, &relay, 2).expect("the laptop holds epoch 2");
+        assert_ne!(
+            sent_to_bob[0].1, key,
+            "Bob holds the key of the epoch that follows his own removal"
+        );
+    }
+    let error = result.expect_err("refused until Carol's removal is finished");
+    // Every invitee here accepts with the name Dana.
+    assert!(
+        matches!(&error, SharingError::RemovalBegun { account, name: Some(name) }
+            if *account == core(carol) && name == "Dana"),
+        "{error}"
+    );
+    assert!(
+        !party
+            .roster()
+            .iter()
+            .any(|record| matches!(record, RosterRecord::Remove { .. })),
+        "nothing changed"
+    );
+    assert!(
+        laptop
+            .store
+            .outgoing_removals()
+            .expect("intents")
+            .is_empty()
+    );
+
+    // The laptop's next sync finishes Carol's removal; then Bob is removed.
+    let outcome = laptop.sync(&relay);
+    assert_eq!(outcome.sharing.removals_completed, 1);
+    assert!(shown_removed(&laptop, party.carol.person()));
+    let outcome = laptop
+        .engine(&relay)
+        .remove_member(project(), core(bob), &mut random(), now())
+        .expect("Bob removed");
+    assert_eq!(outcome.new_epoch, 3);
+    assert_eq!(outcome.waiting, None);
+
+    assert_eq!(count_type(&laptop, 8), 2, "a removal begun for each epoch");
+    let last = held_key(&mut laptop, &relay, 3).expect("the laptop holds epoch 3");
+    assert!(
+        carried_keys(&relay, &party.bob)
+            .iter()
+            .all(|(_, key)| *key != last),
+        "Bob was never sent the key of epoch 3"
+    );
+    party.bob.sync(&relay);
+    assert_eq!(held_key(&mut party.bob, &relay, 3), None);
+    // The phone forgets its intent: Carol's removal is done.
+    party.alice.sync(&relay);
+    assert!(
+        party
+            .alice
+            .store
+            .outgoing_removals()
+            .expect("intents")
+            .is_empty()
+    );
+}
+
+/// Runs `hook` once, just before the first keyring record is posted, as
+/// another device of the account that appends first.
+struct BeforeKeyringPost {
+    inner: InProcess,
+    keyring: StreamId,
+    hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl BeforeKeyringPost {
+    fn new(inner: &InProcess, owner: &Device, hook: impl FnOnce() + Send + 'static) -> Self {
+        let enrollment = owner.store.enrollment().expect("read").expect("enrolled");
+        Self {
+            inner: inner.clone(),
+            keyring: StreamId::from_bytes(enrollment.keyring_stream),
+            hook: Mutex::new(Some(Box::new(hook))),
+        }
+    }
+}
+
+impl Transport for BeforeKeyringPost {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        if request.method == Method::Post
+            && request
+                .path
+                .ends_with(&format!("streams/{}/ops", self.keyring))
+        {
+            let hook = self.hook.lock().expect("hook").take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        self.inner.send(request)
+    }
+}
+
+/// Keyring type `08`: the key of `epoch` withheld from `account`.
+fn begun_record(account: SyncAccountId, epoch: u32) -> Vec<u8> {
+    SharingRecord::RemovalBegun {
+        project_id: PROJECT,
+        new_epoch: KeyEpoch::new(epoch).expect("epoch"),
+        account_id: *account.as_bytes(),
+    }
+    .encode()
+    .to_vec()
+}
+
+fn has_removal(party: &mut Party, account: SyncAccountId, epoch: u32) -> bool {
+    party.roster().iter().any(|record| {
+        matches!(record, RosterRecord::Remove { account_id, new_epoch }
+            if *account_id == account && *new_epoch == epoch)
+    })
+}
+
+#[test]
+fn of_two_devices_beginning_removals_of_two_members_at_once_the_first_in_the_keyring_wins() {
+    let mut party = party();
+    let relay = party.relay.clone();
+    let (bob, carol) = (party.bob.account(), party.carol.account());
+    // The laptop appends its `08` for Bob just before the phone's for Carol.
+    let laptop = second_device(&relay, 1);
+    let racing = BeforeKeyringPost::new(&relay, &party.alice, {
+        let relay = relay.clone();
+        move || append_keyring_record(&relay, &laptop, &begun_record(bob, 2))
+    });
+
+    let error = party.remove_via(&racing, carol).expect_err("lost the race");
+
+    assert!(matches!(error, SharingError::RemovalSuperseded), "{error}");
+    assert!(
+        party
+            .alice
+            .store
+            .outgoing_removals()
+            .expect("intents")
+            .is_empty(),
+        "the intent is superseded"
+    );
+    assert_eq!(count_type(&party.alice, 8), 1, "the laptop's alone");
+    assert_eq!(held_key(&mut party.alice, &relay, 2), None, "no key made");
+    assert!(pending_updates(&relay, &party.bob).is_empty());
+    assert!(pending_updates(&relay, &party.carol).is_empty());
+    assert!(!has_removal(&mut party, carol, 2));
+
+    // The phone's next sync continues the removal the keyring shows begun.
+    let outcome = party.alice.sync(&relay);
+    assert!(outcome.sharing.unfinished_removals.is_empty());
+    assert!(has_removal(&mut party, bob, 2));
+    assert!(!has_removal(&mut party, carol, 2));
+    let key = party.key(2);
+    party.carol.sync(&relay);
+    assert_eq!(held_key(&mut party.carol, &relay, 2), Some(key));
+    party.bob.sync(&relay);
+    assert_eq!(held_key(&mut party.bob, &relay, 2), None);
+}
+
+#[test]
+fn two_devices_removing_one_member_at_once_both_proceed_and_nothing_is_doubled() {
+    let mut party = party();
+    let relay = party.relay.clone();
+    let carol = party.carol.account();
+    // The laptop begins removing Carol just before the phone does, and
+    // finishes it at its sync.
+    let mut laptop = second_device(&relay, 1);
+    let racing = BeforeKeyringPost::new(&relay, &party.alice, {
+        let relay = relay.clone();
+        move || {
+            append_keyring_record(&relay, &laptop, &begun_record(carol, 2));
+            let outcome = laptop.sync(&relay);
+            assert_eq!(outcome.sharing.removals_completed, 1);
+        }
+    });
+
+    let outcome = party.remove_via(&racing, carol).expect("removed");
+
+    assert_eq!((outcome.new_epoch, outcome.waiting), (2, None));
+    assert_eq!(outcome.key_updates, 1, "Bob's, posted again");
+    let roster = party.roster();
+    let removals = roster
+        .iter()
+        .filter(|record| matches!(record, RosterRecord::Remove { .. }))
+        .count();
+    let cuts = roster
+        .iter()
+        .filter(|record| matches!(record, RosterRecord::Cut { .. }))
+        .count();
+    assert_eq!((removals, cuts), (1, 1));
+    assert_eq!(count_type(&party.alice, 8), 1);
+    party.alice.sync(&relay);
+    assert_eq!(count_kind(&party.alice, OpKind::MemberRemove), 1);
+    assert!(
+        party
+            .alice
+            .store
+            .outgoing_removals()
+            .expect("intents")
+            .is_empty()
+    );
+    let key = party.key(2);
+    let sent = carried_keys(&relay, &party.bob);
+    assert_eq!(sent, vec![(2, key)], "one key update, replaced");
+    party.bob.sync(&relay);
+    assert_eq!(held_key(&mut party.bob, &relay, 2), Some(key));
+}
+
+#[test]
+fn a_key_for_the_next_epoch_that_no_removal_begun_withholds_is_never_used() {
+    let mut party = party();
+    let relay = party.relay.clone();
+    let stream = party.stream;
+    // A key for epoch 2 whose recipients are unknown.
+    append_owner_key(&relay, &party.alice, stream, 2);
+    let carol = party.carol.account();
+
+    let error = party.remove_via(&relay, carol).expect_err("refused");
+
+    assert!(
+        matches!(&error, SharingError::Sync(SyncError::Keyring(_))),
+        "{error}"
+    );
+    assert!(
+        party
+            .alice
+            .store
+            .outgoing_removals()
+            .expect("intents")
+            .is_empty()
+    );
+    assert_eq!(count_type(&party.alice, 8), 0);
+    assert!(pending_updates(&relay, &party.bob).is_empty());
+    assert!(!has_removal(&mut party, carol, 2));
 }
 
 #[test]
@@ -1712,7 +1996,7 @@ fn an_invitation_after_the_owners_key_moved_ahead_names_the_roster_epoch() {
     // step 2 leaves it; the roster epoch is still 1.
     let stream = alice.stream(&relay);
     append_owner_key(&relay, &alice, stream, 2);
-    let carol = invitee(&relay, 3);
+    let mut carol = invitee(&relay, 3);
 
     alice.invite(&relay, &carol.code()).expect("invite Carol");
 
@@ -1721,6 +2005,15 @@ fn an_invitation_after_the_owners_key_moved_ahead_names_the_roster_epoch() {
         records(&roster).last(),
         Some(RosterRecord::Member { epoch: 1, .. })
     ));
+    // The invitation holds no key above the roster epoch.
+    let invitations = mailbox(&relay, &carol);
+    assert_eq!(invitations.len(), 1);
+    let content = open(&invitations[0], &carol, alice.device_key(), 1);
+    assert_eq!(content.keys.latest().get(), 1);
+    carol
+        .accept_from(&relay, &alice.code())
+        .expect("Carol accepts");
+    assert_eq!(held_key(&mut carol, &relay, 2), None);
     add_task(&mut alice.store, PROJECT, "Still at epoch 1");
     alice.sync(&relay);
     let entries = relay.entries(*alice.account().as_bytes(), *stream.as_bytes());

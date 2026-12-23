@@ -61,6 +61,17 @@ pub enum SkippedRecord {
     UnknownMembershipState { project: [u8; 16], state: u8 },
 }
 
+/// The first type `08` record for an own project and epoch: a removal the
+/// owner has begun, whose epoch's content key is withheld from `account`.
+#[cfg(feature = "sharing")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BegunRemoval {
+    pub account: [u8; 32],
+    /// Whether the keyring held the epoch's content key before this record,
+    /// so that whom the key reached is unknown and it must not be used.
+    pub after_key: bool,
+}
+
 /// The mapping of a project shared with this account, from its type `04`
 /// record.
 #[cfg(feature = "sharing")]
@@ -109,6 +120,9 @@ pub(crate) struct KeyringState {
     /// Type `04`: projects shared with this account, with type `06` applied.
     #[cfg(feature = "sharing")]
     joined: BTreeMap<[u8; 16], Joined>,
+    /// Type `08`, by project and epoch: the first record decides.
+    #[cfg(feature = "sharing")]
+    removals: BTreeMap<([u8; 16], u32), BegunRemoval>,
     /// Records kept and not applied, in keyring order.
     #[cfg(feature = "sharing")]
     skipped: Vec<SkippedRecord>,
@@ -129,6 +143,8 @@ impl KeyringState {
             rosters: BTreeSet::new(),
             #[cfg(feature = "sharing")]
             joined: BTreeMap::new(),
+            #[cfg(feature = "sharing")]
+            removals: BTreeMap::new(),
             #[cfg(feature = "sharing")]
             skipped: Vec::new(),
         }
@@ -174,7 +190,8 @@ impl KeyringState {
     /// `04`. A `05` adds the key of the next epoch after those the project
     /// holds; a repeat with the same key is harmless, and another key or a
     /// gap is a conflict. A `06` sets the project's state, the latest
-    /// deciding; one of an unknown state is kept, skipped and reported.
+    /// deciding; one of an unknown state is kept, skipped and reported. The
+    /// first `08` for a project and epoch decides; later ones are ignored.
     #[cfg(feature = "sharing")]
     fn apply_sharing_record(
         &mut self,
@@ -211,6 +228,20 @@ impl KeyringState {
             }
             Ok(Some(record @ SharingRecord::SharedProject { .. })) => {
                 self.apply_shared_project(record)
+            }
+            Ok(Some(SharingRecord::RemovalBegun {
+                project_id,
+                new_epoch,
+                account_id,
+            })) => {
+                let after_key = self.key(&project_id, new_epoch).is_some();
+                self.removals
+                    .entry((project_id, new_epoch.get()))
+                    .or_insert(BegunRemoval {
+                        account: account_id,
+                        after_key,
+                    });
+                Ok(())
             }
             Ok(Some(SharingRecord::SharedProjectKey {
                 project_id,
@@ -317,8 +348,9 @@ impl KeyringState {
     /// won the race, a type `07` once its project has one, a type `04` once
     /// any record maps its project or stream, a type `05` once the project
     /// holds a key for its epoch (or has no `04`), and a type `06` once the
-    /// project is in its state (or has no `04`); any other is dropped, as
-    /// before.
+    /// project is in its state (or has no `04`), and a type `08` once any
+    /// `08` for its project and epoch is confirmed, whichever account it
+    /// names; any other is dropped, as before.
     pub fn settles_unknown(&self, record_type: u8, body: &[u8]) -> bool {
         #[cfg(feature = "sharing")]
         match SharingRecord::decode(record_type, body) {
@@ -355,6 +387,13 @@ impl KeyringState {
                     .get(&project_id)
                     .is_none_or(|joined| joined.left == (state == MembershipState::Left));
             }
+            Ok(Some(SharingRecord::RemovalBegun {
+                project_id,
+                new_epoch,
+                ..
+            })) => {
+                return self.removals.contains_key(&(project_id, new_epoch.get()));
+            }
             _ => {}
         }
         let _ = (record_type, body);
@@ -390,6 +429,13 @@ impl KeyringState {
     #[cfg(feature = "sharing")]
     pub fn rosters(&self) -> impl Iterator<Item = &[u8; 16]> {
         self.rosters.iter()
+    }
+
+    /// The removal begun at `epoch` of an own project, from the first type
+    /// `08` record for it.
+    #[cfg(feature = "sharing")]
+    pub fn begun_removal(&self, project: &[u8; 16], epoch: u32) -> Option<BegunRemoval> {
+        self.removals.get(&(*project, epoch)).copied()
     }
 
     /// The projects shared with this account, from type `04`.
@@ -858,6 +904,61 @@ mod tests {
         assert_eq!(
             state.apply(later_key(3, 2)),
             Err(KeyringConflict::SharedRecordWithoutProject)
+        );
+    }
+
+    #[cfg(feature = "sharing")]
+    fn begun(project: u8, epoch: u32, account: u8) -> KeyringRecord {
+        KeyringRecord::Unknown {
+            record_type: 8,
+            body: [
+                vec![project; 16],
+                epoch.to_be_bytes().to_vec(),
+                vec![account; 32],
+            ]
+            .concat()
+            .into(),
+        }
+    }
+
+    #[cfg(feature = "sharing")]
+    #[test]
+    fn the_first_removal_begun_for_an_epoch_decides() {
+        let mut state = state(vec![project_key(1, 10, 1, 7)]);
+        let body = |record: KeyringRecord| match record {
+            KeyringRecord::Unknown { body, .. } => body.to_vec(),
+            _ => unreachable!("a sharing record"),
+        };
+        assert_eq!(state.begun_removal(&[1; 16], 2), None);
+        assert!(!state.settles_unknown(8, &body(begun(1, 2, 5))));
+
+        state.apply(begun(1, 2, 5)).expect("begun");
+        state.apply(begun(1, 2, 6)).expect("a later one is ignored");
+        state.apply(begun(1, 2, 5)).expect("a repeat is harmless");
+
+        let first = state.begun_removal(&[1; 16], 2).expect("begun");
+        assert_eq!(first.account, [5; 32]);
+        assert!(!first.after_key);
+        assert!(state.settles_unknown(8, &body(begun(1, 2, 5))));
+        assert!(
+            state.settles_unknown(8, &body(begun(1, 2, 6))),
+            "lost to the first"
+        );
+        assert!(!state.settles_unknown(8, &body(begun(1, 3, 5))));
+        assert_eq!(state.begun_removal(&[1; 16], 3), None);
+        assert!(state.skipped().is_empty());
+
+        // A key that is in the keyring before the first `08` for its epoch.
+        state.apply(project_key(1, 10, 2, 8)).expect("epoch 2");
+        state.apply(project_key(1, 10, 3, 9)).expect("epoch 3");
+        state.apply(begun(1, 3, 5)).expect("begun after the key");
+        assert!(state.begun_removal(&[1; 16], 3).expect("begun").after_key);
+        assert_eq!(
+            state.apply(KeyringRecord::Unknown {
+                record_type: 8,
+                body: vec![1; 51].into(),
+            }),
+            Err(KeyringConflict::Malformed)
         );
     }
 

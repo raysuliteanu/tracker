@@ -1,11 +1,11 @@
-//! Keyring record types 03 to 07 (docs/sync-encryption.md, "Keyring record
+//! Keyring record types 03 to 08 (docs/sync-encryption.md, "Keyring record
 //! types for sharing").
 //!
 //! [`KeyringRecord`] still decodes these types as `Unknown`, as a 0.2 reader
 //! does, so code that matches on it is unchanged; [`SharingRecord::decode`]
 //! reads such a kept record. Rules that need the whole keyring (a `05` or `06`
-//! without its `04`, a `07` without its `01`, a second `04` that differs) are
-//! for its reader.
+//! without its `04`, a `07` without its `01`, a second `04` that differs, the
+//! first `08` for an epoch deciding) are for its reader.
 
 use std::fmt;
 
@@ -21,6 +21,7 @@ const SHARED_PROJECT: u8 = 0x04;
 const SHARED_PROJECT_KEY: u8 = 0x05;
 const MEMBERSHIP: u8 = 0x06;
 const ROSTER: u8 = 0x07;
+const REMOVAL_BEGUN: u8 = 0x08;
 
 /// A keyring record of a sharing type. IDs are raw bytes, as in
 /// [`KeyringRecord`].
@@ -55,6 +56,13 @@ pub enum SharingRecord {
     },
     /// `07`: this account's own project has a roster.
     Roster { project_id: [u8; 16] },
+    /// `08`: a removal the owner has begun in this account's own project:
+    /// the content key of `new_epoch` is withheld from `account_id`.
+    RemovalBegun {
+        project_id: [u8; 16],
+        new_epoch: KeyEpoch,
+        account_id: [u8; 32],
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -94,6 +102,7 @@ impl SharingRecord {
             Self::SharedProjectKey { .. } => SHARED_PROJECT_KEY,
             Self::Membership { .. } => MEMBERSHIP,
             Self::Roster { .. } => ROSTER,
+            Self::RemovalBegun { .. } => REMOVAL_BEGUN,
         }
     }
 
@@ -138,13 +147,22 @@ impl SharingRecord {
                 bytes.push(state.byte());
             }
             Self::Roster { project_id } => bytes.extend_from_slice(project_id),
+            Self::RemovalBegun {
+                project_id,
+                new_epoch,
+                account_id,
+            } => {
+                bytes.extend_from_slice(project_id);
+                bytes.extend_from_slice(&new_epoch.get().to_be_bytes());
+                bytes.extend_from_slice(account_id);
+            }
         }
         bytes
     }
 
     /// Reads the body of a keyring record, such as a kept
     /// `KeyringRecord::Unknown`. Returns `None` for a type that is not one of
-    /// `03` to `07`; a known type with a malformed body is an error, which
+    /// `03` to `08`; a known type with a malformed body is an error, which
     /// stops sync.
     pub fn decode(record_type: u8, body: &[u8]) -> Result<Option<Self>, KeyringError> {
         let mut reader = Reader(body);
@@ -182,6 +200,12 @@ impl SharingRecord {
             },
             ROSTER => Self::Roster {
                 project_id: *reader.array()?,
+            },
+            REMOVAL_BEGUN => Self::RemovalBegun {
+                project_id: *reader.array()?,
+                new_epoch: KeyEpoch::new(u32::from_be_bytes(*reader.array()?))
+                    .ok_or(KeyringError::Malformed)?,
+                account_id: *reader.array()?,
             },
             _ => return Ok(None),
         };
@@ -224,6 +248,10 @@ impl fmt::Debug for SharingRecord {
                 .field("state", state)
                 .finish_non_exhaustive(),
             Self::Roster { .. } => formatter.write_str("Roster"),
+            Self::RemovalBegun { new_epoch, .. } => formatter
+                .debug_struct("RemovalBegun")
+                .field("new_epoch", &new_epoch.get())
+                .finish_non_exhaustive(),
         }
     }
 }

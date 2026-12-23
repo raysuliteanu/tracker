@@ -103,6 +103,18 @@ pub enum SharingError {
     RemovalInProgress,
     #[error("another device of the owner changed the roster first; the removal was not made")]
     RemovalSuperseded,
+    /// The keyring's first type `08` record for the next epoch names another
+    /// account: its removal was begun, the epoch's key may have reached
+    /// every other member, and it must be finished first. `name` is the
+    /// person's name in the project, if it says one.
+    #[error(
+        "the removal of {} from this project was begun and is not finished; sync to finish it before removing anyone else",
+        name.as_deref().unwrap_or("another member")
+    )]
+    RemovalBegun {
+        account: tracker_core::SyncAccountId,
+        name: Option<String>,
+    },
     #[error(
         "the project holds {count} changes since the last removal, more than the {limit} the relay accepts in one cut"
     )]

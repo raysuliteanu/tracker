@@ -2,21 +2,25 @@
 //! docs/sync-wire-protocol.md, "Removing a member"; ADR 0019).
 //!
 //! Each step is persisted before what it sends, as for an invitation: the
-//! intent, the new content key (a keyring proposal), each key update, the
-//! removal record and the cut (roster proposals), and the `member.remove`
+//! intent, the keyring's type `08` that withholds the new epoch's key from
+//! the account and the new content key (keyring proposals), each key update,
+//! the removal record and the cut (roster proposals), and the `member.remove`
 //! op with the unassigning `task.set`s, in the transaction that forgets the
-//! intent. The intent is local to one device and only says whom to remove
-//! before the removal record exists. From then on any device of the owner
-//! finishes the removal from what the roster and its log show: a removal
-//! record whose cut is missing, then a removed person whom the log does not
-//! show as removed.
+//! intent. The intent is local to one device. The `08` says whom to remove
+//! to every device of the owner before the removal record exists, and from
+//! then on the roster and the log do: a removal record whose cut is missing,
+//! then a removed person whom the log does not show as removed.
+//!
+//! The first `08` for an epoch binds its key to one removal: the key may
+//! reach every other member before the removal record, so a removal of
+//! anyone else at that epoch is refused until the first is finished.
 
 use std::collections::BTreeSet;
 
 use tracker_core::{AccountId, ProjectId, TaskPatch, TaskStatus, remove_member, set_task_fields};
 use tracker_crypto::{
     KemAlgorithm, KemPublicKey, KeyEpoch, KeyUpdateContent, KeyUpdateHeader, KeyringRecord,
-    ProjectKey, SecureRandom, random_bytes,
+    ProjectKey, SecureRandom, SharingRecord, random_bytes,
 };
 use tracker_proto::{
     Ciphertext, CutManifest, EnvelopeDigest, ErrorCode, Info, KemAlg, KemCiphertext, KemKeyHash,
@@ -71,8 +75,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// Refused before anything is written: a relay that does not enforce
     /// removal, a project that is not this account's or not shared, the
     /// owner, an account that is not a current member, a removal from the
-    /// project that this device has not finished, and a closed epoch with
-    /// more changes than the relay's manifest limit. Withdrawing an
+    /// project that this device has not finished, a removal of another
+    /// account that the keyring shows begun, and a closed epoch with more
+    /// changes than the relay's manifest limit. Withdrawing an
     /// invitation that was not accepted is the same removal.
     pub fn remove_member(
         &mut self,
@@ -106,6 +111,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         {
             return Err(SharingError::RemovalInProgress);
         }
+        // Checked before step 1 too, which would finish that removal first.
+        let chain = self.sync_roster(&target)?;
+        self.refuse_begun_removal(&target, &chain, wire_account)?;
         // Step 1, which also finishes what an earlier removal left.
         let report = self.sync_sharing(random, now)?;
         if let Some((_, fault)) = report.faults.into_iter().find(|(at, _)| *at == project) {
@@ -124,6 +132,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         if chain.uncut_epoch().is_some() {
             return Err(SharingError::RemovalInProgress);
         }
+        self.refuse_begun_removal(&target, &chain, wire_account)?;
         let Some(listed) = chain
             .account(&wire_account)
             .filter(|_| chain.is_current_member(&wire_account))
@@ -191,6 +200,73 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         })
     }
 
+    /// Refuses a removal of `account`, before anything is written, if the
+    /// keyring does not let it use the epoch after the roster's.
+    fn refuse_begun_removal(
+        &self,
+        target: &RosterTarget,
+        chain: &RosterChain,
+        account: tracker_proto::SyncAccountId,
+    ) -> Result<(), SharingError> {
+        self.epoch_claim(target, chain, chain.epoch() + 1, account)
+            .map(|_| ())
+    }
+
+    /// Whether the keyring lets a removal of `account` use `epoch`:
+    /// `Some(keyed)` if its first type `08` for the epoch names the account,
+    /// with whether the epoch's key followed it; `None` if it holds neither
+    /// an `08` nor a key for the epoch. Refused if the first `08` names
+    /// another account, or if a key for the epoch came before any `08`, since
+    /// whom that key reached is unknown.
+    fn epoch_claim(
+        &self,
+        target: &RosterTarget,
+        chain: &RosterChain,
+        epoch: u32,
+        account: tracker_proto::SyncAccountId,
+    ) -> Result<Option<bool>, SharingError> {
+        let keyed = KeyEpoch::new(epoch)
+            .is_some_and(|epoch| self.keyring.key(&target.project, epoch).is_some());
+        let unbound = || {
+            SharingError::from(SyncError::Keyring(
+                "the key of the project's next epoch has no record of whom it is withheld from, so no one can be removed".to_owned(),
+            ))
+        };
+        match self.keyring.begun_removal(&target.project, epoch) {
+            Some(begun) if begun.account != *account.as_bytes() => {
+                Err(self.removal_begun(target, chain, begun.account))
+            }
+            Some(begun) if begun.after_key => Err(unbound()),
+            Some(_) => Ok(Some(keyed)),
+            None if keyed => Err(unbound()),
+            None => Ok(None),
+        }
+    }
+
+    /// The refusal for a begun removal of `account`, with the person's name
+    /// in the project if the roster lists the account and the log names it.
+    fn removal_begun(
+        &self,
+        target: &RosterTarget,
+        chain: &RosterChain,
+        account: [u8; 32],
+    ) -> SharingError {
+        let name = chain
+            .account(&tracker_proto::SyncAccountId::from_bytes(account))
+            .and_then(|listed| {
+                let person = AccountId::from_bytes(*listed.person_id.as_bytes());
+                let view = self.store.load_summary().ok()?;
+                view.people
+                    .get(&(target.project_id(), person))?
+                    .name
+                    .clone()
+            });
+        SharingError::RemovalBegun {
+            account: tracker_core::SyncAccountId::from_bytes(account),
+            name,
+        }
+    }
+
     /// The relay's limit on a manifest's digests, if it enforces removal.
     fn removal_limit(&self) -> Result<u64, SharingError> {
         let info: Info = self.relay.get("/v1/info", None)?;
@@ -204,8 +280,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     }
 
     /// Finishes, up to the cut, the removals of own projects that this
-    /// device recorded the intent of, or whose roster holds a removal record
-    /// with no cut, and posts again the key updates of current members.
+    /// device recorded the intent of, whose keyring holds a type `08` for the
+    /// epoch after the roster's, or whose roster holds a removal record with
+    /// no cut, and posts again the key updates of current members.
     /// Called by `sync_sharing` after the rosters are read. Returns how many
     /// projects it moved on; an error for one project is reported and the
     /// others go on.
@@ -221,11 +298,16 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             if target.owner != self.account_id || faulted.contains(&target.project_id()) {
                 continue;
             }
-            let uncut = self.stored_chain(&target)?.uncut_epoch().is_some();
+            let chain = self.stored_chain(&target)?;
+            let uncut = chain.uncut_epoch().is_some();
+            let begun = self
+                .keyring
+                .begun_removal(&target.project, chain.epoch() + 1)
+                .is_some();
             let intended = intents
                 .iter()
                 .any(|intent| intent.project == target.project_id());
-            if !uncut && !intended {
+            if !uncut && !begun && !intended {
                 continue;
             }
             let result = self
@@ -242,7 +324,10 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     }
 
     /// Steps 2 to 5 for one own project, from where the intent, the keyring
-    /// and the roster show the removal is.
+    /// and the roster show the removal is. Before the removal record, whom
+    /// to remove is this device's intent, or else the account that the
+    /// keyring's type `08` for the next epoch names, if it is still a
+    /// current member. An intent that the `08` contradicts is superseded.
     fn continue_removal(
         &mut self,
         target: &RosterTarget,
@@ -260,37 +345,62 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             step: intent.map(|intent| intent.step),
         };
         let chain = self.sync_roster(target)?;
-        if let Some(intent) = intent
-            && intent.step < RemovalStep::RemovalAppended
-        {
-            let account = tracker_proto::SyncAccountId::from_bytes(*intent.account.as_bytes());
-            let appended = chain.removals().iter().any(|removal| {
-                removal.account_id == account && removal.new_epoch == intent.new_epoch
-            });
+        let next = chain.epoch() + 1;
+        let pending = match intent {
+            Some(intent) if intent.step < RemovalStep::RemovalAppended => Some((
+                tracker_proto::SyncAccountId::from_bytes(*intent.account.as_bytes()),
+                intent.new_epoch,
+                true,
+            )),
+            Some(_) => None,
+            None => self
+                .keyring
+                .begun_removal(&target.project, next)
+                .map(|begun| tracker_proto::SyncAccountId::from_bytes(begun.account))
+                .filter(|account| chain.is_current_member(account) && chain.uncut_epoch().is_none())
+                .map(|account| (account, next, false)),
+        };
+        if let Some((account, new_epoch, intended)) = pending {
+            let supersede = |engine: &mut Self| -> Result<Progress, SharingError> {
+                if intended {
+                    engine.store.forget_outgoing_removal(project)?;
+                }
+                Err(SharingError::RemovalSuperseded)
+            };
+            let appended = chain
+                .removals()
+                .iter()
+                .any(|removal| removal.account_id == account && removal.new_epoch == new_epoch);
             if !appended {
-                if chain.epoch() + 1 != intent.new_epoch
+                if next != new_epoch
                     || !chain.is_current_member(&account)
                     || chain.uncut_epoch().is_some()
                 {
                     // Another device of the owner changed the roster first.
-                    self.store.forget_outgoing_removal(project)?;
-                    return Err(SharingError::RemovalSuperseded);
+                    return supersede(self);
                 }
-                let epoch = KeyEpoch::new(intent.new_epoch)
+                let epoch = KeyEpoch::new(new_epoch)
                     .ok_or_else(|| SyncError::Keyring("a removal names epoch 0".to_owned()))?;
-                self.ensure_epoch_key(target, epoch, random)?;
+                match self.claim_epoch(target, &chain, epoch, account, random) {
+                    // Another device of the owner began removing someone else
+                    // at this epoch first; the next sync continues that one.
+                    Err(SharingError::RemovalBegun { .. }) => return supersede(self),
+                    result => result?,
+                }
                 progress.key_updates =
                     self.send_key_updates(target, &chain, account, epoch, random)?;
-                self.store
-                    .advance_removal(project, RemovalStep::KeyUpdatesPosted)?;
+                if intended {
+                    self.store
+                        .advance_removal(project, RemovalStep::KeyUpdatesPosted)?;
+                }
                 self.append_roster(target, |chain: &RosterChain| {
                     let done = chain.removals().iter().any(|removal| {
-                        removal.account_id == account && removal.new_epoch == intent.new_epoch
+                        removal.account_id == account && removal.new_epoch == new_epoch
                     });
                     if done {
                         return Ok(None);
                     }
-                    if chain.epoch() + 1 != intent.new_epoch
+                    if chain.epoch() + 1 != new_epoch
                         || !chain.is_current_member(&account)
                         || chain.uncut_epoch().is_some()
                     {
@@ -298,13 +408,15 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                     }
                     Ok(Some(RosterRecord::Remove {
                         account_id: account,
-                        new_epoch: intent.new_epoch,
+                        new_epoch,
                     }))
                 })?;
             }
-            self.store
-                .advance_removal(project, RemovalStep::RemovalAppended)?;
-            progress.step = Some(RemovalStep::RemovalAppended);
+            if intended {
+                self.store
+                    .advance_removal(project, RemovalStep::RemovalAppended)?;
+                progress.step = Some(RemovalStep::RemovalAppended);
+            }
         }
         if let Some(epoch) = self.stored_chain(target)?.uncut_epoch() {
             self.append_cut(target, epoch, limit)?;
@@ -317,66 +429,82 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         Ok(progress)
     }
 
-    /// Step 2: makes the owner's keyring hold a content key for `epoch`, with
-    /// the keyring's condition. A key that is there already, as one left by a
-    /// removal that never reached its record, or one that waits as this
-    /// device's proposal, is used as it is.
-    fn ensure_epoch_key(
+    /// Step 2: makes the owner's keyring hold, with the keyring's condition,
+    /// a type `08` that withholds the key of `epoch` from `account`, then a
+    /// content key for `epoch` after it. A key that waits as this device's
+    /// proposal is used as it is: it was proposed after the `08`, and only
+    /// confirmed keys are sealed to anyone. Refused with nothing appended if
+    /// the first `08` for `epoch` names another account, whose removal must
+    /// be finished first, or if a key for `epoch` came before any `08`: whom
+    /// it reached is unknown.
+    fn claim_epoch(
+        &mut self,
+        target: &RosterTarget,
+        chain: &RosterChain,
+        epoch: KeyEpoch,
+        account: tracker_proto::SyncAccountId,
+        random: &mut impl SecureRandom,
+    ) -> Result<(), SharingError> {
+        self.pull_keyring()?;
+        for attempt in 0..=KEYRING_ATTEMPTS {
+            self.drop_settled_proposals()?;
+            match self.epoch_claim(target, chain, epoch.get(), account)? {
+                Some(true) => return Ok(()),
+                _ if attempt == KEYRING_ATTEMPTS => break,
+                Some(false) => self.propose_epoch_key(target, epoch, random)?,
+                None => self.propose_sharing_record(
+                    &SharingRecord::RemovalBegun {
+                        project_id: target.project,
+                        new_epoch: epoch,
+                        account_id: *account.as_bytes(),
+                    },
+                    random,
+                )?,
+            }
+            let proposals: Vec<KeyringEntry> = self
+                .store
+                .keyring_entries()?
+                .into_iter()
+                .filter(|entry| entry.seq.is_none())
+                .collect();
+            self.append_proposals(&proposals)?;
+        }
+        Err(SyncError::Busy.into())
+    }
+
+    /// Proposes a random content key for `epoch`, unless one waits already.
+    fn propose_epoch_key(
         &mut self,
         target: &RosterTarget,
         epoch: KeyEpoch,
         random: &mut impl SecureRandom,
     ) -> Result<(), SyncError> {
-        let project = target.project;
-        self.pull_keyring()?;
-        for _ in 0..KEYRING_ATTEMPTS {
-            self.drop_settled_proposals()?;
-            if self.keyring.key(&project, epoch).is_some() {
-                return Ok(());
-            }
-            let mut proposals = Vec::new();
-            let mut waiting = false;
-            for entry in self.store.keyring_entries()? {
-                if entry.seq.is_some() {
-                    continue;
-                }
-                if let KeyringRecord::ProjectKey {
+        for entry in self.store.keyring_entries()? {
+            if entry.seq.is_none()
+                && let KeyringRecord::ProjectKey {
                     project_id,
                     epoch: proposed,
                     ..
                 } = open_keyring_entry(&self.secrets, self.account_id, &entry)?
-                {
-                    waiting |= project_id == project && proposed == epoch;
-                }
-                proposals.push(entry);
+                && project_id == target.project
+                && proposed == epoch
+            {
+                return Ok(());
             }
-            if !waiting {
-                let record = KeyringRecord::ProjectKey {
-                    project_id: project,
-                    stream: *target.stream.as_bytes(),
-                    epoch,
-                    key: ProjectKey::generate(random)?,
-                };
-                let record_id = WireOpId::from_bytes(random_bytes(random)?);
-                let envelope = self.seal_keyring_record(&record, record_id, random)?;
-                let json = serde_json::to_string(&envelope)
-                    .map_err(|error| SyncError::Keyring(error.to_string()))?;
-                self.store
-                    .propose_keyring_entry(record_id.as_bytes(), &json)?;
-                proposals.push(KeyringEntry {
-                    record_id: *record_id.as_bytes(),
-                    seq: None,
-                    envelope: json,
-                });
-            }
-            self.append_proposals(&proposals)?;
         }
-        self.drop_settled_proposals()?;
-        if self.keyring.key(&project, epoch).is_some() {
-            Ok(())
-        } else {
-            Err(SyncError::Busy)
-        }
+        let record = KeyringRecord::ProjectKey {
+            project_id: target.project,
+            stream: *target.stream.as_bytes(),
+            epoch,
+            key: ProjectKey::generate(random)?,
+        };
+        let record_id = WireOpId::from_bytes(random_bytes(random)?);
+        let envelope = self.seal_keyring_record(&record, record_id, random)?;
+        let json = serde_json::to_string(&envelope)
+            .map_err(|error| SyncError::Keyring(error.to_string()))?;
+        self.store
+            .propose_keyring_entry(record_id.as_bytes(), &json)?;
+        Ok(())
     }
 
     /// Step 3: seals the key of `epoch` to every account that stays a

@@ -853,6 +853,11 @@ fn sharing_error(error: SharingError) -> anyhow::Error {
             "a removal from this project is not finished; run tracker sync to finish it, then try again",
         )
         .into(),
+        SharingError::RemovalBegun { account, name } => AppError::conflict(format!(
+            "the removal of {} from this project was begun and is not finished; run tracker sync to finish it, then try again",
+            name.unwrap_or_else(|| short_code(&tracker_sync::share_code(account)))
+        ))
+        .into(),
         SharingError::PersonIsActor => AppError::conflict(
             "that person's ID already made changes in this project, so they cannot be invited to it; share another project with them",
         )

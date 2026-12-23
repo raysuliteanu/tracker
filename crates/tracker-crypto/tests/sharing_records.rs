@@ -1,4 +1,4 @@
-//! Keyring record types 03 to 07 (docs/sync-encryption.md, "Keyring record
+//! Keyring record types 03 to 08 (docs/sync-encryption.md, "Keyring record
 //! types for sharing"). `KeyringRecord` keeps decoding them as unknown, as a
 //! 0.2 reader does; `SharingRecord` reads them.
 
@@ -230,8 +230,34 @@ fn a_roster_record_has_the_specified_layout_and_round_trips() {
 }
 
 #[test]
+fn a_removal_begun_record_has_the_specified_layout_and_round_trips() {
+    let record = SharingRecord::RemovalBegun {
+        project_id: [0x41; 16],
+        new_epoch: KeyEpoch::new(3).expect("epoch"),
+        account_id: [0x47; 32],
+    };
+    assert_eq!(
+        record.encode().as_slice(),
+        [&[0x08][..], &[0x41; 16], &[0, 0, 0, 3], &[0x47; 32]].concat()
+    );
+
+    let SharingRecord::RemovalBegun {
+        project_id,
+        new_epoch,
+        account_id,
+    } = round_trip(&record)
+    else {
+        panic!("expected a removal begun record");
+    };
+    assert_eq!(
+        (project_id, new_epoch.get(), account_id),
+        ([0x41; 16], 3, [0x47; 32])
+    );
+}
+
+#[test]
 fn other_types_are_not_sharing_records() {
-    for record_type in [0x00, 0x01, 0x02, 0x08, 0xff] {
+    for record_type in [0x00, 0x01, 0x02, 0x09, 0xff] {
         assert_eq!(
             SharingRecord::decode(record_type, &[1, 2, 3]).map(|record| record.is_some()),
             Ok(false),
@@ -247,7 +273,8 @@ fn a_malformed_body_is_an_error() {
     let later = [&[0x05][..], &[0x41; 16], &[0, 0, 0, 2], &[0x46; 32]].concat();
     let membership = [&[0x06][..], &[0x41; 16], &[0x01]].concat();
     let roster = [&[0x07][..], &[0x41; 16]].concat();
-    for valid in [&seed, &shared, &later, &membership, &roster] {
+    let begun = [&[0x08][..], &[0x41; 16], &[0, 0, 0, 2], &[0x47; 32]].concat();
+    for valid in [&seed, &shared, &later, &membership, &roster, &begun] {
         assert!(decode(valid).is_ok(), "{valid:?}");
     }
 
@@ -293,6 +320,12 @@ fn a_malformed_body_is_an_error() {
         ("07 too short", roster[..roster.len() - 1].to_vec()),
         ("07 trailing byte", [roster.as_slice(), &[0]].concat()),
         ("07 empty", vec![0x07]),
+        ("08 too short", begun[..begun.len() - 1].to_vec()),
+        ("08 trailing byte", [begun.as_slice(), &[0]].concat()),
+        (
+            "08 epoch 0",
+            [&[0x08][..], &[0x41; 16], &[0, 0, 0, 0], &[0x47; 32]].concat(),
+        ),
     ];
     for (case, plaintext) in cases {
         assert_eq!(
