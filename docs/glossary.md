@@ -12,6 +12,8 @@ task titles.
 - "Not" lists words to avoid for that meaning.
 - Entries marked *(sharing)* came with sharing, milestone M4. Sharing and
   removing a member (`tracker share remove`) are built.
+- Entries marked *(device removal)* are specified as a proposal and not
+  built.
 
 The [bibliography](#bibliography) collects the sources.
 
@@ -71,6 +73,26 @@ own signing key. In code: `DeviceId`; table `device`.
 public key. It proves that the device belongs to the account. See
 [encryption specification](sync-encryption.md#recovery-and-key-hierarchy).
 
+**Device cut** *(device removal)*. The roster record (type `05`) in which a
+project's owner lists the envelopes that one removed device signed in that
+project, so that every device rejects any other envelope it signed. See
+[encryption specification](sync-encryption.md#device-cuts-in-shared-projects)
+and [ADR 0021](adr/0021-the-stream-owner-cuts-a-removed-device.md).
+
+**Device list** *(device removal)*. An account's signed, chained list of its
+devices on the relay. A device is **live** from the record that adds it
+until it is retired or removed. The account **removes** a device, which
+needs the recovery phrase; a device **retires** itself, which does not. Not
+the relay's table of enrolled devices, which a relay can shorten. Not:
+revoke. See
+[encryption specification](sync-encryption.md#the-device-list) and
+[ADR 0020](adr/0020-account-signed-device-list-and-rekey.md).
+
+**Device manifest** *(device removal)*. The sorted digests of every envelope
+that a removed device signed in the streams its account owns, whose hash the
+removal record signs. See
+[encryption specification](sync-encryption.md#the-device-manifest).
+
 **Display name** *(sharing)*. The name the people of a shared project see for
 a person: the `name` setting, said in each shared project with a `member.set`
 op and carried in invitations. One per person per project. Names that another
@@ -126,6 +148,13 @@ project keys, the person and Inbox, and with sharing the account's encryption
 key seed, the projects shared with it, and the removals it has begun. In
 code: `KeyringRecord` and `SharingRecord` in `tracker-crypto`; table
 `sync_keyring`.
+
+**Keyring generation** *(device removal)*. A number that names one keyring
+key. Generation 0 is the key from the recovery phrase. After a lost device
+is removed, the account starts the next generation with a random key, which
+reaches each live device in a **key delivery** and a later device with the
+phrase through a **recovery copy**. See
+[encryption specification](sync-encryption.md#keyring-generations).
 
 **Kept envelope** *(sharing)*. The exact envelope of an op in a shared
 project, which a device keeps after pulling or pushing it, since its signature

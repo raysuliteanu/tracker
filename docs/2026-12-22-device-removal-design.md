@@ -2,6 +2,8 @@
 
 **Status:** the owner accepted [ADR 0020](adr/0020-account-signed-device-list-and-rekey.md) on 2026-12-23, which settles decisions 1, 2, 4 and 5 of section 10. The owner decided 3, 7, 8 and 9 on the same day. Decision 6 was decided on the same day too, so none is open. Nothing here is built. Tracked as TRK-271.
 
+**Specification:** proposed 2026-12-23 (TRK-291), in the [encryption specification](sync-encryption.md#removing-a-device) and the [wire protocol](sync-wire-protocol.md#removing-a-device). Where it and this design differ, the specification is the later text. It differs in four places: the cut (section 5.3) and the retirement record, by [ADR 0021](adr/0021-the-stream-owner-cuts-a-removed-device.md), which is proposed; the key change, which is its own list record and not part of the removal record, so that a device removed with Stage 1 alone can have its keys changed later; key deliveries and device encryption keys, which are keyring records and not relay objects (sections 5.1, 5.4 and 5.7); and the device label, which is left out of the list, with the name kept in the keyring (decision 7).
+
 **Inputs:** the [Phase 2 design](2026-12-21-sharing-phase-2-design.md) (section 9 split this out; its decisions stand), the [encryption specification](sync-encryption.md), the [wire protocol](sync-wire-protocol.md), ADRs 0004, 0005, 0016 and 0017, the tie-break limit of TRK-247, and device pairing in the [simple sync proposal](simple-sync-proposal.md) (Part 4) and the [guided setup proposal](2026-12-22-guided-setup-design.md) (B.6).
 
 ## 1. Intent

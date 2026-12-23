@@ -3,6 +3,7 @@
 - Status: accepted (owner, 2026-12-23)
 - Date: 2026-12-22
 - Deciders: Tracker owner and implementation agent
+- Amended by: [0021](0021-the-stream-owner-cuts-a-removed-device.md) (proposed), for decision 3
 
 ## Context
 

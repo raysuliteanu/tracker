@@ -729,3 +729,217 @@ a valid, an invalid and a conflicting record; mailbox posts by a stranger,
 replacement and deletion; repair in each order after losing an account, a
 roster and stream entries; and the database dump of a shared scenario
 containing no task, project or display-name plaintext (AC-27).
+
+## Removing a device
+
+Status: **proposed 2026-12-23. Not accepted, and not built.** It adds objects
+and routes for the
+[encryption specification's section](sync-encryption.md#removing-a-device),
+which has the byte frames, the client's checks and the two stages. Nothing
+above changes until it is accepted. A relay that does not keep device lists
+answers these routes with `404 not_found`, and a client finds out first from
+`Info`.
+
+The relay verifies device list entries with the encoders in `tracker-proto`,
+as it verifies roster entries. It still holds no encryption private key and
+no content key.
+
+### Objects for device removal
+
+`Info` gains `device_list` (boolean) for Stage 1 and `rekey` (boolean) for
+Stage 2. A client treats an absent field as `false`. It refuses to remove a
+device on a relay without `device_list`, and to change the keys on one
+without `rekey`, before any request. The limit on a device manifest and on a
+device cut manifest is `max_cut_digests`.
+
+| Object | JSON fields |
+| --- | --- |
+| `DeviceListEntry` | `v`, `account` (32), `index` (positive sequence), `prev` (32), `record` (1 to 256), `sig` (64) |
+| `DeviceListPush` | `entry` (`DeviceListEntry`), `if_head` |
+| `DeviceListPull` | `head`, `entries` (array of `DeviceListEntry`) |
+| `DeviceManifest` | `v`, `account` (32), `device` (16), `digests` (array of 32-byte values, ascending, no repeats, at most `max_cut_digests`) |
+| `DeviceCutManifest` | `v`, `owner` (32), `stream` (32), `account` (32), `device` (16), `digests` (as above) |
+| `DigestPage` | `count` (the manifest's number of digests), `digests` (array of 32-byte values), `next_after` (the number returned so far, or `null` at the end) |
+
+Both sides reject unknown fields in `DeviceListEntry`, `DeviceManifest` and
+`DeviceCutManifest`. The existing object `DeviceList`, from `GET /v1/devices`,
+is the relay's table of enrolled devices. It is not the device list of this
+section, and it does not change.
+
+Stage 2 adds two optional fields to `KeyBundle`, present together or not at
+all: `generation` (positive integer) and `replace_sig` (64).
+
+### Routes for device removal
+
+| Method and path | Request → success response | Authorization |
+| --- | --- | --- |
+| `GET /v1/device-list?after=N&limit=N` | → `200 DeviceListPull`, as a roster pull | Bearer of any enrolled device of the account, including one that is removed, retired or not on the list |
+| `POST /v1/device-list` | `DeviceListPush` → `200 DeviceListEntry` | Bearer of an enrolled device of the account that is not removed or retired |
+| `GET /v1/accounts/{account}/device-list?after=N&limit=N` | → `200 DeviceListPull` | As for a [device lookup](#access-after-a-removal) of that account |
+| `POST /v1/accounts/{account}/device-list` | `DeviceListPush` → `200 DeviceListEntry` | The same accounts. The entry proves itself, which lets a co-member return entries a restored relay lost |
+| `PUT /v1/device-list/manifests/{device}` | `DeviceManifest` → `200 {}` | Bearer of a live device of the account |
+| `GET /v1/device-list/manifests/{device}?after=N&limit=N` | → `200 DigestPage` | Bearer of a live device of the account |
+| `PUT /v1/accounts/{owner}/streams/{id}/device-cuts/{account}/{device}` | `DeviceCutManifest` → `200 {}` | Bearer of `owner`; or of a current member, once the roster holds the `05` |
+| `GET /v1/accounts/{owner}/streams/{id}/device-cuts/{account}/{device}?after=N&limit=N` | → `200 DigestPage` | Bearer of a current member |
+
+Paging of a manifest is that of a [cut manifest](#cut-manifests).
+
+### What the relay refuses a device
+
+For an account that has a device list, every route but the two below needs a
+bearer of a **live** device. To any other device of the account the answer is
+`403 device_removed` when the list removed or retired it, and
+`403 device_not_listed` when the list does not hold it. A client never acts
+on these codes alone: it reads the list and verifies it.
+
+- `GET /v1/device-list` answers every enrolled device of the account, so a
+  removed device can verify its removal and a device that joined can find the
+  head.
+- `POST /v1/device-list` answers a device that is not on the list, so that it
+  can append its own entry.
+
+A session is still issued to any enrolled device. For an account with no
+list, nothing changes.
+
+### Device list checks
+
+On `POST`, in one transaction: if the entry is byte-identical to the stored
+one at its index, return it and change nothing. Otherwise require
+`entry.account` to equal the account; `if_head` to equal the current head,
+else `409 head_changed`; `index == head + 1`; `prev` to be the hash of the
+stored head entry, or zero at index 1; a signature that verifies under the
+key the record's type names; and the record's conditions from the
+[encryption specification](sync-encryption.md#the-device-list). An unknown
+record type, a `04` on a relay without `rekey`, and a version other than 1
+are `400 unsupported_version`; every other failure is `400 invalid_request`.
+Entries are never deleted or replaced, and they count against the account's
+stored bytes.
+
+- **`01`** enrolls the device if the relay does not know it, with the key the
+  record gives. A device ID bound to another key, and a key enrolled under
+  another account, are `409 identity_conflict`.
+- **`02`** needs a stored device manifest whose count and hash equal the
+  record's, and every envelope whose `device` is that device, in every stream
+  the account owns, must be in it. Otherwise the answer is `409 head_changed`:
+  the device puts the manifest, or pulls and builds it again. In the same
+  transaction the relay ends the device's sessions.
+- **`03`** ends the device's sessions in the same transaction.
+- **`04`** raises the account's keyring generation.
+
+### Manifests
+
+A device manifest is stored under `(account, device)`. Before the list holds
+the `02` for that device, a later put replaces it. Once the `02` is stored it
+is immutable: a put must equal the record's count and hash, which lets a
+device of the account return one that a restored relay lost. A device cut
+manifest is stored under `(owner, stream, account, device)` and follows the
+rules of a [cut manifest](#cut-manifests), with the roster's `05` in place of
+the `04`. Form, order, the limit and the errors are those of a cut manifest.
+
+### Push checks
+
+**A stream the account owns.** The relay verifies an envelope's signature
+with the key the device list gives the device. If the list removed that
+device, the envelope is accepted only if its digest is in the device
+manifest; otherwise `403 invalid_envelope`. This holds for the keyring, for
+a project that is not shared, and for the account's own shared projects. So
+between a removal and the owner's device cut, a shared project that the
+removing account owns already takes nothing new that the removed device
+signed.
+
+**A shared stream.** In [shared project streams](#shared-project-streams),
+"an enrolled device of some account the roster has listed" becomes, for an
+account with a device list, a device that its list has added, whatever its
+state now. An account for which the roster holds a `05` for that device
+counts only if the cut's manifest holds the envelope's digest. If no account
+counts, the answer is `403 invalid_envelope`. A removal in a member's own
+list changes nothing here until the roster holds the `05`.
+
+**The keyring, Stage 2.** A keyring envelope's `key_epoch` is at most the
+account's keyring generation, and at least the `key_epoch` of the keyring's
+head entry; otherwise `403 invalid_envelope`. Repair appends records in
+their first order, so it meets both.
+
+### Roster checks for device removal
+
+On `POST`, in addition to the checks above:
+
+- A `05` names the owner or an account the roster has listed, and the roster
+  holds none for that account and device. A device cut manifest must be
+  stored whose count and hash equal the record's, and every envelope in the
+  stream whose `device` is that device, and whose signature verifies under
+  the key that the account's list gives it, must be in it. Otherwise the
+  answer is `409 head_changed`. The relay checks this in the transaction that
+  appends the record.
+- A `06` (Stage 2) names the owner or a current member, a `new_epoch` of the
+  roster epoch + 1, and a generation of at least 1 and above that of any
+  earlier `06` for the account. The relay raises the roster epoch and closes
+  the epoch below, as for a `03`, and changes no membership. From then on
+  [epoch checks on a push](#epoch-checks-on-a-push) apply to it as to an
+  epoch that a removal closed.
+
+A [key update](#key-updates) post is unchanged: its `epoch` is not above the
+roster epoch + 1.
+
+### Key bundles, Stage 2
+
+A bundle with no `generation` has generation 0. For one that carries a
+generation, also verify `replace_sig` under the account key. A put:
+
+| The bundle put | Result |
+| --- | --- |
+| Has a higher generation than the stored one | Stored in its place; `200` with it |
+| Has the stored one's generation | As [before](#key-bundles): it may extend the stored one |
+| Has a lower generation | Nothing changes; `200` with the stored one |
+
+### Repair with device lists
+
+Before the other steps of [repair](#relay-restore-and-repair), after the
+device and the account are registered again:
+
+- **The account's own list** goes back in order, unchanged, with the
+  compare-and-append condition. Before each `02`, the device puts the device
+  manifest it verified. A relay entry that differs from a verified one stops
+  the repair.
+- **The keyring** follows. Each record is sealed again with the key of its
+  own generation, in its first order.
+- **Other accounts' lists.** A device returns the entries it has verified of
+  the lists of people it shares with, up to the first `02`: that one needs a
+  manifest that only its account holds, so it waits for that account's own
+  repair.
+- **Rosters.** Before each `05`, the owner's device puts the device cut
+  manifest it verified, as it does before a `04`. Once the roster is back,
+  any current member that holds a verified device cut manifest the relay
+  lacks puts it, before pushing envelopes.
+
+Until a device of the account has repaired, a relay that lost a removal
+serves the removed device again. Clients go on refusing what it signs, since
+they hold the list.
+
+One limit is the same as for a roster. If a new device joins a restored
+relay before any existing device has repaired, it can append an entry where
+the relay lost one. An existing device then finds an entry that differs from
+the one it verified, and stops. So after a relay restore, run repair on an
+existing device before joining a new one.
+
+### Limits and tests for device removal
+
+Bound a device list entry and both manifests before parsing. Limit device
+list appends and manifest puts per account. The defaults go in
+[self-hosting](self-hosting.md#settings) when this is built.
+
+Add to the acceptance tests: every new route called by a live, a removed, a
+retired and an unlisted device of the account, by a co-member, by a
+non-member and without a bearer; `Info` without `device_list` and without
+`rekey`; each list record with each condition broken, a replayed entry and a
+race; a `02` with no manifest, with one whose hash or count differs, and
+while a stream holds an envelope it lacks; a manifest replaced before the
+`02` and refused after it; every other route refused to a removed, a retired
+and an unlisted device; a push of a removed device's envelope into each kind
+of stream, listed and not listed, before and after the `05`; a `05` and a
+`06` with each condition broken; a keyring push at a generation that is too
+high and one that goes down; a key bundle of a higher, the same and a lower
+generation, and one with a wrong signature; repair in each order after
+losing a device list, a manifest and a device cut; and the database dump of
+a scenario with a removal and a key change containing no plaintext and no
+device name (AC-27).

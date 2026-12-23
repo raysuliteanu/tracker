@@ -1052,3 +1052,625 @@ Add to the tests above:
   device ID from different signers.
 - **Repair:** a shared project repaired by the owner and by a member in either
   order; a displaced op.
+
+## Removing a device
+
+Status: **proposed 2026-12-23. Not accepted, and not built.** It specifies
+the [device removal design](2026-12-22-device-removal-design.md) under
+[ADR 0020](adr/0020-account-signed-device-list-and-rekey.md), with the
+manifest of [ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md)
+and the change that [ADR 0021](adr/0021-the-stream-owner-cuts-a-removed-device.md)
+proposes. The [wire protocol](sync-wire-protocol.md#removing-a-device) has the
+objects and routes. Nothing above changes until this is accepted;
+[changes to earlier sections](#changes-to-earlier-sections) lists the rules it
+then replaces.
+
+It has two stages, which can be accepted, built and released apart:
+
+- **Stage 1** removes a device: it can no longer sync, and every device agrees
+  on which of its changes count. The device still holds the keys it had.
+- **Stage 2** changes those keys, so nothing written later can be read with
+  them.
+
+The promise is forward-looking only, as for removing a member: a removed
+device keeps what it had. Nothing here protects against someone who has the
+recovery phrase.
+
+Two words are used exactly. An account **removes** one of its devices, which
+needs the recovery phrase. A device **retires** itself, which does not.
+
+### The device list
+
+An account has one device list on the relay. Its entries are public signed
+frames with indexes from 1, chained like a [roster](#roster):
+
+```
+entry = "tracker/v1/device-list-entry" || sync_account_id[32] || index_be[8]
+        || prev[32] || record_len_be[2] || record
+sig   = Ed25519(key of the record's type, entry)
+prev  = SHA256(previous entry || previous sig), or 32 zero bytes at index 1
+```
+
+`record` is `type[1] || body`, at most 256 bytes:
+
+| Type | Signed by | Body | Meaning and conditions |
+| --- | --- | --- | --- |
+| `01` | The account key | `device_id[16] \|\| device_key[32] \|\| time_be[8]` | Add a device. Neither the ID nor the key is in an earlier record. Entry 1 is an `01`. |
+| `02` | The account key | `device_id[16] \|\| time_be[8] \|\| count_be[8] \|\| manifest_hash[32]` | Remove a device ([the device manifest](#the-device-manifest)). The list holds its `01` and no earlier `02` for it. A `03` for it may come before. |
+| `03` | The device, with the key of its `01` | `device_id[16] \|\| time_be[8]` | The device retires itself. The list holds its `01` and no earlier `02` or `03` for it. |
+| `04` | The account key | `generation_be[4] \|\| key_check[32] \|\| time_be[8]` | Stage 2: a new [keyring generation](#keyring-generations). `generation` is the last one + 1, and the first is 1. |
+
+`time` is the signer's clock in seconds since 1970, shown to the person. No
+rule depends on it. The list holds no name: [device names](#device-names) are
+in the keyring.
+
+A device on the list is in one of three states. It is **live** from its `01`
+until a `02` or `03` names it, then **retired** or **removed**; a `02` after a
+`03` makes it removed.
+
+A client accepts an entry only if all of these hold: the frame's account is
+the one being read; the index is the next one; `prev` matches; the signature
+verifies under the key the type names; and the record meets its conditions.
+The account key is the pinned one on the account's own devices, and for
+another account the key that the roster gives. A failure is a relay fault: on
+the account's own list it stops sync, and on another account's list it stops
+the reading of that list. A client stores the verified entries with their
+signatures and rejects a head below the one it has verified. A list that a
+client has verified entries of and that the relay reports missing is a relay
+fault.
+
+An unknown record type is never skipped. On the account's own list it stops
+sync with a report that an upgrade is needed. On another account's list it
+stops the reading of that list, with the same report. A Stage 1 client
+verifies a `04` and reads on; on its own account's list it then stops with
+that report, since it cannot read the next generation.
+
+Only an account with a list can remove a device. **For an account with no
+list, every rule before this section holds unchanged.**
+
+### Which devices sign
+
+For an account that has a device list, a device certificate alone no longer
+counts:
+
+| The device | What it signs |
+| --- | --- |
+| Is live | Everything, as before |
+| Is retired | Everything it signed, as before: no cut is made ([retiring](#retiring-a-device)). The relay takes nothing new from it |
+| Is removed | In the account's own streams, the envelopes its [device manifest](#the-device-manifest) lists. In a shared project, as the roster says ([device cuts](#device-cuts-in-shared-projects)) |
+| Is not on the list | Nothing |
+
+### Enrollment with a device list
+
+- **Creating an account** appends entry 1 for the first device, while the
+  account seed is in memory.
+- **Joining** registers the device as before. Then, still holding the seed, it
+  reads the list, appends its own `01` with the compare-and-append condition,
+  and on a lost race reads and signs again. It saves the intent first. If it
+  stops before the `01` is stored, the device is enrolled and not on the list:
+  the relay serves it the device list and nothing else, the device says so,
+  and joining again with the phrase finishes it under the same device ID.
+- **An account with no list** gets one from the first device that holds the
+  seed with this version: a device that joins, or one that runs the removal
+  command. It appends an `01` for every device the relay lists whose
+  certificate verifies, in ascending order of device ID, itself among them. A
+  device that the relay left out is then not on the list. It finds itself
+  refused, reports it, and is added by joining again with the phrase.
+
+Devices that do not hold the seed never write an `01`. So an account that
+only ever uses old devices keeps working, with no list.
+
+### Device names
+
+The relay must not learn a device's name. Names are in the keyring:
+
+| Type | Body | Meaning |
+| --- | --- | --- |
+| `09` | `device_id[16] \|\| name_len[1] \|\| name` | The person's name for a device: valid UTF-8 of 1 to 64 bytes with no control characters. The latest in keyring order decides. |
+
+A device writes one for itself when it enrolls, the host name by default, and
+any device of the account may write one for another. A device with no name is
+shown by the start of its ID. A front end escapes names when it prints them.
+
+### The device manifest
+
+```
+manifest      = count * envelope_digest, in ascending byte order, no repeats
+manifest_hash = SHA256("tracker/v1/device-manifest" || sync_account_id[32]
+                       || device_id[16] || count_be[8] || manifest)
+```
+
+`envelope_digest` is that of [the cut manifest](#the-cut-manifest). The
+manifest holds the digest of every envelope whose `device` is the removed
+device, in the streams the account owns: its keyring stream and every project
+stream under its account, shared or not. `count` may be 0. It holds nothing
+about projects that other people own. The manifest is an object on the relay
+that only the account's devices read.
+
+So that a manifest can be built without reading every stream again, a device
+records the signing device and the digest of each entry it commits or pushes.
+For entries from an earlier version it reads the stream once from sequence 0.
+
+A device that verifies a `02` fetches the manifest and checks its length,
+order, absence of repeats and `manifest_hash`, and stores it with the list. A
+manifest that fails is a relay fault.
+
+### The removal command
+
+`tracker sync devices remove <device>`, on a live device of the account, with
+the recovery phrase from a hidden prompt or `--phrase-stdin`. The relay must
+report that it keeps device lists, and a manifest of the needed size must be
+within its limit; otherwise the command changes nothing. A device does not
+remove itself this way; it [retires](#retiring-a-device).
+
+1. Sync the device list, the keyring, every stream the account owns and the
+   rosters. If the account has no list, create it
+   ([enrollment](#enrollment-with-a-device-list)).
+2. Build the device manifest from what the device recorded and keeps, and
+   upload it.
+3. Append record `02`. If the relay answers that a stream holds an envelope
+   the manifest lacks, pull and build again.
+4. Unless `--keep-keys` was given, [change the keys](#changing-the-keys)
+   (Stage 2).
+
+Nothing takes effect before step 3, so a removal that stops earlier is
+started again. The relay ends the device's sessions when it stores the `02`.
+What follows in shared projects needs no phrase, and any live device does it
+at its next sync ([device cuts](#device-cuts-in-shared-projects)).
+
+Changes that the removed device had not sent are lost.
+
+Running the command for a device that is already removed changes the keys, if
+they were kept. This is also how an account that removed a device with
+Stage 1 alone changes its keys once Stage 2 exists.
+
+When the person has no other device, they first join a new one with the
+phrase and then remove the lost one from it. `tracker setup` offers the two
+steps as one flow.
+
+### Retiring a device
+
+`tracker sync devices retire`, on the device itself, with no phrase. It syncs,
+which sends what it had not sent, and appends record `03`, signed with its own
+key. The relay ends its sessions and refuses it from then on. The device
+turns sync off and keeps its store. If the account has no device list yet,
+the command changes nothing and says that a list must be created first, which
+needs the phrase once.
+
+A retirement makes no cut. A cut signed only by the device would let a stolen
+device, with the relay's help, drop what it had written from every other
+device. So other devices go on accepting what a retired device signed. The
+person who is not sure that it was wiped removes it as well, which the list
+allows.
+
+### What the account's own devices accept
+
+For the keyring and for a project stream the account owns, an envelope signed
+by a device of the account:
+
+| The signing device | Verdict |
+| --- | --- |
+| Is live or retired | As before |
+| Is removed, and its manifest is verified | Accepted if the envelope's digest is in the manifest. Otherwise authentic and not applicable |
+| Is removed, and the device has no verified manifest for it | Wait. After one refresh the stream stalls at this envelope and the removal is reported as not yet readable |
+| Is not on the list, after one refresh of the list | Not authentic: a relay fault |
+
+For a shared project that the account owns, the next section's rule applies
+as well.
+
+A keyring envelope that fails this way is kept as a rejected record, its
+record is not applied, and the cursor advances. It is not a keyring error.
+
+When a device verifies a `02`, it checks again every envelope of that device
+that it applied earlier. One whose digest the manifest lacks becomes a
+rejected record, its op leaves the log as a cut-rejected op does, and the
+device rebuilds the view. An honest relay never causes this.
+
+### Device cuts in shared projects
+
+In a shared project the roster decides, for every device of every account on
+it. One roster record is added, signed by an owner's device like the others:
+
+| Type | Body | Meaning and conditions |
+| --- | --- | --- |
+| `05` | `account_id[32] \|\| device_id[16] \|\| count_be[8] \|\| manifest_hash[32]` | The **device cut**: it lists the envelopes that one removed device signed in this project. The account is the owner or one the roster has listed, and the roster holds no earlier `05` for that account and device. The roster epoch does not change. Like every record but a `04`, it is refused while a closed epoch has no cut. |
+
+```
+manifest_hash = SHA256("tracker/v1/device-cut-manifest" || owner_account[32]
+                       || project_stream[32] || account_id[32]
+                       || device_id[16] || count_be[8] || manifest)
+```
+
+The manifest holds the digest of every envelope in the project stream, of any
+key epoch, whose `device` is that device and whose signature verifies under
+the key that the account's list gives it. It is a public object on the relay,
+like a cut manifest, and is checked and stored the same way.
+
+**Who writes it.** At each sync, and right after it creates a roster or adds
+a member, an owner's device reads the device lists of the owner and of every
+current member. For each removed device that the roster holds no `05` for, it
+pulls the stream to its head, builds the manifest from the envelopes it keeps
+and the stream, uploads it, and appends the `05`. If the relay answers that
+the stream holds an envelope the manifest lacks, it pulls and builds again.
+For a device of the owner's own account, the manifest lists only envelopes
+that the account's device manifest lists. No phrase is needed, and two
+devices that do it at once are settled by the compare-and-append condition.
+
+**[Authorship](#authorship) rule 1 becomes:**
+
+1. **Signer.** A roster account with a device list *has* a device when its
+   list holds an `01` for it; one with no list has the devices that it
+   certifies, as before. Collect every roster account that has a device with
+   the envelope's `device` ID whose key verifies the signature. Read the
+   account's list, or ask for the certificate, and cache by account and
+   device ID. If no account has such a device, refresh the roster and those
+   lists once and try again; if there is still none, the envelope is not
+   authentic.
+
+   An account **qualifies** unless the roster holds a `05` for it and that
+   device and the cut's manifest lacks the envelope. While the device has no
+   verified manifest for that `05`, the envelope waits.
+
+   If exactly one account qualifies, it is the signer. If none does, or
+   several do, the envelope has no signer: it is authentic and not
+   applicable.
+
+So until the owner's device has written the `05`, a removed device of a
+member still signs in that project, if the relay or a current member helps
+it. An honest relay does not: it refuses the removed device everything. This
+is the same wait as for a new key in a project that someone else owns.
+
+**A device key on two lists.** The tie-break by the op's actor is withdrawn.
+A device key that two roster accounts list signs for neither of them. This
+needs the two people to act together and the relay to accept one key under
+two accounts, which it refuses. It ends for later envelopes when one of the
+two removes the device and the owner's device writes the `05`. Envelopes that
+the cut lists stay without a signer for as long as the other account lists
+the key.
+
+**Judging again.** A device judges again the envelopes of one signing device
+that it has applied or rejected when it verifies a `05` for that device, or a
+list entry that gives a second roster account that device key. A verdict that
+changes is applied as after a [cut](#what-devices-accept): the record is
+rejected or applied, and the view rebuilt.
+
+For a member's device, every verdict still depends only on the envelope, the
+confirmed keys, the roster with its manifests, and the lists' `01` records. A
+list's `02` or `03` changes no verdict there; only the roster does. The
+owner's own devices also apply their account's device manifest to the
+owner's projects. An honest relay enforces that manifest for those streams,
+so members are served nothing that the owner's devices reject, and the `05`
+makes the two agree whatever the relay does.
+
+### The removed device
+
+A device that verifies a `02` naming itself marks itself **removed**: it stops
+syncing, keeps its store, and warns once, `this device was removed from your
+account on <date>; its tasks stay here and no longer sync`. The relay keeps
+serving it its own account's device list, so it can verify this. Joining
+again with the phrase enrolls it as a new device, with a new device ID and
+key.
+
+In a project that someone else owns, the person's other devices show that the
+project waits for its owner's device until the roster holds the `05`.
+
+### Stage 2: changing the keys
+
+Everything from here to [changes to earlier sections](#changes-to-earlier-sections)
+is Stage 2.
+
+A device holds the keyring key, and through the keyring every content key and
+the account encryption seed. Changing the keys replaces each of those for
+what is written from then on:
+
+| Key | What happens |
+| --- | --- |
+| Keyring key | A new random key for the next [generation](#keyring-generations) |
+| Account encryption key | A new seed, and a key bundle of a new [generation](#the-key-bundle-after-a-key-change) |
+| Content keys of the account's own projects that are not shared | The next epoch for each |
+| Content keys of shared projects, the account's own and other people's | The project's owner [raises the epoch](#raising-the-epoch-of-a-shared-project) |
+| Op-ID key | Not changed: that would change the wire ID of every op. New ops have random raw IDs, so the key tells a removed device nothing about them |
+| Device signing keys | Not changed: each device has its own |
+
+#### Device encryption key
+
+Each device has an encryption key pair of its own, so that a key can be
+sealed to one device. It generates a random `device_kem_seed[32]`, keeps it
+with its device seed in the secret store, and never writes it to the keyring
+or sends it anywhere. It publishes the public key in the keyring at its first
+sync with this version:
+
+| Type | Body | Meaning |
+| --- | --- | --- |
+| `0A` | `device_id[16] \|\| alg[1] \|\| kem_public \|\| sig[64]` | A device's encryption key; `kem_public` is 1216 bytes for `alg` `01`. `sig` is `Ed25519(device_seed, "tracker/v1/device-kem" \|\| sync_account_id[32] \|\| device_id[16] \|\| alg[1] \|\| kem_public)`, and must verify under the key of the device's `01`. The first valid record for a device and `alg` decides; a later one that differs is ignored and reported. |
+
+The signature is inside the record because repair seals keyring records again
+under another device's envelope signature.
+
+#### Keyring generations
+
+```
+generation 0   keyring_key, from the phrase, as above
+generation g   keyring_key_g = 32 random bytes, for g >= 1
+key_check    = SHA256("tracker/v1/keyring-key-check" || sync_account_id[32]
+                      || generation_be[4] || keyring_key_g[32])
+recovery_key = HKDF-Expand(root, "tracker/v1/keyring-recovery", 32)
+```
+
+A keyring envelope's `key_epoch` is its generation, and its key is that
+generation's key. The **account's generation** is the highest that a verified
+`04` of its device list names, and 0 with none.
+
+- A device writes keyring records at the account's generation, and only with
+  a key that matches that `04`'s `key_check`.
+- Generations never decrease in keyring order. An envelope whose generation
+  is below that of an earlier envelope is kept as a rejected record, and its
+  record is not applied. The keyring's conditional append makes this safe for
+  honest devices: a device that has not yet seen the new generation loses the
+  append, pulls, and finds it.
+- An envelope of a generation above the account's, after one refresh of the
+  list, waits: the keyring stalls there and it is reported.
+- A device keeps the key of every generation, so history stays readable.
+
+`recovery_key` comes from the phrase and is never stored. Devices do not hold
+it, so a removed device does not either. For the test phrase of the
+[derivation vector](#derivation-vector) it is
+`5206bd43808ed474f77693c195c1a1d12e3c234e324252c1ecfcf01c3ffd72f4`.
+
+A new generation's key reaches devices in two keyring records, written at the
+generation before it:
+
+```
+(kem_ct, ss) = XWing.Encaps(kem_public of the device's 0A)
+header   = sync_account_id[32] || device_id[16] || generation_be[4]
+           || alg[1] || kem_key[32]
+prk      = HKDF-Extract(salt = "tracker/v1/keyring-delivery", IKM = ss)
+key      = HKDF-Expand(prk, "tracker/v1/keyring-delivery-aead" || header, 32)
+aad      = "tracker/v1/keyring-delivery-aad" || header || kem_ct
+sealed   = nonce[24] || XChaCha20Poly1305.Seal(key, nonce, plaintext, aad)
+
+recovery = nonce[24] || XChaCha20Poly1305.Seal(recovery_key, nonce, plaintext,
+             "tracker/v1/keyring-recovery-aad" || sync_account_id[32]
+             || generation_be[4])
+
+plaintext = 01 || generation_be[4] || keyring_key_g[32]
+```
+
+| Type | Body | Meaning |
+| --- | --- | --- |
+| `0B` | `generation_be[4] \|\| device_id[16] \|\| alg[1] \|\| kem_key[32] \|\| kem_ct_len_be[2] \|\| kem_ct \|\| sealed` | A **key delivery**: the key of `generation`, sealed to one device. `kem_key` is `SHA256(kem_public)`. |
+| `0C` | `generation_be[4] \|\| recovery` | The **recovery copy**: the key of `generation`, sealed under `recovery_key`. |
+
+Neither is signed. A key counts only if it matches the `key_check` of the
+`04` for its generation, which the account key signed. A delivery or copy
+that opens to another key, as one left by an attempt that stopped, is
+ignored. Both are written at the earlier generation so that a device which
+lacks the new key can read them; the removed device can read them too, and
+can open neither.
+
+A device that reaches the first envelope of a generation without a delivery
+that opens to the right key stops syncing and reports that it needs the
+recovery phrase. `tracker sync repair` then asks for the phrase and opens the
+recovery copies.
+
+#### Changing the keys
+
+Step 4 of [the removal command](#the-removal-command). The account seed and
+`recovery_key` are in memory, from the phrase. The relay must report that it
+accepts keyring generations.
+
+1. Every live device on the list must have a valid `0A` in the keyring. If
+   one has none, stop before anything is written and name it: it must be
+   upgraded, or removed too.
+2. Make a random key for the next generation. Append, with the conditional
+   append, a `0C` for it and a `0B` for every live device, this one included.
+3. Append list record `04` with the generation and the key's `key_check`.
+4. At the new generation, append a new account encryption seed (type `03`),
+   and publish the key bundle of that generation.
+
+Deliveries come before the `04`, so no device sees a new generation without
+its key waiting. An attempt that stops before step 3 leaves records that are
+ignored, and the next attempt makes a new key. One that stops after step 3 is
+finished by running the command again, which needs the phrase for step 4.
+
+The rest needs no phrase, and any live device does it at its next sync:
+
+- **The account's own projects that are not shared.** For each one whose
+  latest content key is in a keyring envelope of a generation below the
+  account's, append the next epoch's key
+  ([project keys and epochs](#project-keys-and-epochs)).
+- **Shared projects.** As the next section says.
+
+Both rules go by the generation of the envelope that holds a key, not by
+time. So a key that a device wrote at the old generation just before it saw
+the new one is replaced as well.
+
+#### The key bundle after a key change
+
+Keyring type `03` changes: an account may hold one seed for each `alg` in
+each keyring generation. The seed in the highest generation is current, and
+earlier ones are kept to open what was sealed to them. A second `03` of the
+same `alg` in the same generation that differs is still a keyring error.
+
+A bundle has a **generation**, 0 when it carries none. A bundle of generation
+1 or more carries that number and the account key's signature over its keys:
+
+```
+replace     = "tracker/v1/key-bundle-generation" || sync_account_id[32]
+              || person_id[16] || generation_be[4] || key_count[1]
+              || key_count * (alg[1] || kem_key[32])
+replace_sig = Ed25519(account_seed, replace)
+```
+
+with `kem_key = SHA256(kem_public)` for each key, in the bundle's order. The
+generation is the keyring generation in which its seeds were written.
+
+- To accept such a bundle, also verify `replace_sig` under `account_key`.
+- "A bundle only grows" holds within one generation. A bundle of a higher
+  generation **replaces** the stored one, whatever its keys. A client that
+  has verified a bundle treats one of a lower generation as a relay fault.
+- A sender seals to the bundle of the highest generation it has verified.
+- A recipient opens a key update with the seed that its `kem_key` names. An
+  invitation names no key, so it tries its seeds for that `alg`, newest
+  first.
+
+This is the one exception to "no key is changed or removed", and only the
+account key can make it.
+
+#### Raising the epoch of a shared project
+
+A roster record is added that raises the key epoch and removes nobody:
+
+| Type | Body | Meaning and conditions |
+| --- | --- | --- |
+| `06` | `new_epoch_be[4] \|\| account_id[32] \|\| generation_be[4]` | **Raise** the epoch because an account changed its keys. `new_epoch` is the roster epoch + 1 and becomes the roster epoch. The account is the owner or a current member. `generation` is at least 1 and above that of any earlier `06` for the account. |
+
+A `06` closes the epoch below `new_epoch` exactly as a `03` does: the only
+record accepted next is that epoch's `04`, and
+[what devices accept](#what-devices-accept) applies unchanged. No membership
+range changes.
+
+At each sync, an owner's device looks at the owner and at every current
+member. It raises the epoch for an account when all of these hold:
+
+- the account's verified list names a generation above that of the roster's
+  last `06` for it, or above 0 with none;
+- for a member, the member's verified key bundle has that generation or a
+  higher one, so the new key is not sealed to the key that changed. Until the
+  bundle is there, the owner's device waits;
+- no removal or raise is in progress.
+
+It then follows steps 1 to 5 of [removing](#removing) with three
+differences. It appends keyring type `0D`, not `08`. It seals the key to
+every current member. It appends record `06`, not `03`. There is no step 6.
+One raise answers one account; with several waiting it does them one after
+another.
+
+| Type | Body | Meaning |
+| --- | --- | --- |
+| `0D` | `project_id[16] \|\| new_epoch_be[4]` | A raise the owner has begun in this account's own project: the content key of `new_epoch` goes to every current member. |
+
+The first `08` or `0D` in keyring order for a project and epoch decides what
+that epoch's key is for. A removal is refused while the first record is a
+`0D`, and a raise waits while it is an `08`, until the one that began is
+finished. Otherwise a key sent to every member could be used for a removal.
+
+A [key update](#key-updates) is applied when the roster holds a `03` or a
+`06` whose `new_epoch` is its epoch.
+
+For a project that someone else owns, the new key therefore waits for one of
+the owner's devices to sync. Until then changes there are sealed with a key
+the removed device holds. The removal command and `tracker sync status` list
+those projects.
+
+#### A device that joins after a key change
+
+It derives the generation 0 key and `recovery_key` from the phrase, and
+verifies the device list. Reading the keyring in order, before the first
+envelope of each generation it opens the recovery copies for that generation
+and takes the key that matches the `key_check`. If none matches, the keyring
+cannot be read past that point, and it reports that. It then forgets
+`recovery_key`, as it forgets the root, and publishes its own `0A`.
+
+### Changes to earlier sections
+
+When this is accepted, these earlier statements change, and each gets a
+pointer here:
+
+- [Threat model](#threat-model): "M2 does not implement device removal".
+- [Envelope and record types](#envelope-and-record-types): the check of the
+  signing device; "epoch 0" for the keyring; the keyring type table.
+- [Local secret handling and recovery](#local-secret-handling-and-recovery):
+  "v1 cannot revoke access" stays true for a leaked phrase only; the stored
+  secrets gain `device_kem_seed`; enrollment gains the list entry.
+- [Account encryption key and key bundle](#account-encryption-key-and-key-bundle):
+  one seed per `alg`; "a bundle only grows"; "no key is changed or removed".
+- [Roster](#roster): record types `05` and `06`; what closes an epoch.
+- [Authorship](#authorship): rule 1 and its tie-break; the known limit about
+  a device key certified by two accounts.
+- [Key updates](#key-updates): step 4 names `03` or `06`.
+- [Removing](#removing): the `08` rule also counts `0D`.
+
+### Threat model additions for device removal
+
+| Threat | Stage 1 | With Stage 2 |
+| --- | --- | --- |
+| The removed device syncs | Prevented: the relay refuses it | Same |
+| Its holder, with the relay's help or a copy of the relay's data, reads changes written after the removal | **Not prevented:** it holds the keys | Prevented in the account's own projects that are not shared once a device has synced; in a shared project once its owner's device has raised the epoch |
+| Its holder opens an invitation or key update sent later | Possible with the relay's help | Prevented once the sender has the new key bundle |
+| Its holder, with the relay's help, writes as the device in the account's own streams | Rejected on every device of the account that has the list: the manifest lacks it | Same |
+| The same, in a shared project | Accepted until the owner's device writes the device cut, then rejected on every device | Same, and after the raise it cannot seal at the new epoch |
+| A current member pushes envelopes that the removed device signs | As the row above. It is no more than that member could write, but it carries the other person's name | Same |
+| The relay hides the removal from one of the person's devices | That device keeps accepting the removed device until it sees the list, then judges again | Same; and it cannot read the next keyring generation until it sees the list |
+| A relay restored from a backup forgets a removal | It serves the removed device again until a device of the account repairs. Clients go on refusing what it signs | Same; it serves nothing the device can read |
+| A relay restored from a backup lacks envelopes that the removed device signed | Devices return the ones a manifest lists, and the relay takes no others. One that was already missing when the manifest was made, and that the device making it did not keep, is lost | Same |
+| A stolen device removes or retires the person's other devices | Prevented: removing needs the account key, and a device retires only itself | Same |
+| A stolen device retires itself to drop what it wrote | Prevented: a retirement makes no cut | Same |
+| A retired device was not wiped | It still signs, with the relay's help, and holds the keys. Remove it | Removing it changes the keys |
+| A member removes a device to drop what they wrote in someone else's project | Prevented: the project's owner makes the cut, from what the stream holds | Same |
+| Two accounts list one device key | It signs for neither | Same |
+| A device delivers a wrong keyring key | Not applicable | Detected: `key_check` is in a record that the account key signed |
+| The relay serves an older key bundle after a key change | Not applicable | Refused by a client that has verified the newer one. A client that sees the account for the first time cannot tell, as before |
+| The person loses the phrase and keeps a device | The device works and can retire itself. It cannot remove another device | Same |
+| Someone has the recovery phrase | Not covered: start a new account | Same |
+
+The relay additionally sees when each device was added, removed or retired,
+how many envelopes a removed device had signed, and how many times an account
+changed its keys. A member of a shared project sees the same about the
+devices of the people in it. Nobody but the account's own devices sees a
+device name.
+
+### Older clients
+
+Every device of the account must be upgraded before a removal, and the
+command says so. A device that joins an account with a device list must use
+a version that knows it: the relay serves an unlisted device nothing else.
+
+- **A client without device lists** ignores them. It keeps accepting a
+  removed device's envelopes if a relay serves them. In a shared project it
+  stops at roster record `05`, with the report that an upgrade is needed.
+- **A Stage 1 client** stops at roster record `06` the same way. On its own
+  account it stops at list record `04`. It keeps and skips keyring types `0A`
+  to `0D` as unknown.
+- **Any earlier client** rejects a key bundle that carries a generation, so it
+  cannot invite that person until it is upgraded.
+
+### Tests for device removal
+
+- **Device list:** a wrong index, `prev`, signer or account; each record with
+  each condition broken; a `02` after a `03`; an unknown type on the account's
+  own list and on another account's; a head below the verified one; two
+  devices joining at once; a join stopped before its `01`; a list created for
+  an account with several certified devices, and with one the relay left out.
+- **Manifest and verdicts:** a wrong length, order, repeat and hash; each row
+  of both verdict tables; an envelope applied before the removal and missing
+  from the manifest, in a project stream and in the keyring; the property
+  that honest devices end alike over random sequences of writes, joins,
+  removals and retirements, with a hostile removed device and a relay that
+  reorders.
+- **Device cuts:** a `05` for an account that was never listed, twice, and
+  while a cut is missing; an owner's device that learns of a member's removal
+  late; a project shared after the removal; a member added after their own
+  removal of a device; an envelope of the removed device pushed by a current
+  member before and after the `05`; a device key on two lists, before and
+  after one of them removes it.
+- **Retirement:** by the device itself; attempted for another device; then a
+  removal of the retired device.
+- **Generations:** a delivery and a recovery copy with each field altered; a
+  key that does not match its `key_check`; an attempt abandoned before the
+  `04`; an envelope of a lower generation after a higher one; a device that
+  writes at the old generation while the `04` is appended; recovery from the
+  phrase alone after one and after several generations; a device with no
+  delivery.
+- **Key bundle:** a generation with a wrong or missing signature; a lower
+  generation after a higher one; an invitation sealed to the old key and
+  opened after the change.
+- **Raises:** `06` with each condition broken; a raise waiting for the
+  member's new bundle; a raise begun and then a removal attempted, and the
+  reverse; a member whose owner is offline; two accounts changing keys at
+  once.
+- **Interruption:** a removal and a key change stopped after each request,
+  then finished on the same device and on another.
+- **Repair:** a relay that lost the device list, a manifest, a device cut and
+  keyring records of several generations, repaired by the account's devices
+  and by a co-member in either order.
