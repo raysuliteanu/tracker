@@ -11,7 +11,8 @@ use proptest::prelude::*;
 use tracker_core::{
     AccountId, ActorId, AddTask, DeviceId, Hlc, LABELS_MAX_PER_TASK, Op, OpId, OpMeta, Priority,
     ProjectId, RecurrenceRule, TaskId, TaskPatch, View, Weekday, add_project_with_key, add_task,
-    fold, parse_due_date, set_task_fields,
+    fold, normalize_label, normalize_project_name, normalize_title, parse_due_date,
+    set_task_fields,
 };
 use tracker_crypto::ProjectKey;
 use tracker_proto::Origin;
@@ -62,12 +63,14 @@ fn text(max: usize, excluded: fn(char) -> bool) -> impl Strategy<Value = String>
     })
 }
 
-fn line_break(c: char) -> bool {
-    matches!(c, '\n' | '\r')
+/// Characters a title cannot hold (ADR 0018), and whitespace, which is
+/// removed at the ends.
+fn refused_in_title(c: char) -> bool {
+    normalize_title(&c.to_string()).is_err()
 }
 
-fn label_break(c: char) -> bool {
-    line_break(c) || c == ',' || c.is_whitespace()
+fn refused_in_label(c: char) -> bool {
+    normalize_label(&c.to_string()).is_err()
 }
 
 /// Truncates to at most `max` bytes, on a character boundary.
@@ -87,7 +90,23 @@ fn notes() -> impl Strategy<Value = Option<String>> {
 }
 
 fn labels() -> impl Strategy<Value = BTreeSet<String>> {
-    prop::collection::btree_set(text(LABEL_MAX_CHARS, label_break), 0..=LABELS_MAX_PER_TASK)
+    prop::collection::btree_set(
+        text(LABEL_MAX_CHARS, refused_in_label)
+            .prop_filter("accepted label", |label| normalize_label(label).is_ok()),
+        0..=LABELS_MAX_PER_TASK,
+    )
+}
+
+/// A title as commands accept it (ADR 0018): no invisible or control
+/// characters, at most the limit once normalized.
+fn title() -> impl Strategy<Value = String> {
+    text(TITLE_MAX_CHARS, refused_in_title)
+        .prop_filter("accepted title", |title| normalize_title(title).is_ok())
+}
+
+fn project_name() -> impl Strategy<Value = String> {
+    text(PROJECT_NAME_MAX_CHARS, refused_in_label)
+        .prop_filter("accepted name", |name| normalize_project_name(name).is_ok())
 }
 
 fn view_with_project(name: String) -> (View, Op) {
@@ -134,11 +153,11 @@ proptest! {
 
     #[test]
     fn every_accepted_task_and_project_fits_within_the_relay_limit(
-        project_name in text(PROJECT_NAME_MAX_CHARS, line_break),
-        title in text(TITLE_MAX_CHARS, line_break),
+        project_name in project_name(),
+        title in title(),
         notes in notes(),
         labels in labels(),
-        new_title in text(TITLE_MAX_CHARS, line_break),
+        new_title in title(),
         new_notes in notes(),
     ) {
         let limit = relay_limit();

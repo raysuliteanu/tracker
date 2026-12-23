@@ -158,12 +158,36 @@ pub fn skipped_warning<'a>(ops: impl IntoIterator<Item = &'a tracker_core::Op>) 
     })
 }
 
+/// Normalizes and checks the project names, titles and labels of a state
+/// document as commands do (ADR 0018), before it is compared or stored.
+fn normalize_state(
+    projects: &mut [tracker_core::Project],
+    tasks: &mut [tracker_core::Task],
+) -> anyhow::Result<()> {
+    for project in projects {
+        project.name = tracker_core::normalize_project_name(&project.name)
+            .with_context(|| format!("import project {}", project.id))?;
+    }
+    for task in tasks {
+        let context = || format!("import task {}", task.id);
+        task.title = tracker_core::normalize_title(&task.title).with_context(context)?;
+        task.labels = task
+            .labels
+            .iter()
+            .map(|label| tracker_core::normalize_label(label))
+            .collect::<Result<_, _>>()
+            .with_context(context)?;
+    }
+    Ok(())
+}
+
 fn import_state_to(
     writer: &mut Writer<'_>,
-    projects: Vec<tracker_core::Project>,
-    tasks: Vec<tracker_core::Task>,
+    mut projects: Vec<tracker_core::Project>,
+    mut tasks: Vec<tracker_core::Task>,
     dependencies: Vec<StateDependency>,
 ) -> anyhow::Result<usize> {
+    normalize_state(&mut projects, &mut tasks)?;
     let current = writer.view();
     let expected_projects = projects
         .iter()

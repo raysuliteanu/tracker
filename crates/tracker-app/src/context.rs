@@ -405,53 +405,64 @@ pub fn find_project(
 
 /// A project's keys are found as its tasks' names are (`TaskNames`): an
 /// aliased project by its alias, and by its owner's keys only where no key
-/// shown here matches.
+/// shown here matches. Then a name finds the projects it is the same as,
+/// without regard to case or spelling (ADR 0018).
 fn resolve_project(view: &View, value: &str, aliases: &Aliases) -> anyhow::Result<ProjectId> {
+    let value = tracker_core::normalize_text(value);
+    let key = value.to_ascii_uppercase();
+    let has_key = |project: &&tracker_core::Project| {
+        project.key.as_ref() == Some(&key)
+            || view
+                .former_keys
+                .get(&project.id)
+                .is_some_and(|keys| keys.contains(&key))
+    };
     let mut matches: Vec<_> = view
         .projects
         .values()
-        .filter(|project| project.name == value)
+        .filter(|project| match aliases.get(&project.id) {
+            Some(alias) => *alias == key,
+            None => has_key(project),
+        })
         .collect();
     if matches.is_empty() {
-        let key = value.to_ascii_uppercase();
-        let has_key = |project: &&tracker_core::Project| {
-            project.key.as_ref() == Some(&key)
-                || view
-                    .former_keys
-                    .get(&project.id)
-                    .is_some_and(|keys| keys.contains(&key))
-        };
         matches = view
             .projects
             .values()
-            .filter(|project| match aliases.get(&project.id) {
-                Some(alias) => *alias == key,
-                None => has_key(project),
-            })
+            .filter(|project| aliases.contains_key(&project.id) && has_key(project))
             .collect();
-        if matches.is_empty() {
-            matches = view
-                .projects
-                .values()
-                .filter(|project| aliases.contains_key(&project.id) && has_key(project))
-                .collect();
-        }
     }
-    let Some(first) = matches.first() else {
+    if matches.is_empty() {
+        let name = tracker_core::fold_name(&value);
+        matches = view
+            .projects
+            .values()
+            .filter(|project| tracker_core::fold_name(&project.name) == name)
+            .collect();
+    }
+    if matches.is_empty() {
         return Err(
             crate::error::AppError::not_found(format!("project {value:?} was not found")).into(),
         );
-    };
-    let mut active = matches.iter().filter(|project| !project.archived);
-    let selected = match (active.next(), active.next()) {
-        (Some(project), None) => Some(project),
-        (Some(_), Some(_)) => None,
-        (None, _) if matches.len() == 1 => Some(first),
-        (None, _) => None,
-    };
-    let Some(selected) = selected else {
+    }
+    let active: Vec<_> = matches
+        .iter()
+        .filter(|project| !project.archived)
+        .copied()
+        .collect();
+    // An open project wins over archived ones that answer to the same value.
+    let candidates = if active.is_empty() { matches } else { active };
+    let [selected] = candidates.as_slice() else {
+        let keys: Vec<_> = candidates
+            .iter()
+            .map(|project| {
+                crate::ids::shown_key(project, aliases)
+                    .map_or_else(|| project.id.to_string(), str::to_owned)
+            })
+            .collect();
         return Err(crate::error::AppError::conflict(format!(
-            "project {value:?} is ambiguous; use its full ID"
+            "project {value:?} is ambiguous: it could be {}; name it by its key",
+            keys.join(", ")
         ))
         .into());
     };
@@ -513,6 +524,67 @@ mod tests {
         let two = BTreeMap::from([(shared, "YC".to_owned()), (mine, "YD".to_owned())]);
         let error = resolve_project(&view, "YT", &two).expect_err("two owners' keys");
         assert_eq!(crate::error::AppError::exit_code(&error), 4);
+    }
+
+    #[test]
+    fn a_name_finds_its_project_without_regard_to_case_or_spelling() {
+        let cafe = ProjectId::from_bytes([1; 16]);
+        let tokyo = ProjectId::from_bytes([2; 16]);
+        let view = View {
+            projects: [
+                project(cafe, "Caf\u{e9}", "CA"),
+                project(tokyo, "東京", "PRJ"),
+            ]
+            .into_iter()
+            .collect(),
+            ..View::default()
+        };
+        let resolve = |value| resolve_project(&view, value, &BTreeMap::new()).ok();
+        assert_eq!(resolve("caf\u{e9}"), Some(cafe));
+        assert_eq!(resolve("CAFE\u{301}"), Some(cafe));
+        assert_eq!(resolve(" Café "), Some(cafe));
+        assert_eq!(resolve("東京"), Some(tokyo));
+        assert_eq!(resolve("prj"), Some(tokyo));
+    }
+
+    #[test]
+    fn a_key_is_tried_before_a_name() {
+        let tracker = ProjectId::from_bytes([1; 16]);
+        let named_like_a_key = ProjectId::from_bytes([2; 16]);
+        let view = View {
+            projects: [
+                project(tracker, "tracker", "TRK"),
+                project(named_like_a_key, "trk", "TR"),
+            ]
+            .into_iter()
+            .collect(),
+            ..View::default()
+        };
+        let resolve = |value| resolve_project(&view, value, &BTreeMap::new()).ok();
+        assert_eq!(resolve("TRK"), Some(tracker));
+        assert_eq!(resolve("trk"), Some(tracker));
+        assert_eq!(resolve("tracker"), Some(tracker));
+    }
+
+    #[test]
+    fn a_name_two_projects_share_is_ambiguous_and_names_their_keys() {
+        let first = ProjectId::from_bytes([1; 16]);
+        let second = ProjectId::from_bytes([2; 16]);
+        let view = View {
+            projects: [project(first, "Dup", "DU"), project(second, "dup", "DU2")]
+                .into_iter()
+                .collect(),
+            ..View::default()
+        };
+        let error = resolve_project(&view, "DUP", &BTreeMap::new()).expect_err("ambiguous");
+        assert_eq!(crate::error::AppError::exit_code(&error), 4);
+        let message = error.to_string();
+        assert!(
+            message.contains("DU, DU2"),
+            "the error should list the keys: {message}"
+        );
+        assert!(!message.contains(&first.to_string()), "{message}");
+        assert!(!message.contains("full ID"), "{message}");
     }
 
     #[test]

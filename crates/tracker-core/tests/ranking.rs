@@ -392,6 +392,16 @@ fn project_and_label_filters_narrow_without_rescoring() {
             .iter()
             .all(|task| task.task.labels.contains("work"))
     );
+    let spaced = rank(
+        &view,
+        today,
+        &RankFilter {
+            project: Some(ProjectId::from_bytes([200; 16])),
+            label: Some(" work ".to_owned()),
+            ..RankFilter::default()
+        },
+    );
+    assert_eq!(spaced.len(), 2, "the label filter is normalized");
 }
 
 // TRK-189: tasks with the same score and created time ranked by their random

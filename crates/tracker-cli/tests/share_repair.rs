@@ -134,15 +134,61 @@ fn shared(url: &str, dana: &str) -> (Person, Person) {
     ray.ok(&["add", "Write the script", "--project", "YT"]);
     let ray_code = ray.ready("Ray");
     let member = Person::new(url);
-    let member_code = member.ready(dana);
+    let member_code = member.ready("Dana");
     ray.ok(&["share", "invite", "YT", &member_code]);
     member.ok(&["share", "invites"]);
     member.ok(&["share", "accept", "1", "--from", &ray_code]);
+    if dana != "Dana" {
+        say_name_by_hand(&member, "YT", dana);
+    }
     member.ok(&["add", "Record the voice-over", "--project", "YT"]);
     member.sync();
     ray.sync();
     member.sync();
     (ray, member)
+}
+
+/// Says `name` as `person`'s display name in project `key` with an op made
+/// by hand, as an older version or another client could: commands refuse
+/// control and formatting characters in names (ADR 0018).
+fn say_name_by_hand(person: &Person, key: &str, name: &str) {
+    let mut store =
+        tracker_store::Store::open(person.home().join("tracker.sqlite3")).expect("store");
+    let view = store.load_view().expect("view");
+    let project = view
+        .projects
+        .values()
+        .find(|project| project.key.as_deref() == Some(key))
+        .expect("the project")
+        .id;
+    let (account, device) = store
+        .local_identity()
+        .expect("identity")
+        .expect("the store has written");
+    let wall_ms = store
+        .all_ops()
+        .expect("ops")
+        .iter()
+        .map(|op| op.hlc.wall_ms())
+        .max()
+        .expect("ops exist")
+        + 1;
+    let op = tracker_core::Op {
+        id: tracker_core::OpId::from(uuid::Uuid::new_v4()),
+        device,
+        actor: tracker_core::ActorId::from(account.into_uuid()),
+        hlc: tracker_core::Hlc::new(wall_ms, 0, device),
+        project,
+        kind: tracker_core::OpKind::MemberSet,
+        kind_ver: 1,
+        body: tracker_core::encode_body(&tracker_core::MemberSet {
+            person: account,
+            name: Some(name.to_owned()),
+            left: None,
+        })
+        .expect("body"),
+    };
+    store.commit_local(&op, wall_ms).expect("commit");
 }
 
 /// The one shared project in a repair document.

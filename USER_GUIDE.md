@@ -178,13 +178,27 @@ Tracker limits what it accepts, so every task stays small enough to sync:
 | Field | Limit |
 | --- | --- |
 | Title | 1 to 200 characters, on one line |
-| Notes | at most 32 KiB |
-| Label | 1 to 50 characters on one line, without commas or leading or trailing spaces; at most 20 per task |
-| Project name | 1 to 100 characters, on one line |
+| Notes | at most 32 KiB, any text |
+| Label | 1 to 50 characters on one line, without commas; at most 20 per task |
+| Project name | 1 to 100 characters on one line, without commas; no other project may have the same name |
+| Display name | 1 to 50 characters, on one line |
 
-A value over a limit fails with exit code 2 and changes nothing. Values stored
-before these limits existed, or received from another device, are kept, and
-any label can still be removed.
+Titles, labels, project names and display names can be in any language and
+script. Tracker stores them in one spelling (Unicode NFC), so an accented
+letter typed as one character or as a letter and an accent becomes the same
+text, and removes spaces at the start and end. They cannot hold invisible or
+control characters, such as a tab, an escape, a zero-width space or a
+text-direction mark; the zero-width joiner and non-joiner, which Persian,
+several Indic scripts and compound emoji need, are allowed. Notes are stored
+exactly as written.
+
+A value over a limit, or with a character it cannot hold, fails with exit code
+2, names the character by its code point (such as `U+200B`), and changes
+nothing. Values stored before these limits existed, or received from another
+device, are kept, and any label can still be removed.
+
+Labels are compared exactly: `Bug` and `bug` are two labels. A label given to
+`--label`, `--unlabel` or a filter is normalized in the same way first.
 
 ### Dates
 
@@ -383,14 +397,23 @@ tracker project key Job JOB
 tracker project archive Job
 ```
 
-Anywhere a command takes a project, use its name, its key or its full ID.
+Anywhere a command takes a project, use its key, its name or its full ID. A
+key is tried before a name. A name finds its project whatever its letter case
+or spelling, so `--project café` finds "Café". Two projects cannot have the
+same name in this sense: `project add` and `project rename` refuse it with
+exit code 4 and name the project that has it. If two projects still answer to
+one name, as when a project shared with you is named like one of yours, the
+command fails with exit code 4 and lists their keys; use a key.
 
 ### Keys and task names
 
 A project's **key** is the prefix of its task names, such as `TRK` in `TRK-12`.
 It has 2 to 10 letters or digits and starts with a letter; one-letter keys from
 older versions still work. `project add` derives one from the name, such as
-`YC` for "YouTube channel", unless you pass `--key`, and prints it.
+`YC` for "YouTube channel", unless you pass `--key`, and prints it. Keys use
+only ASCII letters and digits, so they can be typed on any keyboard; a name
+that gives no key, such as "東京", gets `PRJ`, then `PRJ2` and so on, and
+`project add` says so and shows how to choose one with `tracker project key`.
 `tracker project key` prints the key of the project in effect where you run it,
 and `tracker project key Work` that of Work. After `tracker project key Work WK`
 changes it, names with the old key still work, and no other project can take
@@ -939,8 +962,9 @@ project's history names the person who made it ([§4](#history)).
   tracker config set name "Dana"
   ```
 
-  It has 1 to 50 characters on one line, and it travels only inside the
-  projects you share and the invitations you send. Changing it later changes
+  It has 1 to 50 characters on one line, with the rules for names in
+  [§4](#4-working-with-tasks), and it travels only inside the projects you share
+  and the invitations you send. Changing it later changes
   it in those projects too.
 
 ### Inviting someone

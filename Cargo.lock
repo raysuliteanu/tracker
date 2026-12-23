@@ -3372,6 +3372,8 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "thiserror",
+ "unicode-general-category",
+ "unicode-normalization",
  "uuid",
 ]
 

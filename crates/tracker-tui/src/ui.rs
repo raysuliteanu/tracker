@@ -690,13 +690,30 @@ mod tests {
             &mut app.context,
             tracker_app::tasks::NewTask {
                 project: Some("Work".to_owned()),
-                title: format!("Title {hostile}"),
+                title: "Title".to_owned(),
                 notes: Some(format!("Notes {hostile}")),
                 assignee: Some(hostile.to_owned()),
                 ..Default::default()
             },
         )
         .expect("add");
+        // Encoded by hand, as another person's client may have written it:
+        // commands refuse control characters in titles (ADR 0018).
+        let task = app.context.task("WK-6").expect("task");
+        commit_as(&mut app, Some(EVE), |view, meta| {
+            let mut set = tracker_core::TaskSet::new(task);
+            set.title = Some(format!("Title {hostile}"));
+            tracker_core::Op {
+                id: meta.id,
+                device: meta.device,
+                actor: meta.actor,
+                hlc: meta.hlc,
+                project: view.tasks[&task].project,
+                kind: tracker_core::OpKind::TaskSet,
+                kind_ver: 3,
+                body: tracker_core::encode_body(&set).expect("body"),
+            }
+        });
         tracker_app::tasks::change_dependency(&mut app.context, "WK-1", "WK-6", true)
             .expect("dependency");
         press(&mut app, KeyCode::Char('E'));

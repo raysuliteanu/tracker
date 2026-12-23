@@ -419,7 +419,19 @@ fn project(command: ProjectCommand, json: bool) -> anyhow::Result<()> {
             },
         },
     };
+    let derives_key = matches!(&change, ProjectChange::Add { key: None, .. });
     let (project, action) = projects::change_project(&mut context, change)?;
+    if derives_key {
+        let view = context.view()?;
+        let added = &view.projects[&project];
+        if !tracker_core::name_gives_key(&added.name) {
+            let key = added.key.as_deref().unwrap_or_default();
+            errln!(
+                "note: no key can be made from the name's ASCII letters and digits, so its key is {key}; \
+                 to choose one, run: tracker project key {key} <key>"
+            );
+        }
+    }
     if json {
         print_project(&context, project)
     } else {

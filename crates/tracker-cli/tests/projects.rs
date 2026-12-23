@@ -263,3 +263,124 @@ fn read_commands_use_the_configured_default_project() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("Gone"));
     assert_eq!(lines(&["next", "--all-projects"]), 2);
 }
+
+fn failure(home: &std::path::Path, args: &[&str], code: i32) -> String {
+    let output = run(home, args);
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{} should exit with {code}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stderr).expect("stderr should be UTF-8")
+}
+
+#[test]
+fn a_project_name_is_refused_when_another_project_has_it_in_any_case_or_spelling() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    success(temp.path(), &["project", "add", "Caf\u{e9}"]);
+    for clash in ["Caf\u{e9}", "CAF\u{c9}", "cafe\u{301}", " caf\u{e9} "] {
+        let stderr = failure(temp.path(), &["project", "add", clash], 4);
+        assert!(stderr.contains("CAF"), "the error names the key: {stderr}");
+    }
+    success(temp.path(), &["project", "add", "Work"]);
+    let stderr = failure(
+        temp.path(),
+        &["project", "rename", "Work", "CAFE\u{301}"],
+        4,
+    );
+    assert!(stderr.contains("CAF"), "{stderr}");
+    success(temp.path(), &["project", "rename", "Work", "WORK"]);
+    let listed = success(temp.path(), &["project", "list"]);
+    assert!(listed.contains("WORK"), "{listed}");
+}
+
+#[test]
+fn a_project_is_found_by_its_name_without_regard_to_case() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    success(temp.path(), &["project", "add", "Caf\u{e9} Work"]);
+    success(
+        temp.path(),
+        &["add", "Brew", "--project", "CAFE\u{301} work"],
+    );
+    let found = success(temp.path(), &["list", "--project", "caf\u{e9} WORK"]);
+    assert!(found.contains("Brew"), "{found}");
+}
+
+#[test]
+fn a_name_with_no_ascii_letters_gets_the_fallback_key_and_says_so() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    let output = run(temp.path(), &["project", "add", "東京"]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("PRJ 東京"), "{stdout}");
+    assert!(
+        stderr.contains("tracker project key PRJ <key>"),
+        "the note shows how to choose a key: {stderr}"
+    );
+    let hebrew = run(temp.path(), &["project", "add", "עבודה"]);
+    assert!(String::from_utf8_lossy(&hebrew.stderr).contains("tracker project key PRJ2 <key>"));
+
+    let named = run(temp.path(), &["project", "add", "Work"]);
+    assert!(named.stderr.is_empty(), "a derived key needs no note");
+    let chosen = run(temp.path(), &["project", "add", "大阪", "--key", "OSA"]);
+    assert!(chosen.stderr.is_empty(), "a chosen key needs no note");
+}
+
+#[test]
+fn names_titles_and_labels_refuse_invisible_characters_by_code_point() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    for args in [
+        &["add", "zero\u{200b}width"][..],
+        &["add", "Task", "--label", "bi\u{202e}di"][..],
+        &["project", "add", "bell\u{7}"][..],
+    ] {
+        let stderr = failure(temp.path(), args, 2);
+        assert!(
+            ["U+200B", "U+202E", "U+0007"]
+                .iter()
+                .any(|code| stderr.contains(code)),
+            "{stderr}"
+        );
+    }
+    let stderr = failure(temp.path(), &["project", "add", "a,b"], 2);
+    assert!(stderr.contains("comma"), "{stderr}");
+    let stderr = failure(temp.path(), &["add", "Task", "--label", "a,b"], 2);
+    assert!(stderr.contains("comma"), "{stderr}");
+    // The joiners stay: a Persian word and a family emoji.
+    success(
+        temp.path(),
+        &[
+            "add",
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+        ],
+    );
+    success(
+        temp.path(),
+        &[
+            "add",
+            "Family",
+            "--label",
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+        ],
+    );
+}
+
+#[test]
+fn labels_are_normalized_when_added_and_when_filtering() {
+    let temp = tempfile::tempdir().expect("temp directory");
+    success(
+        temp.path(),
+        &["add", "  Spaced  ", "--label", " cafe\u{301} "],
+    );
+    let listed = success(temp.path(), &["list", "--label", "caf\u{e9}"]);
+    assert!(listed.contains("Spaced"), "{listed}");
+    let labels = success(temp.path(), &["labels"]);
+    assert!(labels.contains("caf\u{e9}"), "{labels}");
+    let found = success(temp.path(), &["find", "Spaced", "--label", "  caf\u{e9}"]);
+    assert!(found.contains("Spaced"), "{found}");
+    let next = success(temp.path(), &["next", "--label", "cafe\u{301}"]);
+    assert!(next.contains("Spaced"), "{next}");
+}

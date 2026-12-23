@@ -75,8 +75,13 @@ fn the_inbox_is_found_by_id_and_cannot_be_archived() {
         .expect("ID")
         .to_owned();
     let home_project = ProjectId::from(uuid::Uuid::parse_str(&id).expect("UUID"));
-    // A local project named Inbox is not the account's Inbox.
-    success(home.path(), &["project", "add", "Inbox"]);
+    // The local project named Inbox, made by the first command, is not the
+    // account's Inbox. A second one cannot be added, as names are unique.
+    assert!(
+        !run(home.path(), &["project", "add", "inbox"])
+            .status
+            .success()
+    );
     enroll(home.path(), home_project);
 
     success(home.path(), &["add", "goes to the account Inbox"]);

@@ -117,11 +117,31 @@ fn hostile_store() -> (tempfile::TempDir, String, String) {
     let project = format!("Project {HOSTILE}");
     let person = format!("Eve {HOSTILE}");
     let title = format!("Title {HOSTILE}");
-    text(home, &["project", "add", &project, "--key", "HOS"], 0);
+    text(home, &["project", "add", "Project", "--key", "HOS"], 0);
     let (owner, _) = store(home)
         .local_identity()
         .expect("identity")
         .expect("the store has written");
+    // Commands refuse control and formatting characters in names, titles and
+    // labels (ADR 0018), so these are written by hand, as an older version
+    // or a hostile client could.
+    commit(home, |view, meta, wall_ms| {
+        let meta = meta(owner, wall_ms);
+        Op {
+            id: meta.id,
+            device: meta.device,
+            actor: meta.actor,
+            hlc: meta.hlc,
+            project: project_id(view, "Project"),
+            kind: OpKind::ProjectSet,
+            kind_ver: 1,
+            body: tracker_core::encode_body(&tracker_core::ProjectSet {
+                name: Some(project.clone()),
+                ..tracker_core::ProjectSet::default()
+            })
+            .expect("body"),
+        }
+    });
     commit(home, |view, meta, wall_ms| {
         tracker_core::invite_member(
             view,
@@ -156,18 +176,52 @@ fn hostile_store() -> (tempfile::TempDir, String, String) {
     let label = format!("label{HOSTILE}");
     text(
         home,
-        &[
-            "add",
-            &title,
-            "--project",
-            &project,
-            "--notes",
-            &notes,
-            "--label",
-            &label,
-        ],
+        &["add", "Title", "--project", &project, "--notes", &notes],
         0,
     );
+    commit(home, |view, meta, wall_ms| {
+        let task = view
+            .tasks
+            .values()
+            .find(|task| task.title == "Title")
+            .expect("task");
+        let mut set = TaskSet::new(task.id);
+        set.title = Some(title.clone());
+        let meta = meta(owner, wall_ms);
+        Op {
+            id: meta.id,
+            device: meta.device,
+            actor: meta.actor,
+            hlc: meta.hlc,
+            project: task.project,
+            kind: OpKind::TaskSet,
+            kind_ver: 3,
+            body: tracker_core::encode_body(&set).expect("body"),
+        }
+    });
+    commit(home, |view, meta, wall_ms| {
+        let task = view
+            .tasks
+            .values()
+            .find(|task| task.title == title)
+            .expect("task");
+        let meta = meta(owner, wall_ms);
+        Op {
+            id: meta.id,
+            device: meta.device,
+            actor: meta.actor,
+            hlc: meta.hlc,
+            project: task.project,
+            kind: OpKind::TaskLabel,
+            kind_ver: 1,
+            body: tracker_core::encode_body(&tracker_core::TaskLabel {
+                task: task.id,
+                label: label.clone(),
+                change: tracker_core::LabelChange::Add,
+            })
+            .expect("body"),
+        }
+    });
     text(home, &["add", "Plain", "--project", &project], 0);
     commit(home, |view, meta, wall_ms| {
         let task = view

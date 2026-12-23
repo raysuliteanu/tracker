@@ -12,7 +12,7 @@
 
 use serde::Deserialize;
 use thiserror::Error;
-use tracker_core::{AccountId, ProjectId, set_member_left, validate_display_name};
+use tracker_core::{AccountId, ProjectId, normalize_display_name, set_member_left};
 use tracker_crypto::{
     EpochKeys, InvitationContent, InvitationError, InvitationHeader, KemSeed, KeyEpoch,
     KeyringRecord, MembershipState, ProjectKey, ProjectOpIdKey, SealedInvitation, SecureRandom,
@@ -286,8 +286,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         now: u64,
     ) -> Result<Accepted, AcceptError> {
         let name = name.ok_or(AcceptError::NoDisplayName)?;
-        validate_display_name(name)
+        let name = normalize_display_name(name)
             .map_err(|error| AcceptError::InvalidDisplayName(error.to_string()))?;
+        let name = name.as_str();
         let stored = self.stored_invitation(id)?.ok_or(AcceptError::NotFound)?;
         if stored.state == IncomingState::Declined {
             return Err(AcceptError::Declined);

@@ -37,8 +37,8 @@ pub use id::{AccountId, ActorId, DeviceId, OpId, ProjectId, SyncAccountId, TaskI
 pub use inbox::{INBOX_NAME, default_project, ensure_inbox};
 pub use moving::{MovedTasks, move_tasks, moved_task_id, moved_to};
 pub use naming::{
-    TaskNames, alias_is_free, assign_missing_names, derive_alias, normalize_key, normalize_new_key,
-    set_project_key,
+    TaskNames, alias_is_free, assign_missing_names, derive_alias, name_gives_key, normalize_key,
+    normalize_new_key, set_project_key,
 };
 pub use op::{Op, OpKind, encode_body, is_supported};
 pub use payload::{
@@ -50,8 +50,8 @@ pub use recurrence::{RecurrenceRule, Weekday, next_due_date, occurrence_id, vali
 pub use sorting::{TaskSort, sort_tasks};
 pub use transition::{TaskState, transition};
 pub use validation::{
-    LABELS_MAX_PER_TASK, validate_display_name, validate_label, validate_label_count,
-    validate_notes, validate_project_name, validate_title,
+    LABELS_MAX_PER_TASK, fold_name, normalize_display_name, normalize_label,
+    normalize_project_name, normalize_text, normalize_title, validate_label_count, validate_notes,
 };
 pub use view::{
     DependencyRegister, FieldMeta, FieldValue, Invitation, LabelRegister, Person, PersonField,
@@ -84,6 +84,13 @@ pub enum Error {
     ProjectAlreadyExists(ProjectId),
     #[error("project key {0} is or was used by another project")]
     ProjectKeyTaken(String),
+    #[error("project name {name:?} is already used by project {}", .key.as_deref().map_or_else(|| .project.to_string(), str::to_owned))]
+    ProjectNameTaken {
+        name: String,
+        /// The project that has the name, and its key.
+        project: ProjectId,
+        key: Option<String>,
+    },
     #[error("task {0} was not found")]
     TaskNotFound(TaskId),
     #[error("task {task} is {status}; only open tasks can be moved")]

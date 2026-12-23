@@ -368,8 +368,8 @@ pub fn find_tasks(
 ) -> anyhow::Result<Vec<Task>> {
     let view = context.view()?;
     let mut tasks = context.store.find(text, project)?;
-    if let Some(label) = label {
-        tasks.retain(|task| task.labels.contains(label));
+    if let Some(label) = label.map(tracker_core::normalize_text) {
+        tasks.retain(|task| task.labels.contains(&label));
     }
     sort_tasks(&mut tasks, &view, sort, reverse);
     Ok(tasks)

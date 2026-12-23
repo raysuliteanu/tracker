@@ -243,6 +243,13 @@ fn the_name_setting_is_validated_and_shown() {
     dana.fails(&["config", "set", "name", "Da\tna"], 2);
     dana.fails(&["config", "set", "name", ""], 2);
     dana.fails(&["config", "set", "name", &"x".repeat(51)], 2);
+    dana.fails(&["config", "set", "name", "Da\u{200b}na"], 2);
+    dana.ok(&["config", "set", "name", " Dane\u{301} "]);
+    assert_eq!(
+        dana.ok(&["config", "get", "name"]),
+        "Dan\u{e9}\n",
+        "the name is stored normalized"
+    );
     dana.ok(&["config", "set", "name", "Dana"]);
     assert_eq!(dana.ok(&["config", "get", "name"]), "Dana\n");
     assert!(dana.ok(&["config", "show"]).contains("name = Dana"));
@@ -513,12 +520,69 @@ fn doctor_names_what_sharing_needs() {
     );
 }
 
+/// Commits an op of `kind` in project `key` from `person`'s device, as an
+/// older version or another client could write it: commands refuse control
+/// and formatting characters in names (ADR 0018), and the fold does not.
+fn commit_by_hand(
+    person: &Person,
+    key: &str,
+    kind: tracker_core::OpKind,
+    body: &impl serde::Serialize,
+) {
+    let mut store =
+        tracker_store::Store::open(person.home().join("tracker.sqlite3")).expect("store");
+    let view = store.load_view().expect("view");
+    let project = view
+        .projects
+        .values()
+        .find(|project| project.key.as_deref() == Some(key))
+        .expect("the project")
+        .id;
+    let (account, device) = store
+        .local_identity()
+        .expect("identity")
+        .expect("the store has written");
+    let wall_ms = store
+        .all_ops()
+        .expect("ops")
+        .iter()
+        .map(|op| op.hlc.wall_ms())
+        .max()
+        .expect("ops exist")
+        + 1;
+    let op = tracker_core::Op {
+        id: tracker_core::OpId::from(uuid::Uuid::new_v4()),
+        device,
+        actor: tracker_core::ActorId::from(account.into_uuid()),
+        hlc: tracker_core::Hlc::new(wall_ms, 0, device),
+        project,
+        kind,
+        kind_ver: 1,
+        body: tracker_core::encode_body(body).expect("body"),
+    };
+    store.commit_local(&op, wall_ms).expect("commit");
+}
+
+/// Renames project `key` to `name` by hand, as `commit_by_hand` says.
+fn rename_by_hand(person: &Person, key: &str, name: &str) {
+    commit_by_hand(
+        person,
+        key,
+        tracker_core::OpKind::ProjectSet,
+        &tracker_core::ProjectSet {
+            name: Some(name.to_owned()),
+            ..tracker_core::ProjectSet::default()
+        },
+    );
+}
+
 #[test]
 fn names_from_another_account_are_escaped() {
     let (_runtime, url) = relay();
     let ray = Person::new(&url);
-    ray.ok(&["project", "add", "Evil\u{202e}name", "--key", "EV"]);
-    ray.ready("Ray\u{202e}");
+    ray.ok(&["project", "add", "Evil name", "--key", "EV"]);
+    rename_by_hand(&ray, "EV", "Evil\u{202e}name");
+    ray.ready("Ray");
     let dana = Person::new(&url);
     let dana_code = dana.ready("Dana");
     ray.ok(&["share", "invite", "EV", &dana_code]);
@@ -527,7 +591,6 @@ fn names_from_another_account_are_escaped() {
 
     assert!(!invites.contains('\u{202e}'), "{invites}");
     assert!(invites.contains("Evil\\u{202e}name"), "{invites}");
-    assert!(invites.contains("Ray\\u{202e}"), "{invites}");
     let json = dana.json(&["share", "invites"]);
     assert_eq!(
         json["result"]["data"]["received"][0]["project_name"], "Evil\u{202e}name",
@@ -1124,8 +1187,9 @@ fn the_activity_log_names_people_and_shows_sharing_events() {
 fn names_in_the_activity_log_from_another_account_are_escaped() {
     let (_runtime, url) = relay();
     let ray = Person::new(&url);
-    ray.ok(&["project", "add", "Evil\u{202e}name", "--key", "EV"]);
-    ray.ready("Ray\u{202e}");
+    ray.ok(&["project", "add", "Evil name", "--key", "EV"]);
+    rename_by_hand(&ray, "EV", "Evil\u{202e}name");
+    ray.ready("Ray");
     let dana = Person::new(&url);
     let dana_code = dana.ready("Dana");
     let ray_code = ray.json(&["share", "id"])["result"]["data"]["share_code"]
@@ -1133,6 +1197,23 @@ fn names_in_the_activity_log_from_another_account_are_escaped() {
         .expect("code")
         .to_owned();
     ray.ok(&["share", "invite", "EV", &dana_code]);
+    let ray_id = tracker_store::Store::open(ray.home().join("tracker.sqlite3"))
+        .expect("store")
+        .local_identity()
+        .expect("identity")
+        .expect("the store has written")
+        .0;
+    commit_by_hand(
+        &ray,
+        "EV",
+        tracker_core::OpKind::MemberSet,
+        &tracker_core::MemberSet {
+            person: ray_id,
+            name: Some("Ray\u{202e}".to_owned()),
+            left: None,
+        },
+    );
+    ray.sync();
     dana.ok(&["share", "invites"]);
     dana.ok(&["share", "accept", "1", "--from", &ray_code]);
 

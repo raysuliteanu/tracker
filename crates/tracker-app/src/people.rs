@@ -145,20 +145,22 @@ pub fn find_person(
     project: Option<ProjectId>,
     value: &str,
 ) -> anyhow::Result<AccountId> {
+    let value = tracker_core::normalize_text(value);
+    let value = value.as_str();
     if value.eq_ignore_ascii_case("me") {
         return me
             .current
             .ok_or_else(|| AppError::not_found("this store has no person yet").into());
     }
     let people = people_of(view, codes, project);
-    let wanted = value.to_lowercase();
+    let wanted = tracker_core::fold_name(value);
     let by_name: BTreeSet<_> = people
         .iter()
         .filter(|(_, person)| {
             person
                 .names
                 .iter()
-                .any(|name| name.to_lowercase() == wanted)
+                .any(|name| tracker_core::fold_name(name) == wanted)
         })
         .map(|(id, _)| *id)
         .collect();
@@ -556,6 +558,11 @@ mod tests {
         assert_eq!(
             find_person(&view(), &me(), &no_codes(), Some(SHARED), "ray").expect("my own name"),
             ME
+        );
+        assert_eq!(
+            find_person(&view(), &me(), &no_codes(), Some(SHARED), " dana ").expect("trimmed"),
+            DANA,
+            "a name given to find a person is normalized"
         );
         // A prefix of a name is not a name.
         let error =

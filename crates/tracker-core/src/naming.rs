@@ -199,21 +199,32 @@ pub(crate) fn derive_key(view: &View, project: ProjectId, name: &str) -> String 
     free_key(name, |key| key_is_taken(view, project, key))
 }
 
-/// The first key from `name`, then with 2, 3 and so on after it, that is not
-/// `taken`.
-fn free_key(name: &str, taken: impl Fn(&str) -> bool) -> String {
+/// Whether a key can be derived from `name`. If not, a new project gets
+/// `PRJ`, `PRJ2` and so on (ADR 0018).
+pub fn name_gives_key(name: &str) -> bool {
+    normalize_new_key(&key_candidate(name)).is_ok()
+}
+
+/// Initials of a longer name, or the start of a single word, from its ASCII
+/// letters and digits.
+fn key_candidate(name: &str) -> String {
     let words: Vec<_> = name
         .split(|character: char| !character.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())
         .collect();
-    let candidate: String = if name.eq_ignore_ascii_case(INBOX_NAME) {
+    if name.eq_ignore_ascii_case(INBOX_NAME) {
         INBOX_KEY.to_owned()
     } else if words.len() > 1 {
         words.iter().take(4).map(|word| &word[..1]).collect()
     } else {
         words.concat().chars().take(3).collect()
-    };
-    let base = normalize_new_key(&candidate).unwrap_or_else(|_| FALLBACK_KEY.to_owned());
+    }
+}
+
+/// The first key from `name`, then with 2, 3 and so on after it, that is not
+/// `taken`.
+fn free_key(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = normalize_new_key(&key_candidate(name)).unwrap_or_else(|_| FALLBACK_KEY.to_owned());
     let mut key = base.clone();
     let mut suffix = 2_u32;
     while taken(&key) {

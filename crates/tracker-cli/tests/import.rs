@@ -428,3 +428,63 @@ fn import_continues_as_the_person_who_owns_the_projects() {
         );
     }
 }
+
+#[test]
+fn state_import_normalizes_names_titles_and_labels() {
+    let source = tempfile::tempdir().expect("source directory");
+    let destination = tempfile::tempdir().expect("destination directory");
+    success(source.path(), &["add", "Task", "--label", "x"]);
+    success(source.path(), &["project", "add", "Work"]);
+    let export = success(source.path(), &["export"]);
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&export).expect("state export should parse");
+    let work = document["projects"]
+        .as_array()
+        .expect("projects")
+        .iter()
+        .position(|project| project["name"] == "Work")
+        .expect("Work");
+    document["projects"][work]["name"] = "  Cafe\u{301} ".into();
+    document["tasks"][0]["title"] = " Buy\u{a0}milk\u{3000}".into();
+    document["tasks"][0]["labels"] = serde_json::json!([" x ", "x", "Cafe\u{301}"]);
+    let path = source.path().join("state.json");
+    std::fs::write(&path, document.to_string()).expect("export should be written");
+    let path_arg = path.to_str().expect("UTF-8 path");
+
+    success(destination.path(), &["import", path_arg]);
+    let (projects, tasks, _) = view(destination.path());
+    assert!(projects.values().any(|project| project.name == "Caf\u{e9}"));
+    let task = tasks.values().next().expect("the task");
+    assert_eq!(task.title, "Buy\u{a0}milk");
+    assert_eq!(
+        task.labels,
+        std::collections::BTreeSet::from(["x".to_owned(), "Caf\u{e9}".to_owned()])
+    );
+    let output = success(destination.path(), &["import", path_arg]);
+    assert!(
+        String::from_utf8_lossy(&output).contains("imported 0 operations"),
+        "importing the same document again imports nothing"
+    );
+}
+
+#[test]
+fn state_import_refuses_what_commands_refuse_and_changes_nothing() {
+    let source = tempfile::tempdir().expect("source directory");
+    let destination = tempfile::tempdir().expect("destination directory");
+    success(source.path(), &["add", "Task"]);
+    let export = success(source.path(), &["export"]);
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&export).expect("state export should parse");
+    document["tasks"][0]["title"] = "zero\u{200b}width".into();
+    let path = source.path().join("state.json");
+    std::fs::write(&path, document.to_string()).expect("export should be written");
+
+    let output = run(
+        destination.path(),
+        &["import", path.to_str().expect("UTF-8 path")],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("U+200B"), "{stderr}");
+    assert!(view(destination.path()).0.is_empty());
+}

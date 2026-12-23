@@ -91,14 +91,14 @@ pub struct RankedTask<'a> {
 
 pub fn rank<'a>(view: &'a View, today: Date, filter: &RankFilter) -> Vec<RankedTask<'a>> {
     let explicit = explicit_positions(view, &filter.assignees);
+    let label = filter.label.as_deref().map(crate::normalize_text);
     let mut ranked: Vec<_> = view
         .tasks
         .values()
         .filter(|task| eligible(task, &filter.assignees))
         .filter(|task| filter.project.is_none_or(|project| project == task.project))
         .filter(|task| {
-            filter
-                .label
+            label
                 .as_ref()
                 .is_none_or(|label| task.labels.contains(label))
         })

@@ -33,6 +33,7 @@ impl Store {
 
     pub fn list(&self, filter: &ListFilter) -> Result<Vec<Task>, Error> {
         let view = self.load_summary()?;
+        let label = filter.label.as_deref().map(tracker_core::normalize_text);
         Ok(view
             .tasks
             .values()
@@ -43,8 +44,7 @@ impl Store {
             })
             .filter(|task| filter.project.is_none_or(|project| project == task.project))
             .filter(|task| {
-                filter
-                    .label
+                label
                     .as_ref()
                     .is_none_or(|label| task.labels.contains(label))
             })

@@ -9,8 +9,8 @@
 //! without a second entry, op or encryption.
 
 use tracker_core::{
-    AccountId, ActorId, HlcClock, OpId, OpMeta, ProjectId, invite_member, set_member_name,
-    validate_display_name,
+    AccountId, ActorId, HlcClock, OpId, OpMeta, ProjectId, invite_member, normalize_display_name,
+    set_member_name,
 };
 use tracker_crypto::{
     EpochKeys, InvitationContent, InvitationHeader, KemAlgorithm, KemPublicKey, KeyEpoch,
@@ -139,8 +139,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         now: u64,
     ) -> Result<InvitationOutcome, SharingError> {
         let name = owner_name.ok_or(SharingError::NoDisplayName)?;
-        validate_display_name(name)
+        let name = normalize_display_name(name)
             .map_err(|error| SharingError::InvalidDisplayName(error.to_string()))?;
+        let name = name.as_str();
         let recipient = code.account();
         if recipient == self.account_id {
             return Err(SharingError::OwnShareCode);

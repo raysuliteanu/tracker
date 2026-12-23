@@ -251,10 +251,9 @@ impl Config {
             .ok_or_else(|| anyhow::anyhow!("{SYNC_POLL_HELP}, not {value:?}"))
     }
 
-    /// Checks a display name as `member.set` will carry it.
+    /// Normalizes and checks a display name as `member.set` will carry it.
     pub fn parse_name(value: &str) -> anyhow::Result<String> {
-        tracker_core::validate_display_name(value)?;
-        Ok(value.to_owned())
+        Ok(tracker_core::normalize_display_name(value)?)
     }
 
     fn validate(&self) -> anyhow::Result<()> {

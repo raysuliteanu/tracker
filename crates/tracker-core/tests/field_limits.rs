@@ -7,9 +7,10 @@
 use std::collections::BTreeSet;
 
 use tracker_core::{
-    AccountId, ActorId, AddTask, DeviceId, Error, Hlc, LabelChange, Op, OpId, OpMeta, ProjectId,
-    TaskId, TaskLabel, TaskPatch, View, add_project, add_project_with_key, add_task, encode_body,
-    fold, rename_project, set_label, set_project_key, set_task_fields,
+    AccountId, ActorId, AddTask, DeviceId, Error, Hlc, LabelChange, Op, OpId, OpMeta,
+    ProjectCreate, ProjectId, ProjectSet, TaskCreate, TaskId, TaskLabel, TaskPatch, TaskSet, View,
+    add_project, add_project_with_key, add_task, encode_body, fold, rename_project, set_label,
+    set_project_key, set_task_fields,
 };
 
 const PROJECT: ProjectId = ProjectId::from_bytes([1; 16]);
@@ -101,18 +102,18 @@ fn notes_may_be_up_to_32_kib_of_utf8() {
 }
 
 #[test]
-fn labels_are_one_line_of_1_to_50_characters_without_commas_or_outer_spaces() {
+fn labels_are_one_line_of_1_to_50_characters_without_commas() {
     let fifty = "é".repeat(50);
     assert!(add(None, &[&fifty, "two words", "a"]).is_ok());
     for bad in [
         String::new(),
+        " ".to_owned(),
         "é".repeat(51),
         "multi\nline".to_owned(),
         "carriage\rreturn".to_owned(),
         "a,b".to_owned(),
-        " leading".to_owned(),
-        "trailing ".to_owned(),
-        "\ttab".to_owned(),
+        "a\tb".to_owned(),
+        "zero\u{200b}width".to_owned(),
     ] {
         rejected(add(None, &[&bad]), "label");
         rejected(
@@ -126,6 +127,113 @@ fn labels_are_one_line_of_1_to_50_characters_without_commas_or_outer_spaces() {
             "label",
         );
     }
+}
+
+fn task_create(op: &Op) -> TaskCreate {
+    ciborium::from_reader(op.body.as_slice()).expect("task.create body")
+}
+
+fn task_label(op: &Op) -> TaskLabel {
+    ciborium::from_reader(op.body.as_slice()).expect("task.label body")
+}
+
+#[test]
+fn labels_and_titles_are_stored_normalized() {
+    let view = fold(&[project_op()]).expect("fold");
+    let mut task = new_task(
+        None,
+        [" bug ", "bug", "Cafe\u{301}"].map(str::to_owned).into(),
+    );
+    task.title = "  Buy milk  ".to_owned();
+    let create = task_create(&add_task(&view, task, meta(2)).expect("task"));
+    assert_eq!(create.title, "Buy milk");
+    assert_eq!(
+        create.labels,
+        BTreeSet::from(["bug".to_owned(), "Caf\u{e9}".to_owned()]),
+        "labels that become one after normalizing are one label"
+    );
+
+    let label = set_label(
+        &with_task(&[]),
+        TASK,
+        " Cafe\u{301} ".to_owned(),
+        LabelChange::Add,
+        meta(3),
+    )
+    .expect("label");
+    assert_eq!(task_label(&label).label, "Caf\u{e9}");
+
+    let edit = set_task_fields(
+        &with_task(&[]),
+        TASK,
+        TaskPatch {
+            title: Some(" New\u{a0}".to_owned()),
+            ..TaskPatch::default()
+        },
+        meta(3),
+    )
+    .expect("edit");
+    let set: TaskSet = ciborium::from_reader(edit.body.as_slice()).expect("task.set body");
+    assert_eq!(set.title.as_deref(), Some("New"));
+}
+
+#[test]
+fn removing_a_label_finds_it_by_its_normalized_value() {
+    let view = with_task(&["Caf\u{e9}".to_owned()]);
+    let remove = set_label(
+        &view,
+        TASK,
+        " Cafe\u{301}".to_owned(),
+        LabelChange::Remove,
+        meta(3),
+    )
+    .expect("remove");
+    let mut ops = vec![project_op()];
+    ops.push(
+        add_task(
+            &fold(&ops).expect("fold"),
+            new_task(None, BTreeSet::from(["Caf\u{e9}".to_owned()])),
+            meta(2),
+        )
+        .expect("task"),
+    );
+    ops.push(remove);
+    assert!(fold(&ops).expect("fold").tasks[&TASK].labels.is_empty());
+}
+
+#[test]
+fn the_fold_applies_values_that_commands_refuse() {
+    let mut ops = vec![project_op()];
+    let valid = add_task(
+        &fold(&ops).expect("fold"),
+        new_task(None, BTreeSet::new()),
+        meta(2),
+    )
+    .expect("a valid task op");
+    let mut create = task_create(&valid);
+    create.title = " zero\u{200b}width\ttitle ".to_owned();
+    create.labels = BTreeSet::from(["a,b".to_owned(), " x ".to_owned()]);
+    ops.push(Op {
+        body: encode_body(&create).expect("encode"),
+        ..valid
+    });
+    let body = encode_body(&ProjectSet {
+        name: Some("bad\u{202e}name, too".to_owned()),
+        ..ProjectSet::default()
+    })
+    .expect("encode");
+    ops.push(Op {
+        id: OpId::from_bytes([9; 16]),
+        kind: tracker_core::OpKind::ProjectSet,
+        kind_ver: 1,
+        hlc: Hlc::new(90, 0, DeviceId::from_bytes([3; 16])),
+        body,
+        ..project_op()
+    });
+    let view = fold(&ops).expect("refused values still fold");
+    assert_eq!(view.tasks[&TASK].title, " zero\u{200b}width\ttitle ");
+    assert!(view.tasks[&TASK].labels.contains("a,b"));
+    assert_eq!(view.projects[&PROJECT].name, "bad\u{202e}name, too");
 }
 
 #[test]
@@ -199,13 +307,107 @@ fn project_names_are_one_line_of_1_to_100_characters() {
         )
     };
     assert!(create("é".repeat(100)).is_ok());
-    for bad in [String::new(), "é".repeat(101), "two\nlines".to_owned()] {
+    assert!(create(format!(" {} ", "e\u{301}".repeat(100))).is_ok());
+    for bad in [
+        String::new(),
+        "é".repeat(101),
+        "two\nlines".to_owned(),
+        "a,b".to_owned(),
+        "esc\u{1b}ape".to_owned(),
+    ] {
         rejected(create(bad.clone()), "project name");
         rejected(
             rename_project(&fold(&[project_op()]).expect("fold"), PROJECT, bad, meta(2)),
             "project name",
         );
     }
+}
+
+fn project_create(op: &Op) -> ProjectCreate {
+    ciborium::from_reader(op.body.as_slice()).expect("project.create body")
+}
+
+const OTHER: ProjectId = ProjectId::from_bytes([7; 16]);
+
+fn add_other(view: &View, name: &str) -> Result<Op, Error> {
+    add_project_with_key(
+        view,
+        OTHER,
+        name.to_owned(),
+        None,
+        AccountId::from_bytes([4; 16]),
+        meta(5),
+    )
+}
+
+#[test]
+fn project_names_are_stored_normalized() {
+    let op = add_other(&View::default(), "  Cafe\u{301} ").expect("project");
+    assert_eq!(project_create(&op).name, "Caf\u{e9}");
+    let renamed = rename_project(
+        &fold(&[project_op()]).expect("fold"),
+        PROJECT,
+        " Home ".to_owned(),
+        meta(2),
+    )
+    .expect("rename");
+    let set: ProjectSet = ciborium::from_reader(renamed.body.as_slice()).expect("body");
+    assert_eq!(set.name.as_deref(), Some("Home"));
+}
+
+fn name_taken(result: Result<Op, Error>, key: &str) {
+    match result {
+        Err(error @ Error::ProjectNameTaken { .. }) => {
+            assert!(
+                error.to_string().contains(key),
+                "{error} should name the key {key}"
+            );
+        }
+        other => panic!("expected a taken project name, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_project_name_is_unique_whatever_its_case_or_spelling() {
+    // The project from project_op() is "Work", key WO.
+    let view = fold(&[project_op()]).expect("fold");
+    let key = view.projects[&PROJECT].key.clone().expect("a key");
+    for clash in ["Work", "work", "WORK", " work "] {
+        name_taken(add_other(&view, clash), &key);
+    }
+    let cafe = fold(&[project_op(), add_other(&view, "Café").expect("café")]).expect("fold");
+    let cafe_key = cafe.projects[&OTHER].key.clone().expect("a key");
+    name_taken(
+        rename_project(&cafe, PROJECT, "CAFE\u{301}".to_owned(), meta(6)),
+        &cafe_key,
+    );
+    assert!(
+        rename_project(&cafe, OTHER, "CAFÉ".to_owned(), meta(6)).is_ok(),
+        "a project can change the case of its own name"
+    );
+    assert!(rename_project(&cafe, PROJECT, "Cafés".to_owned(), meta(6)).is_ok());
+}
+
+#[test]
+fn an_archived_project_keeps_its_name() {
+    let ops = [project_op()];
+    let archived = tracker_core::archive_project(&fold(&ops).expect("fold"), PROJECT, meta(2))
+        .expect("archive");
+    let view = fold(&[project_op(), archived]).expect("fold");
+    assert!(matches!(
+        add_other(&view, "work"),
+        Err(Error::ProjectNameTaken { .. })
+    ));
+}
+
+#[test]
+fn a_name_with_no_ascii_letter_gets_the_fallback_key() {
+    assert!(!tracker_core::name_gives_key("東京"));
+    assert!(!tracker_core::name_gives_key("עבודה"));
+    assert!(tracker_core::name_gives_key("Work"));
+    assert!(tracker_core::name_gives_key("Inbox"));
+    let op = add_other(&View::default(), "東京").expect("project");
+    assert_eq!(project_create(&op).key.as_deref(), Some("PRJ"));
 }
 
 #[test]

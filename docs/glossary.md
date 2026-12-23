@@ -166,8 +166,11 @@ tasks are named by it; the **owner's key** still finds them wherever no key
 shown in that store does. In code: table `project_aliases`. See [sharing design §6.9](2026-12-21-sharing-design.md#69-project-keys-and-task-numbers).
 
 **Project key.** The short name of a project, such as `TRK`, used in task
-names. Not a cryptographic key; that is a project's **content key**. See
-[ADR 0007](adr/0007-task-names.md).
+names: ASCII letters and digits, starting with a letter. Derived from the
+project's name unless chosen; a name that gives none, such as one with no ASCII
+letters, gets `PRJ`, `PRJ2` and so on. Not a cryptographic key; that is a
+project's **content key**. See [ADR 0007](adr/0007-task-names.md) and
+[ADR 0018](adr/0018-text-accepted-in-names-titles-and-labels.md).
 
 **Quarantine.** Where a device keeps an op whose clock is more than 24 hours
 ahead, until time catches up or the user accepts it. In code: table

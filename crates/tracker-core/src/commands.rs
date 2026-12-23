@@ -13,8 +13,9 @@ use crate::{
     AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, MemberInvite, MemberSet, Op, OpId,
     OpKind, Priority, ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceChange,
     RecurrenceRule, SyncAccountId, TaskCreate, TaskId, TaskLabel, TaskSet, TaskState, TaskStatus,
-    View, encode_body, next_due_date, occurrence_id, transition, validate_display_name,
-    validate_label, validate_label_count, validate_notes, validate_project_name, validate_title,
+    View, encode_body, fold_name, next_due_date, normalize_display_name, normalize_label,
+    normalize_project_name, normalize_text, normalize_title, occurrence_id, transition,
+    validate_label_count, validate_notes,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -72,7 +73,7 @@ pub fn add_project_with_key(
     if view.projects.contains_key(&project) {
         return Err(Error::ProjectAlreadyExists(project));
     }
-    validate_project_name(&name)?;
+    let name = free_project_name(view, project, &name)?;
     let key = match key {
         Some(key) => claim_key(view, project, key)?,
         None => derive_key(view, project, &name),
@@ -96,7 +97,7 @@ pub fn rename_project(
     meta: OpMeta,
 ) -> Result<Op, Error> {
     get_project(view, project)?;
-    validate_project_name(&name)?;
+    let name = free_project_name(view, project, &name)?;
     operation(
         meta,
         project,
@@ -106,6 +107,26 @@ pub fn rename_project(
             ..ProjectSet::default()
         },
     )
+}
+
+/// Normalizes and checks a name for `project`, which no other project in the
+/// store, archived or shared with me, may have (ADR 0018). The fold still
+/// applies a name another project has, as when a shared project arrives.
+fn free_project_name(view: &View, project: ProjectId, name: &str) -> Result<String, Error> {
+    let name = normalize_project_name(name)?;
+    let fold = fold_name(&name);
+    if let Some(other) = view
+        .projects
+        .values()
+        .find(|other| other.id != project && fold_name(&other.name) == fold)
+    {
+        return Err(Error::ProjectNameTaken {
+            name,
+            project: other.id,
+            key: other.key.clone(),
+        });
+    }
+    Ok(name)
 }
 
 /// Gives a project to another person ID, as when a device adopts an account.
@@ -166,14 +187,16 @@ pub fn add_task(view: &View, command: AddTask, meta: OpMeta) -> Result<Op, Error
     if view.tasks.contains_key(&command.task) {
         return Err(Error::TaskAlreadyExists(command.task));
     }
-    validate_title(&command.title)?;
+    let title = normalize_title(&command.title)?;
     if let Some(notes) = &command.notes {
         validate_notes(notes)?;
     }
-    for label in &command.labels {
-        validate_label(label)?;
-    }
-    validate_label_count(command.labels.len())?;
+    let labels = command
+        .labels
+        .iter()
+        .map(|label| normalize_label(label))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    validate_label_count(labels.len())?;
 
     named_operation(
         meta,
@@ -182,12 +205,12 @@ pub fn add_task(view: &View, command: AddTask, meta: OpMeta) -> Result<Op, Error
         &TaskCreate {
             number: Some(next_number(view, command.project)),
             task: command.task,
-            title: command.title,
+            title,
             notes: command.notes,
             status: TaskStatus::Pending,
             due: command.due,
             priority: command.priority,
-            labels: command.labels,
+            labels,
             assignee: command.assignee,
             created: command.created,
             started: None,
@@ -205,15 +228,13 @@ pub fn set_task_fields(
     meta: OpMeta,
 ) -> Result<Op, Error> {
     let current = get_task(view, task)?;
-    if let Some(title) = &patch.title {
-        validate_title(title)?;
-    }
+    let title = patch.title.as_deref().map(normalize_title).transpose()?;
     if let Some(Some(notes)) = &patch.notes {
         validate_notes(notes)?;
     }
     let set = TaskSet {
         task: current.id,
-        title: patch.title,
+        title,
         notes: patch.notes,
         status: None,
         due: patch.due,
@@ -340,11 +361,18 @@ pub fn set_label(
 ) -> Result<Op, Error> {
     let current = get_task(view, task)?;
     // Removing is always allowed, so labels stored before the limits, or
-    // added on another device, can be taken off.
-    if change == LabelChange::Add && !current.labels.contains(&label) {
-        validate_label(&label)?;
-        validate_label_count(current.labels.len() + 1)?;
-    }
+    // added on another device, can be taken off by the value they have.
+    let label = if current.labels.contains(&label) {
+        label
+    } else if change == LabelChange::Add {
+        let label = normalize_label(&label)?;
+        if !current.labels.contains(&label) {
+            validate_label_count(current.labels.len() + 1)?;
+        }
+        label
+    } else {
+        normalize_text(&label)
+    };
     let target = TaskLabel {
         task: current.id,
         label,
@@ -381,7 +409,7 @@ pub fn set_member_name(
     meta: OpMeta,
 ) -> Result<Op, Error> {
     get_project(view, project)?;
-    validate_display_name(&name)?;
+    let name = normalize_display_name(&name)?;
     operation(
         meta,
         project,
@@ -1317,12 +1345,15 @@ mod tests {
             }
         );
 
-        for invalid in ["", " Dana", "two\nlines"] {
+        for invalid in ["", " ", "two\nlines", "Da\u{200b}na"] {
             assert!(matches!(
                 set_member_name(&view(), PROJECT, invalid.to_owned(), meta()),
                 Err(Error::InvalidField { .. })
             ));
         }
+        let trimmed = set_member_name(&view(), PROJECT, " Dana ".to_owned(), meta())
+            .expect("spaces at the ends are removed");
+        assert_eq!(body::<MemberSet>(&trimmed).name.as_deref(), Some("Dana"));
         assert!(matches!(
             set_member_name(
                 &view(),

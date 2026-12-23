@@ -44,6 +44,7 @@ impl AppError {
                     | tracker_core::Error::ProjectArchived(_)
                     | tracker_core::Error::ProjectAlreadyExists(_)
                     | tracker_core::Error::ProjectKeyTaken(_)
+                    | tracker_core::Error::ProjectNameTaken { .. }
                     | tracker_core::Error::TaskAlreadyExists(_)
                     | tracker_core::Error::TaskNotOpen { .. }
                     | tracker_core::Error::TaskAlreadyMoved { .. }
@@ -82,6 +83,14 @@ pub fn with_names(
     };
     let message = match core {
         Core::ProjectArchived(id) => format!("project {} is archived", project(id)),
+        Core::ProjectNameTaken {
+            name, project: id, ..
+        } => {
+            format!(
+                "project name {name:?} is already used by project {}",
+                project(id)
+            )
+        }
         Core::TaskNotOpen { task: id, status } => {
             format!("{} is {status}; only open tasks can be moved", task(id))
         }

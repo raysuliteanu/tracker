@@ -215,15 +215,67 @@ fn a_same_field_conflict_shows_the_losing_and_the_winning_value() {
     assert!(won["changes"][0]["replaced_by"].is_null());
 }
 
+/// Commits a `task.create` in the Inbox, as the second task, with whatever
+/// title and notes it is given.
+fn create_task_by_hand(home: &std::path::Path, title: &str, notes: &str) {
+    let mut store = Store::open(home.join("tracker.sqlite3")).expect("store should open");
+    let view = store.load_view().expect("view should load");
+    let inbox = tracker_core::default_project(&view).expect("the Inbox");
+    let (me, device) = store
+        .local_identity()
+        .expect("identity should load")
+        .expect("the store has written");
+    let wall_ms = store
+        .all_ops()
+        .expect("ops should load")
+        .iter()
+        .map(|op| op.hlc.wall_ms())
+        .max()
+        .expect("the store has ops")
+        + 1;
+    let op = tracker_core::Op {
+        id: OpId::from(uuid::Uuid::new_v4()),
+        device,
+        actor: ActorId::from(me.into_uuid()),
+        hlc: Hlc::new(wall_ms, 0, device),
+        project: inbox,
+        kind: tracker_core::OpKind::TaskCreate,
+        kind_ver: 2,
+        body: tracker_core::encode_body(&tracker_core::TaskCreate {
+            task: tracker_core::TaskId::from(uuid::Uuid::new_v4()),
+            title: title.to_owned(),
+            notes: Some(notes.to_owned()),
+            status: tracker_core::TaskStatus::Pending,
+            due: None,
+            priority: None,
+            labels: std::collections::BTreeSet::new(),
+            assignee: None,
+            created: wall_ms,
+            started: None,
+            completed: None,
+            explicit_position: None,
+            recurrence: None,
+            number: Some(2),
+        })
+        .expect("body"),
+    };
+    store
+        .commit_local(&op, wall_ms)
+        .expect("the op should commit");
+}
+
 #[test]
 fn values_from_others_are_escaped_and_long_ones_shortened_in_text_only() {
     let temp = tempfile::tempdir().expect("temp directory");
     let home = temp.path();
     let hostile = "\u{1b}]0;owned\u{7}\u{1b}[2J\u{202e}evil";
     let notes = format!("{hostile}\n{}", "n".repeat(200));
-    success(home, &["add", hostile, "--notes", &notes]);
+    // Commands refuse such a title (ADR 0018), so it comes in an op written
+    // by hand, as an older version or a hostile client could write it.
+    success(home, &["add", "First"]);
+    create_task_by_hand(home, hostile, &notes);
 
-    let text = success(home, &["activity", "INBOX-1"]);
+    let text = success(home, &["activity", "INBOX-2"]);
     assert!(!text.contains('\u{1b}') && !text.contains('\u{7}') && !text.contains('\u{202e}'));
     assert!(
         text.contains(r"\u{1b}]0;owned\u{7}\u{1b}[2J\u{202e}evil"),
@@ -233,7 +285,7 @@ fn values_from_others_are_escaped_and_long_ones_shortened_in_text_only() {
     assert!(text.contains(&shortened), "{text}");
     assert_eq!(text.lines().count(), 1, "{text}");
 
-    let data = json(home, &["activity", "INBOX-1"]);
+    let data = json(home, &["activity", "INBOX-2"]);
     let created = &data["entries"][0]["changes"];
     assert_eq!(created[0]["title"], hostile);
     assert_eq!(created[1]["field"], "notes");
