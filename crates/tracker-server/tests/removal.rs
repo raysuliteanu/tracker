@@ -374,11 +374,15 @@ async fn a_removed_account_reads_the_roster_and_nothing_else() {
             Some(envelope(&people.bob, 2, 1)),
         ),
         ("GET", device(&people.carol), None),
-        ("GET", device(&people.owner), None),
         (
             "POST",
             format!("/v1/accounts/{}/devices", people.carol.account_id()),
             Some(json!({ "device": people.carol.device_record() })),
+        ),
+        (
+            "POST",
+            format!("/v1/accounts/{owner}/devices"),
+            Some(json!({ "device": Client::new(1, 13).device_record() })),
         ),
     ];
     for (method, uri, body) in requests {
@@ -387,6 +391,29 @@ async fn a_removed_account_reads_the_roster_and_nothing_else() {
         assert_eq!(refused(&removed), NOT_FOUND, "{method} {uri}");
         assert_eq!(removed, stranger, "as a non-member: {method} {uri}");
     }
+    // It looks up the owner's devices, and no one else's, to verify the
+    // roster it reads; a stranger still cannot.
+    let (status, body) = call(
+        &people.app,
+        "GET",
+        &device(&people.owner),
+        None,
+        Some(&people.bobs),
+    )
+    .await;
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!(people.owner.device_record()))
+    );
+    let stranger = call(
+        &people.app,
+        "GET",
+        &device(&people.owner),
+        None,
+        Some(&people.strangers),
+    )
+    .await;
+    assert_eq!(refused(&stranger), NOT_FOUND);
     // Nobody can leave the removed account an invitation to the project.
     let invitation = people.owner.invitation(people.bob.account_id(), PROJECT, 7);
     assert_eq!(

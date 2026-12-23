@@ -994,6 +994,25 @@ impl Storage for SqliteStorage {
         .await
     }
 
+    async fn owner_has_listed(
+        &self,
+        owner: &SyncAccountId,
+        account: &SyncAccountId,
+    ) -> Result<bool, StorageError> {
+        let (owner, account) = (*owner, *account);
+        self.run(move |connection| {
+            connection
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM roster_members
+                        WHERE account_id = ?1 AND owner_id = ?2)",
+                    params![account.as_bytes(), owner.as_bytes()],
+                    |row| row.get(0),
+                )
+                .map_err(backend)
+        })
+        .await
+    }
+
     async fn roster(
         &self,
         owner: &SyncAccountId,

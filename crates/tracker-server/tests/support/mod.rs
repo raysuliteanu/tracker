@@ -1831,6 +1831,23 @@ pub async fn a_removal_closes_a_membership_until_the_account_is_added_again(
     ] {
         assert_eq!(co_members(a, b).await, expected, "{a} and {b}");
     }
+    // An account the owner's roster has ever listed may still look up the
+    // owner's devices, and no other account's; one never listed may not.
+    for (owner, account, expected) in [
+        (1, 2, true),
+        (1, 3, true),
+        (3, 2, false),
+        (2, 3, false),
+        (1, 4, false),
+    ] {
+        assert_eq!(
+            storage
+                .owner_has_listed(&sharing_id(owner), &sharing_id(account))
+                .await,
+            Ok(expected),
+            "{owner} has listed {account}"
+        );
+    }
     assert_eq!(
         storage
             .roster_devices(&sharing_id(1), &stream, &device(2, 2).device_id)

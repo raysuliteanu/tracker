@@ -94,6 +94,13 @@ impl InProcess {
         self
     }
 
+    /// The same relay, holding at most `limit` key updates of each sender.
+    pub fn with_max_key_updates(mut self, limit: u32) -> Self {
+        self.config.sharing_limits.max_key_updates = limit;
+        self.router = router(self.storage.clone(), self.config.clone());
+        self
+    }
+
     /// The same relay, seeing every request come from one address, so its
     /// rate limits apply.
     pub fn rate_limited(mut self) -> Self {

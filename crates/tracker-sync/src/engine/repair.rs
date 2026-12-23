@@ -504,9 +504,18 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
 
         if repair.is_owner {
             self.repost_invitations(target, repair, waiting)?;
-            let (posted, refused) = self.post_saved_key_updates(target)?;
-            repair.key_updates_reposted = posted;
-            for account in refused {
+            // Sealed again from the keyring's keys: the device that saved
+            // the removal's key updates may be lost with them.
+            let without_bundle = self
+                .seal_missing_key_updates(target, random)
+                .map_err(sync_error)?;
+            let sent = self.post_saved_key_updates(target)?;
+            repair.key_updates_reposted = sent.posted;
+            for account in without_bundle
+                .into_iter()
+                .chain(sent.refused)
+                .chain(sent.remaining)
+            {
                 wait_for(waiting, account).key_updates += 1;
             }
         }

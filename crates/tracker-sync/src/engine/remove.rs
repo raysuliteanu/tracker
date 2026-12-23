@@ -66,6 +66,19 @@ struct Progress {
     step: Option<RemovalStep>,
 }
 
+/// What `post_saved_key_updates` did with one project's saved key updates,
+/// by recipient.
+#[derive(Debug, Default)]
+pub(super) struct PostedKeyUpdates {
+    pub(super) posted: Vec<tracker_core::SyncAccountId>,
+    /// The relay answered as no member: since the verified roster lists
+    /// them, it lost their account or roster entry, and the key update is
+    /// kept for their return.
+    pub(super) refused: Vec<tracker_core::SyncAccountId>,
+    /// Not posted, after the relay refused one for its limits.
+    pub(super) remaining: Vec<tracker_core::SyncAccountId>,
+}
+
 impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// Removes the account from one of this account's own shared projects:
     /// a new key epoch whose key reaches every other current member as a
@@ -545,32 +558,16 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         for recipient in recipients {
             let core_recipient =
                 tracker_core::SyncAccountId::from_bytes(*recipient.account_id.as_bytes());
-            let saved = self
-                .store
-                .outgoing_key_updates()?
-                .into_iter()
-                .find(|saved| {
-                    saved.stream == *target.stream.as_bytes()
-                        && saved.recipient == core_recipient
-                        && saved.epoch == epoch.get()
-                });
-            let json = match saved {
-                Some(saved) => saved.key_update,
-                None => {
-                    let json = self.seal_key_update(target, &recipient, epoch, random)?;
-                    self.store.record_key_update(&OutgoingKeyUpdate {
-                        stream: *target.stream.as_bytes(),
-                        recipient: core_recipient,
-                        epoch: epoch.get(),
-                        key_update: json.clone(),
-                    })?;
-                    json
-                }
-            };
+            let json = self.saved_key_update(target, &recipient, epoch, random)?;
             if self.post_key_update(&json)? {
                 posted += 1;
-            } else {
-                // No longer a current member, as after another removal.
+            } else if !self
+                .stored_chain(target)?
+                .is_current_member(&recipient.account_id)
+            {
+                // Only the verified roster ends a membership; a relay's 404
+                // alone may mean it lost the account, and the update is kept
+                // for its return.
                 self.store.forget_key_updates(
                     target.stream.as_bytes(),
                     core_recipient,
@@ -579,6 +576,103 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             }
         }
         Ok(posted)
+    }
+
+    /// The key update of `epoch` to the recipient that this device saved, or
+    /// else one sealed now and saved before it is sent, so that every post
+    /// sends the same bytes. Returns its JSON.
+    fn saved_key_update(
+        &mut self,
+        target: &RosterTarget,
+        recipient: &tracker_proto::RosterAccount,
+        epoch: KeyEpoch,
+        random: &mut impl SecureRandom,
+    ) -> Result<String, SharingError> {
+        let core_recipient =
+            tracker_core::SyncAccountId::from_bytes(*recipient.account_id.as_bytes());
+        let saved = self
+            .store
+            .outgoing_key_updates()?
+            .into_iter()
+            .find(|saved| {
+                saved.stream == *target.stream.as_bytes()
+                    && saved.recipient == core_recipient
+                    && saved.epoch == epoch.get()
+            });
+        if let Some(saved) = saved {
+            return Ok(saved.key_update);
+        }
+        let json = self.seal_key_update(target, recipient, epoch, random)?;
+        self.store.record_key_update(&OutgoingKeyUpdate {
+            stream: *target.stream.as_bytes(),
+            recipient: core_recipient,
+            epoch: epoch.get(),
+            key_update: json.clone(),
+        })?;
+        Ok(json)
+    }
+
+    /// For `tracker sync repair` on an owner's device: saves a key update,
+    /// sealed from the keyring's key, for every epoch that a current member
+    /// may lack, so that `post_saved_key_updates` sends it. The relay may
+    /// have lost the one the removal sent, and the device that saved it may
+    /// be lost too. A member may lack each epoch after the first of its
+    /// current membership, up to the roster's; not one at which this device
+    /// verified an envelope of theirs, nor one whose type `08` names them.
+    /// Returns the members whose key bundle the relay does not hold: they
+    /// wait for their own repair.
+    pub(super) fn seal_missing_key_updates(
+        &mut self,
+        target: &RosterTarget,
+        random: &mut impl SecureRandom,
+    ) -> Result<Vec<tracker_core::SyncAccountId>, SharingError> {
+        let chain = self.stored_chain(target)?;
+        let signed = self.store.signed_epochs(target.stream.as_bytes())?;
+        let mut members: Vec<tracker_proto::RosterAccount> = Vec::new();
+        for listed in chain.accounts() {
+            if listed.account_id != chain.owner()
+                && chain.is_current_member(&listed.account_id)
+                && !members
+                    .iter()
+                    .any(|known| known.account_id == listed.account_id)
+            {
+                members.push(*listed);
+            }
+        }
+        let mut waiting = Vec::new();
+        for member in members {
+            let core_member =
+                tracker_core::SyncAccountId::from_bytes(*member.account_id.as_bytes());
+            let Some(first) = chain
+                .membership(&member.account_id)
+                .last()
+                .map(|range| range.first)
+            else {
+                continue;
+            };
+            let held = signed.get(&core_member).copied().unwrap_or(0);
+            for epoch in (first.max(held) + 1)..=chain.epoch() {
+                let Some(epoch) = KeyEpoch::new(epoch) else {
+                    continue;
+                };
+                let withheld = self
+                    .keyring
+                    .begun_removal(&target.project, epoch.get())
+                    .is_some_and(|begun| begun.account == *member.account_id.as_bytes());
+                if withheld || self.keyring.key(&target.project, epoch).is_none() {
+                    continue;
+                }
+                match self.saved_key_update(target, &member, epoch, random) {
+                    Ok(_) => {}
+                    Err(SharingError::NoKeyBundle) => {
+                        waiting.push(core_member);
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(waiting)
     }
 
     /// Seals and signs the key of `epoch` to the recipient's key bundle,
@@ -702,22 +796,17 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         Ok(())
     }
 
-    /// As `post_key_updates_again`, for one own project. Returns the
-    /// recipients it posted to, and those the relay answered as no member:
-    /// since the verified roster lists them, the relay lost their account or
-    /// roster entry, and the key update is kept for their return.
+    /// As `post_key_updates_again`, for one own project. Once the relay
+    /// refuses one for its limits, on the number a sender may leave or on
+    /// posts in an hour, it stops: the rest stay saved for a later sync or
+    /// repair.
     pub(super) fn post_saved_key_updates(
         &mut self,
         target: &RosterTarget,
-    ) -> Result<
-        (
-            Vec<tracker_core::SyncAccountId>,
-            Vec<tracker_core::SyncAccountId>,
-        ),
-        SyncError,
-    > {
+    ) -> Result<PostedKeyUpdates, SyncError> {
         let chain = self.stored_chain(target)?;
-        let (mut posted, mut refused) = (Vec::new(), Vec::new());
+        let mut result = PostedKeyUpdates::default();
+        let mut limited = false;
         for update in self.store.outgoing_key_updates()? {
             if update.stream != *target.stream.as_bytes() {
                 continue;
@@ -730,14 +819,25 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                     u32::MAX,
                 )?;
             } else if update.epoch <= chain.epoch() {
-                if self.post_key_update(&update.key_update)? {
-                    posted.push(update.recipient);
-                } else {
-                    refused.push(update.recipient);
+                if limited {
+                    result.remaining.push(update.recipient);
+                    continue;
+                }
+                match self.post_key_update(&update.key_update) {
+                    Ok(true) => result.posted.push(update.recipient),
+                    Ok(false) => result.refused.push(update.recipient),
+                    Err(SyncError::Rejected {
+                        code: ErrorCode::QuotaExceeded | ErrorCode::RateLimited,
+                        ..
+                    }) => {
+                        limited = true;
+                        result.remaining.push(update.recipient);
+                    }
+                    Err(error) => return Err(error),
                 }
             }
         }
-        Ok((posted, refused))
+        Ok(result)
     }
 
     /// Step 5: the cut of `epoch`. Builds the manifest from every envelope of

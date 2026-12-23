@@ -969,6 +969,25 @@ impl Store {
         .collect()
     }
 
+    /// The highest key epoch among each signer's kept envelopes on `stream`:
+    /// an account that signed an envelope at an epoch holds its key.
+    pub fn signed_epochs(&self, stream: &[u8; 32]) -> Result<BTreeMap<SyncAccountId, u32>, Error> {
+        let mut statement = self.connection().prepare(
+            "SELECT s.account, MAX(json_extract(k.envelope, '$.key_epoch'))
+             FROM sync_kept_envelopes k JOIN sync_signers s ON s.op_id = k.op_id
+             WHERE k.stream = ?1
+             GROUP BY s.account",
+        )?;
+        let rows = statement.query_map([stream], |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, u32>(1)?))
+        })?;
+        rows.map(|row| {
+            let (account, epoch) = row?;
+            Ok((SyncAccountId::from_bytes(fixed(account)?), epoch))
+        })
+        .collect()
+    }
+
     /// Rejects applied ops whose kept envelopes on `stream` a verified cut's
     /// manifest lacks, and rebuilds the view without them, in one
     /// transaction. Each envelope becomes a rejected record with `reason`,

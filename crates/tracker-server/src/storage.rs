@@ -316,12 +316,23 @@ pub trait Storage: Send + Sync {
 
     /// Whether `account` is a current member of a roster, counting its owner,
     /// that has ever listed `other`. The device routes of another account are
-    /// open to such co-members only, so a current member reaches the devices
-    /// of a removed one, and a removed account reaches no one's.
+    /// open to such co-members, so a current member reaches the devices of a
+    /// removed one; a removed account reaches only the owner's devices, for
+    /// reading (`owner_has_listed`).
     fn are_co_members(
         &self,
         account: &SyncAccountId,
         other: &SyncAccountId,
+    ) -> impl Future<Output = Result<bool, StorageError>> + Send;
+
+    /// Whether some roster of `owner` has ever listed `account`, removed or
+    /// not. Such an account may look up `owner`'s devices, and no one
+    /// else's, to verify the roster it may read: a removed member then
+    /// verifies a removal signed by an owner device it never stored.
+    fn owner_has_listed(
+        &self,
+        owner: &SyncAccountId,
+        account: &SyncAccountId,
     ) -> impl Future<Output = Result<bool, StorageError>> + Send;
 
     /// The verified state of `owner`'s roster for project `stream`, or `None`

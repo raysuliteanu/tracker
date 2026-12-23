@@ -2212,3 +2212,56 @@ impl Transport for Injecting<'_> {
         })
     }
 }
+
+/// Answers `404 not_found` to every key update posted to `to`, as a relay
+/// that lost that account while the verified roster lists it.
+struct LostRecipient {
+    inner: InProcess,
+    to: SyncAccountId,
+}
+
+impl Transport for LostRecipient {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        if request.method == Method::Post
+            && request.path == format!("/v1/accounts/{}/key-updates", self.to)
+        {
+            return Ok(Response {
+                status: 404,
+                body: br#"{"code":"not_found"}"#.to_vec(),
+                retry_after: None,
+                request_id: None,
+            });
+        }
+        self.inner.send(request)
+    }
+}
+
+#[test]
+fn a_relays_404_keeps_the_saved_key_update_of_a_member_the_roster_lists() {
+    let mut party = party_with(true, 1);
+    let bob = party.bob.account();
+    let lost = LostRecipient {
+        inner: party.relay.clone(),
+        to: bob,
+    };
+    let carol = party.carol.account();
+
+    let outcome = party.remove_via(&lost, carol).expect("removed");
+
+    assert_eq!(outcome.key_updates, 1, "Dave's");
+    let saved: Vec<_> = party
+        .alice
+        .store
+        .outgoing_key_updates()
+        .expect("saved")
+        .into_iter()
+        .map(|update| update.recipient)
+        .collect();
+    assert!(saved.contains(&core(bob)), "kept for Bob's return");
+    // Once the relay knows Bob again, the next sync sends it.
+    let relay = party.relay.clone();
+    party.alice.sync(&relay);
+    party.bob.sync(&relay);
+    let key = party.key(2);
+    assert_eq!(held_key(&mut party.bob, &relay, 2), Some(key));
+}

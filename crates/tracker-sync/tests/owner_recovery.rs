@@ -139,6 +139,16 @@ fn shown_removed(device: &Device, person: AccountId) -> bool {
         .is_some_and(|said| said.removed)
 }
 
+/// As the caller of a sync does once it has shown each removal.
+fn mark_reported(device: &mut Device, outcome: &tracker_sync::SyncOutcome) {
+    for (removed, _) in &outcome.sharing.removed_from {
+        device
+            .store
+            .mark_removal_reported(removed.owner, &removed.stream, removed.index)
+            .expect("mark");
+    }
+}
+
 fn roster(relay: &InProcess, owner: &mut Device) -> Vec<RosterRecord> {
     records(&relay_roster(relay, owner))
 }
@@ -387,13 +397,11 @@ fn an_interrupted_removal_is_finished_by_a_new_device_after_every_device_of_the_
 }
 
 #[test]
-#[ignore = "defect: the relay opens no device route to a removed account, so the removed member \
-            cannot verify roster entries signed by an owner device it never stored, as the new \
-            device's; it reports the roster as not authentic and never sees its removal"]
 fn the_removed_member_sees_a_removal_that_a_new_owner_device_signed() {
-    // From the cut on, the roster entries Carol must verify were signed by
-    // the lost device, whose record she stored.
-    for interruption in &interruptions()[..3] {
+    // Up to the removal record, the new device signs the entries Carol must
+    // verify, and she never stored its record; from the cut on, the lost
+    // device signed them.
+    for interruption in &interruptions() {
         let what = interruption.what;
         let mut party = interrupted(interruption);
         let relay = party.relay.clone();
@@ -406,8 +414,91 @@ fn the_removed_member_sees_a_removal_that_a_new_owner_device_signed() {
             "{what}: {:?}",
             fault_reasons(&outcome)
         );
+        assert!(outcome.sharing.faults.is_empty(), "{what}");
         assert_eq!(outcome.sharing.removed_from.len(), 1, "{what}");
+        mark_reported(&mut party.carol, &outcome);
+
+        // Reported once; the project is not synced again, and no fault.
+        add_task(&mut party.carol.store, PROJECT, "Carol's after her removal");
+        let again = party.carol.sync(&relay);
+        assert!(
+            again.pull.faults.is_empty(),
+            "{what}: {:?}",
+            fault_reasons(&again)
+        );
+        assert!(again.sharing.faults.is_empty(), "{what}");
+        assert!(again.sharing.removed_from.is_empty(), "{what}");
+        assert_eq!(again.push.pushed, 0, "{what}");
     }
+}
+
+/// An ordinary second device of the owner, one that never signed anything
+/// the members stored, removes Carol: with no loss at all.
+#[test]
+fn the_removed_member_sees_a_removal_by_an_owner_device_it_never_saw() {
+    let mut party = party();
+    let relay = party.relay.clone();
+    let mut second = second_device(&relay, 1);
+    second
+        .engine(&relay)
+        .remove_member(project(), core(party.carol.account()), &mut random(), now())
+        .expect("removed");
+
+    let outcome = party.carol.sync(&relay);
+
+    assert!(
+        outcome.pull.faults.is_empty(),
+        "{:?}",
+        fault_reasons(&outcome)
+    );
+    assert_eq!(outcome.sharing.removed_from.len(), 1);
+    mark_reported(&mut party.carol, &outcome);
+    let again = party.carol.sync(&relay);
+    assert!(again.pull.faults.is_empty(), "{:?}", fault_reasons(&again));
+    assert!(again.sharing.removed_from.is_empty());
+}
+
+/// A current member meets roster entries signed by an owner device it
+/// never stored: the owner's new device invites Erin, then removes Carol.
+#[test]
+fn a_member_verifies_roster_entries_signed_by_an_owner_device_it_never_saw() {
+    let mut party = party();
+    let relay = party.relay.clone();
+    let mut second = second_device(&relay, 1);
+    let mut erin = invitee(&relay, 5);
+    second.invite(&relay, &erin.code()).expect("invite");
+    erin.accept_from(&relay, &second.code()).expect("accepts");
+    second.sync(&relay);
+    second
+        .engine(&relay)
+        .remove_member(project(), core(party.carol.account()), &mut random(), now())
+        .expect("removed");
+    let carol_person = party.carol.person();
+
+    for member in [&mut party.bob, &mut party.dave] {
+        let outcome = member.sync(&relay);
+        assert!(
+            outcome.pull.faults.is_empty(),
+            "{:?}",
+            fault_reasons(&outcome)
+        );
+        assert!(outcome.sharing.faults.is_empty());
+        assert!(shown_removed(member, carol_person));
+        assert_eq!(
+            held_key(member, &relay, 2),
+            held_key(&mut second, &relay, 2)
+        );
+    }
+    let outcome = erin.sync(&relay);
+    assert!(
+        outcome.pull.faults.is_empty(),
+        "{:?}",
+        fault_reasons(&outcome)
+    );
+    assert_eq!(
+        held_key(&mut erin, &relay, 2),
+        held_key(&mut second, &relay, 2)
+    );
 }
 
 #[test]
@@ -430,9 +521,6 @@ fn before_the_removal_record_a_new_owner_device_seals_a_key_update_the_relay_los
 }
 
 #[test]
-#[ignore = "defect: from the removal record on, only a saved key update is posted again; the new \
-            device has none and does not seal one from the keyring's key, so a member whose key \
-            update the relay lost waits for a key forever"]
 fn after_the_removal_record_a_new_owner_device_seals_a_key_update_the_relay_lost() {
     for interruption in &interruptions()[2..] {
         let what = interruption.what;
@@ -454,6 +542,118 @@ fn after_the_removal_record_a_new_owner_device_seals_a_key_update_the_relay_lost
             held_key(&mut alice, &relay, 2),
             "{what}"
         );
+    }
+}
+
+/// What the relay holds of key updates to `to`, by epoch.
+fn relay_key_update_epochs(party: &Party, to: &Device) -> Vec<u32> {
+    let connection = party.relay_database();
+    let mut statement = connection
+        .prepare("SELECT epoch FROM key_updates WHERE recipient_id = ?1 ORDER BY epoch")
+        .expect("prepare");
+    statement
+        .query_map([to.account().as_bytes()], |row| row.get(0))
+        .expect("query")
+        .map(|epoch| epoch.expect("epoch"))
+        .collect()
+}
+
+#[test]
+fn the_owners_repair_seals_no_key_update_to_a_removed_member_or_to_one_who_wrote_at_the_epoch() {
+    let mut party = interrupted(&interruptions()[3]);
+    let relay = party.relay.clone();
+    // Bob applies his key update, which he then deletes, and writes at
+    // epoch 2; the relay loses Dave's.
+    party.bob.sync(&relay);
+    assert!(held_key(&mut party.bob, &relay, 2).is_some());
+    add_task(&mut party.bob.store, PROJECT, "Bob's at epoch 2");
+    party.bob.sync(&relay);
+    party.lose_key_updates_to(&party.dave);
+    assert_eq!(party.relay_key_updates(), 0);
+    let mut alice = second_device(&relay, 1);
+
+    let report = repair(&mut alice, &relay);
+
+    let repaired = shared(&report);
+    assert!(matches!(repaired.outcome, SharedRepairOutcome::Repaired));
+    assert_eq!(repaired.key_updates_reposted, [core(party.dave.account())]);
+    assert!(repaired.waiting.is_empty(), "{:?}", repaired.waiting);
+    assert_eq!(relay_key_update_epochs(&party, &party.dave), [2]);
+    assert_eq!(
+        relay_key_update_epochs(&party, &party.bob),
+        Vec::<u32>::new()
+    );
+    assert_eq!(
+        relay_key_update_epochs(&party, &party.carol),
+        Vec::<u32>::new()
+    );
+    // Running it again sends the same one again, and nothing else.
+    repair(&mut alice, &relay);
+    assert_eq!(party.relay_key_updates(), 1);
+    party.dave.sync(&relay);
+    assert_eq!(
+        held_key(&mut party.dave, &relay, 2),
+        held_key(&mut alice, &relay, 2)
+    );
+}
+
+#[test]
+fn at_the_relays_limit_the_owners_repair_stops_and_a_second_one_goes_on() {
+    let mut party = interrupted(&interruptions()[3]);
+    party.lose_key_updates_to(&party.bob);
+    party.lose_key_updates_to(&party.dave);
+    let relay = party.relay.clone();
+    let mut alice = second_device(&relay, 1);
+    // A relay that holds one key update of each sender at most.
+    let limited = relay.clone().with_max_key_updates(1);
+
+    let report = repair(&mut alice, &limited);
+
+    let repaired = shared(&report);
+    assert!(matches!(repaired.outcome, SharedRepairOutcome::Repaired));
+    assert_eq!(repaired.key_updates_reposted.len(), 1);
+    let waiting: usize = repaired
+        .waiting
+        .iter()
+        .map(|account| account.key_updates)
+        .sum();
+    assert_eq!(waiting, 1, "{:?}", repaired.waiting);
+    assert_eq!(party.relay_key_updates(), 1);
+    // A sync of the owner's is not failed by the limit.
+    let outcome = alice.sync(&limited);
+    assert!(outcome.sharing.faults.is_empty());
+    assert!(
+        outcome.pull.faults.is_empty(),
+        "{:?}",
+        fault_reasons(&outcome)
+    );
+
+    // The member who got it applies and deletes it, which makes room, and
+    // writes at the new epoch, which shows the owner that they hold its key.
+    for member in [&mut party.bob, &mut party.dave] {
+        member.sync(&limited);
+        if held_key(member, &limited, 2).is_some() {
+            add_task(&mut member.store, PROJECT, "At epoch 2");
+            member.sync(&limited);
+        }
+    }
+    assert_eq!(party.relay_key_updates(), 0);
+    // The owner's sync verifies that envelope, after it posted their key
+    // update again, which their next sync deletes.
+    alice.sync(&limited);
+    for member in [&mut party.bob, &mut party.dave] {
+        member.sync(&limited);
+    }
+    assert_eq!(party.relay_key_updates(), 0);
+    let report = repair(&mut alice, &limited);
+    let repaired = shared(&report);
+    assert_eq!(repaired.key_updates_reposted.len(), 1);
+    assert!(repaired.waiting.is_empty(), "{:?}", repaired.waiting);
+    let key = held_key(&mut alice, &limited, 2);
+    for member in [&mut party.bob, &mut party.dave] {
+        member.sync(&limited);
+        assert_eq!(held_key(member, &limited, 2), key);
+        assert!(member.sync(&limited).sharing.waiting_for_keys.is_empty());
     }
 }
 
@@ -588,4 +788,39 @@ fn with_the_relay_and_every_owner_device_lost_the_phrase_recovers_nothing_of_the
         }
         assert!(alice.titles(PROJECT).is_empty(), "{what}");
     }
+}
+
+/// After the relay and every owner device are lost, the removed member's
+/// repair has nothing to restore, so its sync does not ask for one: a
+/// project it was removed from is not checked against the relay's roster.
+#[test]
+fn with_the_relay_lost_a_removed_member_is_not_told_to_repair() {
+    let mut party = party();
+    lose_relay_and_owner(&mut party, true);
+    let relay = party.relay.clone();
+    // Her repair creates her account again on the new relay.
+    let report = repair(&mut party.carol, &relay);
+    assert!(matches!(
+        shared(&report).outcome,
+        SharedRepairOutcome::Removed
+    ));
+
+    for _ in 0..2 {
+        let outcome = party.carol.sync(&relay);
+        assert!(
+            outcome.pull.faults.is_empty(),
+            "{:?}",
+            fault_reasons(&outcome)
+        );
+        assert!(
+            outcome.sharing.faults.is_empty(),
+            "{:?}",
+            outcome.sharing.faults
+        );
+        assert!(outcome.sharing.waiting_for_keys.is_empty());
+    }
+    // A current member still is told.
+    repair(&mut party.bob, &relay);
+    let outcome = party.bob.sync(&relay);
+    assert!(fault_reasons(&outcome)[0].contains("lost a roster"));
 }

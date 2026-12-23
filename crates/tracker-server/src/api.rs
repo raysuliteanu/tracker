@@ -1182,7 +1182,13 @@ pub(crate) async fn account_device<S: Storage>(
     let (bearer, _) = authenticate(&state, &headers).await?;
     let account: SyncAccountId = account.parse().map_err(|_| invalid_request())?;
     let device: DeviceId = device.parse().map_err(|_| invalid_request())?;
-    in_scope(&state, &bearer, &account).await?;
+    // A removed member must still verify the owner's signatures on the
+    // roster it may read; registering stays for co-members.
+    let listed_by_owner =
+        bearer != account && state.storage.owner_has_listed(&account, &bearer).await?;
+    if !listed_by_owner {
+        in_scope(&state, &bearer, &account).await?;
+    }
     state
         .storage
         .device(&account, &device)

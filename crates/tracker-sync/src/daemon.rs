@@ -311,7 +311,7 @@ fn removal_message(store: &Store, outcome: &SyncOutcome) -> Result<Option<String
             ("wait", "new keys from their owners")
         };
         return Ok(Some(format!(
-            "{} {verb} for {key}, after a person was removed; it syncs again once the owner's device has synced",
+            "{} {verb} for {key}, after a person was removed; it syncs again once the owner's device has synced, and if it still waits, the owner can run tracker sync repair to send the key again",
             names(&waiting)
         )));
     }

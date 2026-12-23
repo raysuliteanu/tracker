@@ -975,6 +975,23 @@ impl Storage for PostgresStorage {
             .get(0))
     }
 
+    async fn owner_has_listed(
+        &self,
+        owner: &SyncAccountId,
+        account: &SyncAccountId,
+    ) -> Result<bool, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        Ok(client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM roster_members
+                    WHERE account_id = $1 AND owner_id = $2)",
+                &[&account.as_bytes().as_slice(), &owner.as_bytes().as_slice()],
+            )
+            .await
+            .map_err(backend)?
+            .get(0))
+    }
+
     async fn roster(
         &self,
         owner: &SyncAccountId,

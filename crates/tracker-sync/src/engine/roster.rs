@@ -283,13 +283,19 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
 
     /// Whether a shared project's roster verifies, read once per engine
     /// unless a sync already read it. A roster fault stops the project's
-    /// stream, push and pull, while other projects go on.
+    /// stream, push and pull, while other projects go on. A project this
+    /// account was removed from passes unread: it is neither pulled nor
+    /// pushed, and its repair has nothing to restore.
     pub(super) fn roster_gate(&mut self, project: &[u8; 16]) -> Result<(), SyncError> {
         let Some(target) = self.roster_target(project) else {
             return Ok(());
         };
         let fault = match self.roster_checks.get(project) {
             Some(checked) => *checked,
+            None if self.is_removed(project)? => {
+                self.roster_checks.insert(*project, None);
+                None
+            }
             None => match self.sync_roster(&target) {
                 Ok(_) => None,
                 Err(RosterError::Fault(fault)) => Some(fault),

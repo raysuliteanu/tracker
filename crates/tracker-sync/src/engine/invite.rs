@@ -302,6 +302,11 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             }
         }
         for target in &targets {
+            // A removal, once verified, is the end of that roster for this
+            // account; an invitation back reads it again when accepted.
+            if self.is_removed(&target.project)? {
+                continue;
+            }
             match self.sync_roster(target) {
                 Ok(_) => report.rosters += 1,
                 Err(RosterError::Fault(fault)) => report.faults.push((target.project_id(), fault)),

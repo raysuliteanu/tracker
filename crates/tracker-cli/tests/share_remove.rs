@@ -535,6 +535,10 @@ fn a_member_waiting_for_the_new_key_is_told_by_doctor_and_the_warning() {
         warning.contains("YouTube channel waits for the new key from its owner"),
         "{warning}"
     );
+    assert!(
+        warning.contains("the owner can run tracker sync repair to send the key again"),
+        "{warning}"
+    );
     let status = lee.ok(&["sync", "status"]);
     assert!(status.contains("waits for the new key"), "{status}");
     let doctor = lee.doctor();
