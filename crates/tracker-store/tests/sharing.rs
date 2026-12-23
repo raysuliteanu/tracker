@@ -192,7 +192,7 @@ fn a_store_written_by_version_20_migrates_with_its_data() {
         .connection()
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .expect("version");
-    assert_eq!(version, 21);
+    assert_eq!(version, Store::SCHEMA_VERSION);
     let ops = store.all_ops().expect("ops");
     assert_eq!(ops.len(), 6, "the log is unchanged");
     let view = store.load_view().expect("view");

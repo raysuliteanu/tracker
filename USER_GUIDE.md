@@ -624,7 +624,7 @@ pasted into a bug report.
 $ tracker doctor
 Tracker 0.2.0 (6fa2197), macos aarch64
 ok    configuration   ~/.config/tracker/config.toml
-ok    store           ~/.local/share/tracker, schema 21
+ok    store           ~/.local/share/tracker, schema 22
 fail  project file    read /home/ray/code/.tracker.toml: Permission denied (os error 13)
                         make it readable by this user, or work outside its directory (as another user, start a login shell with su -)
 ok    sync            enabled with https://relay.example

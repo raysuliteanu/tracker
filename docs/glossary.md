@@ -215,7 +215,8 @@ history, or move to another relay. See
 
 **Roster** *(sharing)*. The owner-signed list of a project's member accounts,
 held by the relay in clear. The authority on membership. In code: tables
-`sync_roster_entries` and `sync_roster_members`. See
+`sync_roster_entries` and `sync_roster_members`, with `sync_roster_removals`,
+`sync_roster_added_again` and `sync_roster_cuts`. See
 [ADR 0016](adr/0016-owner-signed-roster-and-envelope-authorship.md).
 
 **Share code** *(sharing)*. A person's sync account ID, encoded for copying,

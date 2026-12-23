@@ -17,6 +17,9 @@ use crate::{
     },
 };
 
+// Version 22 adds removing a member: removals, cuts and their manifests,
+// members added again, removal intents, saved key updates, and ops that a
+// cut rejected after they were applied.
 // Version 21 adds the state of sharing: rosters, shared projects, kept
 // envelopes, signers, key bundles, other accounts' devices, invitations,
 // project aliases, and the people view.
@@ -34,7 +37,7 @@ use crate::{
 // Opening an older store refolds its whole log. Nothing else does, so increase
 // this whenever the fold changes its result for ops that a store may already
 // hold, including when it starts to support a kind or version that it skipped.
-const SCHEMA_VERSION: u32 = 21;
+const SCHEMA_VERSION: u32 = 22;
 
 /// The DDL that brings a store to each version, in order. A store below a
 /// version runs its steps. Versions with no step only refold. Never edit a
@@ -57,6 +60,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (19, crate::sync::STATUS_SCHEMA),
     (21, PEOPLE_SCHEMA),
     (21, crate::sharing::SHARING_SCHEMA),
+    (22, crate::sharing::REMOVAL_SCHEMA),
 ];
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -379,6 +383,18 @@ mod tests {
             19,
             "INSERT INTO sync_status (singleton, last_success) VALUES (1, 9);",
         );
+        at_least(
+            21,
+            "INSERT INTO sync_roster_entries (owner, stream, idx, epoch, entry)
+             VALUES (zeroblob(32), x'3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c',
+                     1, 1, '{\"index\":1}');
+             INSERT INTO sync_roster_members
+                (owner, stream, account, account_key, person, from_epoch, idx)
+             VALUES (zeroblob(32), x'3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c',
+                     zeroblob(32), zeroblob(32), '03030303-0303-0303-0303-030303030303', 1, 1);
+             INSERT INTO sync_kept_envelopes (op_id, stream, envelope)
+             VALUES ('05050505-0505-0505-0505-050505050505', zeroblob(32), '{\"key_epoch\":1}');",
+        );
         connection
             .pragma_update(None, "user_version", version)
             .expect("version");
@@ -412,11 +428,44 @@ mod tests {
                 .expect("version");
             assert_eq!(migrated, SCHEMA_VERSION);
             for table in [
-                "sync_shared_projects",
+                "sync_roster_added_again",
+                "sync_roster_removals",
+                "sync_roster_cuts",
+                "sync_cut_digests",
+                "sync_removal_reports",
+                "sync_outgoing_removals",
+                "sync_outgoing_key_updates",
+                "sync_cut_rejected",
+            ] {
+                assert_eq!(count(&store, table), 0, "{table} starts empty");
+            }
+            for table in [
                 "sync_roster_entries",
                 "sync_roster_members",
-                "sync_roster_proposals",
                 "sync_kept_envelopes",
+            ] {
+                assert_eq!(
+                    count(&store, table),
+                    i64::from(version >= 21),
+                    "{table} after version {version}"
+                );
+            }
+            if version >= 21 {
+                let entries = store
+                    .roster_entries(SyncAccountId::from_bytes([0; 32]), &[60; 32])
+                    .expect("entries");
+                assert_eq!(entries.len(), 1, "version {version} keeps its roster");
+                assert_eq!(
+                    store
+                        .kept_envelopes_at_epoch(&[0; 32], 1)
+                        .expect("kept")
+                        .len(),
+                    1
+                );
+            }
+            for table in [
+                "sync_shared_projects",
+                "sync_roster_proposals",
                 "sync_signers",
                 "sync_key_bundles",
                 "sync_key_bundle_keys",
@@ -538,7 +587,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 21);
+        assert_eq!(version, 22);
     }
 
     #[test]

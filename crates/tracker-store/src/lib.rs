@@ -18,7 +18,8 @@ pub use path::StorePaths;
 pub use query::ListFilter;
 pub use sharing::{
     DeviceRecord, IncomingInvitation, IncomingState, InvitationStep, KeyBundleRecord,
-    OutgoingInvitation, RosterEntryRecord, RosterMember, RosterRecord, SharedPerson, SharedProject,
+    MembershipRange, OutgoingInvitation, OutgoingKeyUpdate, OutgoingRemoval, RemovalStep,
+    RemovedProject, RosterEntryRecord, RosterMember, RosterRecord, SharedPerson, SharedProject,
     SharedRole, Signer, Uploader,
 };
 pub use store::Store;
@@ -58,6 +59,8 @@ pub enum Error {
     NotEnrolled,
     #[error("roster entry {0} differs from the verified entry at that index")]
     RosterConflict(u64),
+    #[error("roster entry {0} does not fit the verified roster")]
+    RosterRecord(u64),
     #[error("roster entry {found} does not follow the verified head; expected {expected}")]
     RosterGap { expected: u64, found: u64 },
     #[error("the key bundle does not extend the one this store verified")]
@@ -70,6 +73,18 @@ pub enum Error {
     InvitationNotFound,
     #[error("an invitation cannot go back to an earlier step")]
     InvitationStep,
+    #[error("the verified roster holds no cut of epoch {0}")]
+    NoCut(u32),
+    #[error("the manifest does not match the verified cut of epoch {0}")]
+    CutManifest(u32),
+    #[error("another removal from this project is not finished")]
+    RemovalInProgress,
+    #[error("no such removal")]
+    RemovalNotFound,
+    #[error("a removal cannot go back to an earlier step")]
+    RemovalStep,
+    #[error("another key update is saved for this member and epoch")]
+    KeyUpdateConflict,
     #[error("unsupported schema version {found}; latest supported version is {supported}")]
     UnsupportedSchemaVersion { found: u32, supported: u32 },
 }

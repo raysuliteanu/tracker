@@ -291,7 +291,8 @@ impl Store {
     /// relay answers ops it already holds with the stored entry.
     pub fn requeue_log(&self) -> Result<(), Error> {
         self.connection().execute(
-            "INSERT OR IGNORE INTO outbox (op_id, created_at) SELECT id, received_at FROM ops",
+            "INSERT OR IGNORE INTO outbox (op_id, created_at) SELECT id, received_at FROM ops
+             WHERE id NOT IN (SELECT op_id FROM sync_cut_rejected)",
             [],
         )?;
         Ok(())
@@ -316,7 +317,8 @@ impl Store {
         for op in ops {
             transaction.execute(
                 "INSERT OR IGNORE INTO outbox (op_id, created_at)
-                 SELECT id, received_at FROM ops WHERE id = ?1",
+                 SELECT id, received_at FROM ops
+                 WHERE id = ?1 AND id NOT IN (SELECT op_id FROM sync_cut_rejected)",
                 [op.to_string()],
             )?;
         }
@@ -718,7 +720,10 @@ impl Store {
         Ok((
             count("SELECT COUNT(*) FROM outbox WHERE conflict = 0")?,
             count("SELECT COUNT(*) FROM sync_quarantine")?,
-            count("SELECT COUNT(*) FROM sync_rejected")?,
+            count(
+                "SELECT (SELECT COUNT(*) FROM sync_rejected)
+                      + (SELECT COUNT(*) FROM sync_cut_rejected)",
+            )?,
         ))
     }
 

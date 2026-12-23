@@ -38,6 +38,8 @@ pub struct StoredOp {
 }
 
 impl Store {
+    /// The log in fold order, without the ops that a cut rejected after they
+    /// were applied (`Store::reject_cut_envelopes`).
     pub fn all_ops(&self) -> Result<Vec<Op>, Error> {
         all_ops_from(self.connection())
     }
@@ -131,7 +133,8 @@ pub(crate) fn all_stored_ops_from(connection: &Connection) -> Result<Vec<StoredO
         &mut connection.prepare(
             "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body,
                     received_at, origin
-             FROM ops ORDER BY wall_ms, counter, device, id",
+             FROM ops WHERE id NOT IN (SELECT op_id FROM sync_cut_rejected)
+             ORDER BY wall_ms, counter, device, id",
         )?,
         [],
     )

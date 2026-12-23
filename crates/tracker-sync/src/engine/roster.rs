@@ -10,9 +10,9 @@ use tracker_core::ProjectId;
 use tracker_crypto::verify_signature;
 use tracker_proto::{
     AccountKey, Certificate, Device, DeviceId, DeviceKey, ErrorCode, InvalidRosterEntry,
-    RosterAccount, RosterChain, RosterChange, RosterEntry, RosterHash, RosterPull, RosterPush,
-    RosterRecord, RosterSignature, RosterSigners, Sequence, StreamId, SyncAccountId, VERSION,
-    device_certificate_frame, from_json,
+    ManifestHash, RosterAccount, RosterChain, RosterChange, RosterCut, RosterEntry, RosterHash,
+    RosterPull, RosterPush, RosterRecord, RosterRemoval, RosterSignature, RosterSigners, Sequence,
+    StreamId, SyncAccountId, VERSION, device_certificate_frame, from_json,
 };
 use tracker_store::{DeviceRecord, RosterEntryRecord};
 
@@ -392,51 +392,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         let entries = self
             .store
             .roster_entries(target.core_owner(), target.stream.as_bytes())?;
-        let Some(last) = entries.last() else {
-            return Ok(RosterChain::new(target.owner, target.stream));
-        };
-        let corrupt = || SyncError::InvalidResponse("a stored roster is not valid".to_owned());
-        let accounts = entries
-            .iter()
-            .map(|entry| {
-                let index = Sequence::new(entry.index).ok_or_else(corrupt)?;
-                Ok(match entry.record {
-                    tracker_store::RosterRecord::Owner {
-                        account_key,
-                        person,
-                        epoch,
-                    } => RosterAccount {
-                        account_id: target.owner,
-                        account_key: AccountKey::from_bytes(account_key),
-                        person_id: tracker_proto::PersonId::from_bytes(*person.as_bytes()),
-                        epoch,
-                        index,
-                    },
-                    tracker_store::RosterRecord::Add {
-                        account,
-                        account_key,
-                        person,
-                        epoch,
-                    } => RosterAccount {
-                        account_id: SyncAccountId::from_bytes(*account.as_bytes()),
-                        account_key: AccountKey::from_bytes(account_key),
-                        person_id: tracker_proto::PersonId::from_bytes(*person.as_bytes()),
-                        epoch,
-                        index,
-                    },
-                })
-            })
-            .collect::<Result<Vec<_>, SyncError>>()?;
-        let head_entry: RosterEntry = from_json(last.entry.as_bytes()).map_err(|_| corrupt())?;
-        let head_hash = head_entry.chain_hash().map_err(|_| corrupt())?;
-        RosterChain::resume(
-            target.owner,
-            target.stream,
-            Sequence::new(last.index).ok_or_else(corrupt)?,
-            head_hash,
-            accounts,
-        )
-        .ok_or_else(corrupt)
+        resume_stored(target.owner, target.stream, &entries)
     }
 
     /// Pulls the entries after the verified head, verifies each against the
@@ -753,5 +709,176 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             .map_err(|error| SyncError::InvalidResponse(error.to_string()))?;
         entry.sig = RosterSignature::from_bytes(self.secrets.device.sign(&frame));
         Ok(entry)
+    }
+}
+
+/// A roster from its stored entries, removals and cuts included.
+fn resume_stored(
+    owner: SyncAccountId,
+    stream: StreamId,
+    entries: &[RosterEntryRecord],
+) -> Result<RosterChain, SyncError> {
+    let Some(last) = entries.last() else {
+        return Ok(RosterChain::new(owner, stream));
+    };
+    let corrupt = || SyncError::InvalidResponse("a stored roster is not valid".to_owned());
+    let changes = entries
+        .iter()
+        .map(|entry| {
+            let index = Sequence::new(entry.index).ok_or_else(corrupt)?;
+            Ok(match entry.record {
+                tracker_store::RosterRecord::Owner {
+                    account_key,
+                    person,
+                    epoch,
+                } => RosterChange::Added(RosterAccount {
+                    account_id: owner,
+                    account_key: AccountKey::from_bytes(account_key),
+                    person_id: tracker_proto::PersonId::from_bytes(*person.as_bytes()),
+                    epoch,
+                    index,
+                }),
+                tracker_store::RosterRecord::Add {
+                    account,
+                    account_key,
+                    person,
+                    epoch,
+                } => RosterChange::Added(RosterAccount {
+                    account_id: SyncAccountId::from_bytes(*account.as_bytes()),
+                    account_key: AccountKey::from_bytes(account_key),
+                    person_id: tracker_proto::PersonId::from_bytes(*person.as_bytes()),
+                    epoch,
+                    index,
+                }),
+                tracker_store::RosterRecord::Remove { account, new_epoch } => {
+                    RosterChange::Removed(RosterRemoval {
+                        account_id: SyncAccountId::from_bytes(*account.as_bytes()),
+                        new_epoch,
+                        index,
+                    })
+                }
+                tracker_store::RosterRecord::Cut {
+                    epoch,
+                    count,
+                    manifest_hash,
+                } => RosterChange::Cut(RosterCut {
+                    epoch,
+                    count,
+                    manifest_hash: ManifestHash::from_bytes(manifest_hash),
+                    index,
+                }),
+            })
+        })
+        .collect::<Result<Vec<_>, SyncError>>()?;
+    let head_entry: RosterEntry = from_json(last.entry.as_bytes()).map_err(|_| corrupt())?;
+    let head_hash = head_entry.chain_hash().map_err(|_| corrupt())?;
+    RosterChain::resume_changes(
+        owner,
+        stream,
+        Sequence::new(last.index).ok_or_else(corrupt)?,
+        head_hash,
+        changes,
+    )
+    .ok_or_else(corrupt)
+}
+
+#[cfg(test)]
+mod tests {
+    use tracker_proto::{MembershipRange, PersonId};
+
+    use super::*;
+
+    fn record(index: u64, record: tracker_store::RosterRecord) -> RosterEntryRecord {
+        RosterEntryRecord {
+            index,
+            record,
+            entry: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_stored_roster_with_removals_and_cuts_resumes() {
+        let owner_key = AccountKey::from_bytes([1; 32]);
+        let owner = owner_key.sync_account_id();
+        let member_key = AccountKey::from_bytes([2; 32]);
+        let member =
+            tracker_core::SyncAccountId::from_bytes(*member_key.sync_account_id().as_bytes());
+        let stream = StreamId::from_bytes([3; 32]);
+        let add = |epoch| tracker_store::RosterRecord::Add {
+            account: member,
+            account_key: *member_key.as_bytes(),
+            person: tracker_core::AccountId::from_bytes([5; 16]),
+            epoch,
+        };
+        let mut entries = vec![
+            record(
+                1,
+                tracker_store::RosterRecord::Owner {
+                    account_key: *owner_key.as_bytes(),
+                    person: tracker_core::AccountId::from_bytes([4; 16]),
+                    epoch: 1,
+                },
+            ),
+            record(2, add(1)),
+            record(
+                3,
+                tracker_store::RosterRecord::Remove {
+                    account: member,
+                    new_epoch: 2,
+                },
+            ),
+            record(
+                4,
+                tracker_store::RosterRecord::Cut {
+                    epoch: 1,
+                    count: 3,
+                    manifest_hash: [6; 32],
+                },
+            ),
+            record(5, add(2)),
+        ];
+        let head = RosterEntry {
+            v: VERSION,
+            owner,
+            stream,
+            index: Sequence::new(5).expect("positive"),
+            prev: RosterHash::from_bytes([7; 32]),
+            device: DeviceId::from_bytes([8; 16]),
+            record: RosterRecord::Member {
+                account_id: member_key.sync_account_id(),
+                account_key: member_key,
+                person_id: PersonId::from_bytes([5; 16]),
+                epoch: 2,
+            }
+            .encode(),
+            sig: RosterSignature::from_bytes([9; 64]),
+        };
+        entries[4].entry = serde_json::to_string(&head).expect("JSON");
+
+        let chain = resume_stored(owner, stream, &entries).expect("resumes");
+
+        assert_eq!(chain.head().get(), 5);
+        assert_eq!(chain.head_hash(), head.chain_hash().expect("version 1"));
+        assert_eq!(chain.epoch(), 2);
+        assert_eq!(chain.uncut_epoch(), None);
+        assert_eq!(chain.cut(1).map(|cut| cut.count), Some(3));
+        assert_eq!(
+            chain.membership(&member_key.sync_account_id()),
+            [
+                MembershipRange {
+                    first: 1,
+                    last: Some(1)
+                },
+                MembershipRange {
+                    first: 2,
+                    last: None
+                },
+            ]
+        );
+        entries.remove(3);
+        assert!(
+            resume_stored(owner, stream, &entries).is_err(),
+            "every entry has its change"
+        );
     }
 }

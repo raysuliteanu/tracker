@@ -44,21 +44,118 @@ pub enum RosterRecord {
         person: AccountId,
         epoch: u32,
     },
-    /// Type `02`: a member from `epoch` on.
+    /// Type `02`: a member from `epoch` on. An account that was removed may
+    /// be added again, with the same account key and person ID.
     Add {
         account: SyncAccountId,
         account_key: [u8; 32],
         person: AccountId,
         epoch: u32,
     },
+    /// Type `03`: removes a current member; `new_epoch` becomes the roster
+    /// epoch.
+    Remove {
+        account: SyncAccountId,
+        new_epoch: u32,
+    },
+    /// Type `04`: the cut of the closed `epoch`, whose manifest has `count`
+    /// digests and hashes to `manifest_hash`.
+    Cut {
+        epoch: u32,
+        count: u64,
+        manifest_hash: [u8; 32],
+    },
 }
 
 impl RosterRecord {
+    /// The epoch kept in the entry's row: a removal's new epoch, and a cut's
+    /// closed epoch, which is below the roster epoch.
     const fn epoch(&self) -> u32 {
         match self {
-            Self::Owner { epoch, .. } | Self::Add { epoch, .. } => *epoch,
+            Self::Owner { epoch, .. } | Self::Add { epoch, .. } | Self::Cut { epoch, .. } => *epoch,
+            Self::Remove { new_epoch, .. } => *new_epoch,
         }
     }
+}
+
+/// A range of key epochs in an account's membership, both ends included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MembershipRange {
+    pub first: u32,
+    /// `None` while the range is open: the account is a current member.
+    pub last: Option<u32>,
+}
+
+/// A shared project whose verified roster removed this device's account, and
+/// has not added it again. The device stops syncing it and keeps its data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemovedProject {
+    pub project: ProjectId,
+    pub owner: SyncAccountId,
+    pub stream: [u8; 32],
+    /// The entry that removed the account.
+    pub index: u64,
+    /// Whether the removal was reported, which happens once.
+    pub reported: bool,
+}
+
+/// How far an owner's device has got with removing a member. Each step is
+/// recorded before the next is sent, so a later run can finish it. The last
+/// step, the `member.remove` op, forgets the removal in the transaction that
+/// appends it (`WriteTransaction::complete_removal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RemovalStep {
+    Intended,
+    KeyUpdatesPosted,
+    RemovalAppended,
+    CutAppended,
+}
+
+impl RemovalStep {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Intended => "intended",
+            Self::KeyUpdatesPosted => "key_updates_posted",
+            Self::RemovalAppended => "removal_appended",
+            Self::CutAppended => "cut_appended",
+        }
+    }
+
+    fn parse(text: &str) -> Result<Self, Error> {
+        match text {
+            "intended" => Ok(Self::Intended),
+            "key_updates_posted" => Ok(Self::KeyUpdatesPosted),
+            "removal_appended" => Ok(Self::RemovalAppended),
+            "cut_appended" => Ok(Self::CutAppended),
+            _ => Err(Error::InvalidViewValue("removal step")),
+        }
+    }
+}
+
+/// The owner's intent to remove `account` from one of its projects. One per
+/// project: a removal is finished before the roster changes again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutgoingRemoval {
+    pub project: ProjectId,
+    pub owner: SyncAccountId,
+    pub stream: [u8; 32],
+    pub account: SyncAccountId,
+    pub person: AccountId,
+    /// The roster epoch + 1 when the intent was recorded: the epoch of the
+    /// new content key and of the removal record.
+    pub new_epoch: u32,
+    pub step: RemovalStep,
+}
+
+/// A key update that this owner's device sealed, saved before it is posted
+/// so that every post sends the same bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutgoingKeyUpdate {
+    pub stream: [u8; 32],
+    pub recipient: SyncAccountId,
+    pub epoch: u32,
+    /// The `KeyUpdate` JSON.
+    pub key_update: String,
 }
 
 /// A verified roster entry: its index, its record, and the entry as received
@@ -270,7 +367,58 @@ impl Store {
                     person,
                     epoch,
                 } => (account, account_key, person, epoch),
+                RosterRecord::Remove { account, .. } => {
+                    if account == owner || !current_member_in(&transaction, owner, stream, account)?
+                    {
+                        return Err(Error::RosterRecord(entry.index));
+                    }
+                    transaction.execute(
+                        "INSERT INTO sync_roster_removals (owner, stream, idx, account)
+                         VALUES (?1, ?2, ?3, ?4)",
+                        params![owner.as_bytes(), stream, index, account.as_bytes()],
+                    )?;
+                    head = entry.index;
+                    continue;
+                }
+                RosterRecord::Cut {
+                    epoch,
+                    count,
+                    manifest_hash,
+                } => {
+                    transaction.execute(
+                        "INSERT INTO sync_roster_cuts
+                            (owner, stream, idx, epoch, count, manifest_hash)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            owner.as_bytes(),
+                            stream,
+                            index,
+                            epoch,
+                            crate::log::to_i64(count, "manifest count")?,
+                            manifest_hash,
+                        ],
+                    )?;
+                    head = entry.index;
+                    continue;
+                }
             };
+            if let Some(listed) = listed_member_in(&transaction, owner, stream, account)? {
+                // Added again: the same key and person, and not a current
+                // member.
+                if listed.account_key != account_key
+                    || listed.person != person
+                    || current_member_in(&transaction, owner, stream, account)?
+                {
+                    return Err(Error::RosterRecord(entry.index));
+                }
+                transaction.execute(
+                    "INSERT INTO sync_roster_added_again (owner, stream, idx, account)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![owner.as_bytes(), stream, index, account.as_bytes()],
+                )?;
+                head = entry.index;
+                continue;
+            }
             transaction.execute(
                 "INSERT INTO sync_roster_members
                     (owner, stream, account, account_key, person, from_epoch, idx)
@@ -313,20 +461,337 @@ impl Store {
         roster_head_from(self.connection(), owner, stream)
     }
 
-    /// The highest epoch in any verified entry, if there is one.
+    /// The roster epoch: the highest epoch that a verified entry adding or
+    /// removing an account names, if there is one.
     pub fn roster_epoch(
         &self,
         owner: SyncAccountId,
         stream: &[u8; 32],
     ) -> Result<Option<u32>, Error> {
         Ok(self.connection().query_row(
-            "SELECT MAX(epoch) FROM sync_roster_entries WHERE owner = ?1 AND stream = ?2",
+            "SELECT MAX(e.epoch) FROM sync_roster_entries e
+             WHERE e.owner = ?1 AND e.stream = ?2
+               AND NOT EXISTS (SELECT 1 FROM sync_roster_cuts c
+                               WHERE c.owner = e.owner AND c.stream = e.stream AND c.idx = e.idx)",
             params![owner.as_bytes(), stream],
             |row| row.get(0),
         )?)
     }
 
-    /// The accounts on the verified roster, the owner first.
+    /// The account's membership of the verified roster, in order: each entry
+    /// that adds it opens a range at its epoch, and each removal closes the
+    /// open one at the epoch before its new epoch. The owner's single range
+    /// starts at 1 and never closes. Empty for an account never listed.
+    pub fn membership(
+        &self,
+        owner: SyncAccountId,
+        stream: &[u8; 32],
+        account: SyncAccountId,
+    ) -> Result<Vec<MembershipRange>, Error> {
+        membership_from(self.connection(), owner, stream, account)
+    }
+
+    /// Stores the verified manifest of the roster's cut of `epoch`: its
+    /// digests in ascending order with no repeats, as many as the cut
+    /// counts. The caller checked its hash against the cut. Storing the same
+    /// manifest again is harmless; another one is refused.
+    pub fn store_cut_manifest(
+        &self,
+        owner: SyncAccountId,
+        stream: &[u8; 32],
+        epoch: u32,
+        digests: &[[u8; 32]],
+    ) -> Result<(), Error> {
+        let transaction = self.connection().unchecked_transaction()?;
+        let cut: Option<(i64, bool)> = transaction
+            .query_row(
+                "SELECT count, has_manifest FROM sync_roster_cuts
+                 WHERE owner = ?1 AND stream = ?2 AND epoch = ?3",
+                params![owner.as_bytes(), stream, epoch],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((count, stored)) = cut else {
+            return Err(Error::NoCut(epoch));
+        };
+        let ordered = digests.windows(2).all(|pair| pair[0] < pair[1]);
+        if !ordered || u64::try_from(digests.len()).ok() != Some(to_u64(count, "manifest count")?) {
+            return Err(Error::CutManifest(epoch));
+        }
+        if stored {
+            if cut_manifest_from(&transaction, owner, stream, epoch)?.as_deref() != Some(digests) {
+                return Err(Error::CutManifest(epoch));
+            }
+            return Ok(());
+        }
+        {
+            let mut insert = transaction.prepare(
+                "INSERT INTO sync_cut_digests (owner, stream, epoch, digest)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for digest in digests {
+                insert.execute(params![owner.as_bytes(), stream, epoch, digest])?;
+            }
+        }
+        transaction.execute(
+            "UPDATE sync_roster_cuts SET has_manifest = 1
+             WHERE owner = ?1 AND stream = ?2 AND epoch = ?3",
+            params![owner.as_bytes(), stream, epoch],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The verified manifest of `epoch`, in ascending order; `None` until one
+    /// is stored, as while the cut is missing or its manifest not fetched.
+    pub fn cut_manifest(
+        &self,
+        owner: SyncAccountId,
+        stream: &[u8; 32],
+        epoch: u32,
+    ) -> Result<Option<Vec<[u8; 32]>>, Error> {
+        cut_manifest_from(self.connection(), owner, stream, epoch)
+    }
+
+    /// Whether the verified manifest of `epoch` lists `digest`; `None` if no
+    /// verified manifest of that epoch is stored, so the envelope waits.
+    pub fn manifest_lists(
+        &self,
+        owner: SyncAccountId,
+        stream: &[u8; 32],
+        epoch: u32,
+        digest: &[u8; 32],
+    ) -> Result<Option<bool>, Error> {
+        Ok(self
+            .connection()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sync_cut_digests d
+                                WHERE d.owner = c.owner AND d.stream = c.stream
+                                  AND d.epoch = c.epoch AND d.digest = ?4)
+                 FROM sync_roster_cuts c
+                 WHERE c.owner = ?1 AND c.stream = ?2 AND c.epoch = ?3 AND c.has_manifest = 1",
+                params![owner.as_bytes(), stream, epoch, digest],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The shared projects whose verified roster removed this store's
+    /// account and has not added it again, in project order.
+    pub fn removed_projects(&self) -> Result<Vec<RemovedProject>, Error> {
+        let mut statement = self.connection().prepare(
+            "SELECT p.project, p.owner, p.stream, r.idx,
+                    EXISTS (SELECT 1 FROM sync_removal_reports x
+                            WHERE x.owner = r.owner AND x.stream = r.stream AND x.idx = r.idx)
+             FROM sync_shared_projects p
+             JOIN sync_enrollment e
+             JOIN sync_roster_removals r
+               ON r.owner = p.owner AND r.stream = p.stream AND r.account = e.account_id
+             WHERE r.idx = (SELECT MAX(idx) FROM sync_roster_removals
+                            WHERE owner = r.owner AND stream = r.stream AND account = r.account)
+               AND NOT EXISTS (SELECT 1 FROM sync_roster_added_again a
+                               WHERE a.owner = r.owner AND a.stream = r.stream
+                                 AND a.account = r.account AND a.idx > r.idx)
+             ORDER BY p.project",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, bool>(4)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (project, owner, stream, index, reported) = row?;
+            Ok(RemovedProject {
+                project: ProjectId::from(Uuid::parse_str(&project)?),
+                owner: SyncAccountId::from_bytes(fixed(owner)?),
+                stream: fixed(stream)?,
+                index: to_u64(index, "roster index")?,
+                reported,
+            })
+        })
+        .collect()
+    }
+
+    /// Records that the removal by entry `index` was reported, so it is
+    /// reported once. A later removal, after the account is added again, is
+    /// reported again.
+    pub fn mark_removal_reported(
+        &self,
+        owner: SyncAccountId,
+        stream: &[u8; 32],
+        index: u64,
+    ) -> Result<(), Error> {
+        self.connection().execute(
+            "INSERT INTO sync_removal_reports (owner, stream, idx)
+             SELECT owner, stream, idx FROM sync_roster_removals
+             WHERE owner = ?1 AND stream = ?2 AND idx = ?3
+             ON CONFLICT DO NOTHING",
+            params![
+                owner.as_bytes(),
+                stream,
+                crate::log::to_i64(index, "roster index")?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Records the intent to remove a member, the first step. Refused while
+    /// another removal from the project is not finished.
+    pub fn record_removal_intent(&self, removal: &OutgoingRemoval) -> Result<(), Error> {
+        if removal.step != RemovalStep::Intended || removal.account == removal.owner {
+            return Err(Error::RemovalStep);
+        }
+        let inserted = self.connection().execute(
+            "INSERT INTO sync_outgoing_removals
+                (project, owner, stream, account, person, new_epoch, step)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'intended')
+             ON CONFLICT (project) DO NOTHING",
+            params![
+                removal.project.to_string(),
+                removal.owner.as_bytes(),
+                removal.stream,
+                removal.account.as_bytes(),
+                removal.person.to_string(),
+                removal.new_epoch,
+            ],
+        )?;
+        if inserted == 0 {
+            return Err(Error::RemovalInProgress);
+        }
+        Ok(())
+    }
+
+    /// Moves a removal forward, never back. Repeating the current step is
+    /// harmless, and a step may be skipped, as when the roster shows that
+    /// another device of the owner got further.
+    pub fn advance_removal(&self, project: ProjectId, step: RemovalStep) -> Result<(), Error> {
+        advance_removal_in(self.connection(), project, Some(step))
+    }
+
+    pub fn outgoing_removals(&self) -> Result<Vec<OutgoingRemoval>, Error> {
+        let mut statement = self.connection().prepare(
+            "SELECT project, owner, stream, account, person, new_epoch, step
+             FROM sync_outgoing_removals ORDER BY project",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, u32>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (project, owner, stream, account, person, new_epoch, step) = row?;
+            Ok(OutgoingRemoval {
+                project: ProjectId::from(Uuid::parse_str(&project)?),
+                owner: SyncAccountId::from_bytes(fixed(owner)?),
+                stream: fixed(stream)?,
+                account: SyncAccountId::from_bytes(fixed(account)?),
+                person: AccountId::from(Uuid::parse_str(&person)?),
+                new_epoch,
+                step: RemovalStep::parse(&step)?,
+            })
+        })
+        .collect()
+    }
+
+    /// Forgets a removal without finishing it here, as when another device of
+    /// the owner finished it.
+    pub fn forget_outgoing_removal(&self, project: ProjectId) -> Result<(), Error> {
+        self.connection().execute(
+            "DELETE FROM sync_outgoing_removals WHERE project = ?1",
+            [project.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Saves a sealed key update before it is posted, so a retry posts the
+    /// same bytes. Saving the same one again is harmless; another for the
+    /// same recipient and epoch is refused, since the first is posted again.
+    pub fn record_key_update(&self, update: &OutgoingKeyUpdate) -> Result<(), Error> {
+        let transaction = self.connection().unchecked_transaction()?;
+        let stored: Option<String> = transaction
+            .query_row(
+                "SELECT key_update FROM sync_outgoing_key_updates
+                 WHERE stream = ?1 AND recipient = ?2 AND epoch = ?3",
+                params![update.stream, update.recipient.as_bytes(), update.epoch],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match stored {
+            Some(stored) if stored == update.key_update => {}
+            Some(_) => return Err(Error::KeyUpdateConflict),
+            None => {
+                transaction.execute(
+                    "INSERT INTO sync_outgoing_key_updates (stream, recipient, epoch, key_update)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        update.stream,
+                        update.recipient.as_bytes(),
+                        update.epoch,
+                        update.key_update
+                    ],
+                )?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// The saved key updates, which the owner's device posts again until the
+    /// recipient has written at their epoch.
+    pub fn outgoing_key_updates(&self) -> Result<Vec<OutgoingKeyUpdate>, Error> {
+        let mut statement = self.connection().prepare(
+            "SELECT stream, recipient, epoch, key_update FROM sync_outgoing_key_updates
+             ORDER BY stream, recipient, epoch",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, Vec<u8>>(1)?,
+                row.get::<_, u32>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (stream, recipient, epoch, key_update) = row?;
+            Ok(OutgoingKeyUpdate {
+                stream: fixed(stream)?,
+                recipient: SyncAccountId::from_bytes(fixed(recipient)?),
+                epoch,
+                key_update,
+            })
+        })
+        .collect()
+    }
+
+    /// Forgets the recipient's key updates up to `epoch`, as once an envelope
+    /// that it signed at `epoch` or later is verified, or once it is removed.
+    pub fn forget_key_updates(
+        &self,
+        stream: &[u8; 32],
+        recipient: SyncAccountId,
+        epoch: u32,
+    ) -> Result<(), Error> {
+        self.connection().execute(
+            "DELETE FROM sync_outgoing_key_updates
+             WHERE stream = ?1 AND recipient = ?2 AND epoch <= ?3",
+            params![stream, recipient.as_bytes(), epoch],
+        )?;
+        Ok(())
+    }
+
+    /// Each account the verified roster has listed, as the entry that first
+    /// added it, the owner first. A removed account stays listed, since its
+    /// ops stay attributed; whether it is a current member is `membership`'s.
     pub fn roster_members(
         &self,
         owner: SyncAccountId,
@@ -460,6 +925,70 @@ impl Store {
             Ok((OpId::from(Uuid::parse_str(&op)?), envelope))
         })
         .collect()
+    }
+
+    /// The envelopes kept for a stream whose key epoch is `epoch`, by op ID:
+    /// those a cut of the epoch checks again, and from which the owner's
+    /// device builds its manifest. The caller computes each digest.
+    pub fn kept_envelopes_at_epoch(
+        &self,
+        stream: &[u8; 32],
+        epoch: u32,
+    ) -> Result<Vec<(OpId, String)>, Error> {
+        let mut statement = self.connection().prepare(
+            "SELECT op_id, envelope FROM sync_kept_envelopes
+             WHERE stream = ?1 AND json_extract(envelope, '$.key_epoch') = ?2
+             ORDER BY op_id",
+        )?;
+        let rows = statement.query_map(params![stream, epoch], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (op, envelope) = row?;
+            Ok((OpId::from(Uuid::parse_str(&op)?), envelope))
+        })
+        .collect()
+    }
+
+    /// Rejects applied ops whose kept envelopes on `stream` a verified cut's
+    /// manifest lacks, and rebuilds the view without them, in one
+    /// transaction. Each envelope becomes a rejected record with `reason`,
+    /// and its op leaves the log that is read and folded, the outbox and the
+    /// kept envelopes; the append-only log still holds it. An op with no
+    /// envelope kept on the stream, as one already rejected, is skipped.
+    /// Returns how many were rejected.
+    pub fn reject_cut_envelopes(
+        &mut self,
+        stream: &[u8; 32],
+        ops: &[OpId],
+        reason: &str,
+    ) -> Result<usize, Error> {
+        let transaction = self
+            .connection_mut()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut rejected = 0;
+        for op in ops {
+            let moved = transaction.execute(
+                "INSERT INTO sync_cut_rejected (op_id, stream, envelope, reason)
+                 SELECT op_id, stream, envelope, ?3 FROM sync_kept_envelopes
+                 WHERE op_id = ?1 AND stream = ?2",
+                params![op.to_string(), stream, reason],
+            )?;
+            if moved == 0 {
+                continue;
+            }
+            transaction.execute(
+                "DELETE FROM sync_kept_envelopes WHERE op_id = ?1",
+                [op.to_string()],
+            )?;
+            transaction.execute("DELETE FROM outbox WHERE op_id = ?1", [op.to_string()])?;
+            rejected += 1;
+        }
+        if rejected > 0 {
+            crate::view::reindex_and_refold_all(&transaction)?;
+        }
+        transaction.commit()?;
+        Ok(rejected)
     }
 
     /// Who signed an op's envelope. `None` for an op that no sync stored a
@@ -897,6 +1426,167 @@ pub(crate) fn advance_invitation(
     Ok(())
 }
 
+/// Moves a removal forward to `step`, or with `None` forgets it once its cut
+/// is appended, as the last step does.
+pub(crate) fn advance_removal_in(
+    connection: &Connection,
+    project: ProjectId,
+    step: Option<RemovalStep>,
+) -> Result<(), Error> {
+    let current: Option<String> = connection
+        .query_row(
+            "SELECT step FROM sync_outgoing_removals WHERE project = ?1",
+            [project.to_string()],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(current) = current else {
+        return Err(Error::RemovalNotFound);
+    };
+    let current = RemovalStep::parse(&current)?;
+    match step {
+        Some(step) if current <= step => {
+            connection.execute(
+                "UPDATE sync_outgoing_removals SET step = ?2 WHERE project = ?1",
+                params![project.to_string(), step.as_str()],
+            )?;
+        }
+        None if current == RemovalStep::CutAppended => {
+            connection.execute(
+                "DELETE FROM sync_outgoing_removals WHERE project = ?1",
+                [project.to_string()],
+            )?;
+        }
+        _ => return Err(Error::RemovalStep),
+    }
+    Ok(())
+}
+
+/// The account as the entry that first added it, if the roster listed it.
+fn listed_member_in(
+    connection: &Connection,
+    owner: SyncAccountId,
+    stream: &[u8; 32],
+    account: SyncAccountId,
+) -> Result<Option<RosterMember>, Error> {
+    connection
+        .query_row(
+            "SELECT account_key, person, from_epoch, idx FROM sync_roster_members
+             WHERE owner = ?1 AND stream = ?2 AND account = ?3",
+            params![owner.as_bytes(), stream, account.as_bytes()],
+            |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, u32>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?
+        .map(|(account_key, person, from_epoch, index)| {
+            Ok(RosterMember {
+                account,
+                account_key: fixed(account_key)?,
+                person: AccountId::from(Uuid::parse_str(&person)?),
+                from_epoch,
+                index: to_u64(index, "roster index")?,
+            })
+        })
+        .transpose()
+}
+
+fn current_member_in(
+    connection: &Connection,
+    owner: SyncAccountId,
+    stream: &[u8; 32],
+    account: SyncAccountId,
+) -> Result<bool, Error> {
+    Ok(membership_from(connection, owner, stream, account)?
+        .last()
+        .is_some_and(|range| range.last.is_none()))
+}
+
+fn membership_from(
+    connection: &Connection,
+    owner: SyncAccountId,
+    stream: &[u8; 32],
+    account: SyncAccountId,
+) -> Result<Vec<MembershipRange>, Error> {
+    let Some(listed) = listed_member_in(connection, owner, stream, account)? else {
+        return Ok(Vec::new());
+    };
+    if listed.index == 1 {
+        return Ok(vec![MembershipRange {
+            first: 1,
+            last: None,
+        }]);
+    }
+    // Each change in index order: an entry that adds the account opens a
+    // range at its epoch, and a removal closes the open one.
+    let mut statement = connection.prepare(
+        "SELECT e.epoch, r.idx IS NOT NULL FROM sync_roster_entries e
+         LEFT JOIN sync_roster_removals r
+           ON r.owner = e.owner AND r.stream = e.stream AND r.idx = e.idx
+         LEFT JOIN sync_roster_added_again a
+           ON a.owner = e.owner AND a.stream = e.stream AND a.idx = e.idx
+         WHERE e.owner = ?1 AND e.stream = ?2
+           AND (e.idx = ?4 OR r.account = ?3 OR a.account = ?3)
+         ORDER BY e.idx",
+    )?;
+    let changes = statement.query_map(
+        params![
+            owner.as_bytes(),
+            stream,
+            account.as_bytes(),
+            crate::log::to_i64(listed.index, "roster index")?
+        ],
+        |row| Ok((row.get::<_, u32>(0)?, row.get::<_, bool>(1)?)),
+    )?;
+    let mut ranges: Vec<MembershipRange> = Vec::new();
+    for change in changes {
+        let (epoch, removal) = change?;
+        if !removal {
+            ranges.push(MembershipRange {
+                first: epoch,
+                last: None,
+            });
+        } else if let Some(open) = ranges.last_mut() {
+            open.last = Some(epoch.saturating_sub(1));
+        }
+    }
+    Ok(ranges)
+}
+
+fn cut_manifest_from(
+    connection: &Connection,
+    owner: SyncAccountId,
+    stream: &[u8; 32],
+    epoch: u32,
+) -> Result<Option<Vec<[u8; 32]>>, Error> {
+    let stored: Option<bool> = connection
+        .query_row(
+            "SELECT has_manifest FROM sync_roster_cuts
+             WHERE owner = ?1 AND stream = ?2 AND epoch = ?3",
+            params![owner.as_bytes(), stream, epoch],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if stored != Some(true) {
+        return Ok(None);
+    }
+    let mut statement = connection.prepare(
+        "SELECT digest FROM sync_cut_digests
+         WHERE owner = ?1 AND stream = ?2 AND epoch = ?3 ORDER BY digest",
+    )?;
+    let rows = statement.query_map(params![owner.as_bytes(), stream, epoch], |row| {
+        row.get::<_, Vec<u8>>(0)
+    })?;
+    rows.map(|row| fixed(row?))
+        .collect::<Result<_, _>>()
+        .map(Some)
+}
+
 fn roster_head_from(
     connection: &Connection,
     owner: SyncAccountId,
@@ -919,42 +1609,77 @@ fn roster_entries_from(
     let index = index
         .map(|index| crate::log::to_i64(index, "roster index"))
         .transpose()?;
+    // An entry adds an account for the first time (members), adds it again,
+    // removes it, or cuts an epoch.
     let mut statement = connection.prepare(
-        "SELECT e.idx, e.epoch, e.entry, m.account, m.account_key, m.person
+        "SELECT e.idx, e.epoch, e.entry,
+                COALESCE(m.account, am.account), COALESCE(m.account_key, am.account_key),
+                COALESCE(m.person, am.person), r.account, c.count, c.manifest_hash
          FROM sync_roster_entries e
-         JOIN sync_roster_members m
+         LEFT JOIN sync_roster_members m
            ON m.owner = e.owner AND m.stream = e.stream AND m.idx = e.idx
+         LEFT JOIN sync_roster_added_again a
+           ON a.owner = e.owner AND a.stream = e.stream AND a.idx = e.idx
+         LEFT JOIN sync_roster_members am
+           ON am.owner = a.owner AND am.stream = a.stream AND am.account = a.account
+         LEFT JOIN sync_roster_removals r
+           ON r.owner = e.owner AND r.stream = e.stream AND r.idx = e.idx
+         LEFT JOIN sync_roster_cuts c
+           ON c.owner = e.owner AND c.stream = e.stream AND c.idx = e.idx
          WHERE e.owner = ?1 AND e.stream = ?2 AND (?3 IS NULL OR e.idx = ?3)
          ORDER BY e.idx",
     )?;
     let rows = statement.query_map(params![owner.as_bytes(), stream, index], |row| {
         Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, u32>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, Vec<u8>>(3)?,
-            row.get::<_, Vec<u8>>(4)?,
-            row.get::<_, String>(5)?,
+            (
+                row.get::<_, i64>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, String>(2)?,
+            ),
+            (
+                row.get::<_, Option<Vec<u8>>>(3)?,
+                row.get::<_, Option<Vec<u8>>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+            ),
+            row.get::<_, Option<Vec<u8>>>(6)?,
+            (
+                row.get::<_, Option<i64>>(7)?,
+                row.get::<_, Option<Vec<u8>>>(8)?,
+            ),
         ))
     })?;
     rows.map(|row| {
-        let (index, epoch, entry, account, account_key, person) = row?;
+        let ((index, epoch, entry), added, removed, cut) = row?;
         let index = to_u64(index, "roster index")?;
-        let account_key = fixed(account_key)?;
-        let person = AccountId::from(Uuid::parse_str(&person)?);
-        let record = if index == 1 {
-            RosterRecord::Owner {
-                account_key,
-                person,
-                epoch,
+        let record = match (added, removed, cut) {
+            ((Some(account), Some(account_key), Some(person)), None, (None, None)) => {
+                let account_key = fixed(account_key)?;
+                let person = AccountId::from(Uuid::parse_str(&person)?);
+                if index == 1 {
+                    RosterRecord::Owner {
+                        account_key,
+                        person,
+                        epoch,
+                    }
+                } else {
+                    RosterRecord::Add {
+                        account: SyncAccountId::from_bytes(fixed(account)?),
+                        account_key,
+                        person,
+                        epoch,
+                    }
+                }
             }
-        } else {
-            RosterRecord::Add {
+            ((None, None, None), Some(account), (None, None)) => RosterRecord::Remove {
                 account: SyncAccountId::from_bytes(fixed(account)?),
-                account_key,
-                person,
+                new_epoch: epoch,
+            },
+            ((None, None, None), None, (Some(count), Some(manifest_hash))) => RosterRecord::Cut {
                 epoch,
-            }
+                count: to_u64(count, "manifest count")?,
+                manifest_hash: fixed(manifest_hash)?,
+            },
+            _ => return Err(Error::InvalidViewValue("roster entry")),
         };
         Ok(RosterEntryRecord {
             index,
@@ -1256,6 +1981,90 @@ CREATE TABLE project_aliases (
         AND alias GLOB '[A-Z]*'
         AND alias NOT GLOB '*[^A-Z0-9]*'
     )
+) WITHOUT ROWID;
+"#;
+
+/// Removing a member. A roster entry that adds an account for the first time
+/// has its row in `sync_roster_members`; one that adds it again, removes it
+/// or cuts an epoch has its row here, with the epoch in the entry's row. A cut
+/// manifest is stored only once verified, and a cut with no digests may have
+/// one. Ops that a cut rejected after they were applied stay in the
+/// append-only `ops` table and are left out of everything read from it.
+pub(super) const REMOVAL_SCHEMA: &str = r#"
+CREATE TABLE sync_roster_added_again (
+    owner BLOB NOT NULL,
+    stream BLOB NOT NULL,
+    idx INTEGER NOT NULL CHECK (idx > 1),
+    account BLOB NOT NULL CHECK (length(account) = 32),
+    PRIMARY KEY (owner, stream, idx),
+    FOREIGN KEY (owner, stream, idx) REFERENCES sync_roster_entries (owner, stream, idx),
+    FOREIGN KEY (owner, stream, account)
+        REFERENCES sync_roster_members (owner, stream, account),
+    CHECK (account <> owner)
+) WITHOUT ROWID;
+CREATE TABLE sync_roster_removals (
+    owner BLOB NOT NULL,
+    stream BLOB NOT NULL,
+    idx INTEGER NOT NULL CHECK (idx > 1),
+    account BLOB NOT NULL CHECK (length(account) = 32),
+    PRIMARY KEY (owner, stream, idx),
+    FOREIGN KEY (owner, stream, idx) REFERENCES sync_roster_entries (owner, stream, idx),
+    FOREIGN KEY (owner, stream, account)
+        REFERENCES sync_roster_members (owner, stream, account),
+    CHECK (account <> owner)
+) WITHOUT ROWID;
+CREATE INDEX sync_roster_removals_account ON sync_roster_removals (owner, stream, account);
+CREATE TABLE sync_roster_cuts (
+    owner BLOB NOT NULL,
+    stream BLOB NOT NULL,
+    idx INTEGER NOT NULL CHECK (idx > 1),
+    epoch INTEGER NOT NULL CHECK (epoch BETWEEN 1 AND 4294967295),
+    count INTEGER NOT NULL CHECK (count >= 0),
+    manifest_hash BLOB NOT NULL CHECK (length(manifest_hash) = 32),
+    has_manifest INTEGER NOT NULL DEFAULT 0 CHECK (has_manifest IN (0, 1)),
+    PRIMARY KEY (owner, stream, idx),
+    UNIQUE (owner, stream, epoch),
+    FOREIGN KEY (owner, stream, idx) REFERENCES sync_roster_entries (owner, stream, idx)
+) WITHOUT ROWID;
+CREATE TABLE sync_cut_digests (
+    owner BLOB NOT NULL,
+    stream BLOB NOT NULL,
+    epoch INTEGER NOT NULL,
+    digest BLOB NOT NULL CHECK (length(digest) = 32),
+    PRIMARY KEY (owner, stream, epoch, digest),
+    FOREIGN KEY (owner, stream, epoch) REFERENCES sync_roster_cuts (owner, stream, epoch)
+) WITHOUT ROWID;
+CREATE TABLE sync_removal_reports (
+    owner BLOB NOT NULL,
+    stream BLOB NOT NULL,
+    idx INTEGER NOT NULL,
+    PRIMARY KEY (owner, stream, idx),
+    FOREIGN KEY (owner, stream, idx) REFERENCES sync_roster_removals (owner, stream, idx)
+) WITHOUT ROWID;
+CREATE TABLE sync_outgoing_removals (
+    project TEXT PRIMARY KEY CHECK (length(project) = 36),
+    owner BLOB NOT NULL CHECK (length(owner) = 32),
+    stream BLOB NOT NULL CHECK (length(stream) = 32),
+    account BLOB NOT NULL CHECK (length(account) = 32),
+    person TEXT NOT NULL CHECK (length(person) = 36),
+    new_epoch INTEGER NOT NULL CHECK (new_epoch BETWEEN 2 AND 4294967295),
+    step TEXT NOT NULL CHECK (
+        step IN ('intended', 'key_updates_posted', 'removal_appended', 'cut_appended')
+    ),
+    CHECK (account <> owner)
+) WITHOUT ROWID;
+CREATE TABLE sync_outgoing_key_updates (
+    stream BLOB NOT NULL CHECK (length(stream) = 32),
+    recipient BLOB NOT NULL CHECK (length(recipient) = 32),
+    epoch INTEGER NOT NULL CHECK (epoch BETWEEN 2 AND 4294967295),
+    key_update TEXT NOT NULL,
+    PRIMARY KEY (stream, recipient, epoch)
+) WITHOUT ROWID;
+CREATE TABLE sync_cut_rejected (
+    op_id TEXT PRIMARY KEY CHECK (length(op_id) = 36),
+    stream BLOB NOT NULL CHECK (length(stream) = 32),
+    envelope TEXT NOT NULL,
+    reason TEXT NOT NULL
 ) WITHOUT ROWID;
 "#;
 

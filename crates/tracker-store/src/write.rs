@@ -137,6 +137,13 @@ impl WriteTransaction<'_> {
         )
     }
 
+    /// Forgets a removal whose cut is appended, in the transaction that
+    /// appends its `member.remove` op, so an interrupted removal never emits
+    /// a second one.
+    pub fn complete_removal(&self, project: tracker_core::ProjectId) -> Result<(), Error> {
+        crate::sharing::advance_removal_in(&self.transaction, project, None)
+    }
+
     pub fn commit(self) -> Result<(), Error> {
         refold_affected(&self.transaction, self.changed)?;
         self.transaction.commit()?;
