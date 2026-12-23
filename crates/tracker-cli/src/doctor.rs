@@ -1,11 +1,12 @@
 //! `tracker doctor`: checks the installation, sync and sharing, and says what
 //! to fix. The checks that read only local files are in `tracker_app::doctor`;
-//! those that need the sync client (secrets, relay, daemon) are here.
+//! those that need the sync client (secrets, relay, daemon) or the command
+//! line's definition (shell completions) are here.
 //! `checks` returns them in order without printing, for a later interactive
 //! setup to reuse. Nothing here writes to the store, the configuration or the
 //! relay's data, prompts, or migrates a store.
 
-use tracker_app::doctor::{Check, Status};
+use tracker_app::doctor::{Check, Status, display_path};
 
 use crate::{
     app::print_json,
@@ -56,6 +57,7 @@ pub fn checks(offline: bool) -> Report {
         let _ = (offline, local);
         checks.push(Check::skip("sync", "not in this build of tracker"));
     }
+    completions(&mut checks);
     Report {
         checks,
         relay_addresses,
@@ -138,6 +140,79 @@ pub fn command(args: DoctorArgs, json: bool) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// Whether the completion scripts saved where the user guide and `just
+/// completions` put them are what this tracker generates. A script saved
+/// before an upgrade lacks the commands added since, and nothing else says
+/// so. Reads only; a script kept elsewhere is not looked for.
+fn completions(checks: &mut Vec<Check>) {
+    use clap_complete::Shell;
+    const AREA: &str = "completions";
+    let Some(home) = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+    else {
+        checks.push(Check::skip(AREA, "not checked: HOME is not set"));
+        return;
+    };
+    // As XDG says, a relative value is ignored.
+    let xdg = |name: &str, default: &str| {
+        std::env::var_os(name)
+            .map(std::path::PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| home.join(default))
+    };
+    let places = [
+        (Shell::Zsh, home.join(".zsh/completions/_tracker")),
+        (Shell::Zsh, home.join(".zfunc/_tracker")),
+        (
+            Shell::Bash,
+            xdg("XDG_DATA_HOME", ".local/share").join("bash-completion/completions/tracker"),
+        ),
+        (
+            Shell::Fish,
+            xdg("XDG_CONFIG_HOME", ".config").join("fish/completions/tracker.fish"),
+        ),
+    ];
+    let mut found = false;
+    for (shell, path) in places {
+        let saved = match std::fs::read(&path) {
+            Ok(saved) => saved,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                found = true;
+                checks.push(Check::warn(
+                    AREA,
+                    format!("cannot read {}: {error}", display_path(&path)),
+                ));
+                continue;
+            }
+        };
+        found = true;
+        let shown = display_path(&path);
+        if saved == crate::app::completion_script(shell) {
+            checks.push(Check::ok(AREA, format!("{shown} is up to date")));
+        } else {
+            let mut fix = format!("tracker completions {shell} > {shown}");
+            if shell == Shell::Zsh {
+                fix.push_str(", then start a new shell");
+            }
+            checks.push(
+                Check::warn(
+                    AREA,
+                    format!("{shown} is out of date: new commands and options do not complete"),
+                )
+                .fix(fix),
+            );
+        }
+    }
+    if !found {
+        checks.push(Check::skip(
+            AREA,
+            "no completion script in the usual places (user guide, Shell completions)",
+        ));
+    }
 }
 
 fn summary(failed: usize, warnings: usize) -> String {

@@ -116,7 +116,9 @@ tracker completions bash > ~/.local/share/bash-completion/completions/tracker
 Repeat the command after upgrading Tracker, so new commands and options
 complete. In a checkout of the repository, `just completions zsh` (or `bash`,
 `fish`) does it with the installed `tracker`, after `just install`; give a
-folder as a second argument if your shell looks elsewhere.
+folder as a second argument if your shell looks elsewhere. `tracker doctor`
+warns when a script saved in one of the folders above is out of date
+([§8](#checking-the-installation)).
 
 ### Upgrading
 
@@ -633,6 +635,7 @@ warn  daemon          running version 0.1.0 (pid 4242), not this one (0.2.0 (6fa
                         tracker daemon restart
 ok    last sync       2 minutes ago; nothing waiting to be sent
 ok    sharing         1 shared project; it needs nothing
+ok    completions     ~/.zsh/completions/_tracker is up to date
 1 problem, 1 warning.
 ```
 
@@ -653,6 +656,7 @@ and the other way round.
 | `daemon` | The daemon runs, is this version, and starts at login |
 | `last sync` | When sync last succeeded, and how many changes wait to be sent; also `held changes`, `rejected` and `newer changes` when there are any ([§9](#when-sync-needs-attention)) |
 | `display name`, `shared project`, `sharing`, `invitations` | A name is set when you have shared projects; shared projects that need something done, by name; invitations that wait for an answer ([§10](#10-sharing-a-project)) |
+| `completions` | Each shell completion script saved where [Shell completions](#shell-completions) puts it (`~/.zsh/completions/_tracker`, `~/.zfunc/_tracker`, `~/.local/share/bash-completion/completions/tracker`, `~/.config/fish/completions/tracker.fish`, or under `XDG_DATA_HOME` and `XDG_CONFIG_HOME` when set) is what this version generates. One that is not is a warning, with the command that rewrites it; when there is none in those places the line is `skip` |
 
 Only `relay` and `sign-in` contact the relay, each request with a five-second
 limit; `--offline` skips them. Signing in starts a session on the relay, as

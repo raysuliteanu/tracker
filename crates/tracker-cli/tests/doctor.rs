@@ -18,6 +18,10 @@ fn doctor_in(home: &Path, dir: &Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(dir)
         .env("TRACKER_HOME", home)
+        // The completions check looks under HOME: never the real one.
+        .env("HOME", home)
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
         .env("TRACKER_DAEMON", "off")
         // Only the tests of the project file look for one.
         .env("TRACKER_NO_PROJECT_FILE", "1")
@@ -145,6 +149,7 @@ fn json_has_one_object_per_check_and_the_counts() {
     assert_eq!(status(&value, "store"), Some("ok"));
     assert_eq!(status(&value, "project file"), Some("ok"));
     assert_eq!(status(&value, "sync"), Some(SYNC_OFF));
+    assert_eq!(status(&value, "completions"), Some("skip"));
     // Without sync there is nothing to check of the relay or daemon.
     for area in ["secrets", "relay", "sign-in", "daemon", "last sync"] {
         assert_eq!(status(&value, area), None, "{value}");
@@ -173,6 +178,9 @@ fn an_unreadable_project_file_fails_and_the_other_checks_still_run() {
         .args(["--json", "doctor"])
         .current_dir(&nested)
         .env("TRACKER_HOME", home.path())
+        .env("HOME", home.path())
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_CONFIG_HOME")
         .env_remove("TRACKER_NO_PROJECT_FILE")
         .output()
         .expect("tracker should run");
@@ -211,6 +219,9 @@ fn a_project_file_must_name_a_project_here() {
             .args(["--json", "doctor"])
             .current_dir(work.path())
             .env("TRACKER_HOME", home.path())
+            .env("HOME", home.path())
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
             .env_remove("TRACKER_NO_PROJECT_FILE")
             .output()
             .expect("tracker should run")
@@ -295,6 +306,150 @@ fn doctor_writes_nothing() {
     assert_eq!(files(home.path()), before);
 }
 
+/// The checks in `area`, from JSON output.
+fn checks_in<'a>(value: &'a serde_json::Value, area: &str) -> Vec<&'a serde_json::Value> {
+    checks(value)
+        .iter()
+        .filter(|check| check["area"] == area)
+        .collect()
+}
+
+fn write(path: &Path, bytes: &[u8]) {
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(path, bytes).expect("write");
+}
+
+#[test]
+fn completion_files_that_match_this_tracker_are_ok() {
+    let home = tempfile::tempdir().expect("home");
+    let config = home.path().join("config-home");
+    write(
+        &home.path().join(".zfunc/_tracker"),
+        tracker(home.path(), &["completions", "zsh"]).as_bytes(),
+    );
+    write(
+        &config.join("fish/completions/tracker.fish"),
+        tracker(home.path(), &["completions", "fish"]).as_bytes(),
+    );
+
+    let output = Command::new(env!("CARGO_BIN_EXE_tracker"))
+        .args(["--json", "doctor"])
+        .current_dir(home.path())
+        .env("TRACKER_HOME", home.path())
+        .env("HOME", home.path())
+        .env_remove("XDG_DATA_HOME")
+        .env("XDG_CONFIG_HOME", &config)
+        .env("TRACKER_DAEMON", "off")
+        .env("TRACKER_NO_PROJECT_FILE", "1")
+        .output()
+        .expect("tracker should run");
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let value = json(&output);
+    let found = checks_in(&value, "completions");
+    assert_eq!(found.len(), 2, "{value}");
+    for check in &found {
+        assert_eq!(check["status"], "ok", "{check}");
+        assert!(check["fix"].is_null(), "{check}");
+    }
+    assert!(
+        found[0]["message"]
+            .as_str()
+            .expect("message")
+            .contains("~/.zfunc/_tracker"),
+        "{value}"
+    );
+    assert!(
+        found[1]["message"]
+            .as_str()
+            .expect("message")
+            .contains("fish/completions/tracker.fish"),
+        "{value}"
+    );
+}
+
+#[test]
+fn a_stale_completion_file_warns_with_the_command_to_rewrite_it() {
+    let home = tempfile::tempdir().expect("home");
+    let zsh = home.path().join(".zsh/completions/_tracker");
+    let bash = home
+        .path()
+        .join(".local/share/bash-completion/completions/tracker");
+    write(&zsh, b"#compdef tracker\n# from an older tracker\n");
+    write(&bash, b"# from an older tracker\n");
+    let before = files(home.path());
+
+    let output = doctor(home.path(), &["--json"]);
+
+    assert_eq!(output.status.code(), Some(0), "a warning: {output:?}");
+    let value = json(&output);
+    let found = checks_in(&value, "completions");
+    assert_eq!(found.len(), 2, "{value}");
+    assert!(
+        found.iter().all(|check| check["status"] == "warn"),
+        "{value}"
+    );
+    let zsh_fix = found[0]["fix"].as_str().expect("fix");
+    assert!(
+        zsh_fix.contains("tracker completions zsh > ~/.zsh/completions/_tracker"),
+        "{zsh_fix}"
+    );
+    assert!(zsh_fix.contains("new shell"), "{zsh_fix}");
+    assert_eq!(
+        found[1]["fix"],
+        "tracker completions bash > ~/.local/share/bash-completion/completions/tracker"
+    );
+    assert_eq!(value["result"]["data"]["warnings"], 2);
+    assert_eq!(files(home.path()), before, "doctor rewrites nothing");
+
+    let text = stdout(&doctor(home.path(), &["--offline"]));
+    assert!(text.contains("warn  completions"), "{text}");
+}
+
+#[test]
+fn an_unreadable_completion_file_warns_with_the_reason() {
+    let home = tempfile::tempdir().expect("home");
+    let file = home.path().join(".zsh/completions/_tracker");
+    write(&file, b"#compdef tracker\n");
+    set_mode(&file, 0o000);
+    if std::fs::read(&file).is_ok() {
+        // Running as root, which reads it anyway.
+        set_mode(&file, 0o600);
+        return;
+    }
+
+    let output = doctor(home.path(), &["--json"]);
+    set_mode(&file, 0o600);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let value = json(&output);
+    let found = checks_in(&value, "completions");
+    assert_eq!(found.len(), 1, "{value}");
+    assert_eq!(found[0]["status"], "warn");
+    let message = found[0]["message"].as_str().expect("message");
+    assert!(message.contains("~/.zsh/completions/_tracker"), "{message}");
+    assert!(message.contains("ermission denied"), "{message}");
+}
+
+#[test]
+fn no_completion_file_is_one_skip() {
+    let home = tempfile::tempdir().expect("home");
+
+    let output = doctor(home.path(), &["--json"]);
+
+    let value = json(&output);
+    let found = checks_in(&value, "completions");
+    assert_eq!(found.len(), 1, "{value}");
+    assert_eq!(found[0]["status"], "skip");
+    assert!(
+        found[0]["message"]
+            .as_str()
+            .expect("message")
+            .contains("usual places"),
+        "{value}"
+    );
+}
+
 fn set_mode(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
@@ -352,6 +507,9 @@ mod with_sync {
             .args(args)
             .env("TRACKER_HOME", home)
             .env("TRACKER_RELAY_URL", url)
+            .env("HOME", home)
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
             .env("TRACKER_DAEMON", "off")
             .env("TRACKER_NO_PROJECT_FILE", "1")
             .output()

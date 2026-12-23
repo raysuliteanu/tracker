@@ -1206,12 +1206,17 @@ fn completions(shell: Option<crate::cli::CompletionShell>) -> anyhow::Result<()>
         crate::cli::CompletionShell::Zsh => clap_complete::Shell::Zsh,
         crate::cli::CompletionShell::Fish => clap_complete::Shell::Fish,
     };
-    // clap_complete panics if a write fails, so build the script first and
-    // let a closed pipe come back as an error.
+    std::io::stdout().write_all(&completion_script(shell))?;
+    Ok(())
+}
+
+/// The completion script for `shell`, as `tracker completions` prints it.
+pub(crate) fn completion_script(shell: clap_complete::Shell) -> Vec<u8> {
+    // clap_complete panics if a write fails, so build the script in memory
+    // and let a closed pipe come back as an error where it is written.
     let mut script = Vec::new();
     clap_complete::generate(shell, &mut Cli::command(), "tracker", &mut script);
-    std::io::stdout().write_all(&script)?;
-    Ok(())
+    script
 }
 
 fn config(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
