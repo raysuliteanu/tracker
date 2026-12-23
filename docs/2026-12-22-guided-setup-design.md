@@ -30,12 +30,14 @@ prompts are allowed.
 ## 2. Goals, non-goals and anti-goals
 
 - **Goals**
-  - One command, `tracker setup`, covers the nine situations in section 4.
+  - One command, `tracker setup`, covers the ten situations in section 4.
   - It starts from what the person wants, finds out what is already set up,
     and does only the missing steps.
   - It can be stopped at any point and run again, and it continues from where
     it stopped.
   - Everything it does is also a plain command, and it shows those commands.
+  - A plain `tracker doctor` checks the installation, and `tracker setup`
+    runs the same checks.
   - It says plainly what it cannot do, and what the other person has to do.
 - **Non-goals**
   - Designing sharing itself, or a hosted relay.
@@ -388,12 +390,69 @@ the date format) from those with consequences for other devices or other
 people (the relay, turning sync off), and says the consequence before asking
 for confirmation.
 
-It also has a "Check that everything works" entry: the relay answers, the
-daemon runs, the last sync succeeded, nothing waits in the outbox. This is
-the first thing to try when something seems wrong, before the troubleshooting
-table in the guide.
+It also has a "Check that everything works" entry, which runs the checks of
+`tracker doctor` (section A.9) and offers to repair what they find.
 
-### A.9 What stays hard in Part A
+### A.9 `tracker doctor`
+
+A plain command that checks the installation and says what is wrong, like
+`brew doctor`, `mise doctor` and `atuin doctor`. `tracker setup` runs the
+same checks, from the same code: once before a flow starts, once when a flow
+ends, and from its "Check that everything works" entry.
+
+Unlike `tracker setup` it is an ordinary command: it never prompts, changes
+nothing, and has `--json`, so agents and scripts can use it, and a person can
+paste its output into a bug report.
+
+```text
+$ tracker doctor
+Tracker 0.9.0 (6fa2197), macOS 15.2
+ok    configuration   ~/.config/tracker/config.toml
+ok    store           ~/.local/share/tracker, schema 14
+ok    sync            enabled, account 9d0c1…
+ok    relay           https://relay.example.org answers; supports sharing
+warn  daemon          running an older version (0.8.2); restart it:
+                        tracker daemon install
+ok    last sync       2 minutes ago; nothing waiting to be sent
+fail  shared project  YouTube channel needs an upgrade on this device
+1 problem, 1 warning.
+```
+
+What it checks:
+
+| Area | Checks |
+| --- | --- |
+| Configuration | The file parses. A `.tracker.toml` in this directory or above it is readable and names a project that exists |
+| Store | It opens; its schema is the one this version expects; the data directory is writable |
+| Secrets | The secret store can be read: the keychain is unlocked, or the secret file has the right mode |
+| Sync | Whether it is enabled; an enrolment that stopped half way |
+| Relay | It answers; its certificate is trusted; its protocol version; whether it supports sharing; this device's session is accepted |
+| Clock | The device's clock against the relay's. A clock that is far off puts changes in quarantine |
+| Daemon | Installed, running, and the same version as the CLI |
+| Sync health | Time of the last successful sync; the outbox; rejected and quarantined records |
+| Sharing | Display name set; projects that need attention (an upgrade, a removal, an owner's relay that does not answer); invitations waiting |
+| Versions | This device's; with B.8, the person's other devices' |
+
+Rules:
+
+- **Each line says what to do,** as a command where there is one.
+- **The exit code is 0 when nothing fails.** Warnings do not change it.
+- **It reaches the relay with a short timeout,** and `--offline` skips those
+  checks. Everything else reads only local state.
+- **It prints nothing secret:** no phrase, key, token or invite code, and no
+  task or project content beyond the names of shared projects with a problem.
+  Share codes and the relay address are shown; `--redact` hides them for a
+  public bug report.
+- **It does not repair.** `tracker setup` offers the repair for what the
+  checks find, since repairs need answers from a person.
+
+It does not depend on sharing or on `tracker setup`, and most of its checks
+exist already inside `sync status` and the warnings that commands print. It
+can be built first, and would have explained the one stumble in the owner's
+runbook run: a `.tracker.toml` above the current directory that the second
+login could not read.
+
+### A.10 What stays hard in Part A
 
 - **The messages.** With an open relay there are two: the owner's message,
   and the share code coming back. With a closed relay the invite code rides
@@ -407,7 +466,7 @@ table in the guide.
 - **Other devices' versions.** The wizard knows this device's version. It can
   only remind the person about the others.
 
-### A.10 Counting
+### A.11 Counting
 
 | | Today | Part A |
 | --- | --- | --- |
@@ -636,7 +695,9 @@ Other points:
 
 ## 9. Suggested order
 
-1. Part A as a whole, after sharing Phase 3. It needs no review of the
+0. `tracker doctor` (A.9), which depends on nothing here and can be built
+   now. Its checks grow as sharing does.
+1. The rest of Part A, after sharing Phase 3. It needs no review of the
    security design.
 2. B.3 (plain HTTP) and `tracker relay install`, which are already proposed
    and independent of sharing.
