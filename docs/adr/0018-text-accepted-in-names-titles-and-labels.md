@@ -100,17 +100,12 @@ log, from another device or from another person whatever it holds, as today,
 and output keeps escaping what a terminal should not receive. An older version
 or another client can therefore still produce a value that breaks the rules.
 
-There is no automatic migration and no schema change, since no op changes.
-For values that predate the rules:
-
-- `tracker doctor` reports them: names, titles and labels that the rules
-  would refuse or would spell differently, and projects with the same name.
-- A one-time command, `tracker admin normalize-text`, fixes what it can with
-  ordinary ops: it renames projects, sets titles and replaces labels with
-  their normalized values. History is kept, the changes sync to the person's
-  other devices and to members like any edit, and only an owner's device
-  changes a shared project. It lists what it would change with `--dry-run`,
-  and leaves projects with the same name for the person to rename.
+There is no migration, no migration command and no schema change (owner,
+2026-12-22). Nobody but the owner uses Tracker yet, and the rules are to be
+enforced before anyone else does. `scripts/check-text-rules` checks a state
+export against sections 1 to 4. Run on the owner's store on 2026-12-22, it
+found no problem in 5 project names, 439 titles and 611 labels. The script is
+temporary and is deleted once the commands enforce the rules.
 
 ### 7. Where it lives
 
@@ -128,8 +123,7 @@ dependencies.
   and duplicate names stop at the door; a comma becomes available as a list
   separator.
 - Cons: two new dependencies in `tracker-core`; Unicode lower-casing is not
-  perfect (see Consequences); values in history are not covered until the
-  person runs the one-time command.
+  perfect (see Consequences); values already stored are not rewritten.
 
 ### Option B — ASCII only for project names
 
@@ -154,15 +148,14 @@ the scripts that use them, so "ab" and "a" + joiner + "b" cannot both exist.
 - Cons: script tables and context rules for a personal task manager. Deferred:
   adopt it if such names cause a real problem.
 
-### Migration by export and import (rejected)
+### A migration command, or migration by export and import (not needed)
 
-- A **log** export holds every op unchanged, and import stores them as they
-  are, so nothing would be normalized.
-- A **state** export, imported into a new store, would go through the input
-  rules, but it drops the history, makes new ops for everything, and with
-  sync means starting a new account on every device.
-- The one-time command in section 6 changes only the values that need it and
-  keeps history and sync.
+A one-time command could rewrite old values with ordinary ops, and a state
+export imported into a new store would pass through the input rules, at the
+cost of the history. A log export would not help: it holds every op
+unchanged. None is needed while the only store in use already meets the rules
+(section 6). If that stops being true, a command that writes ordinary ops is
+the option to take, since it keeps history and sync.
 
 ## Consequences
 
