@@ -197,7 +197,7 @@ The owner decided these on 2026-12-22.
 | 3 | Split device removal into its own design (section 9)? | Yes: Phase 2a is member removal, Phase 2b is device removal |
 | 4 | Is the removed member's device told? | Yes, by the signed record it can verify (5.6) |
 | 5 | Does withdrawing an invitation always change the key, or may it only delete the mailbox item? | It always changes the key (5.7) |
-| 6 | What happens to the removed person's open tasks? | They become unassigned as part of the removal, and are not reassigned to the owner (5.2, step 7) |
+| 6 | What happens to the removed person's open tasks? | They become unassigned as part of the removal, and are not reassigned to the owner (5.2, step 7). Done and cancelled tasks keep the person as assignee, for accurate history. A task assigned to them later, by a device that had not seen the removal, is not cleared automatically (5.6) |
 
 ## 11. Documents that change
 
