@@ -90,6 +90,7 @@ Two kinds of friction are mixed here:
 | 7 | Set up a relay to host it yourself | Run my own relay |
 | 8 | Stop sharing, as the owner | Stop sharing a project |
 | 9 | Leave, as a member | Stop sharing a project |
+| 10 | Change what is set up: the relay, the display name, the daemon | Change settings |
 
 Every situation starts with the same command, `tracker setup`.
 
@@ -141,8 +142,9 @@ error: sync is not enabled on this device, and sharing needs it
   ones already done ticked.
 - **It prints each command it runs.** A person learns the commands by using
   the wizard, and can repeat any step by hand.
-- **It can be resumed.** Each step is an existing command that is already safe
-  to repeat, so running the wizard again skips what is done.
+- **It can be left and entered again** at any point (section A.7). It picks
+  up where the person stopped, and on a device that is already set up it
+  shows what is configured and lets the person change it (section A.8).
 - **Without a terminal it does nothing.** It says that it is interactive,
   names the plain commands (`tracker sync`, `tracker share`,
   `tracker daemon`), and exits with a usage error. It has no flags for
@@ -221,12 +223,19 @@ which works once.
   1. Install Tracker 0.9 or later: https://…
   2. Run:  tracker setup
      Choose "Join a project someone shared with me", and paste this
-     whole message when it asks, or type:
-     Relay:        https://relay.example.org
-     Invite code:  2LmeWJ…
-     My share code, to check the invitation is from me:
-       tracker-share-2-9d0c1-…-b2f
+     whole message when it asks.
   3. Send me the share code it shows you.
+
+  Or, instead of step 2, run these commands:
+     tracker sync enable --relay https://relay.example.org --invite 2LmeWJ…
+     tracker config set name "<your name>"
+     tracker share id
+  and, once I have invited you:
+     tracker share accept 1 --from tracker-share-2-9d0c1-…-b2f
+
+  Relay:          https://relay.example.org
+  Invite code:    2LmeWJ…
+  My share code:  tracker-share-2-9d0c1-…-b2f
 
 [c] copy to the clipboard   [Enter] continue
 
@@ -322,7 +331,69 @@ in each, then:
   of this person's devices and can be undone. Being off the roster needs the
   owner, so the wizard writes the message to send them.
 
-### A.7 What stays hard in Part A
+### A.7 Leaving and coming back
+
+Most flows cannot finish in one sitting: the owner waits for a share code,
+the other person waits for an invitation. So `tracker setup` never assumes it
+runs once.
+
+- **Most of where a flow stands is read from the state,** not remembered: sync
+  is enabled or not, a name is set or not, an invitation was sent and not yet
+  accepted, an invitation waits to be answered. Nothing has to be saved for
+  the wizard to see these.
+- **What the state cannot say is the person's intent,** such as "I am about to
+  invite someone to YouTube channel and wait for their share code", or "I
+  expect an invitation from this share code". The wizard keeps these in a
+  small file beside the configuration. It is local to the device, never
+  synced, and holds nothing secret: never the recovery phrase.
+- **The menu starts with what is unfinished:**
+
+  ```text
+  $ tracker setup
+  Sync: on, relay https://relay.example.org, last synced 2 minutes ago
+  Sharing: YouTube channel (owner, 1 person invited)
+
+    › Continue: invite someone to YouTube channel (waiting for their share code)
+      Answer an invitation: Garden plan, from Dana
+      Share a project with someone
+      …
+  ```
+
+- **An unfinished flow can be dropped** from the same entry, which deletes
+  its note and changes nothing else.
+- **Stopping in the middle of a step is safe,** because each step is an
+  existing command that can be repeated. The one special case is stopping
+  after the recovery phrase was shown and before the account was created:
+  the wizard then asks for the phrase again, as `sync enable --resume` does
+  today, and does not make a second account.
+
+### A.8 Changing what is set up (situation 10)
+
+On a device that is already set up, the menu opens with a summary of the
+current state, as above, and has a "Change settings" entry. Each setting
+shows its current value, and Enter keeps it.
+
+| Setting | What changing it does |
+| --- | --- |
+| Display name | `config set name`; it changes in the shared projects too |
+| Relay address | A move, not an edit: `sync repair --relay`. The wizard says that each of the person's devices must do the same, and what happens to shared projects on the old relay |
+| Background sync | Installs, restarts or removes the daemon |
+| Default project, date format | The same questions as the first run |
+| Where configuration and data live | Moves the store, stopping and restarting the daemon |
+| A shared project's alias on this device | `share alias` |
+| Turn sync off on this device | `sync disable`; tasks stay. Refused, with the reason, while the device holds shared projects that would stop syncing, unless the person confirms |
+
+The wizard separates settings that are safe to change at any time (the name,
+the date format) from those with consequences for other devices or other
+people (the relay, turning sync off), and says the consequence before asking
+for confirmation.
+
+It also has a "Check that everything works" entry: the relay answers, the
+daemon runs, the last sync succeeded, nothing waits in the outbox. This is
+the first thing to try when something seems wrong, before the troubleshooting
+table in the guide.
+
+### A.9 What stays hard in Part A
 
 - **The messages.** With an open relay there are two: the owner's message,
   and the share code coming back. With a closed relay the invite code rides
@@ -336,7 +407,7 @@ in each, then:
 - **Other devices' versions.** The wizard knows this device's version. It can
   only remind the person about the others.
 
-### A.8 Counting
+### A.10 Counting
 
 | | Today | Part A |
 | --- | --- | --- |
@@ -364,8 +435,11 @@ $ tracker setup
 › Share a project with someone
 Which project? › YouTube channel (YT)
 Who do you want to invite? › They do not have Tracker yet
-Send them this link. It works once, until 2026-12-29:
-  tracker-invite-1-7hq2k-…-m4x              [c] copy
+Send them this. The link works once, until 2026-12-29:
+  Run `tracker setup`, choose "Join a project someone shared with me",
+  and paste this link. Or run:
+    tracker share join tracker-invite-1-7hq2k-…-m4x
+                                            [c] copy
 
 $ tracker setup                                # the other person
 › Join a project someone shared with me
@@ -388,6 +462,11 @@ How it could work:
    and sends the ordinary invitation. The daemon does this without the owner.
 5. The person's client accepts the invitation by itself, because its sender
    is the share code in the link.
+
+The plain command for the same thing, `tracker share join <link>`, is new. It
+needs sync enabled already, or `--relay` taken from the link together with
+the flags of `sync enable`, so that scripts and agents keep a way that does
+not prompt.
 
 - **Removes:** one message; the question "what is your share code" on both
   sides; the sender check as a visible step. Owner: one command, one message.
