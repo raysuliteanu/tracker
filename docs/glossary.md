@@ -49,6 +49,14 @@ front end and the sync client call it.
 **Cursor.** The sequence number of the last entry a device has committed from a
 stream. In code: table `sync_streams`.
 
+**Cut** *(sharing)*. The roster record (type `04`) that closes a key epoch
+after a removal: it signs the hash of the epoch's **cut manifest**, the sorted
+digests of every envelope the project stream held at that epoch, so devices
+reject any envelope of the epoch that it does not list. In code: `RosterCut`,
+`CutManifest` in `tracker-proto`. See
+[ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md) and the
+[encryption specification](sync-encryption.md#the-cut-manifest).
+
 **Daemon.** The per-user background process, `tracker daemon`, that syncs.
 Local commands never need it. See [architecture §8.5](architecture.md#85-automatic-sync-the-daemon).
 
@@ -102,6 +110,12 @@ keep the bundles a device verified. See
 **Key epoch.** The number of a project's content key, from 1. A new epoch means
 a new key; old epochs stay readable. In code: `key_epoch` in `Envelope`.
 
+**Key update** *(sharing)*. The sealed message in which an owner gives a
+current member the content key of a new key epoch, after a removal. Built like
+an invitation, with its own labels. In code: `KeyUpdate` in `tracker-proto`.
+Not: invitation. See
+[encryption specification](sync-encryption.md#key-updates).
+
 **Keyring.** An account's encrypted stream of records that its devices share:
 project keys, the person and Inbox, and with sharing the account's encryption
 key seed and the projects shared with it. In code: `KeyringRecord` in
@@ -126,8 +140,10 @@ invitations. In code: tables `sync_outgoing_invitations` and
 
 **Member** *(sharing)*. A person on a project's roster other than its owner.
 User-facing text that says "members" includes the owner. An account's
-**membership** is the range of key epochs from its roster entry on; the
-owner's starts at epoch 1.
+**membership** is a list of **membership ranges** of key epochs: each roster
+entry that adds it opens one at its epoch, and a removal closes the open one.
+The owner's single range starts at epoch 1 and never closes. A **current
+member** has an open range. In code: `MembershipRange` in `tracker-proto`.
 
 **Mine view** *(sharing)*. The TUI view of every open task assigned to me,
 waiting ones included, in the order of `tracker list --for me`. It answers
@@ -186,6 +202,12 @@ kept and reported, and sync continues. In code: table `sync_rejected`. See
 **Relay.** The server that stores and forwards envelopes: the `tracker-server`
 binary, hosted or self-hosted. It never holds keys. Not: server, sync server,
 backend, in prose.
+
+**Remove** *(sharing)*. The owner takes a member off a project's roster with a
+roster record of type `03`, which starts a new key epoch that only current
+members receive, by key update. Withdrawing an invitation is the same. Not
+built yet. Not: leave, revoke, kick. See
+[encryption specification](sync-encryption.md#removing-a-member).
 
 **Repair.** `tracker sync repair`: restore a relay's data from a device's local
 history, or move to another relay. See

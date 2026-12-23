@@ -189,6 +189,17 @@ pub struct Info {
     /// it is written only when `true`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub sharing: bool,
+    /// Whether the relay enforces the removal of members. Absent means
+    /// `false`, so it is written only when `true`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub removal: bool,
+    /// The most digests a cut manifest may hold.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub max_cut_digests: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

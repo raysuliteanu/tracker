@@ -5,9 +5,10 @@
 
 use sha2::{Digest, Sha256};
 use tracker_proto::{
-    AccountKey, DeviceId, DeviceKey, InvalidRosterEntry, InvalidRosterRecord, PersonId,
-    RosterAccount, RosterChain, RosterEntry, RosterHash, RosterRecord, RosterRecordBytes,
-    RosterSignature, RosterSigners, Sequence, StreamId, SyncAccountId,
+    AccountKey, DeviceId, DeviceKey, EnvelopeDigest, InvalidManifest, InvalidRosterEntry,
+    InvalidRosterRecord, MembershipRange, PersonId, RosterAccount, RosterChain, RosterChange,
+    RosterEntry, RosterHash, RosterRecord, RosterRecordBytes, RosterRemoval, RosterSignature,
+    RosterSigners, Sequence, StreamId, SyncAccountId, manifest_hash,
 };
 
 /// A stand-in signature: `SHA256(key || message)` twice over. Only the
@@ -130,10 +131,11 @@ fn resign(entry: &mut RosterEntry, key: DeviceKey) {
     entry.sig = sign(&key, &entry.signature_frame().expect("version 1"));
 }
 
-/// A roster of the owner (person 1, epoch 1) and member 1 (person 2, epoch 2).
+/// A roster of the owner (person 1) and member 1 (person 2), both at epoch 2:
+/// the project was shared after its first key epoch.
 fn two_entries() -> RosterChain {
     let mut chain = RosterChain::new(owner(), stream());
-    let first = next(&chain, &owner_record(1, 1));
+    let first = next(&chain, &owner_record(1, 2));
     chain.append(&first, &signers()).expect("entry 1");
     let second = next(&chain, &member_record(1, 2, 2));
     chain.append(&second, &signers()).expect("entry 2");
@@ -208,7 +210,7 @@ fn verify_next_changes_nothing() {
     assert_eq!(
         chain
             .verify_next(&entry, &signers())
-            .map(|added| added.index),
+            .map(|added| added.index()),
         Ok(Sequence::new(3).expect("3"))
     );
     assert_eq!(chain, before);
@@ -433,19 +435,18 @@ fn a_person_id_already_on_the_roster_is_refused() {
 }
 
 #[test]
-fn the_epoch_never_decreases() {
+fn a_member_is_added_at_the_roster_epoch() {
     let chain = two_entries();
-    let lower = next(&chain, &member_record(2, 3, 1));
-    assert_eq!(
-        chain.verify_next(&lower, &signers()),
-        Err(InvalidRosterEntry::EpochDecreased)
-    );
+    for epoch in [1, 3, 5] {
+        let entry = next(&chain, &member_record(2, 3, epoch));
+        assert_eq!(
+            chain.verify_next(&entry, &signers()),
+            Err(InvalidRosterEntry::WrongEpoch),
+            "epoch {epoch}"
+        );
+    }
     let same = next(&chain, &member_record(2, 3, 2));
     assert!(chain.verify_next(&same, &signers()).is_ok());
-    let higher = next(&chain, &member_record(2, 3, 5));
-    let mut grown = chain.clone();
-    grown.append(&higher, &signers()).expect("a higher epoch");
-    assert_eq!(grown.epoch(), 5);
 }
 
 #[test]
@@ -454,7 +455,7 @@ fn an_unknown_record_type_is_reported_as_such_when_the_owner_signed_it() {
     let unknown = entry(
         3,
         chain.head_hash(),
-        RosterRecordBytes::try_from(vec![3, 0, 0]).expect("record"),
+        RosterRecordBytes::try_from(vec![5, 0, 0]).expect("record"),
         OWNER_DEVICE,
         OWNER_DEVICE_KEY,
     );
@@ -463,7 +464,7 @@ fn an_unknown_record_type_is_reported_as_such_when_the_owner_signed_it() {
         .expect_err("unknown type");
     assert_eq!(
         error,
-        InvalidRosterEntry::Record(InvalidRosterRecord::UnknownType(3))
+        InvalidRosterEntry::Record(InvalidRosterRecord::UnknownType(5))
     );
     assert!(error.is_unknown_type());
     assert!(!InvalidRosterEntry::Signature.is_unknown_type());
@@ -479,7 +480,7 @@ fn an_unknown_record_type_is_reported_as_such_when_the_owner_signed_it() {
 #[test]
 fn verify_names_the_first_entry_that_does_not_follow() {
     let chain = two_entries();
-    let first = next(&RosterChain::new(owner(), stream()), &owner_record(1, 1));
+    let first = next(&RosterChain::new(owner(), stream()), &owner_record(1, 2));
     let mut entries = vec![first];
     let mut partial = RosterChain::new(owner(), stream());
     partial.append(&entries[0], &signers()).expect("entry 1");
@@ -536,4 +537,301 @@ fn a_stored_roster_resumes_where_it_was() {
             "{case}"
         );
     }
+}
+
+fn remove_record(n: u8, new_epoch: u32) -> RosterRecord {
+    RosterRecord::Remove {
+        account_id: member_key(n).sync_account_id(),
+        new_epoch,
+    }
+}
+
+fn cut_record(epoch: u32, digests: &[EnvelopeDigest]) -> RosterRecord {
+    RosterRecord::Cut {
+        epoch,
+        count: digests.len() as u64,
+        manifest_hash: manifest_hash(owner(), stream(), epoch, digests),
+    }
+}
+
+fn appended(mut chain: RosterChain, record: &RosterRecord) -> RosterChain {
+    let entry = next(&chain, record);
+    chain.append(&entry, &signers()).expect("valid entry");
+    chain
+}
+
+/// `two_entries` with member 1 removed (epoch 2 closed, roster epoch 3), and
+/// no cut yet.
+fn removed() -> RosterChain {
+    appended(two_entries(), &remove_record(1, 3))
+}
+
+/// `removed` with the cut of epoch 2, of an empty manifest.
+fn removed_and_cut() -> RosterChain {
+    appended(removed(), &cut_record(2, &[]))
+}
+
+fn range(first: u32, last: Option<u32>) -> MembershipRange {
+    MembershipRange { first, last }
+}
+
+#[test]
+fn a_removal_closes_the_members_range_and_raises_the_roster_epoch() {
+    let chain = removed();
+    let member = member_key(1).sync_account_id();
+    assert_eq!(chain.epoch(), 3);
+    assert_eq!(chain.uncut_epoch(), Some(2));
+    assert_eq!(chain.membership(&member), [range(2, Some(2))]);
+    assert!(!chain.is_current_member(&member));
+    assert_eq!(chain.membership(&owner()), [range(1, None)]);
+    assert!(chain.is_current_member(&owner()));
+    assert_eq!(
+        chain.removals(),
+        [RosterRemoval {
+            account_id: member,
+            new_epoch: 3,
+            index: Sequence::new(3).expect("3"),
+        }]
+    );
+    // The account stays listed.
+    assert!(chain.account(&member).is_some());
+
+    let cut = removed_and_cut();
+    assert_eq!(cut.uncut_epoch(), None);
+    assert_eq!(cut.epoch(), 3);
+    assert_eq!(
+        cut.cut(2).map(|cut| (cut.count, cut.index)),
+        Some((0, Sequence::new(4).expect("4")))
+    );
+    assert_eq!(cut.cuts().len(), 1);
+}
+
+#[test]
+fn memberships_of_unlisted_accounts_are_empty() {
+    let chain = two_entries();
+    assert_eq!(chain.membership(&member_key(5).sync_account_id()), []);
+    assert!(!chain.is_current_member(&member_key(5).sync_account_id()));
+    let empty = RosterChain::new(owner(), stream());
+    assert_eq!(empty.membership(&owner()), []);
+    assert!(!empty.is_current_member(&owner()));
+}
+
+#[test]
+fn a_removed_account_added_again_has_two_ranges() {
+    let again = appended(removed_and_cut(), &member_record(1, 2, 3));
+    let member = member_key(1).sync_account_id();
+    assert_eq!(
+        again.membership(&member),
+        [range(2, Some(2)), range(3, None)]
+    );
+    assert!(again.is_current_member(&member));
+    assert!(range(3, None).contains(9));
+    assert!(!range(2, Some(2)).contains(3));
+    assert!(!range(2, Some(2)).contains(1));
+
+    let removed_twice = appended(appended(again, &remove_record(1, 4)), &cut_record(3, &[]));
+    assert_eq!(
+        removed_twice.membership(&member),
+        [range(2, Some(2)), range(3, Some(3))]
+    );
+    assert_eq!(removed_twice.epoch(), 4);
+}
+
+#[test]
+fn the_owner_is_never_removed() {
+    let chain = two_entries();
+    let entry = next(
+        &chain,
+        &RosterRecord::Remove {
+            account_id: owner(),
+            new_epoch: 3,
+        },
+    );
+    assert_eq!(
+        chain.verify_next(&entry, &signers()),
+        Err(InvalidRosterEntry::RemovesOwner)
+    );
+}
+
+#[test]
+fn only_a_current_member_is_removed() {
+    let never_listed = next(&two_entries(), &remove_record(2, 3));
+    assert_eq!(
+        two_entries().verify_next(&never_listed, &signers()),
+        Err(InvalidRosterEntry::NotCurrentMember)
+    );
+    let chain = removed_and_cut();
+    let again = next(&chain, &remove_record(1, 4));
+    assert_eq!(
+        chain.verify_next(&again, &signers()),
+        Err(InvalidRosterEntry::NotCurrentMember)
+    );
+}
+
+#[test]
+fn a_removal_raises_the_roster_epoch_by_one() {
+    let chain = two_entries();
+    for new_epoch in [1, 2, 4] {
+        let entry = next(&chain, &remove_record(1, new_epoch));
+        assert_eq!(
+            chain.verify_next(&entry, &signers()),
+            Err(InvalidRosterEntry::WrongNewEpoch),
+            "new epoch {new_epoch}"
+        );
+    }
+}
+
+#[test]
+fn while_a_cut_is_missing_only_it_follows() {
+    let chain = appended(
+        appended(two_entries(), &member_record(2, 3, 2)),
+        &remove_record(1, 3),
+    );
+    for record in [
+        member_record(3, 4, 3),
+        remove_record(2, 4),
+        cut_record(1, &[]),
+        cut_record(3, &[]),
+    ] {
+        let entry = next(&chain, &record);
+        assert_eq!(
+            chain.verify_next(&entry, &signers()),
+            Err(InvalidRosterEntry::CutMissing),
+            "{record:?}"
+        );
+    }
+    let cut = next(&chain, &cut_record(2, &[]));
+    assert!(chain.verify_next(&cut, &signers()).is_ok());
+}
+
+#[test]
+fn a_cut_follows_a_removal_once() {
+    let never_closed = next(&two_entries(), &cut_record(1, &[]));
+    assert_eq!(
+        two_entries().verify_next(&never_closed, &signers()),
+        Err(InvalidRosterEntry::NotClosed)
+    );
+    let chain = removed_and_cut();
+    let twice = next(&chain, &cut_record(2, &[]));
+    assert_eq!(
+        chain.verify_next(&twice, &signers()),
+        Err(InvalidRosterEntry::CutRepeated)
+    );
+    let wrong = next(&chain, &cut_record(3, &[]));
+    assert_eq!(
+        chain.verify_next(&wrong, &signers()),
+        Err(InvalidRosterEntry::NotClosed)
+    );
+}
+
+#[test]
+fn a_member_is_added_at_the_roster_epoch_after_a_removal() {
+    let chain = removed_and_cut();
+    let old = next(&chain, &member_record(2, 3, 2));
+    assert_eq!(
+        chain.verify_next(&old, &signers()),
+        Err(InvalidRosterEntry::WrongEpoch)
+    );
+    let current = next(&chain, &member_record(2, 3, 3));
+    assert!(chain.verify_next(&current, &signers()).is_ok());
+}
+
+#[test]
+fn a_removed_account_comes_back_only_as_the_same_person() {
+    let chain = removed_and_cut();
+    let other_person = next(&chain, &member_record(1, 9, 3));
+    assert_eq!(
+        chain.verify_next(&other_person, &signers()),
+        Err(InvalidRosterEntry::IdentityChanged)
+    );
+    // The removed person's ID under another account.
+    let taken = next(&chain, &member_record(2, 2, 3));
+    assert_eq!(
+        chain.verify_next(&taken, &signers()),
+        Err(InvalidRosterEntry::DuplicatePerson)
+    );
+    // A current member is not added twice.
+    let again = appended(chain, &member_record(1, 2, 3));
+    let twice = next(&again, &member_record(1, 2, 3));
+    assert_eq!(
+        again.verify_next(&twice, &signers()),
+        Err(InvalidRosterEntry::DuplicateAccount)
+    );
+}
+
+#[test]
+fn a_removal_entry_is_checked_for_its_signature_first() {
+    let chain = two_entries();
+    let mut entry = next(&chain, &remove_record(1, 3));
+    entry.sig = RosterSignature::from_bytes([1; 64]);
+    assert_eq!(
+        chain.verify_next(&entry, &signers()),
+        Err(InvalidRosterEntry::Signature)
+    );
+}
+
+#[test]
+fn a_manifest_is_verified_against_its_cut() {
+    let low = EnvelopeDigest::from_bytes([1; 32]);
+    let high = EnvelopeDigest::from_bytes([2; 32]);
+    let chain = appended(removed(), &cut_record(2, &[low, high]));
+
+    assert_eq!(chain.verify_manifest(2, &[low, high]), Ok(()));
+    assert_eq!(
+        chain.verify_manifest(3, &[low, high]),
+        Err(InvalidManifest::NoCut)
+    );
+    assert_eq!(
+        chain.verify_manifest(2, &[low]),
+        Err(InvalidManifest::Count)
+    );
+    assert_eq!(
+        chain.verify_manifest(2, &[high, low]),
+        Err(InvalidManifest::Order)
+    );
+    assert_eq!(
+        chain.verify_manifest(2, &[low, low]),
+        Err(InvalidManifest::Repeat)
+    );
+    let other = EnvelopeDigest::from_bytes([3; 32]);
+    assert_eq!(
+        chain.verify_manifest(2, &[low, other]),
+        Err(InvalidManifest::Hash)
+    );
+    assert_eq!(removed_and_cut().verify_manifest(2, &[]), Ok(()));
+}
+
+#[test]
+fn a_roster_with_removals_resumes_where_it_was() {
+    let chain = appended(removed_and_cut(), &member_record(1, 2, 3));
+    let mut changes: Vec<RosterChange> = chain
+        .accounts()
+        .iter()
+        .copied()
+        .map(RosterChange::Added)
+        .chain(chain.removals().iter().copied().map(RosterChange::Removed))
+        .chain(chain.cuts().iter().copied().map(RosterChange::Cut))
+        .collect();
+    changes.sort_by_key(RosterChange::index);
+    let resumed = RosterChain::resume_changes(
+        owner(),
+        stream(),
+        chain.head(),
+        chain.head_hash(),
+        changes.clone(),
+    );
+    assert_eq!(resumed.as_ref(), Some(&chain));
+
+    let mut missing = changes.clone();
+    missing.remove(2);
+    assert_eq!(
+        RosterChain::resume_changes(owner(), stream(), chain.head(), chain.head_hash(), missing),
+        None
+    );
+    let mut swapped = changes;
+    swapped.swap(2, 3);
+    assert_eq!(
+        RosterChain::resume_changes(owner(), stream(), chain.head(), chain.head_hash(), swapped),
+        None
+    );
 }

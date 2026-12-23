@@ -6,8 +6,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{
-    AccountKey, DeviceId, PersonId, RosterHash, RosterRecordBytes, RosterSignature, Sequence,
-    StreamId, SyncAccountId, UnsupportedVersion, VERSION, message::json_objects,
+    AccountKey, DeviceId, ManifestHash, PersonId, RosterHash, RosterRecordBytes, RosterSignature,
+    Sequence, StreamId, SyncAccountId, UnsupportedVersion, VERSION, message::json_objects,
 };
 
 impl RosterHash {
@@ -74,6 +74,7 @@ pub enum InvalidRosterRecord {
     Position,
     #[error("a roster record's account key does not hash to its account")]
     AccountKey,
+    /// Any record's epoch, a removal's new epoch included.
     #[error("a roster record's epoch must be at least 1")]
     Epoch,
 }
@@ -94,10 +95,23 @@ pub enum RosterRecord {
         person_id: PersonId,
         epoch: u32,
     },
+    /// Type `03`: a member removed; `new_epoch` becomes the roster epoch.
+    Remove {
+        account_id: SyncAccountId,
+        new_epoch: u32,
+    },
+    /// Type `04`: the cut of a closed epoch, which lists its envelopes.
+    Cut {
+        epoch: u32,
+        count: u64,
+        manifest_hash: ManifestHash,
+    },
 }
 
 const OWNER: u8 = 1;
 const MEMBER: u8 = 2;
+const REMOVE: u8 = 3;
+const CUT: u8 = 4;
 
 impl RosterRecord {
     pub fn encode(&self) -> RosterRecordBytes {
@@ -126,8 +140,28 @@ impl RosterRecord {
                 &epoch.to_be_bytes(),
             ]
             .concat(),
+            Self::Remove {
+                account_id,
+                new_epoch,
+            } => [
+                &[REMOVE][..],
+                account_id.as_bytes(),
+                &new_epoch.to_be_bytes(),
+            ]
+            .concat(),
+            Self::Cut {
+                epoch,
+                count,
+                manifest_hash,
+            } => [
+                &[CUT][..],
+                &epoch.to_be_bytes(),
+                &count.to_be_bytes(),
+                manifest_hash.as_bytes(),
+            ]
+            .concat(),
         };
-        // A known record has 53 or 85 bytes, within the bounds.
+        // A known record has 37 to 85 bytes, within the bounds.
         RosterRecordBytes(bytes)
     }
 
@@ -154,6 +188,27 @@ impl RosterRecord {
                     account_key: AccountKey::from_bytes(account_key),
                     person_id: PersonId::from_bytes(person_id),
                     epoch: u32::from_be_bytes(epoch),
+                })
+            }
+            REMOVE => {
+                let (&account_id, new_epoch) = body
+                    .split_first_chunk::<32>()
+                    .ok_or(InvalidRosterRecord::Length)?;
+                let new_epoch = new_epoch
+                    .try_into()
+                    .map_err(|_| InvalidRosterRecord::Length)?;
+                Ok(Self::Remove {
+                    account_id: SyncAccountId::from_bytes(account_id),
+                    new_epoch: u32::from_be_bytes(new_epoch),
+                })
+            }
+            CUT => {
+                let (epoch, count, manifest_hash) =
+                    split_body::<4, 8, 32>(body).ok_or(InvalidRosterRecord::Length)?;
+                Ok(Self::Cut {
+                    epoch: u32::from_be_bytes(epoch),
+                    count: u64::from_be_bytes(count),
+                    manifest_hash: ManifestHash::from_bytes(manifest_hash),
                 })
             }
             other => Err(InvalidRosterRecord::UnknownType(other)),
@@ -206,26 +261,28 @@ impl RosterEntry {
     /// decides: its length for its type, that the owner record is exactly at
     /// index 1, that each account key hashes to its account, and that the epoch
     /// is at least 1. The conditions that need the earlier entries (the next
-    /// index, `prev`, no repeated account or person ID, a non-decreasing epoch)
-    /// and the signature are the caller's.
+    /// index, `prev`, the membership and epoch rules) and the signature are
+    /// the caller's; see [`RosterChain`](crate::RosterChain).
     pub fn record(&self) -> Result<RosterRecord, InvalidRosterRecord> {
         let record = RosterRecord::decode(self.record.as_bytes())?;
         let at_first = self.index.get() == 1;
-        let (account, account_key, epoch) = match &record {
+        let (keyed, epoch) = match &record {
             RosterRecord::Owner {
                 account_key, epoch, ..
-            } => (self.owner, account_key, epoch),
+            } => (Some((self.owner, account_key)), epoch),
             RosterRecord::Member {
                 account_id,
                 account_key,
                 epoch,
                 ..
-            } => (*account_id, account_key, epoch),
+            } => (Some((*account_id, account_key)), epoch),
+            RosterRecord::Remove { new_epoch, .. } => (None, new_epoch),
+            RosterRecord::Cut { epoch, .. } => (None, epoch),
         };
         if at_first != matches!(record, RosterRecord::Owner { .. }) {
             return Err(InvalidRosterRecord::Position);
         }
-        if account_key.sync_account_id() != account {
+        if keyed.is_some_and(|(account, account_key)| account_key.sync_account_id() != account) {
             return Err(InvalidRosterRecord::AccountKey);
         }
         if *epoch == 0 {

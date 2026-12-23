@@ -10,8 +10,10 @@ mod support;
 use axum::{Router, http::StatusCode};
 use serde_json::{Value, json};
 use support::client::{Client, ORIGIN, app_with, call, code, keyring_stream, post_roster};
-use tracker_proto::{Envelope, RosterEntry, RosterHash, RosterRecord, StreamId, SyncAccountId};
-use tracker_server::{Config, Quota, SharingLimits};
+use tracker_proto::{
+    Envelope, RosterAccount, RosterEntry, RosterHash, RosterRecord, StreamId, SyncAccountId,
+};
+use tracker_server::{Config, Quota, RosterQuota, SharingLimits, Storage};
 
 const PROJECT: StreamId = StreamId::from_bytes([200; 32]);
 
@@ -59,7 +61,8 @@ fn seqs(body: &Value) -> Vec<&str> {
 
 /// The owner's project with Bob added at epoch 2 and Carol at epoch 3, so the
 /// owner's membership is epochs 1 to 3, Bob's 2 to 3 and Carol's 3; and a
-/// stranger.
+/// stranger. A member is added at a later epoch only after a removal, which
+/// this relay refuses, so Carol's entry is stored without the relay's checks.
 struct People {
     app: Router,
     owner: Client,
@@ -94,7 +97,7 @@ impl People {
 }
 
 async fn people_with(config: Config) -> People {
-    let (app, _) = app_with(config).await;
+    let (app, storage) = app_with(config).await;
     let owner = Client::new(1, 11);
     let bob = Client::new(2, 21);
     let carol = Client::new(4, 41);
@@ -114,8 +117,32 @@ async fn people_with(config: Config) -> People {
             last.chain_hash().expect("version 1")
         });
         let entry = owner.roster_entry(PROJECT, entries.len() as u64 + 1, prev, record);
-        let (status, body) = post_roster(&app, &owners, &entry, entries.len() as u64).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
+        if let RosterRecord::Member {
+            account_id,
+            account_key,
+            person_id,
+            epoch: 3,
+        } = *record
+        {
+            let added = RosterAccount {
+                account_id,
+                account_key,
+                person_id,
+                epoch: 3,
+                index: entry.index,
+            };
+            let limits = RosterQuota {
+                quota: Quota::UNLIMITED,
+                max_rosters: u32::MAX,
+            };
+            storage
+                .append_roster(&entry, &added, limits)
+                .await
+                .expect("roster append");
+        } else {
+            let (status, body) = post_roster(&app, &owners, &entry, entries.len() as u64).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
         entries.push(entry);
     }
     People {

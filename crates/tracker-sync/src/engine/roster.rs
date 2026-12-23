@@ -10,8 +10,8 @@ use tracker_core::ProjectId;
 use tracker_crypto::verify_signature;
 use tracker_proto::{
     AccountKey, Certificate, Device, DeviceId, DeviceKey, ErrorCode, InvalidRosterEntry,
-    RosterAccount, RosterChain, RosterEntry, RosterHash, RosterPull, RosterPush, RosterRecord,
-    RosterSignature, RosterSigners, Sequence, StreamId, SyncAccountId, VERSION,
+    RosterAccount, RosterChain, RosterChange, RosterEntry, RosterHash, RosterPull, RosterPush,
+    RosterRecord, RosterSignature, RosterSigners, Sequence, StreamId, SyncAccountId, VERSION,
     device_certificate_frame, from_json,
 };
 use tracker_store::{DeviceRecord, RosterEntryRecord};
@@ -508,7 +508,15 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             let mut fault = None;
             for entry in &pull.entries {
                 match chain.append(entry, &signers) {
-                    Ok(account) => {
+                    // Removal is not supported by this client yet: a removal
+                    // or a cut stops the project as an unknown type did.
+                    Ok(RosterChange::Removed(_) | RosterChange::Cut(_)) => {
+                        fault = Some(RosterFault::UpgradeNeeded {
+                            index: entry.index.get(),
+                        });
+                        break;
+                    }
+                    Ok(RosterChange::Added(account)) => {
                         if account.index.get() == 1
                             && owner_key.is_some_and(|key| account.account_key != *key)
                         {

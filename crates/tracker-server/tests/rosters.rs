@@ -13,7 +13,7 @@ use support::client::{
     share,
 };
 use tracker_proto::{
-    RosterEntry, RosterHash, RosterRecordBytes, Sequence, StreamId, SyncAccountId,
+    RosterEntry, RosterHash, RosterRecord, RosterRecordBytes, Sequence, StreamId, SyncAccountId,
 };
 use tracker_server::{Config, Quota, SharingLimits};
 
@@ -424,9 +424,15 @@ async fn each_broken_rule_is_refused_and_nothing_is_stored() {
     owner.sign_roster(&mut short);
     cases.push(("a record of the wrong length", short, INVALID));
     let mut unknown = valid.clone();
-    unknown.record = RosterRecordBytes::try_from(vec![3, 1, 2, 3]).expect("record");
+    unknown.record = RosterRecordBytes::try_from(vec![5, 1, 2, 3]).expect("record");
     owner.sign_roster(&mut unknown);
     cases.push(("an unknown record type", unknown, UNSUPPORTED));
+    // This relay does not enforce removal, so it refuses a valid one.
+    let removal = RosterRecord::Remove {
+        account_id: member.account_id(),
+        new_epoch: 2,
+    };
+    cases.push(("a removal", next(&owner, &entries, &removal), UNSUPPORTED));
     let mut other_version = valid.clone();
     other_version.v = 2;
     cases.push(("another version", other_version, UNSUPPORTED));
@@ -469,17 +475,10 @@ async fn each_broken_rule_is_refused_and_nothing_is_stored() {
         "2",
         "nothing was appended"
     );
-    // A decreasing epoch needs a roster epoch above 1.
+    // A member is added at the roster epoch, 1: neither above nor below it.
     let raised = next(&owner, &entries, &add(&stranger, 3, 5));
     assert_eq!(
-        post_roster(&app, &owners, &raised, 2).await.0,
-        StatusCode::OK
-    );
-    let mut grown = entries.clone();
-    grown.push(raised);
-    let lower = next(&owner, &grown, &add(&Client::new(4, 41), 4, 4));
-    assert_eq!(
-        refused(&post_roster(&app, &owners, &lower, 3).await),
+        refused(&post_roster(&app, &owners, &raised, 2).await),
         INVALID
     );
 }

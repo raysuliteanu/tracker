@@ -6,8 +6,8 @@
 use tracker_proto::{
     AccountKey, BundleKey, BundleKeys, BundleSignature, Certificate, Device, DeviceId, DeviceKey,
     InvalidBytes, InvalidKeyBundle, InvalidRosterRecord, InvalidShareCode, KemAlg, KemCiphertext,
-    KemPublicKey, KeyBundle, PersonId, RosterEntry, RosterHash, RosterRecord, RosterRecordBytes,
-    RosterSignature, Sequence, ShareCode, StreamId, SyncAccountId,
+    KemPublicKey, KeyBundle, ManifestHash, PersonId, RosterEntry, RosterHash, RosterRecord,
+    RosterRecordBytes, RosterSignature, Sequence, ShareCode, StreamId, SyncAccountId,
 };
 
 fn key(alg: u8, length: usize) -> BundleKey {
@@ -272,9 +272,83 @@ fn roster_records_decode_with_their_exact_lengths() {
     );
 }
 
+fn remove_record_bytes(account: SyncAccountId, new_epoch: u32) -> Vec<u8> {
+    [&[3][..], account.as_bytes(), &new_epoch.to_be_bytes()].concat()
+}
+
+fn cut_record_bytes(epoch: u32, count: u64) -> Vec<u8> {
+    [
+        &[4][..],
+        &epoch.to_be_bytes(),
+        &count.to_be_bytes(),
+        &[8; 32],
+    ]
+    .concat()
+}
+
+#[test]
+fn removal_records_decode_with_their_exact_lengths() {
+    let member = member_key().sync_account_id();
+    let remove = RosterRecord::Remove {
+        account_id: member,
+        new_epoch: 2,
+    };
+    assert_eq!(
+        entry(3, remove_record_bytes(member, 2)).record(),
+        Ok(remove)
+    );
+    assert_eq!(remove.encode().as_bytes(), remove_record_bytes(member, 2));
+    let cut = RosterRecord::Cut {
+        epoch: 1,
+        count: 0x0102_0304_0506_0708,
+        manifest_hash: ManifestHash::from_bytes([8; 32]),
+    };
+    assert_eq!(
+        entry(4, cut_record_bytes(1, 0x0102_0304_0506_0708)).record(),
+        Ok(cut)
+    );
+    assert_eq!(
+        cut.encode().as_bytes(),
+        cut_record_bytes(1, 0x0102_0304_0506_0708)
+    );
+    // A cut of an empty manifest.
+    assert!(entry(4, cut_record_bytes(1, 0)).record().is_ok());
+
+    for record in [remove_record_bytes(member, 2), cut_record_bytes(1, 0)] {
+        let mut long = record.clone();
+        long.push(0);
+        assert_eq!(entry(3, long).record(), Err(InvalidRosterRecord::Length));
+        let short = record[..record.len() - 1].to_vec();
+        assert_eq!(entry(3, short).record(), Err(InvalidRosterRecord::Length));
+        assert_eq!(
+            entry(3, record[..1].to_vec()).record(),
+            Err(InvalidRosterRecord::Length)
+        );
+    }
+}
+
+#[test]
+fn removal_records_are_never_at_index_1_and_name_an_epoch() {
+    let member = member_key().sync_account_id();
+    for record in [remove_record_bytes(member, 2), cut_record_bytes(1, 0)] {
+        assert_eq!(
+            entry(1, record).record(),
+            Err(InvalidRosterRecord::Position)
+        );
+    }
+    assert_eq!(
+        entry(3, remove_record_bytes(member, 0)).record(),
+        Err(InvalidRosterRecord::Epoch)
+    );
+    assert_eq!(
+        entry(3, cut_record_bytes(0, 0)).record(),
+        Err(InvalidRosterRecord::Epoch)
+    );
+}
+
 #[test]
 fn an_unknown_roster_record_type_is_reported_as_such() {
-    for record_type in [0, 3, 0xff] {
+    for record_type in [0, 5, 0xff] {
         assert_eq!(
             entry(2, vec![record_type, 1, 2, 3]).record(),
             Err(InvalidRosterRecord::UnknownType(record_type))

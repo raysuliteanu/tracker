@@ -848,6 +848,29 @@ fn a_tampered_roster_entry_is_a_relay_fault_and_is_not_stored() {
 
 #[test]
 fn an_entry_of_an_unknown_type_needs_an_upgrade() {
+    an_owner_signed_third_entry_needs_an_upgrade(|_| vec![9, 1, 2, 3]);
+}
+
+/// Removal is not built in this client yet, so a valid removal entry stops the
+/// project as an unknown type does.
+#[test]
+fn a_removal_entry_needs_an_upgrade() {
+    an_owner_signed_third_entry_needs_an_upgrade(|member| match member.record() {
+        Ok(tracker_proto::RosterRecord::Member {
+            account_id, epoch, ..
+        }) => tracker_proto::RosterRecord::Remove {
+            account_id,
+            new_epoch: epoch + 1,
+        }
+        .encode()
+        .into_bytes(),
+        other => panic!("entry 2 adds the member: {other:?}"),
+    });
+}
+
+/// Serves a third roster entry with the record that `record` makes from
+/// entry 2, signed by the owner's device, to another device of the owner.
+fn an_owner_signed_third_entry_needs_an_upgrade(record: impl Fn(&RosterEntry) -> Vec<u8>) {
     let relay = sharing_relay();
     let mut alice = account(&relay, 1);
     let bob = invitee(&relay, 2);
@@ -866,7 +889,7 @@ fn an_entry_of_an_unknown_type_needs_an_upgrade() {
         index: Sequence::new(3).expect("index"),
         prev: head.chain_hash().expect("hash"),
         device: head.device,
-        record: RosterRecordBytes::try_from(vec![9, 1, 2, 3]).expect("record"),
+        record: RosterRecordBytes::try_from(record(head)).expect("record"),
         sig: RosterSignature::from_bytes([0; 64]),
     };
     unknown.sig =

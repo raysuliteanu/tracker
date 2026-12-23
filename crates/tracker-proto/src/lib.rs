@@ -6,9 +6,11 @@
 
 mod bundle;
 mod bytes;
+mod cut;
 mod frame;
 mod invitation;
 mod json;
+mod key_update;
 mod message;
 mod origin;
 mod roster;
@@ -19,13 +21,16 @@ mod share_code;
 pub use bundle::{BundleKey, BundleKeys, InvalidAlg, InvalidKeyBundle, KemAlg, KeyBundle};
 pub use bytes::{
     AccountKey, BundleSignature, Certificate, Challenge, Ciphertext, DeviceId, DeviceKey,
-    EnvelopeSignature, InvalidBytes, InvitationId, InvitationSignature, InviteCode, KemCiphertext,
-    KemPublicKey, PersonId, Proof, RosterHash, RosterRecordBytes, RosterSignature, SessionToken,
-    StreamId, SyncAccountId, WireOpId,
+    EnvelopeDigest, EnvelopeSignature, InvalidBytes, InvitationId, InvitationSignature, InviteCode,
+    KemCiphertext, KemKeyHash, KemPublicKey, KeyUpdateId, KeyUpdateSignature, ManifestHash,
+    PersonId, Proof, RosterHash, RosterRecordBytes, RosterSignature, SessionToken, StreamId,
+    SyncAccountId, WireOpId,
 };
+pub use cut::{CutManifest, CutPage, InvalidManifest, manifest_hash};
 pub use frame::{AuthProof, EnvelopeHeader, UnsupportedVersion, device_certificate_frame};
 pub use invitation::{Invitation, InvitationHeader, Mailbox};
 pub use json::{JsonError, from_json};
+pub use key_update::{KeyUpdate, KeyUpdateHeader, KeyUpdates};
 pub use message::{
     Account, Action, ChallengeRequest, ChallengeResponse, CreateAccount, Device, DeviceList,
     DeviceRecord, Entry, Envelope, Error, ErrorCode, Info, JoinDevice, Pull, Push, PushResult,
@@ -33,7 +38,10 @@ pub use message::{
 };
 pub use origin::{InvalidOrigin, Origin};
 pub use roster::{InvalidRosterRecord, RosterEntry, RosterPull, RosterPush, RosterRecord};
-pub use roster_chain::{InvalidRosterEntry, RosterAccount, RosterChain, RosterSigners};
+pub use roster_chain::{
+    InvalidRosterEntry, MembershipRange, RosterAccount, RosterChain, RosterChange, RosterCut,
+    RosterRemoval, RosterSigners,
+};
 pub use sequence::{InvalidSequence, Sequence};
 pub use share_code::{InvalidShareCode, ShareCode};
 

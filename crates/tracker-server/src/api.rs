@@ -23,9 +23,10 @@ use tracker_proto::{
     Account, AccountKey, Action, AuthProof, Challenge, ChallengeRequest, ChallengeResponse,
     CreateAccount, Device, DeviceId, DeviceKey, DeviceList, DeviceRecord, ErrorCode, Info,
     InvalidRosterEntry, InvalidRosterRecord, Invitation, InvitationId, JoinDevice, KeyBundle,
-    Mailbox, Origin, Pull, Push, PushResult, RosterChain, RosterEntry, RosterPull, RosterPush,
-    RosterRecord, RosterSignature, RosterSigners, Sequence, Session, SessionRequest, SessionToken,
-    StreamId, StreamList, SyncAccountId, VERSION, WireOpId, device_certificate_frame, from_json,
+    Mailbox, Origin, Pull, Push, PushResult, RosterChain, RosterChange, RosterEntry, RosterPull,
+    RosterPush, RosterRecord, RosterSignature, RosterSigners, Sequence, Session, SessionRequest,
+    SessionToken, StreamId, StreamList, SyncAccountId, VERSION, WireOpId, device_certificate_frame,
+    from_json,
 };
 
 use crate::{
@@ -550,6 +551,8 @@ pub(crate) async fn info<S: Storage>(State(state): State<AppState<S>>) -> Json<I
         max_batch_envelopes: config.max_batch_envelopes,
         max_batch_bytes: config.max_batch_bytes,
         sharing: config.sharing,
+        removal: false,
+        max_cut_digests: None,
     })
 }
 
@@ -1266,7 +1269,16 @@ fn invalid_roster_entry(error: InvalidRosterEntry) -> ApiError {
         InvalidRosterEntry::Signature => "roster entry signature does not verify",
         InvalidRosterEntry::DuplicateAccount => "roster entry adds an account already on it",
         InvalidRosterEntry::DuplicatePerson => "roster entry adds a person ID already on it",
-        InvalidRosterEntry::EpochDecreased => "roster entry epoch is below the roster epoch",
+        InvalidRosterEntry::WrongEpoch => "roster entry epoch is not the roster epoch",
+        // The rules of removal. This relay refuses even a valid removal as
+        // unsupported, below, since it does not enforce removal yet.
+        InvalidRosterEntry::IdentityChanged
+        | InvalidRosterEntry::RemovesOwner
+        | InvalidRosterEntry::NotCurrentMember
+        | InvalidRosterEntry::WrongNewEpoch
+        | InvalidRosterEntry::CutMissing
+        | InvalidRosterEntry::NotClosed
+        | InvalidRosterEntry::CutRepeated => "roster entry breaks a rule of removal",
     };
     crate::logging::record_reason(reason);
     if error.is_unknown_type() || matches!(error, InvalidRosterEntry::Version(_)) {
@@ -1369,7 +1381,19 @@ async fn append_roster_entry<S: Storage>(
             None,
         )));
     }
-    let added = verdict.map_err(|error| refuse(invalid_roster_entry(error)))?;
+    let added = match verdict.map_err(|error| refuse(invalid_roster_entry(error)))? {
+        RosterChange::Added(added) => added,
+        // This relay does not enforce removal yet, so it refuses a removal or
+        // a cut as it refused an unknown record type.
+        RosterChange::Removed(_) | RosterChange::Cut(_) => {
+            crate::logging::record_reason("roster record of a type this relay does not support");
+            return Err(refuse(ApiError(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::UnsupportedVersion,
+                None,
+            )));
+        }
+    };
     let limits = RosterQuota {
         quota: state.config.quota,
         max_rosters: state.config.sharing_limits.max_rosters,

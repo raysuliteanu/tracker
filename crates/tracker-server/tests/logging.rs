@@ -600,7 +600,7 @@ fn no_line_of_a_whole_shared_scenario_names_both_an_owner_and_a_member() {
         stream,
         1,
         tracker_proto::RosterHash::ZERO,
-        &alice.owner_record(1, 1),
+        &alice.owner_record(1, 2),
     );
     let second = alice.roster_entry(
         stream,

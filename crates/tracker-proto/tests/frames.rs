@@ -7,11 +7,12 @@
 use serde_json::Value;
 use tracker_proto::{
     AccountKey, Action, AuthProof, BundleKey, BundleKeys, BundleSignature, Certificate, Challenge,
-    Ciphertext, Device, DeviceId, DeviceKey, Envelope, EnvelopeHeader, EnvelopeSignature,
-    Invitation, InvitationHeader, InvitationId, InvitationSignature, KemAlg, KemCiphertext,
-    KemPublicKey, KeyBundle, Origin, PersonId, RosterEntry, RosterHash, RosterRecord,
+    Ciphertext, CutManifest, Device, DeviceId, DeviceKey, Envelope, EnvelopeDigest, EnvelopeHeader,
+    EnvelopeSignature, Invitation, InvitationHeader, InvitationId, InvitationSignature, KemAlg,
+    KemCiphertext, KemPublicKey, KeyBundle, KeyUpdate, KeyUpdateHeader, KeyUpdateId,
+    KeyUpdateSignature, ManifestHash, Origin, PersonId, RosterEntry, RosterHash, RosterRecord,
     RosterSignature, Sequence, ShareCode, StreamId, SyncAccountId, UnsupportedVersion, WireOpId,
-    device_certificate_frame,
+    device_certificate_frame, manifest_hash,
 };
 
 fn vectors() -> Value {
@@ -330,6 +331,8 @@ impl tracker_proto::RosterSigners for VectorSigners {
             && [
                 ("roster_entry_owner", "owner_entry_sig"),
                 ("roster_entry_member", "member_entry_sig"),
+                ("roster_entry_remove", "remove_entry_sig"),
+                ("roster_entry_cut", "cut_entry_sig"),
             ]
             .iter()
             .any(|(entry, signature)| {
@@ -436,5 +439,210 @@ fn share_codes_match_the_vectors() {
             code.parse::<ShareCode>().map(|code| code.account()),
             Ok(account)
         );
+    }
+}
+
+fn envelope_signature() -> EnvelopeSignature {
+    EnvelopeSignature::from_bytes(input("envelope_sig"))
+}
+
+#[test]
+fn the_envelope_digest_matches_the_vector() {
+    let digest = header().digest(&ciphertext(), &envelope_signature());
+    assert_eq!(digest.as_bytes().as_slice(), frame("envelope_digest"));
+    let account = SyncAccountId::from_bytes(input("sync_account_id"));
+    assert_eq!(envelope(1).digest(account), Ok(digest));
+    assert_eq!(envelope(2).digest(account), Err(UnsupportedVersion(2)));
+}
+
+fn manifest_digests() -> Vec<EnvelopeDigest> {
+    frame("cut_manifest")
+        .chunks(32)
+        .map(|chunk| EnvelopeDigest::from_bytes(chunk.try_into().expect("32 bytes")))
+        .collect()
+}
+
+#[test]
+fn the_cut_manifest_hash_matches_the_vectors() {
+    let digests = manifest_digests();
+    let envelope_digest = header().digest(&ciphertext(), &envelope_signature());
+    assert!(digests.contains(&envelope_digest));
+    assert_eq!(digests.len() as u64, input_number("cut_count"));
+    let owner = SyncAccountId::from_bytes(input("sync_account_id"));
+    let stream = StreamId::from_bytes(input("stream"));
+    assert_eq!(
+        manifest_hash(owner, stream, epoch(), &digests)
+            .as_bytes()
+            .as_slice(),
+        frame("cut_manifest_hash")
+    );
+    assert_eq!(
+        manifest_hash(owner, stream, epoch(), &[])
+            .as_bytes()
+            .as_slice(),
+        frame("empty_cut_manifest_hash")
+    );
+    let manifest = |v| CutManifest {
+        v,
+        owner,
+        stream,
+        epoch: epoch(),
+        digests: digests.clone(),
+    };
+    assert_eq!(
+        manifest(1).hash().map(|hash| hash.as_bytes().to_vec()),
+        Ok(frame("cut_manifest_hash"))
+    );
+    assert_eq!(manifest(2).hash(), Err(UnsupportedVersion(2)));
+}
+
+fn new_epoch() -> u32 {
+    u32::try_from(input_number("new_epoch")).expect("new_epoch is a u32")
+}
+
+fn remove_record() -> RosterRecord {
+    RosterRecord::Remove {
+        account_id: SyncAccountId::from_bytes(input("member_account")),
+        new_epoch: new_epoch(),
+    }
+}
+
+fn cut_record() -> RosterRecord {
+    RosterRecord::Cut {
+        epoch: epoch(),
+        count: input_number("cut_count"),
+        manifest_hash: ManifestHash::from_bytes(
+            frame("cut_manifest_hash")
+                .try_into()
+                .expect("a hash is 32 bytes"),
+        ),
+    }
+}
+
+#[test]
+fn the_removal_records_match_the_vectors() {
+    assert_eq!(
+        remove_record().encode().as_bytes(),
+        frame("roster_remove_record")
+    );
+    assert_eq!(cut_record().encode().as_bytes(), frame("roster_cut_record"));
+}
+
+/// The vector roster: owner, member, the member's removal, and its cut.
+fn removal_entries() -> Vec<RosterEntry> {
+    let owner = roster_entry(1, RosterHash::ZERO, &owner_record(), "owner_entry_sig");
+    let member = roster_entry(
+        2,
+        owner.chain_hash().expect("version 1"),
+        &member_record(),
+        "member_entry_sig",
+    );
+    let remove = roster_entry(
+        3,
+        member.chain_hash().expect("version 1"),
+        &remove_record(),
+        "remove_entry_sig",
+    );
+    let cut = roster_entry(
+        4,
+        remove.chain_hash().expect("version 1"),
+        &cut_record(),
+        "cut_entry_sig",
+    );
+    vec![owner, member, remove, cut]
+}
+
+#[test]
+fn the_removal_entry_frames_and_chain_match_the_vectors() {
+    let entries = removal_entries();
+    for (entry, name) in [(&entries[2], "remove"), (&entries[3], "cut")] {
+        assert_eq!(
+            entry.signature_frame(),
+            Ok(frame(&format!("roster_entry_{name}"))),
+            "{name}"
+        );
+        assert_eq!(
+            entry.chain_hash().map(|hash| hash.as_bytes().to_vec()),
+            Ok(frame(&format!("roster_entry_{name}_hash"))),
+            "{name}"
+        );
+    }
+    assert_eq!(entries[2].record(), Ok(remove_record()));
+    assert_eq!(entries[3].record(), Ok(cut_record()));
+}
+
+#[test]
+fn the_vector_removal_verifies_as_a_chain_with_its_manifest() {
+    let chain = tracker_proto::RosterChain::verify(
+        SyncAccountId::from_bytes(input("sync_account_id")),
+        StreamId::from_bytes(input("stream")),
+        &removal_entries(),
+        &VectorSigners,
+    )
+    .expect("the vector roster verifies");
+    assert_eq!(
+        chain.head_hash().as_bytes().as_slice(),
+        frame("roster_entry_cut_hash")
+    );
+    assert_eq!(chain.epoch(), new_epoch());
+    assert_eq!(chain.uncut_epoch(), None);
+    assert_eq!(chain.verify_manifest(epoch(), &manifest_digests()), Ok(()));
+}
+
+fn key_update_header() -> KeyUpdateHeader {
+    KeyUpdateHeader {
+        sender: SyncAccountId::from_bytes(input("sync_account_id")),
+        recipient: SyncAccountId::from_bytes(input("member_account")),
+        stream: StreamId::from_bytes(input("stream")),
+        id: KeyUpdateId::from_bytes(input("update_id")),
+        alg: KemAlg::X_WING,
+        kem_key: KemPublicKey::try_from(input_bytes("kem_public"))
+            .expect("kem_public")
+            .hash(),
+        device: DeviceId::from_bytes(input("device_id")),
+        epoch: new_epoch(),
+    }
+}
+
+#[test]
+fn the_kem_key_hash_matches_the_vector() {
+    assert_eq!(
+        key_update_header().kem_key.as_bytes().as_slice(),
+        frame("kem_key")
+    );
+}
+
+#[test]
+fn the_key_update_frames_match_the_vectors() {
+    let header = key_update_header();
+
+    assert_eq!(header.key_info(), frame("key_update_key_info"));
+    assert_eq!(header.aad(&kem_ct()), frame("key_update_aad"));
+    assert_eq!(
+        header.signature_frame(&kem_ct(), &ciphertext()),
+        frame("key_update_signature")
+    );
+}
+
+#[test]
+fn a_received_key_update_gives_the_header_that_was_signed() {
+    let header = key_update_header();
+    let update = |v| KeyUpdate {
+        v,
+        id: header.id,
+        from: header.sender,
+        to: header.recipient,
+        stream: header.stream,
+        epoch: header.epoch,
+        alg: header.alg,
+        kem_key: header.kem_key,
+        device: header.device,
+        kem_ct: kem_ct(),
+        ciphertext: ciphertext(),
+        sig: KeyUpdateSignature::from_bytes([9; 64]),
+    };
+    assert_eq!(update(1).header(), Ok(header));
+    for v in [0, 2] {
+        assert_eq!(update(v).header(), Err(UnsupportedVersion(v)));
     }
 }

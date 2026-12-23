@@ -193,7 +193,7 @@ async fn scenario<S: Storage + Clone + 'static>(storage: S) -> Secrets {
         )
         .await;
     }
-    let first = owner.roster_entry(stream, 1, RosterHash::ZERO, &owner.owner_record(7, 1));
+    let first = owner.roster_entry(stream, 1, RosterHash::ZERO, &owner.owner_record(7, 2));
     let second = owner.roster_entry(
         stream,
         2,

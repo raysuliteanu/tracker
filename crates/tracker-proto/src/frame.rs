@@ -2,11 +2,12 @@
 //! big endian. Each frame starts with its own versioned label, so a signature
 //! for one purpose is never valid for another.
 
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::{
-    Action, Challenge, Ciphertext, DeviceId, DeviceKey, Envelope, Origin, StreamId, SyncAccountId,
-    VERSION, WireOpId,
+    Action, Challenge, Ciphertext, DeviceId, DeviceKey, Envelope, EnvelopeDigest,
+    EnvelopeSignature, Origin, StreamId, SyncAccountId, VERSION, WireOpId,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -34,6 +35,20 @@ impl EnvelopeHeader {
     /// The bytes that the uploading device signs.
     pub fn signature_frame(&self, ciphertext: &Ciphertext) -> Vec<u8> {
         self.frame(b"tracker/v1/envelope-sig", ciphertext.as_bytes())
+    }
+
+    /// The `envelope_digest` that a cut manifest lists for the envelope with
+    /// this header, `ciphertext` and `sig`.
+    pub fn digest(&self, ciphertext: &Ciphertext, sig: &EnvelopeSignature) -> EnvelopeDigest {
+        let ciphertext = ciphertext.as_bytes();
+        // An envelope is bounded by the relay's limits, far below 4 GiB, so
+        // its length fits.
+        let ciphertext_length = ciphertext.len() as u32;
+        let frame = self.frame(
+            b"tracker/v1/envelope-digest",
+            &[&ciphertext_length.to_be_bytes(), ciphertext, sig.as_bytes()].concat(),
+        );
+        EnvelopeDigest::from_bytes(Sha256::digest(frame).into())
     }
 
     fn frame(&self, label: &[u8], suffix: &[u8]) -> Vec<u8> {
@@ -65,6 +80,12 @@ impl Envelope {
             key_epoch: self.key_epoch,
             device: self.device,
         })
+    }
+
+    /// The digest of this envelope in the stream of `account`, as a cut
+    /// manifest lists it.
+    pub fn digest(&self, account: SyncAccountId) -> Result<EnvelopeDigest, UnsupportedVersion> {
+        Ok(self.header(account)?.digest(&self.ciphertext, &self.sig))
     }
 }
 

@@ -132,6 +132,16 @@ public_bytes! {
     RosterSignature: 64;
     /// A device's signature over an invitation signature frame.
     InvitationSignature: 64;
+    KeyUpdateId: 32;
+    /// A device's signature over a key update signature frame.
+    KeyUpdateSignature: 64;
+    /// `SHA256(kem_public)`: names the bundle key that a key update is sealed
+    /// to.
+    KemKeyHash: 32;
+    /// The digest of one envelope, as a cut manifest lists it.
+    EnvelopeDigest: 32;
+    /// The hash of a cut manifest, which a roster cut record signs.
+    ManifestHash: 32;
 }
 
 credential_bytes! {
@@ -246,5 +256,12 @@ impl AccountKey {
     /// `SHA256(account_key)`, the account that this key names.
     pub fn sync_account_id(&self) -> SyncAccountId {
         SyncAccountId(Sha256::digest(self.0).into())
+    }
+}
+
+impl KemPublicKey {
+    /// `SHA256(kem_public)`, the `kem_key` of a key update sealed to this key.
+    pub fn hash(&self) -> KemKeyHash {
+        KemKeyHash(Sha256::digest(&self.0).into())
     }
 }

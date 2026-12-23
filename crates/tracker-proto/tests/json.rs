@@ -5,10 +5,11 @@ use std::fmt::Debug;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tracker_proto::{
-    Account, BundleKey, ChallengeRequest, ChallengeResponse, Ciphertext, CreateAccount, Device,
-    DeviceList, DeviceRecord, Entry, Envelope, Error, ErrorCode, Info, Invitation, JoinDevice,
-    KeyBundle, Mailbox, Proof, Pull, Push, PushResult, RosterEntry, RosterPull, RosterPush,
-    Sequence, Session, SessionRequest, SessionToken, Stream, StreamId, StreamList, from_json,
+    Account, BundleKey, ChallengeRequest, ChallengeResponse, Ciphertext, CreateAccount,
+    CutManifest, CutPage, Device, DeviceList, DeviceRecord, Entry, Envelope, Error, ErrorCode,
+    Info, Invitation, JoinDevice, KeyBundle, KeyUpdate, KeyUpdates, Mailbox, Proof, Pull, Push,
+    PushResult, RosterEntry, RosterPull, RosterPush, Sequence, Session, SessionRequest,
+    SessionToken, Stream, StreamId, StreamList, from_json,
 };
 
 const B16: &str = "AwMDAwMDAwMDAwMDAwMDAw";
@@ -470,4 +471,106 @@ fn invitations_have_their_form() {
     assert!(decode::<Invitation>(&with_field(&unknown_alg, "kem_ct", json!(zeros(5)))).is_ok());
     assert!(decode::<Invitation>(&with_field(&unknown_alg, "kem_ct", json!(zeros(4097)))).is_err());
     assert!(decode::<Invitation>(&with_field(&unknown_alg, "kem_ct", json!(""))).is_err());
+}
+
+#[test]
+fn info_without_removal_means_no_removal() {
+    let info = json!({
+        "versions": [1], "invite_required": false, "max_ciphertext_bytes": 65536,
+        "max_batch_envelopes": 256, "max_batch_bytes": 1048576, "sharing": true,
+    });
+    let decoded: Info = decode(&info).expect("info");
+    assert!(!decoded.removal);
+    assert_eq!(decoded.max_cut_digests, None);
+    assert_eq!(serde_json::to_value(&decoded).expect("encode"), info);
+
+    let removal = with_field(
+        &with_field(&info, "removal", json!(true)),
+        "max_cut_digests",
+        json!(100000),
+    );
+    let decoded: Info = decode(&removal).expect("info");
+    assert!(decoded.removal);
+    assert_eq!(decoded.max_cut_digests, Some(100000));
+    assert_eq!(serde_json::to_value(&decoded).expect("encode"), removal);
+
+    assert!(decode::<Info>(&with_field(&info, "removal", Value::Null)).is_err());
+    assert!(decode::<Info>(&with_field(&info, "max_cut_digests", Value::Null)).is_err());
+    assert!(decode::<Info>(&with_field(&info, "max_cut_digests", json!(-1))).is_err());
+}
+
+fn key_update() -> Value {
+    json!({
+        "v": 1, "id": B32, "from": B32, "to": B32, "stream": B32, "epoch": 2, "alg": 1,
+        "kem_key": B32, "device": B16, "kem_ct": zeros(1120), "ciphertext": zeros(40),
+        "sig": B64,
+    })
+}
+
+/// Base64url of a 32-byte digest whose bytes are all `byte`.
+fn digest(byte: u8) -> String {
+    base64_of(&[byte; 32])
+}
+
+fn cut_manifest() -> Value {
+    json!({
+        "v": 1, "owner": B32, "stream": B32, "epoch": 1,
+        "digests": [digest(1), digest(2)],
+    })
+}
+
+fn cut_page() -> Value {
+    json!({"epoch": 1, "count": 2, "digests": [digest(1)], "next_after": 1})
+}
+
+#[test]
+fn removal_objects_round_trip() {
+    assert_object::<KeyUpdate>(&key_update());
+    assert_object::<KeyUpdates>(&json!({"updates": [key_update()], "next_after": B32}));
+    assert_object::<KeyUpdates>(&json!({"updates": [], "next_after": null}));
+    assert_object::<CutManifest>(&cut_manifest());
+    assert_object::<CutManifest>(&with_field(&cut_manifest(), "digests", json!([])));
+    assert_object::<CutPage>(&cut_page());
+    assert_object::<CutPage>(&with_field(&cut_page(), "next_after", Value::Null));
+}
+
+#[test]
+fn removal_requests_reject_and_responses_ignore_unknown_fields() {
+    let extra = |value: &Value| with_field(value, "extra", json!(1));
+    assert!(decode::<KeyUpdate>(&extra(&key_update())).is_err());
+    assert!(decode::<CutManifest>(&extra(&cut_manifest())).is_err());
+    let updates = json!({"updates": [extra(&key_update())], "next_after": null});
+    assert!(decode::<KeyUpdates>(&updates).is_err());
+
+    assert!(decode::<KeyUpdates>(&json!({"updates": [], "next_after": null, "new": 1})).is_ok());
+    assert!(decode::<CutPage>(&extra(&cut_page())).is_ok());
+}
+
+#[test]
+fn key_updates_have_their_form() {
+    let update = key_update();
+    let with = |name: &str, value: Value| with_field(&update, name, value);
+
+    assert!(decode::<KeyUpdate>(&with("epoch", json!(0))).is_err());
+    assert!(decode::<KeyUpdate>(&with("epoch", json!(4294967296_u64))).is_err());
+    assert!(decode::<KeyUpdate>(&with("kem_ct", json!(zeros(1119)))).is_err());
+    assert!(decode::<KeyUpdate>(&with("kem_ct", json!(zeros(1121)))).is_err());
+    assert!(decode::<KeyUpdate>(&with("ciphertext", json!(zeros(39)))).is_err());
+    assert!(decode::<KeyUpdate>(&with("alg", json!(0))).is_err());
+    assert!(decode::<KeyUpdate>(&with("kem_key", json!(B16))).is_err());
+    assert!(decode::<KeyUpdate>(&with("id", json!(B16))).is_err());
+
+    let unknown_alg = with("alg", json!(66));
+    assert!(decode::<KeyUpdate>(&with_field(&unknown_alg, "kem_ct", json!(zeros(5)))).is_ok());
+}
+
+#[test]
+fn cut_manifests_have_their_form() {
+    let manifest = cut_manifest();
+    let with = |name: &str, value: Value| with_field(&manifest, name, value);
+
+    assert!(decode::<CutManifest>(&with("epoch", json!(0))).is_err());
+    assert!(decode::<CutManifest>(&with("digests", json!([digest(2), digest(1)]))).is_err());
+    assert!(decode::<CutManifest>(&with("digests", json!([digest(1), digest(1)]))).is_err());
+    assert!(decode::<CutManifest>(&with("digests", json!([B16]))).is_err());
 }
