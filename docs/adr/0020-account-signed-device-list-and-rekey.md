@@ -21,8 +21,8 @@ Two more facts shape the decision. Devices do not keep the account key, so
 anything signed by the account needs the phrase. And the relay can omit a
 device certificate, which Phase 1 accepted as a limit (TRK-247).
 
-The design is in
-[`docs/2026-12-22-device-removal-design.md`](../2026-12-22-device-removal-design.md).
+The design is in the
+[device removal design](../2026-12-22-device-removal-design.md).
 
 ## Decision
 
