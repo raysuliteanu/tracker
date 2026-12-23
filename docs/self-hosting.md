@@ -213,10 +213,15 @@ such a relay to another host, move its database and keep its
 
 **What a lost relay costs.** People's devices hold every change of their
 projects, shared ones included, so a relay that loses its database loses no
-task data once everyone has run repair. Until then nobody syncs, and changes
-made on a device that was itself lost in the meantime are gone. Back the
-database up as often as you can afford to wait for repairs. What no backup of
-yours can replace is a project owner's recovery phrase: the
+task data once everyone has run repair, as long as each account still has a
+device. An account whose devices were all lost loses everything, even with
+its phrase: its keys were only on the relay and on those devices. A shared
+project whose owner has no device left stops syncing for good, though its
+members keep what their devices hold. Until everyone has repaired, nobody
+syncs. So a backup of the relay's database protects people against the one
+loss their own devices cannot cover; take one as often as you can afford to
+lose. What no backup of yours can replace is a project owner's recovery
+phrase: the
 [user guide](../USER_GUIDE.md#if-something-is-lost) tells owners how to keep
 their projects recoverable.
 

@@ -1184,9 +1184,14 @@ says what a member can and cannot do.
 ### If something is lost
 
 A shared project lives on every member's devices and on the relay, so losing
-one of them loses little. What cannot be replaced is the **owner's recovery
-phrase**: only devices of the owner's account can change who the project's
-people are, and the phrase is what makes a device one of them.
+one of them loses little. Two things cannot be replaced:
+
+- The **owner's recovery phrase**. Only devices of the owner's account can
+  change who the project's people are, and the phrase is what makes a device
+  one of them.
+- The **owner's keys**, which exist only on the relay and on the owner's
+  devices. If the relay loses its data while the owner has no device left,
+  the phrase alone does not bring the project back.
 
 | What was lost | What happens to the shared project | What to do |
 | --- | --- | --- |
@@ -1194,14 +1199,18 @@ people are, and the phrase is what makes a device one of them.
 | All of the owner's devices; the owner has the phrase | Everyone else keeps reading and editing. Nobody can be invited or removed until the owner is back | The owner joins a new device with the phrase |
 | The owner's phrase; one of the owner's devices still works | Nothing changes while that device works | Keep that device safe and backed up. Starting over ([§9](#recovery)) makes a new account, which does not own the project |
 | The owner's phrase and all of the owner's devices | Everyone else keeps reading and editing what they have. The project's people can never change again | Nothing can restore the owner |
-| The relay's data | Sync stops for the project until it is repaired | Everyone runs `tracker sync repair`, the owner first ([§9](#recovery)) |
+| The relay's data; the owner still has a device | Sync stops for the project until it is repaired | Everyone runs `tracker sync repair`, the owner first ([§9](#recovery)) |
+| The relay's data and all of the owner's devices, even if the owner has the phrase | The project can never sync again. The phrase makes an empty account with the same share code, and the owner's own projects are lost too. Everyone else keeps what their devices hold; their repair waits for the owner for good, and their new changes stay on their devices | Nothing restores the project. Each member keeps their copy |
 
 If you own a shared project that others depend on:
 
 - Keep the recovery phrase where you would keep any document you cannot
   replace, such as a password manager.
-- Sync a second device. A lost device then costs you nothing, and you can act
-  as owner without first setting up a new machine.
+- Sync a second device, and keep at least one working. A lost device then
+  costs you nothing, and you can act as owner without first setting up a new
+  machine. The relay holds the only other copy of your keys: if it loses its
+  data while you have no device, your projects, shared or not, cannot be
+  recovered.
 - Changes that a lost device never synced are gone, as for any project.
 
 ### When sharing needs attention
