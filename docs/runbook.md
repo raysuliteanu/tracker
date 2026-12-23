@@ -175,7 +175,17 @@ just sync-compare kidoni   # compares the two stores over ssh
 ```
 
 Then use Tracker on both as usual, including stretches with one offline for a
-day or more (TRK-56). Watch for:
+day or more (TRK-56).
+
+"Offline" means off the network: turn Wi-Fi off, or unplug. `tracker daemon
+stop` does not do it, because the next command that changes something starts
+the daemon again and it syncs at once. To take one device offline without
+touching the network, run `tracker daemon stop` and then work in a shell with
+`export TRACKER_DAEMON=off`; `tracker daemon start` ends it. `tracker sync
+disable` also stops syncing, but it is not what a person does when a laptop
+leaves the network, so it tests less.
+
+Watch for:
 
 - a task, edit or completion that never shows up on the other machine;
 - the two machines showing different values after both have synced;

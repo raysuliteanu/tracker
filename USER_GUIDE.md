@@ -684,6 +684,23 @@ enabled. The daemon stops by itself when sync is disabled, and replaces itself
 when a command of another version wakes it. It logs to `daemon.log` in the data
 directory. `TRACKER_DAEMON=off` stops commands from starting it.
 
+**Stopping it does not last.** `tracker daemon stop` stops the daemon until the
+next command that changes something, in the CLI or the terminal UI, which starts
+it again. So you never have to start it yourself, and stopping it is not a way
+to work offline:
+
+| Situation | What syncs |
+| --- | --- |
+| The daemon runs | Every change at once, and other devices' and people's changes within `sync_poll` |
+| It is stopped, and you only read (`next`, `list`, `view`) | Nothing. Commands that only read never contact the relay or start the daemon, so what you see is as of the last sync |
+| It is stopped, and you change something | That command starts it, and it syncs at once |
+| `TRACKER_DAEMON=off` is set | Only `tracker sync now` |
+| The device has no network | Nothing, and nothing is lost: changes wait on the device and are sent when the relay can be reached again, at the latest `sync_poll` after the network returns |
+
+After a restart of the machine, the daemon starts at login only if you ran
+`tracker daemon install`. Without that, the device gets other devices' changes
+from its first change on, or from `tracker sync now`.
+
 ### When sync needs attention
 
 While sync is failing, every command prints one `warning: sync ...` line on
