@@ -787,7 +787,8 @@ limit; otherwise the command changes nothing. Each step is persisted before it
 is sent, as for an invitation, and an interrupted removal is finished by the
 next sync of any device of the owner, from the step the roster and keyring
 show it reached: an `08` whose epoch is the roster epoch + 1 is a removal that
-has not reached step 4, and is continued from step 2 for the account it names.
+has not reached step 4, and is continued from step 2 for the account it names,
+if that account is still a current member.
 
 1. Sync the project stream, the roster and the keyring. Record the intent.
 2. Append keyring type `08` for the roster epoch + 1 and the account, with
@@ -798,7 +799,8 @@ has not reached step 4, and is continued from step 2 for the account it names.
    removed, and it must be finished first. Then, if the keyring has no
    content key for that epoch, make a random one and append it as keyring
    type `01` with the conditional append. A content key for that epoch with
-   no `08` before it is not used: the command refuses.
+   no `08` before it is not used: the command refuses before it appends
+   anything.
 3. Seal that key to every account that stays a current member, as a
    [key update](#key-updates), and post each.
 4. Append record `03`.
