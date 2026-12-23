@@ -1,6 +1,6 @@
 # 0020. Remove a device with an account-signed device list, then new keys for the remaining devices
 
-- Status: proposed
+- Status: accepted (owner, 2026-12-23)
 - Date: 2026-12-22
 - Deciders: Tracker owner and implementation agent
 

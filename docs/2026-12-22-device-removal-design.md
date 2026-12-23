@@ -1,6 +1,6 @@
 # Sharing, Phase 2b: removing one of your own devices
 
-**Status:** proposed on 2026-12-22, not yet reviewed by the owner. Nothing here is built. Tracked as TRK-271.
+**Status:** the owner accepted [ADR 0020](adr/0020-account-signed-device-list-and-rekey.md) on 2026-12-23, which settles decisions 1, 2, 4 and 5 of section 10. Decisions 3, 6, 7, 8 and 9 are open. Nothing here is built. Tracked as TRK-271.
 
 **Inputs:** the [Phase 2 design](2026-12-21-sharing-phase-2-design.md) (section 9 split this out; its decisions stand), the [encryption specification](sync-encryption.md), the [wire protocol](sync-wire-protocol.md), ADRs 0004, 0005, 0016 and 0017, the tie-break limit of TRK-247, and device pairing in the [simple sync proposal](simple-sync-proposal.md) (Part 4) and the [guided setup proposal](2026-12-22-guided-setup-design.md) (B.6).
 
@@ -192,11 +192,11 @@ Pairing needs two things: a way to give a new device the account's keys without 
 
 ## 10. Decisions for the owner
 
-1. Approach A in two stages, over a new account (B) or relay-only revocation (C)?
-2. Removing another device needs the recovery phrase. Accept that, or let any enrolled device remove another, which also lets a stolen device do it? Recommended: the phrase.
+1. Approach A in two stages, over a new account (B) or relay-only revocation (C)? **Decided 2026-12-23: A, by ADR 0020.**
+2. Removing another device needs the recovery phrase. Accept that, or let any enrolled device remove another, which also lets a stolen device do it? Recommended: the phrase. **Decided 2026-12-23: the phrase, by ADR 0020.**
 3. Build Stage 1 first and ship it alone, with the limits in section 6 stated, or only together with Stage 2? Recommended: Stage 1 first.
-4. For Stage 2: keys delivered to each device (A), or derived from the phrase with a counter and typed again on each device (A′)? Recommended: A.
-5. The digest in each cut, as chosen for member removal? Recommended: yes, for the same reason.
+4. For Stage 2: keys delivered to each device (A), or derived from the phrase with a counter and typed again on each device (A′)? Recommended: A. **Decided 2026-12-23: A, by ADR 0020.**
+5. The digest in each cut, as chosen for member removal? Recommended: yes, for the same reason. **Decided 2026-12-23: yes, by ADR 0020. Section 5 still describes the cut by a stream sequence, which a relay restore changes (ADR 0019); the specification must give it the manifest form instead.**
 6. For a project owned by someone else, is it acceptable that the new key waits for the owner's device? The alternative, a member raising the epoch of a project they do not own, breaks the single authority of the roster.
 7. The device label is visible to the relay and to co-members. A neutral default, with the person's own name for it kept local? Recommended: yes.
 8. The rule of section 5.6 for a key certified by two accounts: adopt it now that it is recoverable?
