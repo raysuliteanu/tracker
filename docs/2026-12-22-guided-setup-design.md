@@ -79,43 +79,53 @@ Two kinds of friction are mixed here:
 
 ## 4. The situations to cover
 
-| # | Situation | Entry |
+| # | Situation | Menu entry |
 | --- | --- | --- |
-| 1 | First install | `tracker setup` |
-| 2 | Set up sync: first device, or another device | `tracker setup sync` |
-| 3 | Share a project, sync already set up | `tracker setup share` |
-| 4 | Share a project, sync never set up | `tracker setup share` |
-| 5 | Invite someone to a project | `tracker setup share` |
-| 6 | Accept an invitation | `tracker setup join` |
-| 7 | Set up a relay to host it yourself | `tracker setup relay` |
-| 8 | Stop sharing, as the owner | `tracker setup unshare` |
-| 9 | Leave, as a member | `tracker setup unshare` |
+| 1 | First install | (the first run) |
+| 2 | Set up sync: first device, or another device | Sync my tasks with my other devices |
+| 3 | Share a project, sync already set up | Share a project with someone |
+| 4 | Share a project, sync never set up | Share a project with someone |
+| 5 | Invite someone to a project | Share a project with someone |
+| 6 | Accept an invitation | Join a project someone shared with me |
+| 7 | Set up a relay to host it yourself | Run my own relay |
+| 8 | Stop sharing, as the owner | Stop sharing a project |
+| 9 | Leave, as a member | Stop sharing a project |
+
+Every situation starts with the same command, `tracker setup`.
 
 Situations 3, 4 and 5 are one flow that starts at different points. That is
 the main idea of the whole design.
 
 ## 5. The shape of the command
 
-Three shapes were considered.
+Three shapes were considered. The owner chose A on 2026-12-22.
 
-**A. One menu.** `tracker setup` shows a menu built from the current state.
-Simple to explain, but every later visit starts by reading a menu.
+**A. One command (chosen).** `tracker setup`, with no subcommands and no
+arguments, opens a menu built from the current state and prompts step by
+step. It is for people. Scripts and agents already have `tracker sync …`,
+`tracker share …` and `tracker daemon …` for every action, so a second set
+of subcommands would only add to a command list that is already long. The
+one thing to remember is `tracker setup`.
 
-**B. A menu and goals (recommended).** `tracker setup` shows the menu;
-`tracker setup share`, `join`, `sync`, `relay` and `unshare` go straight to
-one goal. Documents and error messages can then name the exact command for
-the situation.
+The menu puts the likely next step first, so a later visit does not start
+with reading a list: an unfinished flow ("Continue sharing YouTube channel:
+waiting for their share code"), then an invitation that arrived, then the
+rest.
+
+**B. A menu and goals.** `tracker setup share`, `join`, `sync`, `relay` and
+`unshare` would go straight to one goal. Rejected: more subcommands, for
+people who do not need them.
 
 **C. No wizard; ordinary commands chain their prerequisites.** `tracker share
 invite` on a store without sync would ask to enable it. This breaks the rule
 that ordinary commands never prompt, so it is rejected. One part of it is
 kept: when an ordinary command fails because something is not set up, its
-error names the setup goal that fixes it.
+error points to `tracker setup`.
 
 ```text
 $ tracker share invite youtube tracker-share-2-…
 error: sync is not enabled on this device, and sharing needs it
-  run: tracker setup share youtube
+  run: tracker setup
 ```
 
 ### How it behaves
@@ -133,8 +143,10 @@ error: sync is not enabled on this device, and sharing needs it
   the wizard, and can repeat any step by hand.
 - **It can be resumed.** Each step is an existing command that is already safe
   to repeat, so running the wizard again skips what is done.
-- **Without a terminal it asks nothing.** It prints the plan and the commands,
-  and exits with a code that says setup is incomplete.
+- **Without a terminal it does nothing.** It says that it is interactive,
+  names the plain commands (`tracker sync`, `tracker share`,
+  `tracker daemon`), and exits with a usage error. It has no flags for
+  answering its questions in advance.
 - **It ends with a check:** a sync, then one line per thing that now works.
 
 ## Part A: without redesign
@@ -144,7 +156,7 @@ error: sync is not enabled on this device, and sharing needs it
 A single person needs no setup, as today. `tracker setup` with nothing
 configured asks the questions of the simple sync proposal: default project,
 date format, where configuration and data live. Then it asks what else the
-person wants, and each answer is one of the goals below.
+person wants, and each answer is one of the flows below.
 
 ```text
 $ tracker setup
@@ -169,14 +181,15 @@ Two additions from the runbook run:
 - **It checks before it starts:** the relay answers, and its address is the
   one the other devices use.
 - **It says what the other device needs,** and prints that device's one
-  command: `tracker setup sync`.
+  command: `tracker setup`.
 
 ### A.3 Share a project (situations 3, 4 and 5)
 
 One flow. The steps in brackets run only when needed.
 
 ```text
-$ tracker setup share
+$ tracker setup
+› Share a project with someone
 Which project? › YouTube channel (YT)
 
 To share it, Tracker will:
@@ -206,7 +219,9 @@ which works once.
 
   I'd like to share a Tracker project with you.
   1. Install Tracker 0.9 or later: https://…
-  2. Run:  tracker setup join
+  2. Run:  tracker setup
+     Choose "Join a project someone shared with me", and paste this
+     whole message when it asks, or type:
      Relay:        https://relay.example.org
      Invite code:  2LmeWJ…
      My share code, to check the invitation is from me:
@@ -232,14 +247,15 @@ What the wizard handles here that a person does by hand today:
   the relay over SSH (A.5). Otherwise it prints the command for the relay's
   operator.
 - **Waiting.** If the owner stops at "their share code", the next
-  `tracker setup share` resumes there.
+  `tracker setup` offers to continue from there, as its first entry.
 - **Standing grants** (Phase 3): the question "only this project, or every
   project I own, now and later?" belongs in this flow.
 
 ### A.4 Join a project (situation 6)
 
 ```text
-$ tracker setup join
+$ tracker setup
+› Join a project someone shared with me
 Paste what they sent you, or answer the questions:
   Relay: › https://relay.example.org
   Invite code: › 2LmeWJ…
@@ -257,7 +273,7 @@ Your share code. Send it to Ray:
   tracker-share-2-4k2m9-…-x7q            [c] copy
 
 Waiting for the invitation. Press Enter to check, or q to stop;
-`tracker setup join` continues from here.
+`tracker setup` continues from here.
 
   YouTube channel, from Ray. The sender is the share code you gave. ✔
   Join it? › Yes
@@ -278,25 +294,25 @@ Joined YouTube channel as YT. 143 tasks.
 
 The simple sync proposal, Part 5: `tracker relay install ssh://USER@HOST`
 downloads the release binary, writes the service file, starts it and checks
-that it answers. `tracker setup relay` wraps it and asks the questions it
-needs:
+that it answers. The "Run my own relay" entry wraps it and asks the
+questions it needs:
 
 - which machine, with this one as a choice;
 - the address that devices will use, since proofs bind it;
 - whether to require invite codes, with "yes" as the default for anything
   reachable from outside.
 
-It then offers to go on to `tracker setup sync` with that relay. A public
+It then offers to go on to syncing with that relay. A public
 HTTPS relay stays the documented Docker and Caddy path; the wizard links to
 it and does not attempt it.
 
-Because this path keeps the SSH target, later goals can use it: making an
+Because this path keeps the SSH target, later flows can use it: making an
 invite code in A.3, and upgrading the relay.
 
 ### A.6 Stop sharing (situations 8 and 9)
 
-`tracker setup unshare` lists the shared projects with the person's role in
-each, then:
+"Stop sharing a project" lists the shared projects with the person's role
+in each, then:
 
 - **As the owner,** it lists the people. The choices are to remove one
   person, withdraw an invitation, or remove everyone. It says what removal
@@ -344,12 +360,16 @@ installed must set up, send a code back, and wait.
 With an invitation link the owner goes first:
 
 ```text
-$ tracker setup share youtube
+$ tracker setup
+› Share a project with someone
+Which project? › YouTube channel (YT)
 Who do you want to invite? › They do not have Tracker yet
 Send them this link. It works once, until 2026-12-29:
   tracker-invite-1-7hq2k-…-m4x              [c] copy
 
-$ tracker setup join tracker-invite-1-7hq2k-…-m4x     # the other person
+$ tracker setup                                # the other person
+› Join a project someone shared with me
+Paste the link: › tracker-invite-1-7hq2k-…-m4x
 …recovery phrase and name…
 Asked Ray to let you in. Waiting…
 Joined YouTube channel as YT. 143 tasks.
@@ -523,14 +543,14 @@ Other points:
 
 ## 8. Building it
 
-- A new command group in `tracker-cli`, with `inquire` for the prompts as the
+- One new command in `tracker-cli`, with `inquire` for the prompts as the
   simple sync proposal suggests. The flows call the same functions in
   `tracker-app` as the existing commands; no flow gets logic of its own.
 - Each flow is a function from the state and a source of answers to a list of
   steps, so tests script the answers and need no terminal. One test per
   situation in section 4, from each starting state.
 - A test that no command other than `tracker setup` prompts, and that
-  `tracker setup` without a terminal prints commands and asks nothing.
+  `tracker setup` without a terminal asks nothing and changes nothing.
 - The user guide gains a short "the quick way" at the top of the sync and
   sharing chapters. `skills/tracker/SKILL.md` tells agents not to run
   `tracker setup` and to use the plain commands.
@@ -549,7 +569,8 @@ B.4 follows the hosted relay's own schedule.
 
 ## 10. Decisions for the owner
 
-1. The shape in section 5: a menu and goals (B)?
+1. Decided 2026-12-22: one command, `tracker setup`, with no subcommands
+   (section 5, A).
 2. Is the message to send in A.3 acceptable as the Part A answer to "too many
    things to explain"?
 3. B.1: is an invitation link wanted at all, given that it turns a public
