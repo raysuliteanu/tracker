@@ -70,7 +70,7 @@ The export window is relay policy plus a client notice: the relay keeps serving 
 **Main questions**
 
 1. Is transfer only on account deletion, or also a command an owner can run at any time? The mechanism is the same.
-2. What happens to a project whose owner disappears with no successor named. Today nothing can be added or removed, and everyone keeps reading and writing. Is that acceptable as the permanent answer?
+2. What happens to a project whose owner disappears with no successor named. Today nothing can be added or removed, and everyone keeps reading and writing. Is that acceptable as the permanent answer? The case that matters is an owner who lost the recovery phrase and every device: no transfer signed by the owner can help. One possible way out is for a member to start a new project from their copy of the history and invite the others again (owner, 2026-12-23: raised while reviewing ADR 0019).
 
 ## 6. Part F: account deletion on a hosted relay
 

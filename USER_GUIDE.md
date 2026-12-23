@@ -1113,6 +1113,29 @@ says what a member can and cannot do.
 - Inviting and accepting in the terminal UI, which shows shared projects and
   lets you assign.
 
+### If something is lost
+
+A shared project lives on every member's devices and on the relay, so losing
+one of them loses little. What cannot be replaced is the **owner's recovery
+phrase**: only devices of the owner's account can change who the project's
+people are, and the phrase is what makes a device one of them.
+
+| What was lost | What happens to the shared project | What to do |
+| --- | --- | --- |
+| One of your devices, as owner or member | Nothing for the others; they keep syncing | Join a new device with your phrase ([§9](#recovery)). Your shared projects come back with the rest |
+| All of the owner's devices; the owner has the phrase | Everyone else keeps reading and editing. Nobody can be invited until the owner is back | The owner joins a new device with the phrase |
+| The owner's phrase; one of the owner's devices still works | Nothing changes while that device works | Keep that device safe and backed up. Starting over ([§9](#recovery)) makes a new account, which does not own the project |
+| The owner's phrase and all of the owner's devices | Everyone else keeps reading and editing what they have. The project's people can never change again | Nothing can restore the owner |
+| The relay's data | Sync stops for the project until it is repaired | Everyone runs `tracker sync repair`, the owner first ([§9](#recovery)) |
+
+If you own a shared project that others depend on:
+
+- Keep the recovery phrase where you would keep any document you cannot
+  replace, such as a password manager.
+- Sync a second device. A lost device then costs you nothing, and you can act
+  as owner without first setting up a new machine.
+- Changes that a lost device never synced are gone, as for any project.
+
 ### When sharing needs attention
 
 Every `share` command takes `--json` and never prompts. They fail with these

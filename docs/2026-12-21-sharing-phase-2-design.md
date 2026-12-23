@@ -2,7 +2,7 @@
 
 **Status:** approved by the owner on 2026-12-22, with the decisions in section 10. Nothing here is built. Tracked as TRK-228.
 
-**Changed on 2026-12-22 while writing the specifications, and waiting for the owner (TRK-270):** the cut no longer names a stream sequence number. It lists the old epoch's envelopes in a manifest, because sequence numbers change when a relay is restored and repaired ([ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md)). Sections 4, 5.1, 5.2, 5.4, 5.5, 5.7, 5.8 and 6 below are updated to match. The specifications' sections on removing a member are authoritative for the details: [encryption](sync-encryption.md#removing-a-member), [wire protocol](sync-wire-protocol.md#removing-a-member).
+**Changed on 2026-12-22 while writing the specifications, and accepted by the owner on 2026-12-23 (TRK-270):** the cut no longer names a stream sequence number. It lists the old epoch's envelopes in a manifest, because sequence numbers change when a relay is restored and repaired ([ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md)). Sections 4, 5.1, 5.2, 5.4, 5.5, 5.7, 5.8 and 6 below are updated to match. The specifications' sections on removing a member are authoritative for the details: [encryption](sync-encryption.md#removing-a-member), [wire protocol](sync-wire-protocol.md#removing-a-member).
 
 **Inputs:** the [sharing design](2026-12-21-sharing-design.md) (§12 outlines this phase), the [encryption specification](sync-encryption.md#sharing), the [wire protocol](sync-wire-protocol.md#sharing), [PRD §10](prd.md#10-sharing-designed-in-v1-shipped-in-m4), ADRs 0014 to 0017, and what building Phase 1 taught.
 

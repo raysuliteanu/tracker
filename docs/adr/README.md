@@ -20,5 +20,5 @@
 | [0016](0016-owner-signed-roster-and-envelope-authorship.md) | Keep membership in an owner-signed roster and prove authorship with the envelope signature | accepted |
 | [0017](0017-one-hybrid-encryption-key-per-account.md) | Give each account one hybrid encryption key, using X-Wing | accepted |
 | [0018](0018-text-accepted-in-names-titles-and-labels.md) | Say which text names, titles and labels accept | accepted |
-| [0019](0019-signed-cut-with-a-manifest-of-envelope-digests.md) | Close a key epoch with a signed cut that lists its envelopes | proposed |
+| [0019](0019-signed-cut-with-a-manifest-of-envelope-digests.md) | Close a key epoch with a signed cut that lists its envelopes | accepted |
 | [0020](0020-account-signed-device-list-and-rekey.md) | Remove a device with an account-signed device list, then new keys for the remaining devices | proposed |

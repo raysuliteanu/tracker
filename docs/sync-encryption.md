@@ -715,12 +715,12 @@ held op was displaced by another account's envelope, and names the signer.
 
 ### Removing a member
 
-Status: **proposed 2026-12-22, not yet accepted by the owner, and not built.**
+Status: **accepted 2026-12-23, and not built.**
 It specifies Phase 2a of sharing: the
 [removal design](2026-12-21-sharing-phase-2-design.md), approved 2026-12-22,
 with the cut of [ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md).
 Removing one of a person's own devices is a separate design. Until this
-section is accepted and built, the rules above stand unchanged. Where this
+section is built, the rules above stand unchanged. Where this
 section and an earlier one differ, this one says so.
 
 The promise is forward-looking only: a removed member keeps every change they
@@ -922,7 +922,7 @@ account again ends it.
 | The relay serves a manifest that differs from the one the owner made | Detected: `manifest_hash` is in a signed roster record |
 | The relay hides a removal from a member | That member keeps sealing at the old epoch. An honest relay refuses it; a dishonest one can keep the member on the old epoch, readable by the removed person, until the member sees the roster. Same class as a withheld roster entry |
 | The relay serves an older roster to undo a removal | Refused by every device that has verified the removal |
-| The owner's devices are all lost between the removal record and the cut | The project stalls at the first old-epoch envelope a device has not applied. A limit: only the owner signs roster records |
+| The owner's devices are all lost between the removal record and the cut | The project stalls at the first old-epoch envelope a device has not applied, until the owner joins a new device with the recovery phrase; that device finishes the removal. If the phrase is lost too, the stall is permanent. A limit: only the owner signs roster records |
 | A remaining member never receives a key update | Its device reports that it waits for a key; the owner's sync and repair post it again |
 | The removed member keeps the project's op-ID key | With the relay's help they can recognise the wire IDs of changes they already knew. They learn nothing new. The key is not changed, since that would change the wire ID of every op |
 | A relay restored from a backup lacks envelopes of a closed epoch | Members return their kept envelopes; the relay takes those the manifest lists and no others |

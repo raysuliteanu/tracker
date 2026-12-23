@@ -492,12 +492,12 @@ the store holds a shared project; the message names the projects.
 
 ### Removing a member
 
-Status: **proposed 2026-12-22, not yet accepted by the owner, and not built.**
+Status: **accepted 2026-12-23, and not built.**
 It adds objects and routes for Phase 2a of sharing. The
 [encryption specification](sync-encryption.md#removing-a-member) has the byte
 frames and the client's checks, and
 [ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md) the
-reason for the cut manifest. Until it is accepted and built, the sections above
+reason for the cut manifest. Until it is built, the sections above
 stand unchanged; where this one differs from them, it says so.
 
 #### Objects for removal

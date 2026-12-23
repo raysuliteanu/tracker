@@ -186,6 +186,15 @@ refuses to move a store that holds a shared project to another relay. To move
 such a relay to another host, move its database and keep its
 `TRACKER_SERVER_ORIGIN`.
 
+**What a lost relay costs.** People's devices hold every change of their
+projects, shared ones included, so a relay that loses its database loses no
+task data once everyone has run repair. Until then nobody syncs, and changes
+made on a device that was itself lost in the meantime are gone. Back the
+database up as often as you can afford to wait for repairs. What no backup of
+yours can replace is a project owner's recovery phrase: the
+[user guide](../USER_GUIDE.md#if-something-is-lost) tells owners how to keep
+their projects recoverable.
+
 **Postgres.** The sharing tables are created by the same automatic upgrade as
 the others. Several relay processes can share one database: quotas and the
 caps on rosters, devices and waiting invitations are kept in it, while the

@@ -1,6 +1,6 @@
 # 0019. Close a key epoch with a signed cut that lists its envelopes
 
-- Status: proposed
+- Status: accepted (owner, 2026-12-23)
 - Date: 2026-12-22
 - Deciders: Tracker owner and implementation agent
 
