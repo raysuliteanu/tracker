@@ -1,6 +1,6 @@
 # Sharing, Phase 2: removing a member
 
-**Status:** proposed on 2026-12-21, not yet reviewed by the owner. Nothing here is built. Tracked as TRK-228.
+**Status:** approved by the owner on 2026-12-22, with the decisions in section 10. Nothing here is built. Tracked as TRK-228.
 
 **Inputs:** the [sharing design](2026-12-21-sharing-design.md) (§12 outlines this phase), the [encryption specification](sync-encryption.md#sharing), the [wire protocol](sync-wire-protocol.md#sharing), [PRD §10](prd.md#10-sharing-designed-in-v1-shipped-in-m4), ADRs 0014 to 0017, and what building Phase 1 taught.
 
@@ -63,7 +63,7 @@ Only the removal record. Devices accept an old-epoch envelope from a remaining m
 
 - Against, as in ADR 0014: it replaces the keyring and the envelope format, needs an ordering service the relay would have to be trusted for, and solves a problem (large, churning groups) that Tracker does not have.
 
-**Recommendation: A.** The second record is the price of not trusting the relay with order.
+**Decided: A** (owner, 2026-12-22). The second record is the price of not trusting the relay with order.
 
 ## 5. How it works
 
@@ -88,6 +88,7 @@ A member's membership becomes a list of intervals, since a removed person can be
 4. Append record `03`. From here the relay refuses the removed account on this stream and refuses envelopes below epoch N + 1.
 5. Pull the stream to its head, and append record `04` with that head.
 6. Emit `member.remove` in the project log at the new epoch, so the activity log shows who was removed, by whom and when.
+7. Unassign the removed person's open tasks (pending, active and waiting), with ordinary unassign ops at the new epoch (decision 6). They then appear in everyone's next list as unassigned work. Done and cancelled tasks keep the person as their assignee, as history.
 
 Posting key updates before the removal record means a remaining member can never see the removal without a key update waiting for it. An interrupted removal is finished by the owner's next sync from the step it reached. Until step 5 completes, devices accept old-epoch envelopes that arrive, and report the project as "removal in progress".
 
@@ -120,7 +121,8 @@ This is the one case where a device seals an op twice. It is allowed only for an
 - The relay keeps serving the roster to any account the roster has ever listed, so the removed device can read and verify the signed `03`. Without this it could not tell a removal from a relay fault.
 - The device marks the project **removed**, stops syncing it, keeps its tasks, and prints one line on the next command. `tracker share leave` remains the member's own choice and is a different state.
 - Changes it had not pushed stay local and are reported. They can never be sent.
-- The person's earlier changes stay in the project and in everyone's activity log. Tasks assigned to them stay assigned and show the person as removed; the owner reassigns them.
+- The person's earlier changes stay in the project and in everyone's activity log. Their open tasks become unassigned as part of the removal (5.2, step 7); the removed device keeps showing its own copy as it last synced it.
+- A removed person cannot be assigned a task: `assign` refuses them, as it refuses a name that is not among the project's people. A device that had not yet seen the removal may still assign one. That task stays assigned to the removed person, `share members` counts it, and the owner unassigns it; nothing clears it automatically.
 - If they are invited again, a new `02` opens a new interval at the current epoch, and the invitation carries every epoch key, as today.
 
 ### 5.7 Withdrawing an invitation
@@ -157,7 +159,7 @@ A Phase 1 device stops the project's stream at record `03` and reports that an u
 tracker share remove <project> <person>
 #   Removed Dana from YouTube channel (YT).
 #   Dana keeps what they already received, and can read nothing written from now on.
-#   2 tasks are still assigned to Dana.
+#   2 open tasks that were assigned to Dana are now unassigned.
 tracker share members YT
 #   Ray (me, owner)   ...   owner
 #   Dana              ...   removed
@@ -182,16 +184,20 @@ The outline in the sharing design put device removal in this phase "by the same 
 - keyring keys that are random and delivered to each remaining device under a per-device key, with the phrase kept only for recovery; or
 - a new account secret, which changes the account ID and so the share code and every roster the person is on.
 
-Both reach into the account model of the personal-sync release, not only into sharing. It deserves its own design, threat model and ADR. Recommended: do member removal first as Phase 2a, and design device removal as Phase 2b.
+Both reach into the account model of the personal-sync release, not only into sharing. It deserves its own design, threat model and ADR. Decided (owner, 2026-12-22): member removal is built first as Phase 2a, and device removal is designed separately as Phase 2b.
 
-## 10. Decisions for the owner
+## 10. Decisions
 
-1. Approach A, with two roster records, over the simpler B that trusts the relay with order?
-2. The digest in the cut: include it (stronger, one pass over the stream per removal) or leave it out (simpler, and a cooperating relay and removed member can then slip old-epoch envelopes under the cut for devices that have not yet pulled that far)? Recommended: include it.
-3. Split device removal into its own design (section 9)?
-4. Should the removed member's device be told at all? The design says yes, by a signed record it can verify.
-5. Withdrawing an invitation always changes the key. Accept that cost, or allow a cheap withdrawal that only deletes the mailbox item, with a warning that the invitee may already hold the keys?
-6. Should a removal offer to reassign the removed person's open tasks to the owner in the same command?
+The owner decided these on 2026-12-22.
+
+| # | Question | Decision |
+| --- | --- | --- |
+| 1 | Approach A, with two roster records, or the simpler B that trusts the relay with order? | A |
+| 2 | Include the digest in the cut? | Yes |
+| 3 | Split device removal into its own design (section 9)? | Yes: Phase 2a is member removal, Phase 2b is device removal |
+| 4 | Is the removed member's device told? | Yes, by the signed record it can verify (5.6) |
+| 5 | Does withdrawing an invitation always change the key, or may it only delete the mailbox item? | It always changes the key (5.7) |
+| 6 | What happens to the removed person's open tasks? | They become unassigned as part of the removal, and are not reassigned to the owner (5.2, step 7) |
 
 ## 11. Documents that change
 
