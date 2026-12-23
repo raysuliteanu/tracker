@@ -290,11 +290,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         for project in personal {
             match self.pull_project(project, now, &mut pulled, None) {
                 Ok(()) => {}
-                Err(
-                    error @ (SyncError::RelayFault(_)
-                    | SyncError::RelayBehind
-                    | SyncError::Keyring(_)),
-                ) => {
+                Err(error) if error.stops_one_stream() => {
                     fault.get_or_insert(error);
                 }
                 Err(error) => return Err(error),
@@ -332,9 +328,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         match result {
             Ok(()) => {}
             Err(Halt::WaitsForOwner) => repair.outcome = SharedRepairOutcome::WaitsForOwner,
-            Err(Halt::Sync(
-                error @ (SyncError::RelayFault(_) | SyncError::RelayBehind | SyncError::Keyring(_)),
-            )) => repair.outcome = SharedRepairOutcome::Stopped(error),
+            Err(Halt::Sync(error)) if error.stops_one_stream() => {
+                repair.outcome = SharedRepairOutcome::Stopped(error);
+            }
             Err(Halt::Sync(error)) => return Err(error),
         }
         Ok(repair)

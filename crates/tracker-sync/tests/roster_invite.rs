@@ -848,14 +848,18 @@ fn a_tampered_roster_entry_is_a_relay_fault_and_is_not_stored() {
 
 #[test]
 fn an_entry_of_an_unknown_type_needs_an_upgrade() {
-    an_owner_signed_third_entry_needs_an_upgrade(|_| vec![9, 1, 2, 3]);
+    let (outcome, _) = serve_owner_signed_third_entry(|_| vec![9, 1, 2, 3]);
+
+    assert_eq!(
+        outcome.sharing.faults,
+        vec![(project(), RosterFault::UpgradeNeeded { index: 3 })]
+    );
 }
 
-/// Removal is not built in this client yet, so a valid removal entry stops the
-/// project as an unknown type does.
+/// A valid removal entry is verified and stored like any other.
 #[test]
-fn a_removal_entry_needs_an_upgrade() {
-    an_owner_signed_third_entry_needs_an_upgrade(|member| match member.record() {
+fn a_removal_entry_is_verified_and_stored() {
+    let (outcome, entries) = serve_owner_signed_third_entry(|member| match member.record() {
         Ok(tracker_proto::RosterRecord::Member {
             account_id, epoch, ..
         }) => tracker_proto::RosterRecord::Remove {
@@ -866,11 +870,17 @@ fn a_removal_entry_needs_an_upgrade() {
         .into_bytes(),
         other => panic!("entry 2 adds the member: {other:?}"),
     });
+
+    assert_eq!(outcome.sharing.faults, vec![]);
+    assert_eq!(entries, 3);
 }
 
 /// Serves a third roster entry with the record that `record` makes from
-/// entry 2, signed by the owner's device, to another device of the owner.
-fn an_owner_signed_third_entry_needs_an_upgrade(record: impl Fn(&RosterEntry) -> Vec<u8>) {
+/// entry 2, signed by the owner's device, to another device of the owner,
+/// and syncs it. Returns the outcome and how many entries it then stores.
+fn serve_owner_signed_third_entry(
+    record: impl Fn(&RosterEntry) -> Vec<u8>,
+) -> (tracker_sync::SyncOutcome, usize) {
     let relay = sharing_relay();
     let mut alice = account(&relay, 1);
     let bob = invitee(&relay, 2);
@@ -918,10 +928,12 @@ fn an_owner_signed_third_entry_needs_an_upgrade(record: impl Fn(&RosterEntry) ->
 
     let outcome = other.sync(&serving);
 
-    assert_eq!(
-        outcome.sharing.faults,
-        vec![(project(), RosterFault::UpgradeNeeded { index: 3 })]
-    );
+    let stored = other
+        .store
+        .roster_entries(owner, stream.as_bytes())
+        .expect("entries")
+        .len();
+    (outcome, stored)
 }
 
 #[test]

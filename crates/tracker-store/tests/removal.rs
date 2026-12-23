@@ -672,3 +672,55 @@ fn an_applied_op_that_a_cut_rejects_leaves_the_view() {
     };
     assert_eq!(store.load_view().expect("reopened"), expected);
 }
+
+/// The envelope as the sync engine keeps it: `tracker_proto::Envelope`
+/// serialized, not a hand-written stand-in.
+fn wire_envelope(key_epoch: u32, byte: u8) -> String {
+    serde_json::to_string(&tracker_proto::Envelope {
+        v: tracker_proto::VERSION,
+        stream: tracker_proto::StreamId::from_bytes(STREAM),
+        op_id: tracker_proto::WireOpId::from_bytes([byte; 32]),
+        key_epoch,
+        device: tracker_proto::DeviceId::from_bytes([2; 16]),
+        ciphertext: tracker_proto::Ciphertext::try_from(vec![byte; 48]).expect("long enough"),
+        sig: tracker_proto::EnvelopeSignature::from_bytes([byte; 64]),
+    })
+    .expect("JSON")
+}
+
+#[test]
+fn the_kept_envelopes_of_an_epoch_are_found_in_a_serialized_envelope() {
+    let (_home, mut store) = store();
+    enroll_as(&store, OWNER);
+    store.replace_shared_projects(&[joined()]).expect("shared");
+    let ops = [project_create(), task_create(2), task_create(3)];
+    let records: Vec<PulledRecord> = ops
+        .iter()
+        .zip([(1, 1), (2, 2), (3, 12)])
+        .map(|(op, (seq, epoch))| PulledRecord {
+            envelope: wire_envelope(epoch, u8::try_from(seq).expect("small")),
+            ..pulled(seq, op.clone(), epoch)
+        })
+        .collect();
+    store
+        .apply_pulled(
+            &records,
+            1,
+            &StreamCursor {
+                stream: STREAM,
+                kind: StreamKind::Project,
+                seq: 3,
+                op: Some([3; 32]),
+            },
+        )
+        .expect("pull");
+
+    for (epoch, expected) in [(1, vec![0]), (2, vec![1]), (12, vec![2]), (3, vec![])] {
+        let kept = store.kept_envelopes_at_epoch(&STREAM, epoch).expect("kept");
+        let expected: Vec<(OpId, String)> = expected
+            .into_iter()
+            .map(|index: usize| (ops[index].id, records[index].envelope.clone()))
+            .collect();
+        assert_eq!(kept, expected, "epoch {epoch}");
+    }
+}

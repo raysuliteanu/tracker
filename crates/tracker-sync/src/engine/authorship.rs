@@ -9,6 +9,7 @@ use tracker_store::Signer;
 
 use super::{
     Route, SyncEngine, place,
+    removal::{is_closed, not_listed},
     roster::{RosterTarget, Signers},
 };
 use crate::{SyncError, Transport};
@@ -40,10 +41,12 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             [account] => Some(signer(account, envelope)),
             _ => None,
         };
+        let mut chain = chain;
         // Rule 2's upper bound comes before the key, which no one holds for
         // an epoch that no roster entry names.
         if envelope.key_epoch > chain.epoch() {
-            let roster_epoch = self.refresh_roster(target)?.epoch();
+            chain = self.refresh_roster(target)?;
+            let roster_epoch = chain.epoch();
             if envelope.key_epoch > roster_epoch {
                 return Ok((
                     Err(format!(
@@ -52,6 +55,21 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                     )),
                     sole,
                 ));
+            }
+        }
+        // An epoch that a removal closed holds only what its cut lists. With
+        // no verified cut, the stream waits, after one refresh of the roster
+        // and its manifests.
+        if is_closed(&chain, envelope.key_epoch) {
+            let mut listed = self.manifest_lists(target, envelope)?;
+            if listed.is_none() {
+                chain = self.refresh_roster(target)?;
+                listed = self.manifest_lists(target, envelope)?;
+            }
+            match listed {
+                None => return Err(SyncError::RemovalInProgress),
+                Some(false) => return Ok((Err(not_listed(envelope.key_epoch)), sole)),
+                Some(true) => {}
             }
         }
         let op = match self.decode_verified(project, route, envelope, &header)? {
@@ -82,12 +100,16 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         };
         let signer_record = Some(signer(chosen, envelope));
         let is_owner = chosen.account_id == owner;
-        // Rule 2: the owner's membership starts at epoch 1.
-        let first = if is_owner { 1 } else { chosen.epoch };
-        if envelope.key_epoch < first {
+        // Rule 2: the epoch lies in one of the signer's ranges; the owner's
+        // starts at epoch 1 and never closes.
+        if !chain
+            .membership(&chosen.account_id)
+            .iter()
+            .any(|range| range.contains(envelope.key_epoch))
+        {
             return Ok((
                 Err(format!(
-                    "its key epoch {} is below its signer's first epoch {first}",
+                    "its key epoch {} is not in its signer's membership",
                     envelope.key_epoch
                 )),
                 signer_record,

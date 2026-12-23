@@ -1212,7 +1212,7 @@ fn an_unknown_membership_state_is_kept_skipped_and_reported() {
 }
 
 #[test]
-fn a_later_content_key_is_skipped_and_reported() {
+fn a_later_content_key_is_applied_as_the_next_epoch() {
     let relay = sharing_relay();
     let (_alice, mut bob, _laptop) = shared(&relay);
     append_keyring_record(
@@ -1223,13 +1223,13 @@ fn a_later_content_key_is_skipped_and_reported() {
 
     let synced = bob.sync(&relay);
 
-    assert_eq!(
-        synced.sharing.skipped_records,
-        vec![SkippedRecord::LaterContentKey {
-            project: PROJECT,
-            epoch: 2
-        }]
-    );
+    assert!(synced.sharing.skipped_records.is_empty());
+    let engine = bob.engine(&relay);
+    let key = engine
+        .project_key(&PROJECT, KeyEpoch::new(2).expect("epoch"))
+        .expect("epoch 2")
+        .1;
+    assert_eq!(key.expose(), &[9; 32]);
 }
 
 #[test]

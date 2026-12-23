@@ -38,6 +38,8 @@ mod invite;
 #[cfg(feature = "sharing")]
 mod membership;
 #[cfg(feature = "sharing")]
+mod removal;
+#[cfg(feature = "sharing")]
 mod repair;
 #[cfg(feature = "sharing")]
 mod roster;
@@ -52,6 +54,8 @@ pub use invite::{
 pub use membership::{
     AcceptError, Accepted, InvitationRef, InvitationSummary, Left, ReceivedInvitation, SenderCheck,
 };
+#[cfg(feature = "sharing")]
+pub use removal::KeyUpdateFault;
 #[cfg(feature = "sharing")]
 pub use repair::{
     DisplacedOp, RegisteredDevice, RepairReport, SharedRepair, SharedRepairOutcome,
@@ -159,6 +163,10 @@ pub struct SyncEngine<'a, T: ?Sized> {
     /// verified, else its fault, which stops the project's stream.
     #[cfg(feature = "sharing")]
     roster_checks: HashMap<[u8; 16], Option<RosterFault>>,
+    /// Applied ops that a newly verified cut rejected since the last pull
+    /// report, which counts them.
+    #[cfg(feature = "sharing")]
+    cut_rejected: usize,
     session: RefCell<Option<SessionToken>>,
     _lock: SyncLock,
 }
@@ -214,6 +222,8 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             roster_devices: RefCell::new(HashMap::new()),
             #[cfg(feature = "sharing")]
             roster_checks: HashMap::new(),
+            #[cfg(feature = "sharing")]
+            cut_rejected: 0,
             session: RefCell::new(None),
             _lock: lock,
         })
@@ -656,6 +666,10 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     }
                     Err(error) => return Err(error),
                 }
+                // Removed from the project: its changes stay on this device.
+                if self.is_removed(&project)? {
+                    continue;
+                }
                 if !self.may_upload(&entry.op, &route) {
                     report.refused.push(entry.op.id);
                     continue;
@@ -665,13 +679,26 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 report.refused.push(entry.op.id);
                 continue;
             }
-            let Some((_, epoch, key)) = self.mapped(&project) else {
-                continue;
-            };
             let stream = route.stream;
             let envelope = match entry.envelope {
-                Some(json) => parse_envelope(&json)?,
+                Some(json) => {
+                    let envelope = parse_envelope(&json)?;
+                    // One sealed at an epoch closed since waits; see
+                    // `may_push_envelope`.
+                    #[cfg(feature = "sharing")]
+                    if !self.may_push_envelope(&project, &envelope)? {
+                        continue;
+                    }
+                    envelope
+                }
                 None => {
+                    #[cfg(feature = "sharing")]
+                    let sealing = self.seal_key(&project)?;
+                    #[cfg(not(feature = "sharing"))]
+                    let sealing = self.mapped(&project).map(|(_, epoch, key)| (epoch, key));
+                    let Some((epoch, key)) = sealing else {
+                        continue;
+                    };
                     let op_id_key = self.project_op_id_key(&project, &route).ok_or_else(|| {
                         SyncError::Keyring("a shared project's op-ID key is missing".to_owned())
                     })?;
@@ -748,11 +775,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         for project in self.synced_projects() {
             match self.pull_project(project, now, &mut report, None) {
                 Ok(()) => {}
-                Err(
-                    error @ (SyncError::RelayFault(_)
-                    | SyncError::RelayBehind
-                    | SyncError::Keyring(_)),
-                ) => {
+                Err(error) if error.stops_one_stream() => {
                     let stream = self.route(&project).map(|route| route.stream);
                     report.faults.push((
                         stream.unwrap_or_else(|| StreamId::from_bytes([0; 32])),
@@ -761,6 +784,10 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 }
                 Err(error) => return Err(error),
             }
+        }
+        #[cfg(feature = "sharing")]
+        {
+            report.rejected += std::mem::take(&mut self.cut_rejected);
         }
         Ok(report)
     }
@@ -779,7 +806,12 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             return Ok(());
         };
         #[cfg(feature = "sharing")]
-        self.roster_gate(&project)?;
+        {
+            self.roster_gate(&project)?;
+            if self.is_removed(&project)? {
+                return Ok(());
+            }
+        }
         let stream = route.stream;
         loop {
             let cursor = self.cursor(&stream)?;
@@ -787,8 +819,20 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 return Ok(());
             };
             let mut records = Vec::with_capacity(pull.entries.len());
+            // The error that stops the stream at an envelope, after the
+            // entries before it are applied.
+            #[cfg_attr(not(feature = "sharing"), allow(unused_mut))]
+            let mut stalled: Option<SyncError> = None;
             for entry in &pull.entries {
-                let (content, signer) = self.decode_entry(project, &route, &entry.envelope)?;
+                let (content, signer) = match self.decode_entry(project, &route, &entry.envelope) {
+                    Ok(decoded) => decoded,
+                    #[cfg(feature = "sharing")]
+                    Err(error @ SyncError::RemovalInProgress) => {
+                        stalled = Some(error);
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                };
                 let content = match content {
                     Ok(op) if op.hlc.wall_ms() > now.saturating_add(SKEW_LIMIT_MS) => {
                         Pulled::Future(op)
@@ -804,8 +848,8 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     signer,
                 });
             }
-            let Some(last) = pull.entries.last() else {
-                return Ok(());
+            let Some(last) = pull.entries[..records.len()].last() else {
+                return stalled.map_or(Ok(()), Err);
             };
             let next = StreamCursor {
                 stream: *stream.as_bytes(),
@@ -816,7 +860,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             let page = self.store.apply_pulled(&records, now, &next)?;
             if let Some(seen) = seen.as_deref_mut() {
                 seen.ops.extend(
-                    pull.entries
+                    pull.entries[..records.len()]
                         .iter()
                         .map(|entry| *entry.envelope.op_id.as_bytes()),
                 );
@@ -834,6 +878,9 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             report.rejected += page.rejected;
             report.quarantined += page.quarantined;
             report.conflicts.extend(page.conflicts);
+            if let Some(error) = stalled {
+                return Err(error);
+            }
             if last.seq == pull.head {
                 return Ok(());
             }

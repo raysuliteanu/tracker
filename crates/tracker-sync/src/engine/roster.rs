@@ -9,10 +9,10 @@ use thiserror::Error;
 use tracker_core::ProjectId;
 use tracker_crypto::verify_signature;
 use tracker_proto::{
-    AccountKey, Certificate, Device, DeviceId, DeviceKey, ErrorCode, InvalidRosterEntry,
-    ManifestHash, RosterAccount, RosterChain, RosterChange, RosterCut, RosterEntry, RosterHash,
-    RosterPull, RosterPush, RosterRecord, RosterRemoval, RosterSignature, RosterSigners, Sequence,
-    StreamId, SyncAccountId, VERSION, device_certificate_frame, from_json,
+    AccountKey, Certificate, Device, DeviceId, DeviceKey, ErrorCode, InvalidManifest,
+    InvalidRosterEntry, ManifestHash, RosterAccount, RosterChain, RosterChange, RosterCut,
+    RosterEntry, RosterHash, RosterPull, RosterPush, RosterRecord, RosterRemoval, RosterSignature,
+    RosterSigners, Sequence, StreamId, SyncAccountId, VERSION, device_certificate_frame, from_json,
 };
 use tracker_store::{DeviceRecord, RosterEntryRecord};
 
@@ -52,6 +52,16 @@ pub enum RosterFault {
     /// the project.
     #[error("the roster names another owner key than the project's")]
     OwnerKey,
+    /// The manifest of a verified cut fails its checks: the relay is at
+    /// fault, as for an entry that fails.
+    #[error("the manifest of the cut of key epoch {epoch} is not authentic: {error}")]
+    Manifest { epoch: u32, error: InvalidManifest },
+    /// The pages of a cut's manifest do not fit together: another epoch or
+    /// count, or a wrong position.
+    #[error(
+        "the relay's pages of the manifest of the cut of key epoch {epoch} do not fit together"
+    )]
+    ManifestPage { epoch: u32 },
 }
 
 /// Who may have signed an envelope of a shared stream (rule 1).
@@ -226,8 +236,16 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 self.verify_envelope(envelope, target.stream, false)?;
                 return Ok(Signers::Own);
             }
-            let mut accounts = Vec::new();
+            let mut accounts: Vec<RosterAccount> = Vec::new();
             for account in chain.accounts() {
+                // An account added again is listed once per entry that added
+                // it, and is one candidate.
+                if accounts
+                    .iter()
+                    .any(|found| found.account_id == account.account_id)
+                {
+                    continue;
+                }
                 let Some(key) = self.roster_device_key(
                     account.account_id,
                     &account.account_key,
@@ -421,8 +439,22 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
 
     /// As `sync_roster`. Entry 1 must name `owner_key` if one is given; with
     /// `commit` false nothing is stored, as for an invitation not yet
-    /// accepted, and `target.project` is not read.
+    /// accepted, and `target.project` is not read. A stored roster then
+    /// fetches the manifest of each cut it holds none for.
     pub(super) fn pull_roster(
+        &mut self,
+        target: &RosterTarget,
+        owner_key: Option<&AccountKey>,
+        commit: bool,
+    ) -> Result<RosterChain, RosterError> {
+        let chain = self.pull_roster_entries(target, owner_key, commit)?;
+        if commit {
+            self.fetch_manifests(target, &chain)?;
+        }
+        Ok(chain)
+    }
+
+    fn pull_roster_entries(
         &mut self,
         target: &RosterTarget,
         owner_key: Option<&AccountKey>,
@@ -464,23 +496,14 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             let mut fault = None;
             for entry in &pull.entries {
                 match chain.append(entry, &signers) {
-                    // Removal is not supported by this client yet: a removal
-                    // or a cut stops the project as an unknown type did.
-                    Ok(RosterChange::Removed(_) | RosterChange::Cut(_)) => {
-                        fault = Some(RosterFault::UpgradeNeeded {
-                            index: entry.index.get(),
-                        });
+                    Ok(RosterChange::Added(account))
+                        if account.index.get() == 1
+                            && owner_key.is_some_and(|key| account.account_key != *key) =>
+                    {
+                        fault = Some(RosterFault::OwnerKey);
                         break;
                     }
-                    Ok(RosterChange::Added(account)) => {
-                        if account.index.get() == 1
-                            && owner_key.is_some_and(|key| account.account_key != *key)
-                        {
-                            fault = Some(RosterFault::OwnerKey);
-                            break;
-                        }
-                        records.push((entry, account));
-                    }
+                    Ok(change) => records.push((entry, change)),
                     Err(error) => {
                         fault = Some(if error.is_unknown_type() {
                             RosterFault::UpgradeNeeded {
@@ -558,14 +581,14 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         &self,
         target: &RosterTarget,
         signers: &CertifiedDevices,
-        verified: &[(&RosterEntry, RosterAccount)],
+        verified: &[(&RosterEntry, RosterChange)],
     ) -> Result<(), RosterError> {
         if verified.is_empty() {
             return Ok(());
         }
         let owner = target.core_owner();
         let mut records = Vec::with_capacity(verified.len());
-        for (entry, account) in verified {
+        for (entry, change) in verified {
             if let Some((key, certificate)) = signers.0.get(&entry.device) {
                 match self.store.store_device(&DeviceRecord {
                     account: owner,
@@ -582,25 +605,36 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                     result => result?,
                 }
             }
-            let person = tracker_core::AccountId::from_bytes(*account.person_id.as_bytes());
-            let record = if account.index.get() == 1 {
-                tracker_store::RosterRecord::Owner {
-                    account_key: *account.account_key.as_bytes(),
-                    person,
-                    epoch: account.epoch,
+            let record = match change {
+                RosterChange::Added(account) if account.index.get() == 1 => {
+                    tracker_store::RosterRecord::Owner {
+                        account_key: *account.account_key.as_bytes(),
+                        person: tracker_core::AccountId::from_bytes(*account.person_id.as_bytes()),
+                        epoch: account.epoch,
+                    }
                 }
-            } else {
-                tracker_store::RosterRecord::Add {
+                RosterChange::Added(account) => tracker_store::RosterRecord::Add {
                     account: tracker_core::SyncAccountId::from_bytes(
                         *account.account_id.as_bytes(),
                     ),
                     account_key: *account.account_key.as_bytes(),
-                    person,
+                    person: tracker_core::AccountId::from_bytes(*account.person_id.as_bytes()),
                     epoch: account.epoch,
-                }
+                },
+                RosterChange::Removed(removal) => tracker_store::RosterRecord::Remove {
+                    account: tracker_core::SyncAccountId::from_bytes(
+                        *removal.account_id.as_bytes(),
+                    ),
+                    new_epoch: removal.new_epoch,
+                },
+                RosterChange::Cut(cut) => tracker_store::RosterRecord::Cut {
+                    epoch: cut.epoch,
+                    count: cut.count,
+                    manifest_hash: *cut.manifest_hash.as_bytes(),
+                },
             };
             records.push(RosterEntryRecord {
-                index: account.index.get(),
+                index: change.index().get(),
                 record,
                 entry: serde_json::to_string(entry)
                     .map_err(|error| SyncError::InvalidResponse(error.to_string()))?,

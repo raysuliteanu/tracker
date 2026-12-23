@@ -66,6 +66,15 @@ pub enum SyncError {
     Keyring(String),
     #[error("another sync is running for this store")]
     Busy,
+    /// A shared project's stream holds an envelope of a key epoch that a
+    /// removal closed and whose cut this device has not verified, after one
+    /// refresh of the roster. The stream waits there, keeping its cursor,
+    /// until the owner's device finishes the removal.
+    #[cfg(feature = "sharing")]
+    #[error(
+        "a member's removal from the shared project is in progress; its stream waits until the owner's device finishes it"
+    )]
+    RemovalInProgress,
     /// `tracker sync repair` restored what it could and skipped these shared
     /// projects: each waits for its owner's repair or stopped on a relay
     /// fault. Its report says which.
@@ -96,6 +105,20 @@ pub enum SyncError {
     Entropy(#[from] EntropyError),
     #[error("could not use the sync lock: {0}")]
     Lock(#[from] std::io::Error),
+}
+
+impl SyncError {
+    /// Whether the error stops one project's stream, which is reported while
+    /// the other streams go on: a record that is not authentic, a relay
+    /// behind this device, a missing key, or a removal in progress.
+    pub(crate) fn stops_one_stream(&self) -> bool {
+        match self {
+            Self::RelayFault(_) | Self::RelayBehind | Self::Keyring(_) => true,
+            #[cfg(feature = "sharing")]
+            Self::RemovalInProgress => true,
+            _ => false,
+        }
+    }
 }
 
 #[cfg(feature = "sharing")]

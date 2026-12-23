@@ -56,9 +56,6 @@ pub enum KeyringConflict {
 #[cfg(feature = "sharing")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkippedRecord {
-    /// Type `05`: a later content key. This version writes none and seals
-    /// at the epochs of the type `04` record.
-    LaterContentKey { project: [u8; 16], epoch: u32 },
     /// Type `06` with a state other than left or rejoined. The latest known
     /// state still decides.
     UnknownMembershipState { project: [u8; 16], state: u8 },
@@ -174,9 +171,10 @@ impl KeyringState {
     /// conflict. A `07` needs its project's `01`, and repeats are harmless.
     /// A `04` is recorded with its keys, and must not differ from an earlier
     /// `04` or share a project or stream with a `01`. A `05` or `06` needs its
-    /// `04`. A `06` sets the project's state, the latest deciding; one of an
-    /// unknown state, and every `05`, is kept, skipped and reported, since
-    /// this version writes no `05`.
+    /// `04`. A `05` adds the key of the next epoch after those the project
+    /// holds; a repeat with the same key is harmless, and another key or a
+    /// gap is a conflict. A `06` sets the project's state, the latest
+    /// deciding; one of an unknown state is kept, skipped and reported.
     #[cfg(feature = "sharing")]
     fn apply_sharing_record(
         &mut self,
@@ -215,16 +213,24 @@ impl KeyringState {
                 self.apply_shared_project(record)
             }
             Ok(Some(SharingRecord::SharedProjectKey {
-                project_id, epoch, ..
+                project_id,
+                epoch,
+                key,
             })) => {
-                if !self.joined.contains_key(&project_id) {
-                    return Err(KeyringConflict::SharedRecordWithoutProject);
+                let joined = self
+                    .joined
+                    .get_mut(&project_id)
+                    .ok_or(KeyringConflict::SharedRecordWithoutProject)?;
+                let index = (epoch.get() - 1) as usize;
+                match joined.keys.get(index) {
+                    Some(held) if held.expose() == key.expose() => Ok(()),
+                    Some(_) => Err(KeyringConflict::KeyChanged),
+                    None if index == joined.keys.len() => {
+                        joined.keys.push(key);
+                        Ok(())
+                    }
+                    None => Err(KeyringConflict::EpochGap),
                 }
-                self.skipped.push(SkippedRecord::LaterContentKey {
-                    project: project_id,
-                    epoch: epoch.get(),
-                });
-                Ok(())
             }
             Ok(Some(SharingRecord::Membership { project_id, state })) => {
                 let joined = self
@@ -309,7 +315,8 @@ impl KeyringState {
     /// `KeyringRecord` does not know unnecessary. A type `03` proposal is
     /// settled once a seed for its `alg` is confirmed, as after another device
     /// won the race, a type `07` once its project has one, a type `04` once
-    /// any record maps its project or stream, and a type `06` once the
+    /// any record maps its project or stream, a type `05` once the project
+    /// holds a key for its epoch (or has no `04`), and a type `06` once the
     /// project is in its state (or has no `04`); any other is dropped, as
     /// before.
     pub fn settles_unknown(&self, record_type: u8, body: &[u8]) -> bool {
@@ -333,6 +340,14 @@ impl KeyringState {
                     || self.joined.contains_key(&project_id)
                     || self.projects.contains_key(&project_id)
                     || self.stream_taken(&project_stream);
+            }
+            Ok(Some(SharingRecord::SharedProjectKey {
+                project_id, epoch, ..
+            })) => {
+                return self
+                    .joined
+                    .get(&project_id)
+                    .is_none_or(|joined| joined.keys.len() >= epoch.get() as usize);
             }
             Ok(Some(SharingRecord::Membership { project_id, state })) => {
                 return self
@@ -806,20 +821,30 @@ mod tests {
 
     #[cfg(feature = "sharing")]
     #[test]
-    fn a_later_content_key_is_skipped_and_reported() {
+    fn a_later_content_key_adds_the_next_epoch() {
         let mut state = state(vec![shared(2, 20, 8)]);
+        let body = |record: KeyringRecord| match record {
+            KeyringRecord::Unknown { body, .. } => body.to_vec(),
+            _ => unreachable!("a sharing record"),
+        };
+        assert!(!state.settles_unknown(5, &body(later_key(2, 2))));
 
         assert_eq!(state.apply(later_key(2, 2)), Ok(()));
+        assert_eq!(state.apply(later_key(2, 2)), Ok(()), "a repeat is harmless");
 
-        let (_, epoch, _) = state.joined_latest(&[2; 16]).expect("joined");
-        assert_eq!(epoch.get(), 1, "this version writes and applies no 05");
-        assert_eq!(
-            state.skipped(),
-            &[super::SkippedRecord::LaterContentKey {
-                project: [2; 16],
-                epoch: 2
-            }]
-        );
+        let (_, epoch, key) = state.joined_latest(&[2; 16]).expect("joined");
+        assert_eq!((epoch.get(), key.expose()), (2, &[9; 32]));
+        assert!(state.skipped().is_empty());
+        assert!(state.settles_unknown(5, &body(later_key(2, 2))));
+        assert!(!state.settles_unknown(5, &body(later_key(2, 3))));
+        let other_key = KeyringRecord::Unknown {
+            record_type: 5,
+            body: [vec![2; 16], 2u32.to_be_bytes().to_vec(), vec![8; 32]]
+                .concat()
+                .into(),
+        };
+        assert_eq!(state.apply(other_key), Err(KeyringConflict::KeyChanged));
+        assert_eq!(state.apply(later_key(2, 4)), Err(KeyringConflict::EpochGap));
     }
 
     #[cfg(feature = "sharing")]

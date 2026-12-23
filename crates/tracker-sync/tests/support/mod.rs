@@ -22,6 +22,8 @@ use tracker_sync::{
 };
 
 #[cfg(feature = "sharing")]
+pub mod removal;
+#[cfg(feature = "sharing")]
 pub mod sharing;
 
 pub const ORIGIN: &str = "https://relay.example";

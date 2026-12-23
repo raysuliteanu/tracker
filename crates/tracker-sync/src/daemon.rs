@@ -355,9 +355,9 @@ mod tests {
         outcome
             .sharing
             .skipped_records
-            .push(crate::SkippedRecord::LaterContentKey {
+            .push(crate::SkippedRecord::UnknownMembershipState {
                 project: [1; 16],
-                epoch: 2,
+                state: 9,
             });
 
         record(&mut store, &Ok(outcome), 1_000).expect("record");

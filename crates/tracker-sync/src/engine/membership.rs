@@ -226,8 +226,12 @@ struct Checked {
     /// The type `04` record it yields, encoded.
     record: Zeroizing<Vec<u8>>,
     content: InvitationContent,
-    /// The keyring holds this very record already.
+    /// The keyring holds this very record already, or, for a project it
+    /// holds a `04` for, the same mapping and keys.
     already: bool,
+    /// Epochs of the invitation that the keyring lacks for a project it
+    /// holds a `04` for: each is appended as type `05`.
+    later: Vec<KeyEpoch>,
 }
 
 /// A mailbox page whose items are parsed one by one, so that one malformed
@@ -298,6 +302,12 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         let (project, content, already_joined) = if stored.state == IncomingState::Seen {
             let checked = self.check_invitation(&stored, sender)?;
             let already = checked.already || self.append_shared_project(&checked, random)?;
+            for epoch in &checked.later {
+                let key = checked.content.keys.get(*epoch).ok_or_else(|| {
+                    SyncError::Keyring("an invitation's epoch key is missing".to_owned())
+                })?;
+                self.append_later_key(checked.project, *epoch, key, random)?;
+            }
             self.store.set_incoming_invitation_state(
                 stored.sender,
                 &stored.stream,
@@ -332,11 +342,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         if self.route(&project).is_some() {
             match self.pull_project(project, now, &mut pull, None) {
                 Ok(()) => {}
-                Err(
-                    error @ (SyncError::RelayFault(_)
-                    | SyncError::RelayBehind
-                    | SyncError::Keyring(_)),
-                ) => pull.faults.push((target.stream, error)),
+                Err(error) if error.stops_one_stream() => pull.faults.push((target.stream, error)),
                 Err(error) => return Err(error.into()),
             }
         }
@@ -451,9 +457,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         self.replace_shared_projects()?;
         match self.pull_project(raw, now, &mut pull, None) {
             Ok(()) => {}
-            Err(
-                error @ (SyncError::RelayFault(_) | SyncError::RelayBehind | SyncError::Keyring(_)),
-            ) => {
+            Err(error) if error.stops_one_stream() => {
                 let stream = self.route(&raw).map(|route| route.stream);
                 pull.faults
                     .push((stream.unwrap_or(StreamId::from_bytes([0; 32])), error));
@@ -727,9 +731,14 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         sealed
             .verify_signature(device_key.as_bytes(), invitation.sig.as_bytes())
             .map_err(|_| AcceptError::BadSignature)?;
-        // 5. It opens, with epochs 1 to the roster epoch.
-        let epoch = KeyEpoch::new(chain.epoch()).ok_or(AcceptError::NotOnRoster)?;
-        let content = sealed.open(&seed, epoch).map_err(AcceptError::Unreadable)?;
+        // 5. It opens, with epochs 1 to some epoch not above the roster
+        // epoch; the later ones arrive as key updates.
+        let content = sealed
+            .open_unchecked_epochs(&seed)
+            .map_err(AcceptError::Unreadable)?;
+        if content.keys.latest().get() > chain.epoch() {
+            return Err(AcceptError::Unreadable(InvitationError::RosterEpoch));
+        }
         // 6. Neither the project nor the stream is held otherwise.
         let stream = *invitation.stream.as_bytes();
         if stream == *self.keyring_stream.as_bytes() {
@@ -737,14 +746,56 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         }
         let record =
             shared_project_record(&content, stream, *sender.as_bytes(), *owner_key.as_bytes());
-        let already = self.shared_project_state(content.project_id, stream, &record)?;
+        let (already, later) = match self.later_keys(&content, stream, sender, &owner_key) {
+            Some(later) => (true, later),
+            None => (
+                self.shared_project_state(content.project_id, stream, &record)?,
+                Vec::new(),
+            ),
+        };
         Ok(Checked {
             project: content.project_id,
             stream,
             record,
             content,
             already,
+            later,
         })
+    }
+
+    /// For a project whose type `04` record the keyring holds, as for a
+    /// member removed and invited again: the epochs of the invitation that
+    /// the keyring lacks, if the invitation's mapping and the keys of every
+    /// epoch both hold are identical to the keyring's. `None` otherwise,
+    /// and then step 6 decides.
+    fn later_keys(
+        &self,
+        content: &InvitationContent,
+        stream: [u8; 32],
+        sender: SyncAccountId,
+        owner_key: &AccountKey,
+    ) -> Option<Vec<KeyEpoch>> {
+        let project = content.project_id;
+        let (_, joined) = self
+            .keyring
+            .joined()
+            .find(|(joined, _)| **joined == project)?;
+        let same_mapping = joined.stream == stream
+            && joined.owner == *sender.as_bytes()
+            && joined.owner_key == *owner_key.as_bytes()
+            && self
+                .keyring
+                .joined_op_id_key(&project)
+                .is_some_and(|key| key.expose() == content.op_id_key.expose());
+        let mut later = Vec::new();
+        for (epoch, key) in content.keys.iter() {
+            match self.keyring.key(&project, epoch) {
+                Some(held) if held.expose() == key.expose() => {}
+                Some(_) => return None,
+                None => later.push(epoch),
+            }
+        }
+        same_mapping.then_some(later)
     }
 
     /// Step 6 against the verified keyring as it is now, and the store:

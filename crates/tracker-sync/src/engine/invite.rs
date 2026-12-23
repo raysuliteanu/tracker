@@ -115,6 +115,14 @@ pub struct SharingReport {
     pub names_unsaid: Vec<ProjectId>,
     /// Keyring records kept and not applied: an upgrade may be needed.
     pub skipped_records: Vec<crate::SkippedRecord>,
+    /// Key updates applied: a later content key of a shared project.
+    pub key_updates_applied: usize,
+    /// Key updates that failed the recipient's checks, by update ID (`None`
+    /// for an item too malformed to name). They stay on the relay.
+    pub key_update_faults: Vec<(Option<[u8; 32]>, crate::KeyUpdateFault)>,
+    /// Shared projects whose keyring lacks the key of the roster epoch,
+    /// after a removal: they wait for the owner's key update.
+    pub waiting_for_keys: Vec<ProjectId>,
 }
 
 impl<T: Transport + ?Sized> SyncEngine<'_, T> {
@@ -292,7 +300,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         }
         if mailbox {
             self.sync_mailbox(&mut report, now)?;
+            self.apply_key_updates(&mut report, random)?;
         }
+        report.waiting_for_keys = self.waiting_for_keys()?;
         report.names_unsaid = self.names_unsaid()?;
         Ok(report)
     }
@@ -514,7 +524,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 account_id,
                 account_key,
                 person_id,
-                epoch: epoch.max(chain.epoch()),
+                epoch: chain.epoch(),
             }))
         })?;
         Ok(())

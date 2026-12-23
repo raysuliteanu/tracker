@@ -19,10 +19,10 @@ pub use daemon::{DaemonSettings, SyncOutcome, run_daemon, run_daemon_with_wake, 
 #[cfg(feature = "sharing")]
 pub use engine::{
     AcceptError, Accepted, BundleError, DisplacedOp, InvitationOutcome, InvitationRef,
-    InvitationSummary, Left, PendingInvitation, ProjectRoster, PublishedBundle, ReceivedInvitation,
-    RegisteredDevice, RepairReport, RosterFault, RosterPerson, SenderCheck, SharedRepair,
-    SharedRepairOutcome, SharingError, SharingReport, UnrecoverableOp, VerifiedBundle,
-    WaitingAccount,
+    InvitationSummary, KeyUpdateFault, Left, PendingInvitation, ProjectRoster, PublishedBundle,
+    ReceivedInvitation, RegisteredDevice, RepairReport, RosterFault, RosterPerson, SenderCheck,
+    SharedRepair, SharedRepairOutcome, SharingError, SharingReport, UnrecoverableOp,
+    VerifiedBundle, WaitingAccount,
 };
 pub use engine::{PullReport, PushReport, SyncEngine, TooLarge};
 pub use enroll::{Enroll, create_account, join_account};
