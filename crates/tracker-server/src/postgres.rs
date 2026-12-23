@@ -6,8 +6,8 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use tokio_postgres::{NoTls, Row, error::SqlState};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
-    Entry, Envelope, EnvelopeSignature, Invitation, InvitationId, KeyBundle, RosterAccount,
-    RosterChain, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
+    Entry, Envelope, EnvelopeSignature, Invitation, InvitationId, KeyBundle, RosterChain,
+    RosterChange, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
@@ -15,9 +15,9 @@ use crate::storage::{
     Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage, Usage,
     action_from, action_name, backend, charge_append, charge_bytes, check_stream_bytes,
     check_unique_op_ids, count_from_db, fixed, from_db, invitation_bytes, kind_from, new_bytes,
-    plan_append, plan_bundle_put, recharge_bytes, resumed_roster, roster_entry_bytes,
-    stored_bundle, stored_invitation, stored_roster_account, stored_roster_entry, time_to_db,
-    to_db,
+    plan_append, plan_bundle_put, recharge_bytes, resumed_roster, roster_change,
+    roster_entry_bytes, roster_epoch, stored_bundle, stored_invitation, stored_roster_entry,
+    time_to_db, to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
@@ -171,6 +171,12 @@ UPDATE streams s SET stored_bytes = COALESCE((
     SELECT SUM(octet_length(e.ciphertext)) FROM entries e
     WHERE e.account_id = s.account_id AND e.stream_id = s.stream_id
 ), 0);
+"#,
+    // A member's removal: the index of the entry that removed it since it was
+    // last added, or NULL while it is a current member. `epoch` and `idx` stay
+    // those of the entry that first added it.
+    r#"
+ALTER TABLE roster_members ADD COLUMN removed_idx BIGINT;
 "#,
 ];
 
@@ -913,7 +919,7 @@ impl Storage for PostgresStorage {
                 "SELECT EXISTS (
                     SELECT 1 FROM roster_members a JOIN roster_members b
                         ON b.owner_id = a.owner_id AND b.stream_id = a.stream_id
-                    WHERE a.account_id = $1 AND b.account_id = $2
+                    WHERE a.account_id = $1 AND a.removed_idx IS NULL AND b.account_id = $2
                  )",
                 &[&account.as_bytes().as_slice(), &other.as_bytes().as_slice()],
             )
@@ -1020,12 +1026,35 @@ impl Storage for PostgresStorage {
             .get(0))
     }
 
+    async fn is_current_member(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        account: &SyncAccountId,
+    ) -> Result<bool, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        Ok(client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM roster_members
+                    WHERE owner_id = $1 AND stream_id = $2 AND account_id = $3
+                        AND removed_idx IS NULL)",
+                &[
+                    &owner.as_bytes().as_slice(),
+                    &stream.as_bytes().as_slice(),
+                    &account.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(backend)?
+            .get(0))
+    }
+
     async fn append_roster(
         &self,
         entry: &RosterEntry,
-        added: &RosterAccount,
         limits: RosterQuota,
     ) -> Result<RosterEntry, StorageError> {
+        let change = roster_change(entry.owner, entry)?;
         let head_hash = entry.chain_hash().map_err(backend)?;
         let (owner, stream) = (&entry.owner, &entry.stream);
         let (owner_bytes, stream_bytes) =
@@ -1076,8 +1105,28 @@ impl Storage for PostgresStorage {
                 return Err(StorageError::QuotaExceeded);
             }
         }
-        let stored_bytes = charge_bytes(
+        // The invitation that the owner left a removed account for the
+        // project, deleted below; the owner's row lock orders it with the
+        // owner's posts. (When the relay stores key updates, those for the
+        // account and project go with it.)
+        let withdrawn = match change {
+            RosterChange::Removed(removal) => {
+                invitation_where(
+                    &transaction,
+                    "sender_id = $1 AND stream_id = $2 AND recipient_id = $3",
+                    &[
+                        &owner_bytes,
+                        &stream_bytes,
+                        &removal.account_id.as_bytes().as_slice(),
+                    ],
+                )
+                .await?
+            }
+            _ => None,
+        };
+        let stored_bytes = recharge_bytes(
             count_from_db(stored_bytes),
+            withdrawn.as_ref().map_or(0, invitation_bytes),
             roster_entry_bytes(entry),
             limits.quota,
         )?;
@@ -1101,7 +1150,7 @@ impl Storage for PostgresStorage {
                     &stream_bytes,
                     &to_db(entry.index),
                     &head_hash.as_bytes().as_slice(),
-                    &i64::from(added.epoch),
+                    &i64::from(roster_epoch(&change)),
                 ],
             )
             .await
@@ -1124,23 +1173,50 @@ impl Storage for PostgresStorage {
             )
             .await
             .map_err(backend)?;
-        transaction
-            .execute(
-                "INSERT INTO roster_members
-                    (owner_id, stream_id, account_id, account_key, person_id, epoch, idx)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                &[
-                    &owner_bytes,
-                    &stream_bytes,
-                    &added.account_id.as_bytes().as_slice(),
-                    &added.account_key.as_bytes().as_slice(),
-                    &added.person_id.as_bytes().as_slice(),
-                    &i64::from(added.epoch),
-                    &to_db(added.index),
-                ],
-            )
-            .await
-            .map_err(backend)?;
+        match change {
+            RosterChange::Added(added) => {
+                // An account added again after a removal keeps its row.
+                transaction
+                    .execute(
+                        "INSERT INTO roster_members
+                            (owner_id, stream_id, account_id, account_key, person_id, epoch, idx)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7)
+                         ON CONFLICT (owner_id, stream_id, account_id) DO UPDATE SET
+                            removed_idx = NULL",
+                        &[
+                            &owner_bytes,
+                            &stream_bytes,
+                            &added.account_id.as_bytes().as_slice(),
+                            &added.account_key.as_bytes().as_slice(),
+                            &added.person_id.as_bytes().as_slice(),
+                            &i64::from(added.epoch),
+                            &to_db(added.index),
+                        ],
+                    )
+                    .await
+                    .map_err(backend)?;
+            }
+            RosterChange::Removed(removal) => {
+                let removed = removal.account_id.as_bytes().as_slice();
+                transaction
+                    .execute(
+                        "UPDATE roster_members SET removed_idx = $4
+                         WHERE owner_id = $1 AND stream_id = $2 AND account_id = $3",
+                        &[&owner_bytes, &stream_bytes, &removed, &to_db(removal.index)],
+                    )
+                    .await
+                    .map_err(backend)?;
+                transaction
+                    .execute(
+                        "DELETE FROM invitations
+                         WHERE sender_id = $1 AND stream_id = $2 AND recipient_id = $3",
+                        &[&owner_bytes, &stream_bytes, &removed],
+                    )
+                    .await
+                    .map_err(backend)?;
+            }
+            RosterChange::Cut(_) => {}
+        }
         transaction.commit().await.map_err(backend)?;
         Ok(entry.clone())
     }
@@ -1443,20 +1519,19 @@ async fn roster_from(
     else {
         return Ok(None);
     };
-    let accounts = client
+    let head: i64 = row.get(0);
+    let entries = client
         .query(
-            "SELECT epoch, idx, account_id, account_key, person_id FROM roster_members
-             WHERE owner_id = $1 AND stream_id = $2 ORDER BY idx",
-            &[&owner_bytes, &stream_bytes],
+            "SELECT v, idx, prev, device, record, sig FROM roster_entries
+             WHERE owner_id = $1 AND stream_id = $2 AND idx <= $3 ORDER BY idx",
+            &[&owner_bytes, &stream_bytes, &head],
         )
         .await
         .map_err(backend)?
         .iter()
-        .map(|row| {
-            stored_roster_account(row.get(0), row.get(1), [row.get(2), row.get(3), row.get(4)])
-        })
+        .map(|row| roster_entry_from(row, *owner, *stream))
         .collect::<Result<Vec<_>, _>>()?;
-    resumed_roster(*owner, *stream, row.get(0), row.get(1), accounts).map(Some)
+    resumed_roster(*owner, *stream, head, row.get(1), &entries).map(Some)
 }
 
 async fn roster_entry_at(

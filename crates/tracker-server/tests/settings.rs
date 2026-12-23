@@ -32,6 +32,8 @@ fn defaults_serve_sqlite_on_localhost() {
     assert!(!settings.config.invite_required);
     assert!(settings.config.trusted_proxies.is_empty());
     assert!(settings.config.sharing, "every sharing route is served");
+    assert!(settings.config.removal, "and removal is enforced");
+    assert_eq!(settings.config.sharing_limits.max_cut_digests, 262_144);
 }
 
 #[test]
@@ -48,6 +50,7 @@ fn every_setting_can_be_given() {
             ("TRACKER_SERVER_TRUSTED_PROXIES", "10.0.0.0/8, fd00::1"),
             ("TRACKER_SERVER_MAX_OP_BYTES", "131072"),
             ("TRACKER_SERVER_MAX_PROJECT_BYTES", "1048576"),
+            ("TRACKER_SERVER_MAX_CUT_DIGESTS", "1048576"),
         ],
         &["serve"],
     )
@@ -59,6 +62,7 @@ fn every_setting_can_be_given() {
     assert_eq!(settings.config.trusted_proxies.len(), 2);
     assert_eq!(settings.config.max_ciphertext_bytes, 131_072);
     assert_eq!(settings.config.sharing_limits.max_project_bytes, 1_048_576);
+    assert_eq!(settings.config.sharing_limits.max_cut_digests, 1_048_576);
 }
 
 #[test]
@@ -126,6 +130,21 @@ fn bad_settings_are_named() {
             vec![ORIGIN, ("TRACKER_SERVER_MAX_PROJECT_BYTES", "256M")],
             vec![],
             "TRACKER_SERVER_MAX_PROJECT_BYTES",
+        ),
+        (
+            vec![ORIGIN, ("TRACKER_SERVER_MAX_CUT_DIGESTS", "1023")],
+            vec![],
+            "TRACKER_SERVER_MAX_CUT_DIGESTS",
+        ),
+        (
+            vec![ORIGIN, ("TRACKER_SERVER_MAX_CUT_DIGESTS", "4194305")],
+            vec![],
+            "TRACKER_SERVER_MAX_CUT_DIGESTS",
+        ),
+        (
+            vec![ORIGIN, ("TRACKER_SERVER_MAX_CUT_DIGESTS", "lots")],
+            vec![],
+            "TRACKER_SERVER_MAX_CUT_DIGESTS",
         ),
     ] {
         let error = parse(&vars, &args).expect_err("bad settings");

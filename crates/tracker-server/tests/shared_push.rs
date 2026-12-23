@@ -11,9 +11,9 @@ use axum::{Router, http::StatusCode};
 use serde_json::{Value, json};
 use support::client::{Client, ORIGIN, app_with, call, code, keyring_stream, post_roster};
 use tracker_proto::{
-    Envelope, RosterAccount, RosterEntry, RosterHash, RosterRecord, StreamId, SyncAccountId,
+    Envelope, RosterEntry, RosterHash, RosterRecord, StreamId, SyncAccountId, manifest_hash,
 };
-use tracker_server::{Config, Quota, RosterQuota, SharingLimits, Storage};
+use tracker_server::{Config, Quota, SharingLimits};
 
 const PROJECT: StreamId = StreamId::from_bytes([200; 32]);
 
@@ -59,19 +59,20 @@ fn seqs(body: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// The owner's project with Bob added at epoch 2 and Carol at epoch 3, so the
-/// owner's membership is epochs 1 to 3, Bob's 2 to 3 and Carol's 3; and a
-/// stranger. A member is added at a later epoch only after a removal, which
-/// this relay refuses, so Carol's entry is stored without the relay's checks.
+/// The owner's project with Bob added at epoch 2, Dave added at epoch 2 and
+/// removed, and Carol added at epoch 3, so the owner's membership is epochs 1
+/// to 3, Bob's 2 to 3, Dave's 2 and Carol's 3; and a stranger.
 struct People {
     app: Router,
     owner: Client,
     bob: Client,
     carol: Client,
+    dave: Client,
     stranger: Client,
     owners: String,
     bobs: String,
     carols: String,
+    daves: String,
     strangers: String,
 }
 
@@ -97,18 +98,30 @@ impl People {
 }
 
 async fn people_with(config: Config) -> People {
-    let (app, storage) = app_with(config).await;
+    let (app, _) = app_with(config).await;
     let owner = Client::new(1, 11);
     let bob = Client::new(2, 21);
     let carol = Client::new(4, 41);
+    let dave = Client::new(5, 51);
     let stranger = Client::new(3, 31);
     let owners = enroll(&app, &owner).await;
     let bobs = enroll(&app, &bob).await;
     let carols = enroll(&app, &carol).await;
+    let daves = enroll(&app, &dave).await;
     let strangers = enroll(&app, &stranger).await;
-    let records: [RosterRecord; 3] = [
+    let records: [RosterRecord; 6] = [
         owner.owner_record(1, 2),
         bob.member_record(2, 2),
+        dave.member_record(5, 2),
+        RosterRecord::Remove {
+            account_id: dave.account_id(),
+            new_epoch: 3,
+        },
+        RosterRecord::Cut {
+            epoch: 2,
+            count: 0,
+            manifest_hash: manifest_hash(owner.account_id(), PROJECT, 2, &[]),
+        },
         carol.member_record(4, 3),
     ];
     let mut entries: Vec<RosterEntry> = Vec::new();
@@ -117,32 +130,8 @@ async fn people_with(config: Config) -> People {
             last.chain_hash().expect("version 1")
         });
         let entry = owner.roster_entry(PROJECT, entries.len() as u64 + 1, prev, record);
-        if let RosterRecord::Member {
-            account_id,
-            account_key,
-            person_id,
-            epoch: 3,
-        } = *record
-        {
-            let added = RosterAccount {
-                account_id,
-                account_key,
-                person_id,
-                epoch: 3,
-                index: entry.index,
-            };
-            let limits = RosterQuota {
-                quota: Quota::UNLIMITED,
-                max_rosters: u32::MAX,
-            };
-            storage
-                .append_roster(&entry, &added, limits)
-                .await
-                .expect("roster append");
-        } else {
-            let (status, body) = post_roster(&app, &owners, &entry, entries.len() as u64).await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-        }
+        let (status, body) = post_roster(&app, &owners, &entry, entries.len() as u64).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
         entries.push(entry);
     }
     People {
@@ -150,10 +139,12 @@ async fn people_with(config: Config) -> People {
         owner,
         bob,
         carol,
+        dave,
         stranger,
         owners,
         bobs,
         carols,
+        daves,
         strangers,
     }
 }
@@ -344,6 +335,7 @@ async fn key_epochs_must_lie_in_the_signers_membership() {
         owner,
         bob,
         carol,
+        dave,
         owners,
         bobs,
         ..
@@ -359,6 +351,11 @@ async fn key_epochs_must_lie_in_the_signers_membership() {
         (bob, 4, false),
         (carol, 2, false),
         (carol, 3, true),
+        // A removed account's range is closed: its envelopes of the closed
+        // epoch are still returned, and none after it is taken.
+        (dave, 1, false),
+        (dave, 2, true),
+        (dave, 3, false),
     ];
     for (op, (signer, epoch, accepted)) in cases.into_iter().enumerate() {
         let envelope = people.envelope(signer, op as u8 + 1, epoch);
@@ -416,9 +413,11 @@ async fn to_a_non_member_a_shared_stream_looks_like_one_that_does_not_exist() {
         app,
         owner,
         bob,
+        dave,
         stranger,
         owners,
         bobs,
+        daves,
         strangers,
         ..
     } = &people;
@@ -443,6 +442,13 @@ async fn to_a_non_member_a_shared_stream_looks_like_one_that_does_not_exist() {
         missing,
         "a stranger, with an envelope of its own device"
     );
+    for envelope in [people.envelope(bob, 1, 3), people.envelope(dave, 2, 2)] {
+        assert_eq!(
+            push(app, daves, &people.shared(), &[envelope]).await,
+            missing,
+            "a removed account"
+        );
+    }
     // A stream of the owner with no roster, and the keyring, to the owner and
     // to a member: the owner-addressed route reaches shared streams only.
     let unshared = StreamId::from_bytes([201; 32]);
@@ -529,10 +535,11 @@ async fn an_unshared_stream_keeps_the_rule_of_the_bearers_own_device() {
 
 #[tokio::test]
 async fn stored_bytes_are_charged_to_the_owner() {
-    // The roster's entries count 173 + 205 + 205 bytes, each op 40.
+    // The roster's entries count 173 bytes for the owner's, 205 for each
+    // addition, 157 for the removal and 165 for the cut; each op 40.
     let people = people_with(Config {
         quota: Quota {
-            max_bytes: 173 + 2 * 205 + 80,
+            max_bytes: 173 + 3 * 205 + 157 + 165 + 80,
             max_ops_per_hour: 100,
         },
         ..Config::new(ORIGIN.parse().expect("origin"))

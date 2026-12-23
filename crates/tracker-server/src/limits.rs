@@ -55,6 +55,10 @@ pub struct SharingLimits {
     /// the members of one project from using up the owner's storage for the
     /// others.
     pub max_project_bytes: u64,
+    /// The most envelope digests that a cut manifest may hold, so the most
+    /// envelopes that one key epoch of a project may hold when a member is
+    /// removed. `Info` reports it.
+    pub max_cut_digests: u64,
 }
 
 impl Default for SharingLimits {
@@ -68,6 +72,8 @@ impl Default for SharingLimits {
             mailbox_posts_per_hour: 600,
             max_invitations: 1000,
             max_project_bytes: 256 * 1024 * 1024,
+            // 8 MiB of digests.
+            max_cut_digests: 256 * 1024,
         }
     }
 }

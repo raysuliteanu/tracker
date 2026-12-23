@@ -8,8 +8,9 @@ use tracker_proto::{
     AccountKey, Action, BundleKey, BundleKeys, BundleSignature, Certificate, Challenge,
     ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey, Envelope, EnvelopeSignature,
     Invitation, InvitationId, InvitationSignature, KemAlg, KemCiphertext, KemPublicKey, KeyBundle,
-    PersonId, RosterAccount, RosterEntry, RosterHash, RosterRecord, RosterSignature, Sequence,
-    StreamId, StreamKind, SyncAccountId, WireOpId,
+    ManifestHash, MembershipRange, PersonId, RosterAccount, RosterCut, RosterEntry, RosterHash,
+    RosterRecord, RosterRemoval, RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId,
+    WireOpId,
 };
 use tracker_server::{
     ChallengeUse, Charge, IssuedChallenge, MailboxQuota, NewAccount, NewSession, Quota, Registered,
@@ -1011,17 +1012,8 @@ pub fn roster_entry(
             epoch,
         }
     };
+    let entry = roster_record_entry(owner, stream, index, &record);
     let index = seq(index);
-    let entry = RosterEntry {
-        v: 1,
-        owner: sharing_id(owner),
-        stream,
-        index,
-        prev: RosterHash::from_bytes([index.get() as u8 - 1; 32]),
-        device: device(owner, owner).device_id,
-        record: record.encode(),
-        sig: RosterSignature::from_bytes([index.get() as u8; 64]),
-    };
     let added = RosterAccount {
         account_id: account.account_id,
         account_key: account.account_key,
@@ -1030,6 +1022,44 @@ pub fn roster_entry(
         index,
     };
     (entry, added)
+}
+
+/// The entry at `index` of `owner`'s roster for `stream` that holds `record`.
+/// Storage checks no signature or hash, so `prev` and `sig` only differ.
+pub fn roster_record_entry(
+    owner: u8,
+    stream: StreamId,
+    index: u64,
+    record: &RosterRecord,
+) -> RosterEntry {
+    RosterEntry {
+        v: 1,
+        owner: sharing_id(owner),
+        stream,
+        index: seq(index),
+        prev: RosterHash::from_bytes([index as u8 - 1; 32]),
+        device: device(owner, owner).device_id,
+        record: record.encode(),
+        sig: RosterSignature::from_bytes([index as u8; 64]),
+    }
+}
+
+/// The record that removes account `removed` from a roster.
+pub fn removal(removed: u8, new_epoch: u32) -> RosterRecord {
+    RosterRecord::Remove {
+        account_id: sharing_id(removed),
+        new_epoch,
+    }
+}
+
+/// The cut of `epoch`, for a manifest of no digests. Storage checks no
+/// manifest.
+pub fn cut(epoch: u32) -> RosterRecord {
+    RosterRecord::Cut {
+        epoch,
+        count: 0,
+        manifest_hash: ManifestHash::from_bytes([epoch as u8; 32]),
+    }
 }
 
 pub const NO_ROSTER_LIMITS: RosterQuota = RosterQuota {
@@ -1042,9 +1072,9 @@ pub const NO_ROSTER_LIMITS: RosterQuota = RosterQuota {
 pub async fn roster(storage: &impl Storage, owner: u8, stream: StreamId, members: &[u8]) {
     let accounts = std::iter::once(owner).chain(members.iter().copied());
     for (at, added) in accounts.enumerate() {
-        let (entry, account) = roster_entry(owner, stream, at as u64 + 1, added, 1);
+        let (entry, _) = roster_entry(owner, stream, at as u64 + 1, added, 1);
         storage
-            .append_roster(&entry, &account, NO_ROSTER_LIMITS)
+            .append_roster(&entry, NO_ROSTER_LIMITS)
             .await
             .expect("roster append");
     }
@@ -1064,15 +1094,11 @@ pub async fn a_roster_is_appended_in_order_and_read_back(storage: &impl Storage)
     let (second, member) = roster_entry(1, stream, 2, 2, 3);
 
     assert_eq!(
-        storage
-            .append_roster(&first, &owner, NO_ROSTER_LIMITS)
-            .await,
+        storage.append_roster(&first, NO_ROSTER_LIMITS).await,
         Ok(first.clone())
     );
     assert_eq!(
-        storage
-            .append_roster(&second, &member, NO_ROSTER_LIMITS)
-            .await,
+        storage.append_roster(&second, NO_ROSTER_LIMITS).await,
         Ok(second.clone())
     );
 
@@ -1140,40 +1166,32 @@ pub async fn a_roster_is_appended_in_order_and_read_back(storage: &impl Storage)
 pub async fn a_roster_append_checks_the_head(storage: &impl Storage) {
     create(storage, &sharing_account(1)).await.expect("create");
     let stream = project(1);
-    let (second, member) = roster_entry(1, stream, 2, 2, 1);
+    let (second, _) = roster_entry(1, stream, 2, 2, 1);
     assert_eq!(
-        storage
-            .append_roster(&second, &member, NO_ROSTER_LIMITS)
-            .await,
+        storage.append_roster(&second, NO_ROSTER_LIMITS).await,
         Err(StorageError::HeadChanged),
         "entry 2 before entry 1"
     );
-    let (first, owner) = roster_entry(1, stream, 1, 1, 1);
+    let (first, _) = roster_entry(1, stream, 1, 1, 1);
     storage
-        .append_roster(&first, &owner, NO_ROSTER_LIMITS)
+        .append_roster(&first, NO_ROSTER_LIMITS)
         .await
         .expect("entry 1");
 
     assert_eq!(
-        storage
-            .append_roster(&first, &owner, NO_ROSTER_LIMITS)
-            .await,
+        storage.append_roster(&first, NO_ROSTER_LIMITS).await,
         Ok(first.clone()),
         "the same entry again"
     );
-    let (other_first, other_owner) = roster_entry(1, stream, 1, 1, 2);
+    let (other_first, _) = roster_entry(1, stream, 1, 1, 2);
     assert_eq!(
-        storage
-            .append_roster(&other_first, &other_owner, NO_ROSTER_LIMITS)
-            .await,
+        storage.append_roster(&other_first, NO_ROSTER_LIMITS).await,
         Err(StorageError::HeadChanged),
         "another entry 1"
     );
-    let (third, account) = roster_entry(1, stream, 3, 3, 1);
+    let (third, _) = roster_entry(1, stream, 3, 3, 1);
     assert_eq!(
-        storage
-            .append_roster(&third, &account, NO_ROSTER_LIMITS)
-            .await,
+        storage.append_roster(&third, NO_ROSTER_LIMITS).await,
         Err(StorageError::HeadChanged),
         "a gap"
     );
@@ -1183,11 +1201,9 @@ pub async fn a_roster_append_checks_the_head(storage: &impl Storage) {
         .expect("read")
         .expect("roster");
     assert_eq!((page.head, page.entries), (seq(1), vec![first]));
-    let (orphan, orphan_owner) = roster_entry(9, stream, 1, 9, 1);
+    let (orphan, _) = roster_entry(9, stream, 1, 9, 1);
     assert_eq!(
-        storage
-            .append_roster(&orphan, &orphan_owner, NO_ROSTER_LIMITS)
-            .await,
+        storage.append_roster(&orphan, NO_ROSTER_LIMITS).await,
         Err(StorageError::NotFound),
         "the owner must exist"
     );
@@ -1196,12 +1212,12 @@ pub async fn a_roster_append_checks_the_head(storage: &impl Storage) {
 pub async fn concurrent_roster_appends_keep_one(storage: &impl Storage) {
     create(storage, &sharing_account(1)).await.expect("create");
     let stream = project(1);
-    let (ours, our_owner) = roster_entry(1, stream, 1, 1, 1);
-    let (theirs, their_owner) = roster_entry(1, stream, 1, 1, 2);
+    let (ours, _) = roster_entry(1, stream, 1, 1, 1);
+    let (theirs, _) = roster_entry(1, stream, 1, 1, 2);
 
     let (a, b) = tokio::join!(
-        storage.append_roster(&ours, &our_owner, NO_ROSTER_LIMITS),
-        storage.append_roster(&theirs, &their_owner, NO_ROSTER_LIMITS)
+        storage.append_roster(&ours, NO_ROSTER_LIMITS),
+        storage.append_roster(&theirs, NO_ROSTER_LIMITS)
     );
 
     let winner = match (a, b) {
@@ -1259,23 +1275,21 @@ pub async fn roster_entries_count_against_the_owner_and_rosters_are_capped(stora
         },
         max_rosters: 1,
     };
-    let (first, owner) = roster_entry(1, project(1), 1, 1, 1);
-    let (second, member) = roster_entry(1, project(1), 2, 2, 1);
-    let (third, other) = roster_entry(1, project(1), 3, 3, 1);
+    let (first, _) = roster_entry(1, project(1), 1, 1, 1);
+    let (second, _) = roster_entry(1, project(1), 2, 2, 1);
+    let (third, _) = roster_entry(1, project(1), 3, 3, 1);
     storage
-        .append_roster(&first, &owner, limits)
+        .append_roster(&first, limits)
         .await
         .expect("entry 1");
-    let (elsewhere, elsewhere_owner) = roster_entry(1, project(2), 1, 1, 1);
+    let (elsewhere, _) = roster_entry(1, project(2), 1, 1, 1);
     assert_eq!(
-        storage
-            .append_roster(&elsewhere, &elsewhere_owner, limits)
-            .await,
+        storage.append_roster(&elsewhere, limits).await,
         Err(StorageError::QuotaExceeded),
         "a second roster"
     );
     storage
-        .append_roster(&second, &member, limits)
+        .append_roster(&second, limits)
         .await
         .expect("an existing roster grows past the cap on rosters");
     storage
@@ -1290,7 +1304,7 @@ pub async fn roster_entries_count_against_the_owner_and_rosters_are_capped(stora
         .await
         .expect("40 bytes fit beside the roster");
     assert_eq!(
-        storage.append_roster(&third, &other, limits).await,
+        storage.append_roster(&third, limits).await,
         Err(StorageError::QuotaExceeded),
         "the owner's bytes are used"
     );
@@ -1711,6 +1725,235 @@ pub async fn roster_devices_are_found_among_the_rosters_accounts(storage: &impl 
     assert_eq!(found(project(2), 1).await, [], "no roster");
 }
 
+pub async fn a_removal_closes_a_membership_until_the_account_is_added_again(
+    storage: &impl Storage,
+) {
+    for n in 1..=4 {
+        create(storage, &sharing_account(n)).await.expect("create");
+    }
+    let stream = project(1);
+    roster(storage, 1, stream, &[2, 3]).await;
+    let append = |index: u64, record: RosterRecord| async move {
+        let entry = roster_record_entry(1, stream, index, &record);
+        storage.append_roster(&entry, NO_ROSTER_LIMITS).await
+    };
+    let chain = || async {
+        storage
+            .roster(&sharing_id(1), &stream)
+            .await
+            .expect("read")
+            .expect("roster")
+    };
+    let current = |account: u8| async move {
+        storage
+            .is_current_member(&sharing_id(1), &stream, &sharing_id(account))
+            .await
+            .expect("query")
+    };
+    let listed = |account: u8| async move {
+        storage
+            .roster_lists(&sharing_id(1), &stream, &sharing_id(account))
+            .await
+            .expect("query")
+    };
+    let co_members = |a: u8, b: u8| async move {
+        storage
+            .are_co_members(&sharing_id(a), &sharing_id(b))
+            .await
+            .expect("query")
+    };
+
+    let removed = append(4, removal(2, 2)).await.expect("removal");
+    let roster = chain().await;
+    assert_eq!(roster.head(), seq(4));
+    assert_eq!(roster.head_hash(), removed.chain_hash().expect("version 1"));
+    assert_eq!(roster.epoch(), 2);
+    assert_eq!(
+        roster.removals(),
+        [RosterRemoval {
+            account_id: sharing_id(2),
+            new_epoch: 2,
+            index: seq(4),
+        }]
+    );
+    assert!(!roster.is_current_member(&sharing_id(2)));
+    assert_eq!(roster.uncut_epoch(), Some(1));
+    for (account, is_current, is_listed) in [
+        (1, true, true),
+        (2, false, true),
+        (3, true, true),
+        (4, false, false),
+    ] {
+        assert_eq!(current(account).await, is_current, "account {account}");
+        assert_eq!(listed(account).await, is_listed, "account {account}");
+    }
+    // A current member reaches the devices of every account the roster has
+    // listed; a removed one reaches no one's.
+    for (a, b, expected) in [
+        (3, 2, true),
+        (1, 2, true),
+        (2, 3, false),
+        (2, 1, false),
+        (1, 3, true),
+    ] {
+        assert_eq!(co_members(a, b).await, expected, "{a} and {b}");
+    }
+    assert_eq!(
+        storage
+            .roster_devices(&sharing_id(1), &stream, &device(2, 2).device_id)
+            .await
+            .map(|devices| devices.len()),
+        Ok(1),
+        "a removed account's device still verifies what it signed"
+    );
+
+    append(5, cut(1)).await.expect("cut");
+    let roster = chain().await;
+    assert_eq!(roster.uncut_epoch(), None);
+    assert_eq!(
+        roster.cuts(),
+        [RosterCut {
+            epoch: 1,
+            count: 0,
+            manifest_hash: ManifestHash::from_bytes([1; 32]),
+            index: seq(5),
+        }]
+    );
+
+    // The same account key and person ID as before.
+    let (_, again) = roster_entry(1, stream, 6, 2, 2);
+    append(
+        6,
+        RosterRecord::Member {
+            account_id: again.account_id,
+            account_key: again.account_key,
+            person_id: again.person_id,
+            epoch: 2,
+        },
+    )
+    .await
+    .expect("added again");
+    let roster = chain().await;
+    assert_eq!(roster.accounts().len(), 4, "listed once for each entry");
+    assert_eq!(
+        roster.membership(&sharing_id(2)),
+        [
+            MembershipRange {
+                first: 1,
+                last: Some(1)
+            },
+            MembershipRange {
+                first: 2,
+                last: None
+            },
+        ]
+    );
+    assert!(current(2).await);
+    assert!(co_members(2, 3).await);
+}
+
+pub async fn a_removal_deletes_the_invitations_waiting_for_the_removed_account(
+    storage: &impl Storage,
+) {
+    for n in 1..=3 {
+        create(storage, &sharing_account(n)).await.expect("create");
+    }
+    roster(storage, 1, project(1), &[2, 3]).await;
+    let sent = |to: u8, stream: StreamId, id: u8| Invitation {
+        from: sharing_id(1),
+        to: sharing_id(to),
+        ..invitation(1, to, stream, id, 40)
+    };
+    for invitation in [
+        sent(2, project(1), 1),
+        sent(3, project(1), 2),
+        sent(2, project(2), 3),
+    ] {
+        storage
+            .post_invitation(&invitation, NO_MAILBOX_LIMITS)
+            .await
+            .expect("post");
+    }
+    let held = |account: u8| async move {
+        storage
+            .mailbox(&sharing_id(account), None, 100)
+            .await
+            .expect("mailbox")
+            .iter()
+            .map(|invitation| invitation.id.as_bytes()[0])
+            .collect::<Vec<_>>()
+    };
+
+    storage
+        .append_roster(
+            &roster_record_entry(1, project(1), 4, &removal(2, 2)),
+            NO_ROSTER_LIMITS,
+        )
+        .await
+        .expect("removal");
+
+    assert_eq!(
+        held(2).await,
+        [3],
+        "only the removed account's, for the project"
+    );
+    assert_eq!(held(3).await, [2]);
+    // Entries 1 to 3 count 173 + 2 * 205 bytes, the removal 157, and each
+    // invitation left 1273: the deleted one's bytes were released.
+    let stored = 173 + 2 * 205 + 157 + 2 * invitation_bytes(40);
+    let limits = MailboxQuota {
+        quota: Quota {
+            max_bytes: stored + invitation_bytes(40),
+            max_ops_per_hour: 100,
+        },
+        max_invitations: 100,
+    };
+    storage
+        .post_invitation(&sent(3, project(3), 4), limits)
+        .await
+        .expect("the released bytes are free");
+}
+
+/// The state that [`a_migrated_roster_keeps_its_members`] checks after the
+/// schema is taken back to before removal and upgraded again.
+pub async fn a_roster_from_before_removal(storage: &impl Storage) {
+    for n in 1..=3 {
+        create(storage, &sharing_account(n)).await.expect("create");
+    }
+    roster(storage, 1, project(1), &[2, 3]).await;
+}
+
+pub async fn a_migrated_roster_keeps_its_members(storage: &impl Storage) {
+    for account in 1..=3 {
+        assert_eq!(
+            storage
+                .is_current_member(&sharing_id(1), &project(1), &sharing_id(account))
+                .await,
+            Ok(true),
+            "account {account}"
+        );
+    }
+    storage
+        .append_roster(
+            &roster_record_entry(1, project(1), 4, &removal(2, 2)),
+            NO_ROSTER_LIMITS,
+        )
+        .await
+        .expect("removal");
+    assert_eq!(
+        storage
+            .is_current_member(&sharing_id(1), &project(1), &sharing_id(2))
+            .await,
+        Ok(false)
+    );
+    let roster = storage
+        .roster(&sharing_id(1), &project(1))
+        .await
+        .expect("read")
+        .expect("roster");
+    assert_eq!((roster.head(), roster.epoch()), (seq(4), 2));
+}
+
 /// A charge to `pusher` with no account limits, for a stream that may hold at
 /// most `max` bytes.
 pub fn limited_to(pusher: u8, max: u64) -> Charge {
@@ -1862,6 +2105,8 @@ macro_rules! storage_suite {
             a_shared_append_charges_bytes_to_the_owner_and_ops_to_the_pusher,
             a_shared_streams_bytes_are_limited,
             roster_devices_are_found_among_the_rosters_accounts,
+            a_removal_closes_a_membership_until_the_account_is_added_again,
+            a_removal_deletes_the_invitations_waiting_for_the_removed_account,
         );
     };
     ($fresh:expr; $($case:ident,)*) => {$(

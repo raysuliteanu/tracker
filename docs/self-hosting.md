@@ -121,6 +121,7 @@ The command prints the code once; the relay stores only its digest.
 | `TRACKER_SERVER_INVITE_REQUIRED` | `1` to require an invite code to create an account. | `0` |
 | `TRACKER_SERVER_MAX_OP_BYTES` | The largest encrypted change the relay accepts, from 65536 to 1048576. Raise it only if a device reports changes too large to send, which can happen for tasks created before Tracker limited field sizes. Never lower it once changes are stored. | `65536` |
 | `TRACKER_SERVER_MAX_PROJECT_BYTES` | The most ciphertext one shared project may hold, from 1048576 to just below the 1 GiB account quota. Its bytes also count against the owner's quota; this limit keeps the members of one project from using up the owner's storage for the others. | `268435456` |
+| `TRACKER_SERVER_MAX_CUT_DIGESTS` | The most changes that one key epoch of a shared project may hold when its owner removes a member, from 1024 to 4194304. The relay keeps a list of 32 bytes per change of the closed epoch, counted against the owner's quota; the relay reports the limit, and an owner's device refuses a removal that would exceed it. Never lower it below a list the relay already holds. | `262144` |
 | `TRACKER_SERVER_LOG` | Log filter, such as `info` or `debug`. | `info` |
 | `TRACKER_SERVER_LOG_FORMAT` | `text`, or `json` for a log collector. | `text` |
 | `TRACKER_SERVER_LOG_DETAIL` | `short`, or `full` to keep whole account and device IDs and client addresses during an investigation (see Logs). | `short` |
@@ -163,7 +164,7 @@ wait on their device.
 
 **What you can see.** The relay stores each shared project's roster in clear,
 signed by its owner: the account ID, account public key and person ID of the
-owner and every member, and when each was added. It also stores each account's
+owner and every member, when each was added, and when one was removed. It also stores each account's
 key bundle (its public encryption key and person ID), invitations waiting in
 mailboxes with their sender, recipient, project stream and size, and, for each
 change, the device that signed it. So your database shows which accounts share
@@ -172,6 +173,11 @@ keys: nothing in the database ties one to a person, but network addresses in
 full-detail logs could. You cannot see task content, project names, people's
 names, or what an invitation holds. Log lines record sharing decisions with
 shortened IDs, and no line names both an owner and a member.
+
+**Removing a member.** When an owner removes a member, the relay records it
+in the roster and from then on answers the removed account as if it had never
+been on the project, except that it can still read the roster, so its devices
+learn of the removal. Invitations waiting for it in that project are deleted.
 
 **Backups and restores.** Restoring an older backup loses what came after it,
 and devices tell their people to run `tracker sync repair`. For a shared

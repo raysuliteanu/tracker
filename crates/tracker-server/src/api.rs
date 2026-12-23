@@ -23,7 +23,7 @@ use tracker_proto::{
     Account, AccountKey, Action, AuthProof, Challenge, ChallengeRequest, ChallengeResponse,
     CreateAccount, Device, DeviceId, DeviceKey, DeviceList, DeviceRecord, ErrorCode, Info,
     InvalidRosterEntry, InvalidRosterRecord, Invitation, InvitationId, JoinDevice, KeyBundle,
-    Mailbox, Origin, Pull, Push, PushResult, RosterChain, RosterChange, RosterEntry, RosterPull,
+    Mailbox, MembershipRange, Origin, Pull, Push, PushResult, RosterChain, RosterEntry, RosterPull,
     RosterPush, RosterRecord, RosterSignature, RosterSigners, Sequence, Session, SessionRequest,
     SessionToken, StreamId, StreamList, SyncAccountId, VERSION, WireOpId, device_certificate_frame,
     from_json,
@@ -80,6 +80,10 @@ pub struct Config {
     /// `Config::new` leaves it off, so that a relay embedded in tests behaves
     /// as one from before sharing unless a test turns it on.
     pub sharing: bool,
+    /// Whether `Info` reports, beside sharing, that the relay enforces the
+    /// removal of members. The relay enforces it either way; `Config::new`
+    /// leaves it off, so that a test can embed a relay from before removal.
+    pub removal: bool,
     /// How much personal metadata the logs keep.
     pub log_detail: crate::LogDetail,
     /// Proxies whose `X-Forwarded-For` header names the client. Trust no
@@ -107,6 +111,7 @@ impl Config {
             },
             sharing_limits: SharingLimits::default(),
             sharing: false,
+            removal: false,
             trusted_proxies: Vec::new(),
         }
     }
@@ -544,6 +549,7 @@ fn invalid_cursor() -> ApiError {
 
 pub(crate) async fn info<S: Storage>(State(state): State<AppState<S>>) -> Json<Info> {
     let config = &state.config;
+    let removal = config.sharing && config.removal;
     Json(Info {
         versions: vec![VERSION],
         invite_required: config.invite_required,
@@ -551,8 +557,8 @@ pub(crate) async fn info<S: Storage>(State(state): State<AppState<S>>) -> Json<I
         max_batch_envelopes: config.max_batch_envelopes,
         max_batch_bytes: config.max_batch_bytes,
         sharing: config.sharing,
-        removal: false,
-        max_cut_digests: None,
+        removal,
+        max_cut_digests: removal.then_some(config.sharing_limits.max_cut_digests),
     })
 }
 
@@ -605,8 +611,9 @@ pub(crate) async fn pull<S: Storage>(
 }
 
 /// A member's pull of a shared project stream, addressed by its owner: as the
-/// owner's own pull, for a bearer that the stream's roster lists. To anyone
-/// else the stream looks exactly like one that does not exist.
+/// owner's own pull, for a bearer that is a current member. To anyone else,
+/// a removed member included, the stream looks exactly like one that does
+/// not exist.
 pub(crate) async fn shared_pull<S: Storage>(
     State(state): State<AppState<S>>,
     headers: HeaderMap,
@@ -620,18 +627,22 @@ pub(crate) async fn shared_pull<S: Storage>(
     pull_stream(&state, &owner, &stream, query).await
 }
 
-/// Refuses a bearer that `owner`'s roster for `stream` does not list, exactly
-/// as if neither the roster nor the stream existed.
+/// Refuses a bearer that is not a current member of `owner`'s project
+/// `stream`, exactly as if neither the roster nor the stream existed.
 async fn on_roster<S: Storage>(
     state: &AppState<S>,
     owner: &SyncAccountId,
     stream: &StreamId,
     bearer: &SyncAccountId,
 ) -> Result<(), ApiError> {
-    if state.storage.roster_lists(owner, stream, bearer).await? {
+    if state
+        .storage
+        .is_current_member(owner, stream, bearer)
+        .await?
+    {
         return Ok(());
     }
-    crate::logging::record_reason("no roster for the stream lists the bearer");
+    crate::logging::record_reason("no roster for the stream lists the bearer as a member");
     Err(not_found())
 }
 
@@ -716,8 +727,8 @@ pub(crate) async fn push<S: Storage>(
 
 /// A push to a shared project stream, addressed by its owner
 /// (docs/sync-wire-protocol.md, "Shared project streams"). To a bearer that
-/// the stream's roster does not list, the stream looks exactly like one that
-/// does not exist.
+/// is not a current member, the stream looks exactly like one that does not
+/// exist.
 pub(crate) async fn shared_push<S: Storage>(
     State(state): State<AppState<S>>,
     headers: HeaderMap,
@@ -732,9 +743,9 @@ pub(crate) async fn shared_push<S: Storage>(
         .storage
         .roster(&owner, &stream)
         .await?
-        .filter(|roster| roster.account(&bearer).is_some());
+        .filter(|roster| roster.is_current_member(&bearer));
     let Some(roster) = roster else {
-        crate::logging::record_reason("no roster for the stream lists the bearer");
+        crate::logging::record_reason("no roster for the stream lists the bearer as a member");
         return Err(not_found());
     };
     push_shared(&state, &bearer, &roster, push).await.map(Json)
@@ -830,12 +841,16 @@ async fn push_own<S: Storage>(
     Ok(PushResult { entries })
 }
 
-/// A push to a shared project stream by `bearer`, an account that `roster`
-/// lists, through either route. In place of "matching signer and bearer
-/// device": each envelope is signed by an enrolled device of some account on
-/// the roster, at a key epoch within that account's membership and not above
-/// the roster epoch. So a member can return another member's envelope
-/// unchanged, which repair needs.
+/// A push to a shared project stream by `bearer`, a current member, through
+/// either route. In place of "matching signer and bearer device": each
+/// envelope is signed by an enrolled device of some account that the roster
+/// has listed, at a key epoch within one of that account's membership ranges
+/// and not above the roster epoch. So a member can return another member's
+/// envelope unchanged, a removed one's included, which repair needs.
+///
+/// A closed epoch takes any envelope that lies in its signer's range: the
+/// relay does not yet hold cut manifests to restrict it to the ones its cut
+/// lists.
 async fn push_shared<S: Storage>(
     state: &AppState<S>,
     bearer: &SyncAccountId,
@@ -848,8 +863,8 @@ async fn push_shared<S: Storage>(
         return Err(invalid_request());
     }
     // The enrolled devices with each ID among the roster's accounts, with
-    // the lowest key epoch of each one's account: 1 for the owner.
-    let mut signers: std::collections::HashMap<DeviceId, Vec<(DeviceKey, u32)>> =
+    // the membership of each one's account.
+    let mut signers: std::collections::HashMap<DeviceId, Vec<(DeviceKey, Vec<MembershipRange>)>> =
         std::collections::HashMap::new();
     for (index, envelope) in push.envelopes.iter().enumerate() {
         if envelope.stream != stream {
@@ -865,21 +880,14 @@ async fn push_shared<S: Storage>(
                 .roster_devices(&owner, &stream, &envelope.device)
                 .await?
                 .into_iter()
-                .filter_map(|(account, device)| {
-                    let first = if account == owner {
-                        1
-                    } else {
-                        roster.account(&account)?.epoch
-                    };
-                    Some((device.device_key, first))
-                })
+                .map(|(account, device)| (device.device_key, roster.membership(&account)))
                 .collect();
             slot.insert(devices);
         }
         let frame = header.signature_frame(&envelope.ciphertext);
         // If several accounts have a device that verifies, the widest of
         // their ranges applies; clients decide the signer.
-        let first_epoch = signers
+        let mut verifying = signers
             .get(&envelope.device)
             .into_iter()
             .flatten()
@@ -890,15 +898,17 @@ async fn push_shared<S: Storage>(
                     })
                     .is_ok()
             })
-            .map(|&(_, first)| first)
-            .min();
-        let Some(first_epoch) = first_epoch else {
+            .peekable();
+        if verifying.peek().is_none() {
             crate::logging::record_reason(
                 "envelope is not signed by an enrolled device of an account on the roster",
             );
             return Err(invalid_envelope().at(index));
-        };
-        if envelope.key_epoch < first_epoch || envelope.key_epoch > roster.epoch() {
+        }
+        let in_range = verifying
+            .flat_map(|(_, membership)| membership)
+            .any(|range| range.contains(envelope.key_epoch));
+        if !in_range || envelope.key_epoch > roster.epoch() {
             crate::logging::record_reason(
                 "envelope key epoch is outside its signer's membership or above the roster epoch",
             );
@@ -1174,8 +1184,9 @@ pub(crate) struct RosterQuery {
     limit: Option<u32>,
 }
 
-/// A roster's entries after a cursor, for a bearer that it lists
-/// (docs/sync-wire-protocol.md, "Roster").
+/// A roster's entries after a cursor, for a bearer that it has ever listed,
+/// so that a removed member's device can verify its own removal
+/// (docs/sync-wire-protocol.md, "Roster" and "Access after a removal").
 pub(crate) async fn roster_pull<S: Storage>(
     State(state): State<AppState<S>>,
     headers: HeaderMap,
@@ -1185,7 +1196,10 @@ pub(crate) async fn roster_pull<S: Storage>(
     let (bearer, _) = authenticate(&state, &headers).await?;
     let owner: SyncAccountId = owner.parse().map_err(|_| invalid_request())?;
     let stream: StreamId = stream.parse().map_err(|_| invalid_request())?;
-    on_roster(&state, &owner, &stream, &bearer).await?;
+    if !state.storage.roster_lists(&owner, &stream, &bearer).await? {
+        crate::logging::record_reason("no roster for the stream lists the bearer");
+        return Err(not_found());
+    }
     let Query(query) = query.map_err(|_| invalid_request())?;
     let after: Sequence = query
         .after
@@ -1270,15 +1284,19 @@ fn invalid_roster_entry(error: InvalidRosterEntry) -> ApiError {
         InvalidRosterEntry::DuplicateAccount => "roster entry adds an account already on it",
         InvalidRosterEntry::DuplicatePerson => "roster entry adds a person ID already on it",
         InvalidRosterEntry::WrongEpoch => "roster entry epoch is not the roster epoch",
-        // The rules of removal. This relay refuses even a valid removal as
-        // unsupported, below, since it does not enforce removal yet.
-        InvalidRosterEntry::IdentityChanged
-        | InvalidRosterEntry::RemovesOwner
-        | InvalidRosterEntry::NotCurrentMember
-        | InvalidRosterEntry::WrongNewEpoch
-        | InvalidRosterEntry::CutMissing
-        | InvalidRosterEntry::NotClosed
-        | InvalidRosterEntry::CutRepeated => "roster entry breaks a rule of removal",
+        InvalidRosterEntry::IdentityChanged => {
+            "roster entry adds a removed account again with another key or person ID"
+        }
+        InvalidRosterEntry::RemovesOwner => "roster entry removes the owner",
+        InvalidRosterEntry::NotCurrentMember => {
+            "roster entry removes an account that is not a current member"
+        }
+        InvalidRosterEntry::WrongNewEpoch => {
+            "roster removal's new epoch is not the roster epoch + 1"
+        }
+        InvalidRosterEntry::CutMissing => "roster entry is not the cut that a closed epoch needs",
+        InvalidRosterEntry::NotClosed => "roster cut names an epoch that no removal closed",
+        InvalidRosterEntry::CutRepeated => "roster cut names an epoch that already has one",
     };
     crate::logging::record_reason(reason);
     if error.is_unknown_type() || matches!(error, InvalidRosterEntry::Version(_)) {
@@ -1338,8 +1356,9 @@ async fn append_roster_entry<S: Storage>(
         .await
         .map_err(|error| refuse(error.into()))?
         .is_some_and(|stored| stored == entry);
-    // The owner and the accounts on the roster may append. So may the account
-    // that the entry adds, but only with an entry that proves itself, so that
+    // The owner and the accounts the roster has listed, removed ones
+    // included, may append: an entry proves itself. So may the account that
+    // the entry adds, but only with an entry that proves itself, so that
     // no one else learns whether the roster exists.
     let adds_bearer = matches!(
         entry.record(),
@@ -1381,25 +1400,15 @@ async fn append_roster_entry<S: Storage>(
             None,
         )));
     }
-    let added = match verdict.map_err(|error| refuse(invalid_roster_entry(error)))? {
-        RosterChange::Added(added) => added,
-        // This relay does not enforce removal yet, so it refuses a removal or
-        // a cut as it refused an unknown record type.
-        RosterChange::Removed(_) | RosterChange::Cut(_) => {
-            crate::logging::record_reason("roster record of a type this relay does not support");
-            return Err(refuse(ApiError(
-                StatusCode::BAD_REQUEST,
-                ErrorCode::UnsupportedVersion,
-                None,
-            )));
-        }
-    };
+    // The roster rules of a removal and a cut are the chain's. A cut is
+    // taken on those alone: the relay holds no manifest to check it against.
+    verdict.map_err(|error| refuse(invalid_roster_entry(error)))?;
     let limits = RosterQuota {
         quota: state.config.quota,
         max_rosters: state.config.sharing_limits.max_rosters,
     };
     let appended = storage
-        .append_roster(&entry, &added, limits)
+        .append_roster(&entry, limits)
         .await
         .map_err(|error| {
             refuse(refused(
@@ -1500,12 +1509,14 @@ async fn deliver<S: Storage>(
         "invitation signature does not verify",
     )
     .map_err(|_| invalid_request())?;
-    // To a sender whose roster does not list the recipient, the recipient's
-    // mailbox looks exactly like one that does not exist.
-    const OUT_OF_SCOPE: &str = "no roster of the bearer for the stream lists the recipient";
+    // To a sender whose roster does not list the recipient as a current
+    // member, the recipient's mailbox looks exactly like one that does not
+    // exist.
+    const OUT_OF_SCOPE: &str =
+        "no roster of the bearer for the stream lists the recipient as a member";
     if !state
         .storage
-        .roster_lists(bearer, &invitation.stream, &recipient)
+        .is_current_member(bearer, &invitation.stream, &recipient)
         .await?
     {
         crate::logging::record_reason(OUT_OF_SCOPE);

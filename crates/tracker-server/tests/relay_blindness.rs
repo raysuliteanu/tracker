@@ -505,6 +505,7 @@ const SCHEMA: &[(&str, &[&str])] = &[
             "idx",
             "owner_id",
             "person_id",
+            "removed_idx",
             "stream_id",
         ],
     ),

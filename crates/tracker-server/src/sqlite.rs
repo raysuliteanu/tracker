@@ -10,8 +10,8 @@ use std::{
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, Device, DeviceId, DeviceKey,
-    Entry, Envelope, EnvelopeSignature, Invitation, InvitationId, KeyBundle, RosterAccount,
-    RosterChain, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
+    Entry, Envelope, EnvelopeSignature, Invitation, InvitationId, KeyBundle, RosterChain,
+    RosterChange, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
@@ -19,9 +19,9 @@ use crate::storage::{
     Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage, Usage,
     action_from, action_name, backend, charge_append, charge_bytes, check_stream_bytes,
     check_unique_op_ids, count_from_db, fixed, from_db, invitation_bytes, kind_from, new_bytes,
-    plan_append, plan_bundle_put, recharge_bytes, resumed_roster, roster_entry_bytes,
-    stored_bundle, stored_invitation, stored_roster_account, stored_roster_entry, time_to_db,
-    to_db,
+    plan_append, plan_bundle_put, recharge_bytes, resumed_roster, roster_change,
+    roster_entry_bytes, roster_epoch, stored_bundle, stored_invitation, stored_roster_entry,
+    time_to_db, to_db,
 };
 
 /// Applied in order, by `PRAGMA user_version`, and never edited once released.
@@ -167,6 +167,12 @@ UPDATE streams SET stored_bytes = (
     SELECT COALESCE(SUM(length(e.ciphertext)), 0) FROM entries e
     WHERE e.account_id = streams.account_id AND e.stream_id = streams.stream_id
 );
+"#,
+    // A member's removal: the index of the entry that removed it since it was
+    // last added, or NULL while it is a current member. `epoch` and `idx` stay
+    // those of the entry that first added it.
+    r#"
+ALTER TABLE roster_members ADD COLUMN removed_idx INTEGER;
 "#,
 ];
 
@@ -933,7 +939,8 @@ impl Storage for SqliteStorage {
                     "SELECT EXISTS (
                         SELECT 1 FROM roster_members a JOIN roster_members b
                             ON b.owner_id = a.owner_id AND b.stream_id = a.stream_id
-                        WHERE a.account_id = ?1 AND b.account_id = ?2
+                        WHERE a.account_id = ?1 AND a.removed_idx IS NULL
+                            AND b.account_id = ?2
                      )",
                     params![account.as_bytes(), other.as_bytes()],
                     |row| row.get(0),
@@ -1032,13 +1039,34 @@ impl Storage for SqliteStorage {
         .await
     }
 
+    async fn is_current_member(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        account: &SyncAccountId,
+    ) -> Result<bool, StorageError> {
+        let (owner, stream, account) = (*owner, *stream, *account);
+        self.run(move |connection| {
+            connection
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM roster_members
+                        WHERE owner_id = ?1 AND stream_id = ?2 AND account_id = ?3
+                            AND removed_idx IS NULL)",
+                    params![owner.as_bytes(), stream.as_bytes(), account.as_bytes()],
+                    |row| row.get(0),
+                )
+                .map_err(backend)
+        })
+        .await
+    }
+
     async fn append_roster(
         &self,
         entry: &RosterEntry,
-        added: &RosterAccount,
         limits: RosterQuota,
     ) -> Result<RosterEntry, StorageError> {
-        let (entry, added) = (entry.clone(), *added);
+        let entry = entry.clone();
+        let change = roster_change(entry.owner, &entry)?;
         let head_hash = entry.chain_hash().map_err(backend)?;
         self.run(move |connection| {
             // The write lock orders appends, and the cap on rosters, across
@@ -1080,8 +1108,24 @@ impl Storage for SqliteStorage {
             if head == 0 && count_from_db(rosters) >= u64::from(limits.max_rosters) {
                 return Err(StorageError::QuotaExceeded);
             }
-            let stored_bytes = charge_bytes(
+            // The invitation that the owner left a removed account for the
+            // project, deleted below. (When the relay stores key updates,
+            // those for the account and project go with it.)
+            let withdrawn = match change {
+                RosterChange::Removed(removal) => invitation_where(
+                    &transaction,
+                    "sender_id = ?1 AND stream_id = ?2 AND recipient_id = ?3",
+                    params![
+                        owner.as_bytes(),
+                        stream.as_bytes(),
+                        removal.account_id.as_bytes()
+                    ],
+                )?,
+                _ => None,
+            };
+            let stored_bytes = recharge_bytes(
                 count_from_db(stored_bytes),
+                withdrawn.as_ref().map_or(0, invitation_bytes),
                 roster_entry_bytes(&entry),
                 limits.quota,
             )?;
@@ -1104,7 +1148,7 @@ impl Storage for SqliteStorage {
                         stream.as_bytes(),
                         to_db(entry.index),
                         head_hash.as_bytes(),
-                        added.epoch,
+                        roster_epoch(&change),
                     ],
                 )
                 .map_err(backend)?;
@@ -1125,22 +1169,56 @@ impl Storage for SqliteStorage {
                     ],
                 )
                 .map_err(backend)?;
-            transaction
-                .execute(
-                    "INSERT INTO roster_members
-                        (owner_id, stream_id, account_id, account_key, person_id, epoch, idx)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        owner.as_bytes(),
-                        stream.as_bytes(),
-                        added.account_id.as_bytes(),
-                        added.account_key.as_bytes(),
-                        added.person_id.as_bytes(),
-                        added.epoch,
-                        to_db(added.index),
-                    ],
-                )
-                .map_err(backend)?;
+            match change {
+                RosterChange::Added(added) => {
+                    // An account added again after a removal keeps its row.
+                    transaction
+                        .execute(
+                            "INSERT INTO roster_members
+                                (owner_id, stream_id, account_id, account_key, person_id, epoch,
+                                 idx)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                             ON CONFLICT (owner_id, stream_id, account_id) DO UPDATE SET
+                                removed_idx = NULL",
+                            params![
+                                owner.as_bytes(),
+                                stream.as_bytes(),
+                                added.account_id.as_bytes(),
+                                added.account_key.as_bytes(),
+                                added.person_id.as_bytes(),
+                                added.epoch,
+                                to_db(added.index),
+                            ],
+                        )
+                        .map_err(backend)?;
+                }
+                RosterChange::Removed(removal) => {
+                    transaction
+                        .execute(
+                            "UPDATE roster_members SET removed_idx = ?4
+                             WHERE owner_id = ?1 AND stream_id = ?2 AND account_id = ?3",
+                            params![
+                                owner.as_bytes(),
+                                stream.as_bytes(),
+                                removal.account_id.as_bytes(),
+                                to_db(removal.index),
+                            ],
+                        )
+                        .map_err(backend)?;
+                    transaction
+                        .execute(
+                            "DELETE FROM invitations
+                             WHERE sender_id = ?1 AND stream_id = ?2 AND recipient_id = ?3",
+                            params![
+                                owner.as_bytes(),
+                                stream.as_bytes(),
+                                removal.account_id.as_bytes(),
+                            ],
+                        )
+                        .map_err(backend)?;
+                }
+                RosterChange::Cut(_) => {}
+            }
             transaction.commit().map_err(backend)?;
             Ok(entry)
         })
@@ -1462,25 +1540,18 @@ fn roster_from(
     };
     let mut statement = connection
         .prepare(
-            "SELECT epoch, idx, account_id, account_key, person_id FROM roster_members
-             WHERE owner_id = ?1 AND stream_id = ?2 ORDER BY idx",
+            "SELECT v, idx, prev, device, record, sig FROM roster_entries
+             WHERE owner_id = ?1 AND stream_id = ?2 AND idx <= ?3 ORDER BY idx",
         )
         .map_err(backend)?;
-    let accounts = statement
-        .query_map(params![owner.as_bytes(), stream.as_bytes()], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                [row.get(2)?, row.get(3)?, row.get(4)?],
-            ))
+    let entries = statement
+        .query_map(params![owner.as_bytes(), stream.as_bytes(), head], |row| {
+            Ok(roster_entry_from(row, *owner, *stream))
         })
         .map_err(backend)?
-        .map(|row| {
-            let (epoch, index, columns) = row.map_err(backend)?;
-            stored_roster_account(epoch, index, columns)
-        })
+        .map(|row| row.map_err(backend)?)
         .collect::<Result<Vec<_>, _>>()?;
-    resumed_roster(*owner, *stream, head, head_hash, accounts).map(Some)
+    resumed_roster(*owner, *stream, head, head_hash, &entries).map(Some)
 }
 
 fn roster_entry_at(

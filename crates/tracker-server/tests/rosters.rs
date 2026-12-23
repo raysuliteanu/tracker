@@ -13,7 +13,7 @@ use support::client::{
     share,
 };
 use tracker_proto::{
-    RosterEntry, RosterHash, RosterRecord, RosterRecordBytes, Sequence, StreamId, SyncAccountId,
+    RosterEntry, RosterHash, RosterRecordBytes, Sequence, StreamId, SyncAccountId,
 };
 use tracker_server::{Config, Quota, SharingLimits};
 
@@ -427,12 +427,6 @@ async fn each_broken_rule_is_refused_and_nothing_is_stored() {
     unknown.record = RosterRecordBytes::try_from(vec![5, 1, 2, 3]).expect("record");
     owner.sign_roster(&mut unknown);
     cases.push(("an unknown record type", unknown, UNSUPPORTED));
-    // This relay does not enforce removal, so it refuses a valid one.
-    let removal = RosterRecord::Remove {
-        account_id: member.account_id(),
-        new_epoch: 2,
-    };
-    cases.push(("a removal", next(&owner, &entries, &removal), UNSUPPORTED));
     let mut other_version = valid.clone();
     other_version.v = 2;
     cases.push(("another version", other_version, UNSUPPORTED));

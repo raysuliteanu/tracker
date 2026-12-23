@@ -8,9 +8,9 @@ use thiserror::Error;
 use tracker_proto::{
     AccountKey, BundleKeys, BundleSignature, Certificate, Challenge, ChallengeRequest, Ciphertext,
     Device, DeviceId, DeviceKey, Entry, Envelope, Invitation, InvitationId, InvitationSignature,
-    KemAlg, KemCiphertext, KeyBundle, PersonId, RosterAccount, RosterChain, RosterEntry,
-    RosterHash, RosterRecordBytes, RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId,
-    WireOpId,
+    KemAlg, KemCiphertext, KeyBundle, PersonId, RosterAccount, RosterChain, RosterChange,
+    RosterCut, RosterEntry, RosterHash, RosterRecord, RosterRecordBytes, RosterRemoval,
+    RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
 };
 
 /// An account with its first device and empty keyring, created together.
@@ -302,9 +302,10 @@ pub trait Storage: Send + Sync {
         max_devices: u32,
     ) -> impl Future<Output = Result<Registered, StorageError>> + Send;
 
-    /// Whether one roster lists both accounts, counting its owner, in either
-    /// direction. The device routes of another account are open to
-    /// co-members only.
+    /// Whether `account` is a current member of a roster, counting its owner,
+    /// that has ever listed `other`. The device routes of another account are
+    /// open to such co-members only, so a current member reaches the devices
+    /// of a removed one, and a removed account reaches no one's.
     fn are_co_members(
         &self,
         account: &SyncAccountId,
@@ -337,8 +338,8 @@ pub trait Storage: Send + Sync {
         index: Sequence,
     ) -> impl Future<Output = Result<Option<RosterEntry>, StorageError>> + Send;
 
-    /// Whether `owner`'s roster for `stream` lists `account`; the owner is
-    /// listed once the roster exists.
+    /// Whether `owner`'s roster for `stream` has ever listed `account`,
+    /// removed or not; the owner is listed once the roster exists.
     fn roster_lists(
         &self,
         owner: &SyncAccountId,
@@ -346,17 +347,30 @@ pub trait Storage: Send + Sync {
         account: &SyncAccountId,
     ) -> impl Future<Output = Result<bool, StorageError>> + Send;
 
+    /// Whether `owner`'s roster for `stream` lists `account` as a current
+    /// member: listed, and not removed since it was last added. The owner
+    /// always is, once the roster exists.
+    fn is_current_member(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        account: &SyncAccountId,
+    ) -> impl Future<Output = Result<bool, StorageError>> + Send;
+
     /// Appends `entry`, which the caller has verified against the roster at
-    /// head `entry.index - 1`, with the account it adds, and returns the entry
-    /// stored at its index. In one transaction: an entry byte-identical to
-    /// the stored one at its index changes nothing; otherwise the head must
-    /// still be `entry.index - 1` (`HeadChanged`). The entry's bytes are
-    /// charged to the owner's stored bytes, and entry 1 creates a roster only
-    /// within `limits.max_rosters` (`QuotaExceeded` for either).
+    /// head `entry.index - 1`, and returns the entry stored at its index. In
+    /// one transaction: an entry byte-identical to the stored one at its
+    /// index changes nothing; otherwise the head must still be
+    /// `entry.index - 1` (`HeadChanged`). The entry's bytes are charged to the
+    /// owner's stored bytes, and entry 1 creates a roster only within
+    /// `limits.max_rosters` (`QuotaExceeded` for either).
+    ///
+    /// An entry that removes an account closes its membership, and deletes
+    /// the invitation that the owner left it for the project, releasing its
+    /// bytes from the owner's.
     fn append_roster(
         &self,
         entry: &RosterEntry,
-        added: &RosterAccount,
         limits: RosterQuota,
     ) -> impl Future<Output = Result<RosterEntry, StorageError>> + Send;
 
@@ -483,38 +497,87 @@ pub(crate) fn stored_roster_entry(
     })
 }
 
-/// A roster account from its stored columns: epoch, index, account ID,
-/// account key and person ID.
-pub(crate) fn stored_roster_account(
-    epoch: i64,
-    index: i64,
-    columns: [Vec<u8>; 3],
-) -> Result<RosterAccount, StorageError> {
-    let [account, key, person] = columns;
-    Ok(RosterAccount {
-        account_id: SyncAccountId::from_bytes(fixed(account)?),
-        account_key: AccountKey::from_bytes(fixed(key)?),
-        person_id: PersonId::from_bytes(fixed(person)?),
-        epoch: u32::try_from(epoch).map_err(backend)?,
-        index: from_db(index)?,
+/// What a stored roster entry changed. The relay verified it before storing
+/// it, so a record it cannot read is a backend fault.
+pub(crate) fn roster_change(
+    owner: SyncAccountId,
+    entry: &RosterEntry,
+) -> Result<RosterChange, StorageError> {
+    let index = entry.index;
+    Ok(match entry.record().map_err(backend)? {
+        RosterRecord::Owner {
+            account_key,
+            person_id,
+            epoch,
+        } => RosterChange::Added(RosterAccount {
+            account_id: owner,
+            account_key,
+            person_id,
+            epoch,
+            index,
+        }),
+        RosterRecord::Member {
+            account_id,
+            account_key,
+            person_id,
+            epoch,
+        } => RosterChange::Added(RosterAccount {
+            account_id,
+            account_key,
+            person_id,
+            epoch,
+            index,
+        }),
+        RosterRecord::Remove {
+            account_id,
+            new_epoch,
+        } => RosterChange::Removed(RosterRemoval {
+            account_id,
+            new_epoch,
+            index,
+        }),
+        RosterRecord::Cut {
+            epoch,
+            count,
+            manifest_hash,
+        } => RosterChange::Cut(RosterCut {
+            epoch,
+            count,
+            manifest_hash,
+            index,
+        }),
     })
 }
 
-/// The stored state of a roster, resumed; inconsistent state is a backend
-/// fault.
+/// The epoch that a change names toward the stored roster epoch, which is
+/// the highest one named: 0 for a cut, which names none.
+pub(crate) fn roster_epoch(change: &RosterChange) -> u32 {
+    match change {
+        RosterChange::Added(added) => added.epoch,
+        RosterChange::Removed(removal) => removal.new_epoch,
+        RosterChange::Cut(_) => 0,
+    }
+}
+
+/// The stored state of a roster, resumed from its head and its entries in
+/// index order; inconsistent state is a backend fault.
 pub(crate) fn resumed_roster(
     owner: SyncAccountId,
     stream: StreamId,
     head: i64,
     head_hash: Vec<u8>,
-    accounts: Vec<RosterAccount>,
+    entries: &[RosterEntry],
 ) -> Result<RosterChain, StorageError> {
-    RosterChain::resume(
+    let changes = entries
+        .iter()
+        .map(|entry| roster_change(owner, entry))
+        .collect::<Result<_, _>>()?;
+    RosterChain::resume_changes(
         owner,
         stream,
         from_db(head)?,
         RosterHash::from_bytes(fixed(head_hash)?),
-        accounts,
+        changes,
     )
     .ok_or_else(|| backend("stored roster is inconsistent"))
 }

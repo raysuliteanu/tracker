@@ -162,16 +162,16 @@ async fn two_instances_append_one_roster_entry_at_each_index() {
     let stream = project(1);
 
     for index in 1..=10 {
-        let (ours, our_account) = support::roster_entry(1, stream, index, index as u8, 1);
-        let (theirs, their_account) = support::roster_entry(1, stream, index, index as u8, 2);
-        let append = |storage: SqliteStorage, entry, account| async move {
+        let (ours, _) = support::roster_entry(1, stream, index, index as u8, 1);
+        let (theirs, _) = support::roster_entry(1, stream, index, index as u8, 2);
+        let append = |storage: SqliteStorage, entry| async move {
             storage
-                .append_roster(&entry, &account, support::NO_ROSTER_LIMITS)
+                .append_roster(&entry, support::NO_ROSTER_LIMITS)
                 .await
         };
         let (a, b) = tokio::join!(
-            tokio::spawn(append(first.clone(), ours, our_account)),
-            tokio::spawn(append(second.clone(), theirs, their_account))
+            tokio::spawn(append(first.clone(), ours)),
+            tokio::spawn(append(second.clone(), theirs))
         );
         match (a.expect("task"), b.expect("task")) {
             (Ok(_), Err(StorageError::HeadChanged)) | (Err(StorageError::HeadChanged), Ok(_)) => {}
@@ -206,6 +206,7 @@ async fn a_migrated_stream_counts_the_bytes_it_held() {
         .expect("connect")
         .execute_batch(
             "ALTER TABLE streams DROP COLUMN stored_bytes;
+             ALTER TABLE roster_members DROP COLUMN removed_idx;
              PRAGMA user_version = 6;",
         )
         .expect("downgrade");
@@ -238,6 +239,26 @@ async fn a_migrated_stream_counts_the_bytes_it_held() {
         )
         .await
         .expect("120 bytes fit");
+}
+
+#[tokio::test]
+async fn a_migrated_roster_keeps_its_members() {
+    let directory = tempfile::tempdir().expect("temp directory");
+    let path = directory.path().join("relay.sqlite3");
+    let storage = SqliteStorage::open(&path).await.expect("open");
+    support::a_roster_from_before_removal(&storage).await;
+    drop(storage);
+    // Back to the schema before the relay stored removals.
+    rusqlite::Connection::open(&path)
+        .expect("connect")
+        .execute_batch(
+            "ALTER TABLE roster_members DROP COLUMN removed_idx;
+             PRAGMA user_version = 7;",
+        )
+        .expect("downgrade");
+
+    let storage = SqliteStorage::open(&path).await.expect("migrate");
+    support::a_migrated_roster_keeps_its_members(&storage).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
