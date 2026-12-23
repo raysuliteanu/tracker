@@ -1,6 +1,16 @@
 # Sharing, Phase 2: removing a member
 
-**Status:** approved by the owner on 2026-12-22, with the decisions in section 10. Nothing here is built. Tracked as TRK-228.
+**Status:** approved by the owner on 2026-12-22, with the decisions in section 10. Built as Phase 2a (TRK-276 to TRK-284; tests and documents in TRK-285, TRK-286 and TRK-288); removing a device (section 9) is a separate design, not built. Tracked as TRK-228.
+
+**As built.** The specifications are authoritative: [encryption](sync-encryption.md#removing-a-member), [wire protocol](sync-wire-protocol.md#removing-a-member). Where the built behaviour differs from the text below:
+
+- **Keyring record `08`, "removal begun".** Before making the new epoch's key, the owner's device appends a keyring record naming the account the key is withheld from. Step 2 below does not have it. Without it, a removal interrupted after the key updates could be continued by another device of the owner as a removal of someone else at the same epoch; the key may already have reached every member, so that person would hold the key of the epoch after their own removal. The first `08` for an epoch decides, and a key for the next epoch with no `08` before it is never used.
+- **The cut lists a manifest** of the closed epoch's envelopes, not a sequence number (the change of 2026-12-22 noted below, [ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md)).
+- **Until the cut, envelopes of the closed epoch wait;** they are not accepted as section 5.2 says. The stream stalls at the first one, reported as a removal in progress.
+- **Key updates have their own routes** on the relay, apart from the mailbox, as section 5.8 says and section 5.3 does not.
+- **Steps 6 and 7 are one step,** written in one local transaction after the stream is pulled again, by any device of the owner. Two devices may write it at once, which is harmless.
+- **Repair's order follows what the relay accepts.** Roster entries go back in order, the owner's device putting each cut's manifest just before its cut. A removal record with no cut goes back only after the kept envelopes of the epoch it closes, and the owner's repair then finishes the removal. A member may return such a record and then waits for the owner. A removed member's repair restores nothing and does not fail.
+- **No container scenarios with a removal yet** (section 8); they are TRK-285.
 
 **Changed on 2026-12-22 while writing the specifications, and accepted by the owner on 2026-12-23 (TRK-270):** the cut no longer names a stream sequence number. It lists the old epoch's envelopes in a manifest, because sequence numbers change when a relay is restored and repaired ([ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md)). Sections 4, 5.1, 5.2, 5.4, 5.5, 5.7, 5.8 and 6 below are updated to match. The specifications' sections on removing a member are authoritative for the details: [encryption](sync-encryption.md#removing-a-member), [wire protocol](sync-wire-protocol.md#removing-a-member).
 

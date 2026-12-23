@@ -44,7 +44,7 @@ String encoding avoids loss on clients whose JSON numbers are IEEE doubles.
 | `SessionRequest` | `challenge` (32), `proof` (64) |
 | `Account` | `account_id` (32), `keyring_stream` (32) |
 | `Session` | `token` (32), `expires_in` |
-| `Info` | `versions` (array of integers), `invite_required` (boolean), `max_ciphertext_bytes`, `max_batch_envelopes`, `max_batch_bytes` (integers) |
+| `Info` | `versions` (array of integers), `invite_required` (boolean), `max_ciphertext_bytes`, `max_batch_envelopes`, `max_batch_bytes` (integers); [sharing](#objects) adds `sharing`, and [removal](#objects-for-removal) adds `removal` and `max_cut_digests` |
 | `Stream` | `id` (32), `head`, `head_op` (32, or `null` when `head` is `"0"`), `kind` (`keyring` or `project`) |
 | `StreamList` | `streams` (array of `Stream`), `next_after` (32 or `null`) |
 | `Push` | `envelopes` (nonempty array of `Envelope`; exactly one for a keyring push), `if_head` (required only for a keyring push, forbidden otherwise) |
@@ -374,8 +374,9 @@ at its index, return it and change nothing. Otherwise require `entry.owner` and
 `entry.stream` to equal the path; the stream not to be the owner's keyring
 stream; `index == head + 1`; `prev` to be the hash of the stored head entry, or
 zero at index 1; a valid signature by an enrolled device of `owner`; a known
-record type that meets the conditions in the encryption specification, including
-no repeated account or person ID and a non-decreasing epoch; and `if_head` equal
+record type that meets the conditions in the encryption specification
+([roster](sync-encryption.md#roster), and for `03` and `04`
+[roster records](sync-encryption.md#roster-records)); and `if_head` equal
 to the current head, else `409 head_changed`. An unknown record type is
 `400 unsupported_version`, as is a version other than 1; every other failure
 is `400 invalid_request`. Check `if_head` before the entry's own index, so that
@@ -384,7 +385,7 @@ membership and the roster epoch that the relay derives from it.
 
 An entry proves itself, since an owner's device signed it and it names its place
 in the chain. So the bearer need not be the owner: any account that the roster
-lists, or that the entry adds, may append the next entry. An account that is
+lists or has listed, or that the entry adds, may append the next entry. An account that is
 not yet listed is in scope only when its entry verifies or equals the stored
 one; otherwise it is answered as for a missing roster. This lets a member
 return entries that a restored relay has lost, and keeps an owner's device with
@@ -400,14 +401,15 @@ A project with a roster is shared. For a push to it, through either the owner's
 own route or the owner-addressed one, in place of "matching signer and bearer
 device":
 
-- the bearer's account is a member;
-- for each envelope, `device` names an enrolled device, of some member account,
-  whose key verifies the signature. The relay tries the enrolled devices with
-  that ID among the member accounts;
-- `key_epoch` is not below the epoch of that account's roster entry, or 1 for
-  the owner, and not above the roster epoch, else `403 invalid_envelope`. If
-  several member accounts have such a device, the widest of their ranges
-  applies; clients decide the signer.
+- the bearer's account is a current member;
+- for each envelope, `device` names an enrolled device, of some account the
+  roster has listed, whose key verifies the signature. The relay tries the
+  enrolled devices with that ID among those accounts;
+- `key_epoch` lies within one of that account's membership ranges and is not
+  above the roster epoch, else `403 invalid_envelope`. If several accounts
+  have such a device, their ranges together apply; clients decide the signer.
+  An epoch that a removal closed takes only what its cut lists
+  ([epoch checks on a push](#epoch-checks-on-a-push)).
 
 So a member can return another member's envelope unchanged, which repair needs,
 and nobody can upload an envelope that no member's device signed. All other push
@@ -492,13 +494,13 @@ the store holds a shared project; the message names the projects.
 
 ### Removing a member
 
-Status: **accepted 2026-12-23, and not built.**
+Status: **accepted 2026-12-23, and built.**
 It adds objects and routes for Phase 2a of sharing. The
 [encryption specification](sync-encryption.md#removing-a-member) has the byte
 frames and the client's checks, and
 [ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md) the
-reason for the cut manifest. Until it is built, the sections above
-stand unchanged; where this one differs from them, it says so.
+reason for the cut manifest. Where this section changes an earlier one, it
+says so, and the earlier one points here.
 
 #### Objects for removal
 
@@ -528,8 +530,10 @@ means current member, except where this section says otherwise.
 | `POST /v1/accounts/{account}/key-updates` | `KeyUpdate` → `200 KeyUpdate` | Bearer of `from`, which owns a roster for `stream` that lists `account` as a current member |
 | `GET /v1/key-updates?after=ID&limit=N` | → `200 KeyUpdates`, ordered by decoded `id` | Bearer; own key updates |
 | `DELETE /v1/key-updates/{id}` | → `200 {}` | Bearer; own key updates |
-| `PUT /v1/accounts/{owner}/streams/{id}/cuts/{epoch}` | `CutManifest` → `200 {}` | Bearer of `owner`; or of a current member, when the roster holds the `04` for `epoch` |
-| `GET /v1/accounts/{owner}/streams/{id}/cuts/{epoch}?after=N&limit=N` | → `200 CutPage` | Bearer of a current member |
+| `PUT /v1/accounts/{owner}/streams/{id}/cuts/{epoch}` | `CutManifest` → `200 {}` | Bearer of `owner`; or of a current member, when the roster holds the `04` for `epoch`. To a current member before then, `404 not_found` |
+| `GET /v1/accounts/{owner}/streams/{id}/cuts/{epoch}?after=N&limit=N` | Required `after` (a count, `0` initially), optional `limit` (1 to 16384, default 16384) → `200 CutPage` | Bearer of a current member |
+
+`{epoch}` is a positive decimal number.
 
 Changes to the existing routes:
 
@@ -540,9 +544,10 @@ Changes to the existing routes:
   repair by any holder of the chain keeps working.
 - **Stream, mailbox and manifests.** A removed account is answered as a
   non-member: `404 not_found`.
-- **Devices of other accounts.** The bearer must be a current member of a
-  roster that has ever listed the account in the path. A new member can then
-  verify what a removed member wrote before the removal.
+- **Devices of other accounts.** For a lookup and for a registration, the
+  bearer must be a current member of a roster that has ever listed the account
+  in the path. A new member can then verify what a removed member wrote
+  before the removal, and repair can return it.
 
 #### Roster checks for removal
 
@@ -554,10 +559,14 @@ On `POST`, in addition to the checks above:
   account's membership, raises the roster epoch, and deletes the invitations
   and key updates it holds for that account and stream.
 - A `04` names the roster epoch − 1. A manifest must be stored for that epoch
-  whose count and hash equal the record's. Every envelope of that epoch that
-  the stream holds must be in it; if one is not, answer `409 head_changed`,
-  and the owner's device pulls and builds the manifest again.
-- A `02` follows the changed conditions in the encryption specification.
+  whose count and hash equal the record's, and every envelope of that epoch
+  that the stream holds must be in it. If no manifest is stored, if its count
+  or hash differs, or if the stream holds an envelope it lacks, answer
+  `409 head_changed`: the owner's device puts the manifest, or pulls and
+  builds it again. The relay checks this in the transaction that appends the
+  `04`, so no push or manifest put falls between.
+- A `02` follows the conditions in the encryption specification, which let a
+  removed account be added again.
 
 #### Cut manifests
 
@@ -565,9 +574,21 @@ A manifest is stored under `(owner, stream, epoch)`. Before the roster holds
 the `04` for that epoch, only the owner may put one, and a later put replaces
 it. Once the `04` is stored, the manifest is immutable; a put must then equal
 the record's count and hash, which lets any current member return a manifest
-that a restored relay lost. The relay checks the order, the absence of repeats
-and the size limit. A manifest counts against the owner's stored bytes. `GET`
-returns the digests in order, `after` being the number already received.
+that a restored relay lost. After the `04`, a put of the same manifest answers
+`200` and changes nothing, and one that differs is `409 identity_conflict`.
+The relay bounds the body before parsing. A manifest whose digests are out of
+order or repeated, or whose `owner`, `stream` or `epoch` is not the path's, is
+`400 invalid_request`; one with more than `max_cut_digests` digests is
+`413 too_large`. A manifest counts against the owner's stored bytes.
+
+A relay that lost both a cut and its manifest takes them back only from the
+owner: a member's put needs the `04`, and the `04` needs the manifest. So the
+owner repairs first, as for a lost roster.
+
+`GET` returns the digests in order, `after` being the number already received.
+It serves a stored manifest to current members even before its `04` is
+stored. An `after` above the manifest's count is `409 invalid_cursor`; an
+epoch with no stored manifest is `404 not_found`.
 
 #### Epoch checks on a push
 
@@ -578,45 +599,78 @@ The epoch check on a push becomes, for each envelope with key epoch `e`:
 | `e` is the roster epoch | Accepted if `e` lies in a membership range of an account that has an enrolled device with that ID whose key verifies the signature; the widest range applies, as before |
 | `e` is closed, and its cut is stored | Accepted only if the envelope's digest is in the manifest and `e` lies in such a range. This is how repair returns history |
 | `e` is closed, and its cut is not stored | `403 invalid_envelope` |
+| `e` is below the epoch of record `01` | Accepted if `e` lies in such a range: it is from before sharing and needs no cut |
 | `e` is above the roster epoch | `403 invalid_envelope`, as before |
 
 The bearer must be a current member in every case. So after a removal record
 the old epoch takes nothing new, and after its cut it takes only what the cut
 lists.
 
+These checks come before the check for an envelope already stored under the
+op ID. So between the removal record and the cut, sending again an envelope
+of the closed epoch that the relay already holds is `403 invalid_envelope`;
+after the cut, the same push succeeds, since the manifest lists it. If the
+roster changes while a push is being stored, the relay checks the push again
+against the new roster; if it keeps changing, the answer is `503 unavailable`,
+which the client retries.
+
 #### Key updates
 
 On `POST`: `to` equals the path account; `from` is the bearer's account and
-`device` its device; `from` owns a roster for `stream` that lists `to` as a
-current member; `epoch` is not above the roster epoch + 1; the signature
-verifies; sizes are within limits. The relay keeps at most one key update for
-each `(from, stream, to, epoch)`: a new one replaces the old. Posting the
-stored one again returns it. Key updates count against the sender's stored
-bytes. `DELETE` of an unknown `id` succeeds.
+`device` its device; the signature verifies; `from` owns a roster for `stream`
+that lists `to` as a current member, else `404 not_found`; `epoch` is not
+above the roster epoch + 1; sizes are within limits. The other failures are
+`400 invalid_request`. The relay keeps at most one key update for each
+`(from, stream, to, epoch)`: a new one replaces the old. Posting the stored
+one again returns it; an `id` that another of the recipient's key updates
+holds is `409 identity_conflict`. Key updates count against the sender's
+stored bytes, and a sender has a limit on the key updates waiting for their
+recipients (`403 quota_exceeded`). `DELETE` of an unknown `id` succeeds.
 
 An owner's device posts a member's key update for an epoch again, sealing it
 anew if another device of the owner sealed the stored one, until it has
 verified an envelope at that epoch or a later one signed by that member's
-account.
+account, or until its verified roster no longer lists that member as a
+current member. A `404` does not end it: the verified roster still lists the
+member, so the relay has lost their account or roster entry
+([Removing](sync-encryption.md#removing)).
 
 #### Repair with removals
 
-Repair with shared projects gains these steps:
+Repair with shared projects follows what the relay accepts, in this order:
 
-- After a roster is restored (step 1), any current member that holds a
+- **Removed member.** A device whose verified roster removed its account
+  restores nothing of the project. It reports the project as removed, and
+  does not count it as skipped, so it alone does not make repair exit
+  non-zero.
+- **Roster entries** go back in order (step 1). Before each `04`, the owner's
+  device puts the manifest it verified for that cut, since the relay takes a
+  `04` only with its manifest stored and only the owner may put one before
+  the `04`. A member's device whose `04` the relay refuses waits for the
+  owner's repair.
+- **A trailing removal.** A `03` with no cut after it, as when the owner's
+  device stopped between steps 4 and 5 of removing, goes back only after the
+  device has pushed its kept envelopes of the epoch the `03` closes: from that
+  record until the cut, the relay takes none of them. The owner's repair then
+  finishes the removal, making the cut from what the relay holds. A member's
+  device may return that `03` too, and then reports that the project waits
+  for its owner's repair.
+- **Manifests.** Once the roster is back, any current member that holds a
   verified manifest the relay lacks puts it, before pushing envelopes.
-- Envelopes of a closed epoch are pushed like the others (step 2). The relay
-  takes those its manifest lists. One it refuses is reported and stays on the
-  device.
-- The owner's repair posts key updates again, as above, with pending
-  invitations.
-- A removed member's repair restores nothing of the project and reports it as
-  removed.
+- **Envelopes** of a closed epoch are pushed like the others (step 2). The
+  relay takes those its manifest lists. One it refuses is reported and stays
+  on the device.
+- **Key updates.** The owner's repair posts its saved key updates again, as
+  above, with pending invitations. One the relay answers with `404` is kept,
+  and its recipient is reported as waiting for their own repair.
 
 #### Limits and tests
 
-Bound a key update and a manifest before parsing. Limit key update posts and
-manifest puts per account.
+Bound a key update and a manifest before parsing: this relay reads at most
+8 KiB of a key update, and a manifest body large enough for `max_cut_digests`
+digests. Limit key update posts and manifest puts per account, and the number
+of key updates waiting per sender; the defaults are in
+[self-hosting](self-hosting.md#settings).
 
 Add to the acceptance tests: every new route called by the owner, a current
 member, a removed member, a non-member and without a bearer; `Info` without

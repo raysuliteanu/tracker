@@ -10,9 +10,8 @@ task titles.
 - **Technical terms** say what the thing is and why Tracker uses it, and link
   to the primary source.
 - "Not" lists words to avoid for that meaning.
-- Entries marked *(sharing)* came with sharing, milestone M4. Phase 1 of
-  sharing is built; removing members (Phase 2) is built in the sync engine,
-  with no command yet.
+- Entries marked *(sharing)* came with sharing, milestone M4. Sharing and
+  removing a member (`tracker share remove`) are built.
 
 The [bibliography](#bibliography) collects the sources.
 
@@ -54,7 +53,8 @@ stream. In code: table `sync_streams`.
 after a removal: it signs the hash of the epoch's **cut manifest**, the sorted
 digests of every envelope the project stream held at that epoch, so devices
 reject any envelope of the epoch that it does not list. In code: `RosterCut`,
-`CutManifest` in `tracker-proto`. See
+`CutManifest` in `tracker-proto`; tables `sync_roster_cuts` and
+`sync_cut_digests`. See
 [ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md) and the
 [encryption specification](sync-encryption.md#the-cut-manifest).
 
@@ -109,18 +109,23 @@ keep the bundles a device verified. See
 [encryption specification](sync-encryption.md#account-encryption-key-and-key-bundle).
 
 **Key epoch.** The number of a project's content key, from 1. A new epoch means
-a new key; old epochs stay readable. In code: `key_epoch` in `Envelope`.
+a new key; old epochs stay readable. In a shared project, the **roster epoch**
+is the latest, and an epoch is **closed** once a removal has raised the
+roster epoch above it. In code: `key_epoch` in `Envelope`.
 
 **Key update** *(sharing)*. The sealed message in which an owner gives a
 current member the content key of a new key epoch, after a removal. Built like
-an invitation, with its own labels. In code: `KeyUpdate` in `tracker-proto`.
-Not: invitation. See
+an invitation, with its own labels, and left on the relay apart from the
+mailbox. In code: `KeyUpdate` in `tracker-proto`, `SealedKeyUpdate` in
+`tracker-crypto`; table
+`sync_outgoing_key_updates` on the owner's devices. Not: invitation. See
 [encryption specification](sync-encryption.md#key-updates).
 
 **Keyring.** An account's encrypted stream of records that its devices share:
 project keys, the person and Inbox, and with sharing the account's encryption
-key seed and the projects shared with it. In code: `KeyringRecord` in
-`tracker-crypto`; table `sync_keyring`.
+key seed, the projects shared with it, and the removals it has begun. In
+code: `KeyringRecord` and `SharingRecord` in `tracker-crypto`; table
+`sync_keyring`.
 
 **Kept envelope** *(sharing)*. The exact envelope of an op in a shared
 project, which a device keeps after pulling or pushing it, since its signature
@@ -133,7 +138,7 @@ project shared with them, on all of their devices. It revokes nothing: the
 member stays on the roster and keeps the keys. In code: keyring record type
 `06`; `SyncEngine::leave` and `SyncEngine::rejoin`. See
 [sharing design §6.7](2026-12-21-sharing-design.md#67-people-names-and-assignment).
-Not: remove (Phase 2, by the owner).
+Not: remove (by the owner).
 
 **Mailbox** *(sharing)*. A per-account queue on the relay where owners leave
 invitations. In code: tables `sync_outgoing_invitations` and
@@ -212,10 +217,18 @@ invitation is the same. The owner's `member.remove` op then shows the person
 again ends it. The removed member's own devices mark the project removed,
 stop syncing it and keep its data. A change that a device sealed at the
 closed epoch, and that the cut does not list, is **sealed again** at the new
-epoch under the same opaque op ID. In code: `SyncEngine::remove_member`, op
-kind `member.remove`, table `sync_outgoing_removals`. There is no command
-yet. Not: leave, revoke, kick. See
-[encryption specification](sync-encryption.md#removing-a-member).
+epoch under the same opaque op ID. The command is `tracker share remove`. In
+code: `SyncEngine::remove_member`, op kind `member.remove`, tables
+`sync_outgoing_removals` and `sync_roster_removals`. Not: leave, revoke, kick.
+See [encryption specification](sync-encryption.md#removing-a-member).
+
+**Removal begun** *(sharing)*. The owner's keyring record (type `08`) that
+says whom the content key of a project's next key epoch is withheld from,
+written before that key is made. The first one for an epoch decides: until
+that removal is finished, no device of the owner removes anyone else at that
+epoch, since the key may already have reached every other member. In code:
+`SharingRecord::RemovalBegun` in `tracker-crypto`. See
+[encryption specification](sync-encryption.md#removing).
 
 **Repair.** `tracker sync repair`: restore a relay's data from a device's local
 history, or move to another relay. See

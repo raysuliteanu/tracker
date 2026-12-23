@@ -25,7 +25,7 @@ needs real machines, a reboot, or a person's judgement.
 | --- | --- |
 | [1. One person, one device](#part-1-one-person-one-device) | Done. Repeat the upgrade steps for each new build |
 | [2. One person, a second device](#part-2-one-person-a-second-device) | Done in M2: both devices sync, and `just sync-compare kidoni` passes. Dogfooding continues (TRK-56) |
-| [3. Two people sharing a project](#part-3-two-people-sharing-a-project) | To do (TRK-227) |
+| [3. Two people sharing a project](#part-3-two-people-sharing-a-project) | To do (TRK-227); removal, [3.7](#37-removing-by-hand), to do too |
 
 Write down anything confusing, slow or wrong as you go.
 [Recording results](#recording-results) turns it into tasks.
@@ -199,14 +199,16 @@ so its own store, keys and daemon, with no `TRACKER_HOME` to remember. Account 1
 keeps its two devices, so the owner's side is tested on two devices and the
 member's on one.
 
-Two things to know first. A member cannot be removed in this version: the
-second account stays on the project's roster. And the order matters: the relay
+Two things to know first. Removing a member is built (TRK-276 to TRK-284), and
+[3.7](#37-removing-by-hand) tries it on a scratch project, so that the second
+account can stay on the `tracker` project. And the order matters: the relay
 first, then every device, then share.
 
 ### 3.1 Upgrade everything
 
 1. The relay: "Upgrading the relay" in [2.1](#21-the-relay-on-the-mac). Then
-   `curl https://relay.internal/v1/info` must show `"sharing":true`.
+   `curl https://relay.internal/v1/info` must show `"sharing":true`, and for
+   [3.7](#37-removing-by-hand) `"removal":true`.
 2. The Mac: [Part 1](#part-1-one-person-one-device), backup included.
 3. `ray@kidoni`: [2.2](#22-install-or-upgrade-on-kidoni).
 4. From the Mac: `tracker sync now` on both, then `just sync-compare kidoni`.
@@ -293,6 +295,116 @@ does not see account 2.
 
 Watch for the same problems as in 2.5, and for any change one side never sees.
 
+### 3.7 Removing, by hand
+
+On a scratch project, so that dana stays on `tracker`. All three stores must
+run a build with removal; an older one stops syncing the project after the
+first removal. Below, "Dana" is the name dana set, and `<dana's code>` and
+`<the Mac's code>` are the share codes from 3.3 and 3.4.
+
+**Set up**, on the Mac:
+
+```sh
+tracker project add Scratch --key SCR
+tracker share invite scratch <dana's code>
+```
+
+As dana: `tracker share accept <n> --from <the Mac's code>`. Then on the Mac,
+after `tracker sync now`, give dana work:
+
+```sh
+tracker add "Open task for Dana" --project scratch --for Dana
+tracker add "Done task for Dana" --project scratch --for Dana
+tracker done <the second task>
+tracker sync now
+```
+
+As dana, `tracker sync now` and `tracker list --project scratch` shows both.
+Make one change as dana and sync it, so the closed epoch holds a member's
+change.
+
+**Remove a member**, on the Mac:
+
+```sh
+tracker share remove scratch Dana
+#   Removed Dana from Scratch (SCR).
+#   Dana keeps what they already received, and can read nothing written from now on.
+#   1 open task that was assigned to Dana is now unassigned.
+#   Sent the project's new key to 0 people.
+#   Everyone in the project must upgrade Tracker on all of their devices: ...
+tracker share members scratch      # Dana: removed
+tracker activity <the open task>   # the unassigning, by Ray
+```
+
+Check:
+
+- On `ray@kidoni`, after `tracker sync now`: `share members scratch` shows
+  Dana removed, and the open task is unassigned; the done task still names
+  Dana.
+- As dana, `tracker sync now`, then any command: one warning,
+  `you were removed from Scratch by Ray; its tasks stay on this device and no
+  longer sync`. The next command does not repeat it. `tracker project list`
+  marks Scratch `[removed]`; `tracker list --project scratch` still shows its
+  tasks; `tracker next` leaves them out.
+- As dana, change a Scratch task and `tracker sync now`: the change stays on
+  dana's device, and nothing of it reaches the Mac.
+- On the Mac, add a Scratch task and sync: dana never sees it.
+- `tracker assign <a Scratch task> Dana` on the Mac is refused.
+
+**Invite again**, on the Mac: `tracker share invite scratch <dana's code>`. As
+dana: `tracker share invites`, then `tracker share accept <n> --from <the Mac's
+code>`. Scratch syncs again on dana's device, with the task added while dana
+was removed; `share members scratch` shows Dana accepted on all three stores,
+and the activity log shows both the removal and the new invitation. Note what
+happens to the change dana made while removed.
+
+**Withdraw an invitation.** Remove Dana again, then invite again and, before
+dana accepts, on the Mac: `tracker share remove scratch Dana`. As dana,
+`tracker sync now`, then `tracker share invites` no longer lists it, and
+Scratch stays `[removed]`.
+
+**An interrupted removal, finished by sync.** Invite dana again and let dana
+accept. On `ray@kidoni`, run `tracker share remove scratch Dana` and turn the
+network off while it runs; it makes several requests, so try again if it
+finishes first. When it says the removal is not finished, `tracker doctor` on
+`ray@kidoni` names it, and every command's warning line says so. Turn the
+network back on and run `tracker sync now` on the Mac: if the removal got as
+far as the keyring record that names Dana, the Mac finishes it; otherwise
+only `ray@kidoni` can, with its own `tracker sync now`. Either way
+`share members scratch` then shows Dana removed on all three stores, and
+`share remove scratch Dana` says Dana was already removed.
+
+**Repair after a restore with a removal.** Invite dana again, and let dana
+accept. Back up the relay with it stopped:
+
+```sh
+cd ~/src/tracker && docker compose stop relay
+docker run --rm -v tracker-relay_relay-data:/data -v "$HOME":/backup alpine \
+  tar czf /backup/relay-before-removal.tgz -C /data .
+docker compose start relay
+```
+
+Remove Dana from Scratch on the Mac, add a Scratch task, sync all three. Then
+restore the backup, losing the removal on the relay:
+
+```sh
+docker compose stop relay
+docker run --rm -v tracker-relay_relay-data:/data -v "$HOME":/backup alpine \
+  sh -c 'find /data -mindepth 1 -delete && tar xzf /backup/relay-before-removal.tgz -C /data'
+docker compose start relay
+```
+
+`tracker sync now` on each store names `tracker sync repair`. Run it as dana
+first: it prints `you were removed from it; nothing to restore` for Scratch,
+and exits 0. Then on `ray@kidoni`, then on the Mac. Each prints what it
+restored for Scratch: roster entries, the cut manifest put back before its
+cut, and the changes. Afterwards `tracker sync now` is clean on all three,
+and `just sync-compare kidoni` passes. Dana's repair restores nothing of
+Scratch in any order; a member who stays would need a third account, which
+the in-process tests cover (`removal_repair.rs`).
+
+When done, archive Scratch on the Mac: `tracker project archive scratch`.
+
 ## Recording results
 
 For each problem, on the Mac (add `m4` if it blocks sharing):
@@ -353,6 +465,12 @@ person who is not a member, and a released 0.2.0 client:
 | `share-repair-partial` | A member restoring a shorter roster and later changes alone |
 | `share-repair-mailbox` | The owner's repair posting a lost invitation again |
 
+No scenario removes a member yet (TRK-285); until one does, removal is tested
+in process (`crates/tracker-sync/tests/removal.rs`, `removal_repair.rs`,
+`crates/tracker-server/tests/removal.rs`) and by hand in
+[3.7](#37-removing-by-hand).
+
 The finer cases stay in process against the relay's own code
 (`crates/tracker-sync/tests/`, `crates/tracker-server/tests/`), and the
-`share` commands end to end are in `crates/tracker-cli/tests/share.rs`.
+`share` commands end to end are in `crates/tracker-cli/tests/share.rs` and
+`share_remove.rs`.

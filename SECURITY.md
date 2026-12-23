@@ -112,8 +112,8 @@ your other projects or your Inbox.
 
 **What a member can do.** Add and edit tasks, labels and dependencies, assign
 tasks, and set their own name. They cannot rename, archive or re-key the
-project, change its ranking mode, invite anyone, or write a change in another
-person's name. Every device checks who signed each change and refuses one that
+project, change its ranking mode, invite or remove anyone, or write a change
+in another person's name. Every device checks who signed each change and refuses one that
 breaks these rules, so a member with a modified Tracker gains nothing. Within
 their rights a member can still write any task field, and a member's clock can
 be up to a day ahead and win conflicts until then. Share a project only with
@@ -126,7 +126,7 @@ uploaded by Ray", so the owner cannot pass a change off as a member's unseen.
 
 **What the relay sees.** Still no content: no task, no project name, and no
 person's name. For a shared project it also sees which accounts are its
-members, their public keys, and when each was added. It cannot add a member,
+members, their public keys, and when each was added or removed. It cannot add a member,
 read a project by swapping keys during an invitation, or change a member's
 work without every device noticing. It can still delay or withhold data.
 
@@ -139,17 +139,41 @@ channel you trust, such as a call, and accept with
 invitation from anyone else. Without that check, whatever you write in the
 project goes to whoever sent it.
 
-**Removing someone is not possible yet.** In this version an invitation cannot
-be withdrawn, a member cannot be removed, and a project's keys cannot be
-changed. A member keeps what they have received and can read every later
-change. If you no longer trust a member, move the open tasks to a new project
-that you do not share (`tracker move --all-from <project> --project <new>`) and
-archive the old one. The member keeps the old project and its history, sees
-those tasks cancelled, and sees nothing of the new project.
+**Removing someone.** The owner can remove a member, or withdraw an
+invitation, with `tracker share remove`
+([user guide](USER_GUIDE.md#removing-a-person)). The project gets a new key,
+which the owner's device sends to everyone who stays; the removed person never
+receives it. What a removal promises looks forward only:
+
+- The removed person keeps everything their devices already received, history
+  included. Nothing can take that back.
+- Nothing written after the removal can be read with their keys, once the
+  devices of the people who stay have the new key.
+- They can no longer write to the project. The relay refuses them, and every
+  device rejects a change of theirs that the removal did not already include.
+
+What it does not promise:
+
+- Anything about old data: see the first point.
+- A complete stop at the instant of the removal. The owner's device records
+  the removal, then finishes it with a list of the changes made before it.
+  In between, a relay that helps the removed person can let them add changes
+  under the old key, and those changes are kept. This lasts only until the
+  owner's device finishes, normally within the same command.
+- Removal without the owner's device. Only the owner's devices can remove
+  someone. If the relay could not be reached partway, the removal waits for
+  the owner's next sync, and until it gets far enough the person can still
+  read the project; `share remove` says so. A member's device that waits for
+  the new key, or for the owner's device to finish, says so in
+  `tracker doctor`.
+
+Removing one of your own devices is still not possible; see
+[What Tracker does not protect against](#what-tracker-does-not-protect-against).
 
 **Upgrade every device first,** yours and the other person's, and the relay
 before them. An older version of Tracker stops syncing a shared project until
-it is upgraded.
+it is upgraded, and one from before removal stops syncing a project once
+someone is removed from it.
 
 Invitations carry the project's keys encrypted with a hybrid of a classical and
 a post-quantum algorithm, so recorded invitations stay safe from a future
@@ -340,9 +364,12 @@ workspace crates.
 Stated in the specifications, collected here:
 
 - **No independent review yet.**
-- **No device removal and no key rotation.** A leaked phrase or stolen device
-  keeps its access to what was synced. The format supports epochs; no command
-  uses them.
+- **No device removal, and no key rotation in personal sync.** A leaked
+  phrase or stolen device keeps its access to what was synced. Removing a
+  device has an accepted design
+  ([device removal design](docs/2026-12-22-device-removal-design.md),
+  [ADR 0020](docs/adr/0020-account-signed-device-list-and-rekey.md)) and is not
+  built. Only removing a member from a shared project starts a new key epoch.
 - **No forward secrecy.** The keyring key is long-lived.
 - **No freshness or completeness proof.** A relay can withhold records, show
   devices different views, or replay valid data to a device from before its
@@ -382,6 +409,20 @@ member's **mailbox** on the relay. The **envelope signature** that every op
 already carries is the proof of who wrote it, and every device checks it
 against the roster.
 
+To **remove** a member, the owner's device first records in its own keyring
+whom the next key epoch's key is withheld from (keyring type `08`, a
+**removal begun**), makes that key, and sends it to every member who stays as
+a **key update**. It then appends a roster record that removes the account
+and starts the new epoch, and finally a **cut**: a roster record that signs
+the list of every envelope of the closed epoch, its **cut manifest**. Devices
+accept an envelope of a closed epoch only if its cut lists it. The removal
+begun record exists because the key may reach the other members before the
+removal record does: no device of the owner may then use that epoch to remove
+someone else, who would otherwise hold the key of the epoch after their own
+removal. [ADR 0019](docs/adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md)
+and the [removal design](docs/2026-12-21-sharing-phase-2-design.md) explain
+the cut.
+
 #### Trust boundaries added by sharing
 
 | Party | Trusted for | Not trusted for |
@@ -409,7 +450,7 @@ list each threat and its result.
 | A non-member cannot fetch a shared project, or tell that it exists | [Access](docs/sync-wire-protocol.md#access) | `crates/tracker-server/src/api.rs` | `crates/tracker-server/tests/shared_push.rs` (`to_a_non_member_a_shared_stream_looks_like_one_that_does_not_exist`); `rosters.rs` (`to_a_non_member_a_roster_looks_like_one_that_does_not_exist`); `sharing.rs` (`a_co_member_reads_and_registers_devices_and_a_stranger_cannot`) |
 | Nobody can upload to a shared stream an envelope that no member's device signed, or one outside the signer's epochs | [Shared project streams](docs/sync-wire-protocol.md#shared-project-streams) | `crates/tracker-server/src/api.rs` | `crates/tracker-server/tests/shared_push.rs` (`an_envelope_that_no_member_device_signed_is_refused`, `key_epochs_must_lie_in_the_signers_membership`) |
 | Only an owner whose roster lists a person can post to that person's mailbox | [Mailbox](docs/sync-wire-protocol.md#mailbox) | `crates/tracker-server/src/api.rs` | `crates/tracker-server/tests/mailbox.rs` (`only_the_owner_of_a_roster_that_lists_the_recipient_may_post`, `mailbox_posts_are_limited_in_rate_and_number`) |
-| The relay stores no plaintext of a shared project, display names included, and only the columns it is meant to see | PRD AC-48; [threat model additions](docs/sync-encryption.md#threat-model-additions) | Sealing in `tracker-sync`; names travel only inside ops and invitations | `crates/tracker-server/tests/relay_blindness.rs` (`the_sqlite_relay_holds_no_plaintext_or_secret_identifier`, `the_postgres_relay_holds_no_plaintext_or_secret_identifier`, with an allowlist of every table's columns); `crates/tracker-sync/tests/relay_blindness.rs` (`the_relay_database_holds_no_plaintext_of_a_shared_project`) |
+| The relay stores no plaintext of a shared project, display names included, and only the columns it is meant to see | PRD AC-48; [threat model additions](docs/sync-encryption.md#threat-model-additions) | Sealing in `tracker-sync`; names travel only inside ops and invitations | `crates/tracker-server/tests/relay_blindness.rs` (`the_sqlite_relay_holds_no_plaintext_or_secret_identifier`, `the_postgres_relay_holds_no_plaintext_or_secret_identifier`, with an allowlist of every table's columns; the scenario includes a removal with its key update, cut and manifest); `crates/tracker-sync/tests/relay_blindness.rs` (`the_relay_database_holds_no_plaintext_of_a_shared_project`) |
 | Sharing secrets are never stored in clear on a device | [Keyring types](docs/sync-encryption.md#keyring-record-types-for-sharing) | Encrypted keyring records: `crates/tracker-crypto/src/sharing_records.rs` | `crates/tracker-sync/tests/key_bundle.rs` (`the_seed_is_not_in_any_plaintext_table`); `roster_invite.rs` (`no_content_key_or_op_id_key_is_stored_in_clear`); `membership.rs` (`no_content_key_or_op_id_key_of_a_joined_project_is_stored_in_clear`) |
 | A member cannot use up the owner's storage for other projects | [Shared project streams](docs/sync-wire-protocol.md#shared-project-streams) | A per-project byte limit below the owner's quota: `crates/tracker-server/src/api.rs`, `limits.rs` | `crates/tracker-server/tests/shared_push.rs` (`a_shared_project_has_its_own_byte_limit`, `stored_bytes_are_charged_to_the_owner`, `new_ops_are_charged_to_the_pusher`) |
 | No relay log line pairs an owner with a member | [Logs and limits](docs/sync-wire-protocol.md#logs-and-limits); [relay issues](docs/relay-issues.md) | `crates/tracker-server/src/logging.rs` | `crates/tracker-server/tests/logging.rs` (`no_line_of_a_whole_shared_scenario_names_both_an_owner_and_a_member`, `sharing_refusals_name_the_bearer_and_never_the_other_account`) |
@@ -417,9 +458,22 @@ list each threat and its result.
 | A store with a shared project cannot be moved to another relay | [Repair with shared projects](docs/sync-wire-protocol.md#repair-with-shared-projects) | `crates/tracker-sync/src/engine/repair.rs` | `crates/tracker-sync/tests/shared_repair.rs` (`repair_with_another_relay_is_refused_before_any_request_while_a_project_is_shared`); `crates/tracker-cli/tests/share.rs` (`moving_to_another_relay_is_refused_while_a_project_is_shared`) |
 | Names that another account chose cannot inject terminal control sequences | [Invitation](docs/sync-encryption.md#invitation) | Escaping in `crates/tracker-app/src/text.rs` | `crates/tracker-cli/tests/share.rs` (`names_from_another_account_are_escaped`, `names_in_the_activity_log_from_another_account_are_escaped`) |
 
+Removing a member adds these:
+
+| Property | Specified | Enforced in | Tested in |
+| --- | --- | --- | --- |
+| Only the owner removes, never the owner itself, one removal at a time, and the relay cannot add or alter a removal | [Roster records](docs/sync-encryption.md#roster-records); [roster checks](docs/sync-wire-protocol.md#roster-checks-for-removal) | The shared verifier, `crates/tracker-proto/src/roster_chain.rs` | `crates/tracker-proto/tests/roster_chain.rs` (`the_owner_is_never_removed`, `only_a_current_member_is_removed`, `a_cut_follows_a_removal_once`, `a_removed_account_comes_back_only_as_the_same_person`, `a_removal_entry_is_checked_for_its_signature_first`); `crates/tracker-server/tests/removal.rs` (`each_broken_rule_of_removal_is_refused`, `a_removal_is_followed_only_by_its_cut`) |
+| A removed member cannot read what is written after the removal, or fetch anything new | [Removing](docs/sync-encryption.md#removing); [access after a removal](docs/sync-wire-protocol.md#access-after-a-removal) | The new key goes only to current members: `crates/tracker-sync/src/engine/remove.rs`. The relay answers the removed account as a non-member: `crates/tracker-server/src/api.rs` | `crates/tracker-sync/tests/removal.rs` (`a_removal_is_seen_by_the_owners_other_device_the_remaining_member_and_the_removed_one`, `withdrawing_an_invitation_is_a_removal`); `crates/tracker-server/tests/removal.rs` (`a_removed_account_reads_the_roster_and_nothing_else`, `key_updates_reach_current_members_only`, `a_removal_deletes_the_invitations_waiting_for_the_removed_account`) |
+| Only the intended member can open a key update, and only one from the owner's device is applied | [Key updates](docs/sync-encryption.md#key-updates) | `crates/tracker-crypto/src/key_update.rs`; the recipient's checks in `crates/tracker-sync/src/engine/removal.rs` | `crates/tracker-crypto/tests/key_update.rs` (`each_header_field_is_bound`, `another_recipients_seed_does_not_open`, `the_key_update_matches_the_known_answer_vectors`); `crates/tracker-sync/tests/removal.rs` (`an_altered_key_update_is_refused_or_waits`, `a_key_update_to_another_recipient_or_from_a_device_the_owner_did_not_certify_is_refused`, `a_key_update_from_a_member_rather_than_the_owner_waits_unreported`, `a_key_update_for_a_held_epoch_is_deleted_if_the_same_and_reported_if_not`) |
+| After the cut, nothing can be added to the closed epoch, and every device judges its envelopes alike | [What devices accept](docs/sync-encryption.md#what-devices-accept); [epoch checks on a push](docs/sync-wire-protocol.md#epoch-checks-on-a-push); [ADR 0019](docs/adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md) | Manifests in `crates/tracker-proto/src/cut.rs`; the client's verdicts in `crates/tracker-sync/src/engine/removal.rs` and `authorship.rs`; the relay's push and cut checks in `crates/tracker-server/src/api.rs` and its storage | `crates/tracker-sync/tests/removal.rs` (`an_envelope_of_a_closed_epoch_applies_only_if_its_cut_lists_it`, `an_envelope_of_a_closed_epoch_waits_for_its_cut_then_applies`, `a_cut_rejects_an_applied_envelope_it_does_not_list_and_the_view_is_rebuilt`, `a_manifest_that_fails_its_checks_is_a_relay_fault`, `an_envelope_at_the_roster_epoch_applies_only_within_its_signers_membership`); `crates/tracker-server/tests/removal.rs` (`a_closed_epoch_takes_only_what_its_cut_lists`, `a_cut_needs_a_manifest_that_lists_every_envelope_of_its_epoch`, `a_manifest_is_replaced_before_its_cut_and_refused_after_it`) |
+| The new key of a begun removal never goes to anyone but the members who stay | [Removing](docs/sync-encryption.md#removing), keyring type `08` | `claim_epoch` in `crates/tracker-sync/src/engine/remove.rs`; the record in `crates/tracker-crypto/src/sharing_records.rs`, read in `crates/tracker-sync/src/keyring.rs` | `crates/tracker-sync/tests/removal.rs` (`a_removal_begun_for_one_member_is_finished_before_another_member_is_removed`, `of_two_devices_beginning_removals_of_two_members_at_once_the_first_in_the_keyring_wins`, `a_key_for_the_next_epoch_that_no_removal_begun_withholds_is_never_used`); `crates/tracker-crypto/tests/sharing_records.rs` (`a_removal_begun_record_has_the_specified_layout_and_round_trips`) |
+| An interrupted removal is finished by any device of the owner, and two devices removing at once double nothing | [Removing](docs/sync-encryption.md#removing) | `crates/tracker-sync/src/engine/remove.rs` | `crates/tracker-sync/tests/removal.rs` (`an_interrupted_removal_is_finished_by_any_device_of_the_owner`, `two_devices_removing_one_member_at_once_both_proceed_and_nothing_is_doubled`); `crates/tracker-cli/tests/share_remove.rs` (`an_interrupted_removal_is_reported_and_finished_by_the_next_sync`) |
+| Repair restores a project with removals, and a removed member restores nothing | [Repair with removals](docs/sync-wire-protocol.md#repair-with-removals) | `crates/tracker-sync/src/engine/repair.rs` | `crates/tracker-sync/tests/removal_repair.rs` (`a_total_loss_after_a_removal_is_repaired_by_the_owner_a_member_and_the_removed_member`, `a_member_repairing_first_waits_for_the_owner_then_finishes`, `a_restore_taken_between_the_removal_and_its_cut_is_repaired`, `an_interrupted_removal_the_relay_lost_is_finished_after_the_closed_epoch_returns`, `a_removed_member_cannot_put_back_a_manifest`); `crates/tracker-cli/tests/share_repair.rs` (`a_removed_members_repair_says_so_restores_nothing_and_succeeds`) |
+
 Invitations, keyring records and sharing frames are fuzzed too
-(`fuzz/fuzz_targets/`). The container system tests do not yet run sharing
-scenarios; the tests above run the client against an in-process relay.
+(`fuzz/fuzz_targets/`). The container system tests run sharing scenarios, but
+none with a removal yet; the tests above run the client against an in-process
+relay.
 
 #### Keys added by sharing
 
@@ -439,11 +493,15 @@ flowchart TD
 | --- | --- | --- |
 | Account encryption seed (keyring type `03`) | Forever; one for each algorithm | Encrypted in the keyring, like project keys. Every device of the account derives the same X-Wing key pair from it |
 | A shared project's content keys and op-ID key, on a member's devices (type `04`) | Forever; one key per epoch | Encrypted in the member's keyring |
-| An invitation's shared secret and derived key | While sealing or opening | Memory, wiped after use |
+| An invitation's or key update's shared secret and derived key | While sealing or opening | Memory, wiped after use |
+| A later content key of a shared project, on a member's devices (type `05`) | Forever | Encrypted in the member's keyring, from a key update |
+| A key update the owner's device sealed | Until the member is seen using its epoch, or is no longer a current member | The owner's device, in its sealed form, to post again |
 
-An invitation carries the key of every epoch from 1, so a member can read the
-whole history. Its sealed bytes stay on the relay until the invitee accepts or
-declines it.
+An invitation carries the key of every epoch from 1 to the roster epoch, so a
+member can read the whole history. Its sealed bytes stay on the relay until
+the invitee accepts or declines it, or is removed. A key update carries one
+later epoch's key, sealed the same way, and stays on the relay until the
+member's device applies it, or the member is removed.
 
 #### Inviting and accepting
 
@@ -495,7 +553,8 @@ flowchart TD
   top -- yes --> open["Decrypt and decode"]
   open --> pick{"One signer? Or else the member<br/>whose person is the actor, else the owner?"}
   pick -- "none selected" --> rej
-  pick -- selected --> first{"Epoch at or above the signer's first?"}
+  pick -- selected --> first{"Epoch in one of the signer's ranges?<br/>A closed epoch: listed by its verified cut?"}
+  first -- "closed, no verified cut yet" --> stall["Wait for the cut:<br/>stall the stream, report a removal in progress"]
   first -- no --> rej
   first -- yes --> actor{"A member's op has that member as actor?<br/>The owner may use any actor"}
   actor -- no --> rej
@@ -506,8 +565,9 @@ flowchart TD
 
 Each verdict depends only on the envelope, the confirmed keys and the roster,
 so every device reaches the same one. The relay checks only that some member's
-device signed the envelope within that account's epochs; it cannot read the
-op, so the actor and kind rules are the clients' alone.
+device signed the envelope within that account's epochs, and that a closed
+epoch's cut lists it; it cannot read the op, so the actor and kind rules are
+the clients' alone.
 
 #### Repairing a shared project
 
@@ -530,6 +590,12 @@ Every step is idempotent, so the owner and the members can run repair in any
 order and again. A different envelope that the relay already holds for an op
 ID wins, and repair reports the op as displaced, naming its signer.
 
+With removals, the owner's device puts back each cut manifest before its cut,
+finishes a removal that has no cut yet, and posts its saved key updates
+again; a current member puts back a manifest the relay lost; a removed member
+restores nothing. The [wire protocol](docs/sync-wire-protocol.md#repair-with-removals)
+gives the order.
+
 #### Known limits of sharing
 
 Stated in the specifications, collected here:
@@ -537,9 +603,32 @@ Stated in the specifications, collected here:
 - **No independent review yet**, and none of `x-wing` or `ml-kem` exists: by
   their own READMEs they are unaudited. X-Wing is an Internet-Draft, pinned to
   revision 06. This is the largest item for the review.
-- **No member removal, no withdrawn invitation, no device removal, no key
-  rotation.** A member keeps every key they received and reads every later
-  change. The way out is to move the open tasks to a new, unshared project.
+- **Removal looks forward only.** A removed member keeps every key and change
+  they received. Nothing written after the removal reaches them once the
+  remaining devices have the new key.
+- **Between the removal record and the cut, a relay can help the removed
+  member write.** The cut lists whatever the relay showed the owner's device,
+  so such changes are kept. The window lasts until the owner's device
+  finishes the removal.
+- **A removal needs the owner's device.** If all of the owner's devices are
+  lost between the removal record and the cut, the project stalls for
+  everyone at the first envelope of the closed epoch they have not applied,
+  until the owner joins a new device with the recovery phrase. A member who
+  never receives a key update waits, and its device says so, until the
+  owner's device posts it again.
+- **A relay can hide a removal from a member.** That member keeps writing at
+  the old epoch, readable by the removed person, until it sees the roster.
+  It is the same limit as a withheld roster entry.
+- **A removed member keeps the project's op-ID key.** With the relay's help
+  they can recognise the wire IDs of changes they already knew, and learn
+  nothing new.
+- **A member can forge a removal on a device too old to know the kind.** A
+  `member.remove` written by a member is let through by a device whose
+  version does not know that op kind, and that device applies it after
+  upgrading. It changes how the person is shown and whether they can be
+  assigned there; membership comes from the roster and is unaffected.
+- **No device removal.** A device of a member or owner cannot be removed; see
+  [Known limits](#known-limits).
 - **A member reads all history,** from epoch 1, including values later changed.
 - **A relay can show different members different rosters** built from the
   owner's own conflicting proposals, and can withhold the newest roster
@@ -571,7 +660,9 @@ Stated in the specifications, collected here:
   long-lived: whoever later gets a person's keyring key and has recorded the
   relay's data can open that person's invitations.
 - **Metadata.** The relay sees which accounts share each project, their person
-  IDs and public keys, when each was added, and who pushed what and when.
+  IDs and public keys, when each was added or removed, who pushed what and
+  when, and for each key update its sender, recipient, project stream, epoch
+  and size.
 - **One relay.** Both people must use the same relay, and a store with a
   shared project cannot move to another.
 
@@ -586,6 +677,10 @@ Stated in the specifications, collected here:
   client and the relay share), then the modules of
   `crates/tracker-sync/src/engine/`: `sharing.rs` (key bundles), `roster.rs`,
   `invite.rs`, `membership.rs` (accepting), `authorship.rs` and `repair.rs`.
+- For removal, read `crates/tracker-proto/src/cut.rs`, the removal and cut
+  rules in `roster_chain.rs`, `crates/tracker-crypto/src/key_update.rs`, then
+  `crates/tracker-sync/src/engine/remove.rs` (the owner's steps) and
+  `removal.rs` (what every device does).
 - `just ci` runs every test, the dependency rules and the WebAssembly build;
   `just system-test` runs the container scenarios.
 - The in-house [architecture review](docs/m2-architecture-review.md) lists what

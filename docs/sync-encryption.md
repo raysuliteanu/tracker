@@ -249,8 +249,9 @@ keys, stream changes, and gaps are errors. A byte-identical logical record is
 harmless. The format supports rotation by appending a fresh random content key
 under the same stream and epoch + 1, never by overwriting a key; overflow is an
 error. New writes use the latest confirmed epoch. Retain all historical keys
-and accept historical ops under their recorded epoch. V1 has no user-facing
-rotation or removal command.
+and accept historical ops under their recorded epoch. Personal sync has no
+user-facing rotation command. Removing a member from a shared project appends
+the next epoch's key this way ([Removing](#removing)).
 
 ## Account identity and Inbox
 
@@ -378,7 +379,7 @@ project's content and with nothing else of the owner's.
 | A member changes project settings or membership | Rejected by every honest client; the relay also refuses roster writes |
 | A member reads another project of the owner | Not possible: a member holds one project's content keys and op-ID key |
 | A member sets a clock ahead within the 24 h limit, or writes any task field | Accepted limit: roles are enforced by honest clients, and the relay cannot read ops |
-| A member's device or keyring key is compromised | That person's shared projects are readable, including recorded invitations. Phase 1 has no removal |
+| A member's device or keyring key is compromised | That person's shared projects are readable, including recorded invitations. The owner can [remove](#removing-a-member) the person; what was readable before stays readable |
 | A stranger, or the relay itself, sends an invitation that claims to be from someone else | Refused unless the invitee names the sender's share code or explicitly accepts an unverified sender. It discloses nothing the real owner holds; whatever the invitee then writes into the false project is disclosed to its sender |
 | After the relay loses data, a member uploads a different op under the ID of a lost op of another person | Accepted limit: the relay keeps the first, and repair reports that a held op was displaced |
 | A member fills the owner's storage | Bounded by a per-project limit below the account quota |
@@ -501,11 +502,16 @@ prev  = SHA256(previous entry || previous sig), or 32 zero bytes at index 1
 | Type | Body | Meaning and conditions |
 | --- | --- | --- |
 | `01` | `account_key[32] \|\| person_id[16] \|\| epoch_be[4]` | The owner. Exactly at index 1 and nowhere else. `SHA256(account_key) == owner_account`. `epoch` is the project's latest key epoch, at least 1. |
-| `02` | `account_id[32] \|\| account_key[32] \|\| person_id[16] \|\| epoch_be[4]` | Add a member from this key epoch. `SHA256(account_key) == account_id`. Neither the account nor the person ID is already on the roster, the owner included. `epoch` is the project's latest epoch, not below any earlier entry's. |
+| `02` | `account_id[32] \|\| account_key[32] \|\| person_id[16] \|\| epoch_be[4]` | Add a member from this key epoch. `SHA256(account_key) == account_id`. The account is not a current member, and is not the owner. A person ID belongs to one account for the life of the roster: the person ID is not that of any other account the roster has listed, the owner and removed accounts included. An account that was removed may be added again, with the same account key and person ID as before. `epoch` equals the roster epoch. |
+| `03` | `account_id[32] \|\| new_epoch_be[4]` | Remove a member ([Roster records](#roster-records)). |
+| `04` | `epoch_be[4] \|\| count_be[8] \|\| manifest_hash[32]` | The cut of a closed epoch ([Roster records](#roster-records)). |
 
-The **roster epoch** is the highest epoch in any verified entry. The roster is
-the public authority for it: a shared project uses a key epoch only after a
-roster entry names it. This version never raises it after entry 1.
+Every record's epoch, a removal's `new_epoch` included, is at least 1.
+
+The **roster epoch** is the highest epoch named by a verified `01`, `02` or
+`03`. The roster is the public authority for it: a shared project uses a key
+epoch only after a roster entry names it. Since a `02` names the roster epoch,
+only a `03` raises it after entry 1.
 
 Before the first entry, an owner's device appends keyring type `07` for the
 project and waits for it to be confirmed, so the owner's other devices know to
@@ -526,7 +532,8 @@ devices; the key of record `01`, which a member checks against the invitation's
 sender, elsewhere); the signature verifies; and the record meets its conditions.
 A failure stops the project's stream and is reported as a relay fault. An
 **unknown record type also stops it**, with a report that an upgrade is needed:
-it is never skipped, because a later version uses a record to remove a member.
+it is never skipped, because a record of a later version can change who may
+read and write, as `03` does for a device from before removal.
 
 A client stores the verified entries with their signatures, and the device
 record and certificate of each entry's signer. It rejects a head below the one
@@ -535,9 +542,10 @@ entry. The owner appends with the
 [compare-and-append condition](sync-wire-protocol.md#roster), persists the
 proposed entry before sending, and on a lost race refreshes and proposes again.
 
-An account's **membership** of a project is the range of key epochs from its
-`02` entry's epoch onward; the owner's starts at epoch 1. Removal, which ends a
-range, is not in this version.
+An account's **membership** of a project is a list of ranges of key epochs:
+each `02` opens one at its epoch, and a `03` closes it. The owner's single
+range starts at epoch 1 and never closes. [Roster records](#roster-records)
+defines these exactly.
 
 ### Invitation
 
@@ -575,8 +583,12 @@ refusals above pass, since it names the person ID; a refused invitation writes
 nothing. Persist each step before sending it: the intent to invite, the roster entry,
 the `member.invite` op, and the sealed invitation. An interrupted invitation is
 finished by the next sync. Posting a sealed invitation again is not a new
-encryption. Inviting a person who is already on the roster seals a new
-invitation with a new `invite_id` and adds no roster entry.
+encryption. Inviting a person who is a current member seals a new invitation
+with a new `invite_id` and adds no roster entry. Inviting an account that was
+removed appends a new `02` for the same account and person ID. While a closed
+epoch has no cut, inviting is refused before anything is written: the roster
+takes no entry but the cut, and the next sync of an owner's device finishes
+the removal.
 
 The invitee's device accepts an invitation only if, in this order:
 
@@ -592,8 +604,9 @@ The invitee's device accepts an invitation only if, in this order:
 4. The sender's device is certified by the owner key of that roster, and `sig`
    verifies.
 5. Decapsulation and opening succeed and the plaintext is well formed: at least
-   one epoch, epochs exactly 1 to the roster epoch with no gap or repeat, and
-   valid names.
+   one epoch, epochs exactly 1 to some epoch that is not above the roster
+   epoch, with no gap or repeat, and valid names. The later epochs arrive as
+   [key updates](#key-updates).
 6. `project_stream` is not its own keyring stream, and neither `project_id` nor
    `project_stream` is in its store or keyring as its own project or as a
    different shared one.
@@ -607,7 +620,8 @@ confirmed. Step 6 is evaluated against the verified keyring at the head used as
 `if_head`, and again after every `head_changed`. If the keyring already holds a
 `04` for the project that is byte-identical to the one this invitation yields,
 the device writes nothing and deletes the invitation. If it holds a `04` for
-the project or stream that differs, it refuses. So two devices of a person that
+the project or stream that differs, it refuses, except for a person invited
+again after a removal ([Key updates](#key-updates)). So two devices of a person that
 accept at once cannot write conflicting records, and a second invitation for the
 same project with other keys cannot cause a keyring error.
 
@@ -617,16 +631,17 @@ same project with other keys cannot cause a keyring error.
 | --- | --- | --- |
 | `03` | `alg[1] \|\| kem_seed` | The seed of the account's encryption key for `alg`; 32 bytes for `01`. One per `alg`. A record with an unknown `alg` is kept, skipped and reported, and is not an error. |
 | `04` | `project_id[16] \|\| project_stream[32] \|\| owner_account[32] \|\| owner_account_key[32] \|\| project_op_id_key[32] \|\| epoch_count_be[2] \|\| epoch_count * (epoch_be[4] \|\| content_key[32])` | A project shared with this account, with every content key known at acceptance: epochs 1 to `epoch_count`, in order, at least one. One per project; the project and stream must not appear in any other `01` or `04` record, and the stream is not a keyring stream. |
-| `05` | `project_id[16] \|\| project_epoch_be[4] \|\| content_key[32]` | A later content key of a shared project. The next epoch after those its `04` and earlier `05` records hold; one immutable key per epoch. Not written in this version, which has no rotation; readers accept it so that the next version can. |
+| `05` | `project_id[16] \|\| project_epoch_be[4] \|\| content_key[32]` | A later content key of a shared project. The next epoch after those its `04` and earlier `05` records hold; one immutable key per epoch. Written when a [key update](#key-updates) is applied, or when a person invited again after a removal accepts. |
 | `06` | `project_id[16] \|\| state[1]` | `01` left, `02` rejoined. The latest in keyring order decides; with none, the project is joined. A record with another `state` is kept, skipped and reported, like an unknown type. |
 | `07` | `project_id[16]` | This account's own project has a roster. Needs its `01`. Repeats are harmless. |
 | `08` | `project_id[16] \|\| new_epoch_be[4] \|\| account_id[32]` | A removal the owner has begun in this account's own project: the content key of `new_epoch` is withheld from `account_id` ([Removing](#removing)). The first record in keyring order for a project and epoch decides; later ones for the same project and epoch are ignored. Not written by a version without removal. |
 
 The rules for known and unknown types above apply. A `05` or `06` without its
 `04`, a `07` without its `01`, a gap or repeat in epochs, and a second `04` that
-differs are keyring errors, like a gap in type `01`. A 0.2 client skips all five
-types as unknown and reports that an upgrade may be needed, so it never tries to
-sync a stream it cannot address. A device applies a shared project only when it
+differs are keyring errors, like a gap in type `01`. A 0.2 client keeps and
+skips types `03` to `08` as unknown, so it never tries to sync a stream it
+cannot address. A client with sharing and without removal keeps and skips
+`08` the same way; neither reports these records. A device applies a shared project only when it
 holds a key for every epoch up to the roster epoch, and syncs it only while its
 state is joined.
 
@@ -650,16 +665,19 @@ rules, applied in order before the fold:
    after decrypting: the member among them whose person ID is the op's actor;
    failing that, the owner if it is among them; failing that, the envelope is
    authentic and not applicable.
-2. **Epoch.** `key_epoch` lies within the signer's membership and is not above
-   the roster epoch, after one roster refresh.
+2. **Epoch.** `key_epoch` lies within one of the signer's membership ranges
+   and is not above the roster epoch, after one roster refresh. An epoch that
+   a removal closed also needs its cut to list the envelope
+   ([What devices accept](#what-devices-accept)).
 3. **Actor.** After decrypting: if the signer is a member, the op's actor is
    that member's person ID. If the signer is the owner, any actor is allowed:
    the owner's history holds actors that no roster lists, and the owner vouches
    for what it uploads ([ADR 0004](adr/0004-sync-identities.md)).
 4. **Kind.** A member may write `task.create`, `task.set`, `task.label`,
    `dep.add` and `dep.remove`, and a `member.set` whose person is the signer's.
-   The owner may also write `project.create`, `project.set` and `member.invite`,
-   and its `member.set` must likewise be for its own person.
+   The owner may also write `project.create`, `project.set`, `member.invite`
+   and `member.remove`, and its `member.set` must likewise be for its own
+   person.
 
 | Failure | Class |
 | --- | --- |
@@ -673,6 +691,7 @@ pass an op off as a member's without every member seeing who signed it.
 
 Every verdict depends only on the envelope, the confirmed keys and the roster.
 Rules 1, 2 and 4 can only move from "wait" to a final verdict as a roster grows,
+with one exception after a removal ([What devices accept](#what-devices-accept)),
 and rule 3 does not depend on roster growth, so every device reaches the same
 verdict. A member who certifies another person's device key changes no verdict
 on an op whose actor is the key holder's own person: the tie-break selects by
@@ -686,7 +705,10 @@ yields is an op that one of them could have written alone; it is a known limit
 of this version.
 
 For an op of an unknown kind or version, rules 1 to 3 apply at once, and rule 4
-when a later version understands the kind.
+when a later version understands the kind. A known limit of this version: an
+op stored before the upgrade is not judged by rule 4 again, so a device that
+received a member's `member.remove` while its version did not know the kind
+applies it after upgrading ([threat model additions for removal](#threat-model-additions-for-removal)).
 
 When writing, every device uses its person ID as actor, seals at the roster
 epoch, and signs with its own device key.
@@ -709,6 +731,9 @@ uploaded; `sync repair` reports it and continues.
 the roster from the stored signed entries, unchanged, so the hash chain that
 other members verified still holds. Repair also publishes the key bundle
 again and posts again any invitation that is persisted and not yet accepted.
+For a project with removals, the wire protocol's
+[repair with removals](sync-wire-protocol.md#repair-with-removals) gives the
+order.
 
 If the relay returns a different envelope for the ID of an op the device holds,
 the existing conflict rule applies. For a shared project the report says that a
@@ -716,13 +741,12 @@ held op was displaced by another account's envelope, and names the signer.
 
 ### Removing a member
 
-Status: **accepted 2026-12-23, and not built.**
+Status: **accepted 2026-12-23, and built.**
 It specifies Phase 2a of sharing: the
 [removal design](2026-12-21-sharing-phase-2-design.md), approved 2026-12-22,
 with the cut of [ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md).
-Removing one of a person's own devices is a separate design. Until this
-section is built, the rules above stand unchanged. Where this
-section and an earlier one differ, this one says so.
+Removing one of a person's own devices is a separate design, and not built.
+The earlier sections point here where removal changes them.
 
 The promise is forward-looking only: a removed member keeps every change they
 received.
@@ -734,27 +758,24 @@ Two record types are added, signed by an owner's device like `01` and `02`:
 | Type | Body | Meaning and conditions |
 | --- | --- | --- |
 | `03` | `account_id[32] \|\| new_epoch_be[4]` | Remove a member. The account is a current member and not the owner. `new_epoch` is the roster epoch + 1 and becomes the roster epoch. |
-| `04` | `epoch_be[4] \|\| count_be[8] \|\| manifest_hash[32]` | The **cut** of an epoch: it lists the envelopes that epoch holds. `epoch` is the roster epoch − 1, was closed by a record that raised the roster epoch (in this version, a `03`), and has no cut yet. |
+| `04` | `epoch_be[4] \|\| count_be[8] \|\| manifest_hash[32]` | The **cut** of an epoch: it lists the envelopes that epoch holds. `epoch` is the roster epoch − 1, was closed by a `03`, and has no cut yet. |
 
-While a closed epoch has no cut, the only record accepted next is its `04`.
-An epoch is **closed** when a roster record raised the roster epoch above it;
-epochs below that of record `01` are from before sharing and need no cut. So removals happen one at a time, and each is finished before the
-roster changes again.
+An epoch is **closed** when a `03` raised the roster epoch above it; epochs
+below that of record `01` are from before sharing and need no cut. While a
+closed epoch has no cut, the only record accepted next is its `04`: any other
+record, a `02` or `03` included, is refused. A `04` is also refused for an
+epoch that no `03` closed, and for one that already has a cut. So removals
+happen one at a time, and each is finished before the roster changes again.
 
-The conditions of `02` change:
+Record `02` lets an account that was removed be added again
+([Roster](#roster)). Since a `02` names the roster epoch, it never closes an
+epoch.
 
-- `epoch` equals the roster epoch.
-- The account is not a current member. An account that was removed may be
-  added again, with the same account key and person ID as before.
-- A person ID belongs to one account for the life of the roster: a `02` for
-  another account never reuses the person ID of any account the roster has
-  listed, removed ones included.
-
-The **roster epoch** is the highest epoch named by a verified `01`, `02` or
-`03`. An account's **membership** is a list of ranges of key epochs. Each `02`
+An account's **membership** is a list of ranges of key epochs. Each `02`
 opens a range at its epoch. A `03` closes the open range at `new_epoch − 1`.
 The owner's single range starts at 1 and never closes. A **current member** is
-an account with an open range.
+an account with an open range. A **removed** account is one the roster has
+listed and whose last range is closed.
 
 #### The cut manifest
 
@@ -768,7 +789,9 @@ manifest_hash   = SHA256("tracker/v1/cut-manifest" || owner_account[32]
 ```
 
 `header`, `ciphertext` and `sig` are those of the
-[envelope](#envelope-and-record-types). The manifest of an epoch holds the
+[envelope](#envelope-and-record-types). `ciphertext_len_be` is four bytes, so
+a ciphertext must be shorter than 4 GiB; the relay's limits keep it far
+shorter. The manifest of an epoch holds the
 digest of every envelope with that `key_epoch` that the project stream held
 when the owner's device made the cut. `count` may be 0. The manifest is a
 public object on the relay ([wire protocol](sync-wire-protocol.md#removing-a-member));
@@ -777,7 +800,8 @@ it holds nothing the relay does not already have.
 A device that verifies a `04` fetches the manifest and checks its length,
 order, absence of repeats and `manifest_hash`. A manifest that fails is a relay
 fault, as a roster entry that fails is. The device stores a verified manifest
-with the roster.
+with the roster. While the relay serves no manifest for a cut, as to a removed
+account, the envelopes of that epoch wait.
 
 #### Removing
 
@@ -809,13 +833,32 @@ if that account is still a current member.
    envelopes the device does not keep. Upload the manifest, then append record
    `04`. If the relay answers that the stream holds an envelope the manifest
    lacks, pull and build again.
-6. At the new epoch, emit `member.remove` for the person, and a `task.set`
-   that clears the assignee of each of that person's pending, active and
-   waiting tasks.
+6. Pull the stream again, so that assignments written before the removal are
+   seen. Then, in one local transaction, at the new epoch, emit
+   `member.remove` for the person, and a `task.set` that clears the assignee
+   of each of that person's pending, active and waiting tasks.
 
 Key updates are posted before the removal record, so a remaining member never
 sees a removal without a key update waiting. Between steps 4 and 5 the old
 epoch takes no new envelope, and devices hold what they have not applied.
+
+Any device of the owner does step 6, at its next sync, for each account that
+its verified roster removed after a cut and whose person its log does not show
+as removed. Two devices of the owner may therefore write step 6 at the same
+time. That is harmless: a second `member.remove` for the same person, and a
+second `task.set` that clears an assignee already cleared, change nothing in
+the fold.
+
+A device of the owner saves each key update it seals, and posts its saved
+ones again, unchanged, at each sync and repair, for every recipient that is
+still a current member and whose epoch the roster has reached. It forgets a
+saved key update when it verifies an envelope signed by the recipient's
+account at that epoch or a later one, which shows that the recipient holds the
+key, or when its verified roster shows the recipient is no longer a current
+member, as after the recipient's own removal. A relay that answers that the
+recipient is not a member does not make the device forget it: the verified
+roster still lists the recipient, so the relay has lost their account or
+roster entry, and the key update waits for their repair.
 
 Withdrawing an invitation is the same removal: the invited account is on the
 roster, and the owner cannot know whether the invitation was fetched. The
@@ -844,7 +887,10 @@ plaintext  = 01 || project_id[16] || epoch_be[4] || content_key[32]
 
 `update_id` is 32 random bytes, and `kem_key` is `SHA256(kem_public)` of the
 bundle key it was sealed to, so that a later version can replace an account's
-encryption key without changing this format. A recipient's device applies a
+encryption key without changing this format. `01` is the plaintext version,
+and `epoch` is at least 1. The sender seals only under a header whose `alg`
+and `kem_key` are those of the key it seals to and whose `epoch` is the
+plaintext's. A recipient's device applies a
 key update only if, in this order:
 
 1. Lengths are valid, `alg` is one this account holds a type `03` seed for,
@@ -861,16 +907,20 @@ key update only if, in this order:
    already holds, the key must be identical, and the update is deleted; a
    different key is reported as a fault of the sender.
 6. Decapsulation and opening succeed, there are no trailing bytes, and
-   `project_id` and `epoch` match the `04` record and the header.
+   `project_id` and `epoch` match the `04` record and the header. A
+   `project_id` or `epoch` that does not match is reported as a fault of the
+   sender, as in step 5.
 
 It then appends keyring type `05` with the conditional append and deletes the
 update once the record is confirmed. The person is not asked: they are already
-a member, and only the owner can post one.
+a member, and only the owner can post one. A failure at step 1, 3, 5 or 6 is
+reported and leaves the update on the relay. The device keeps no copy of a key
+update it fetched; it reads them from the relay at each sync.
 
-An invitation no longer has to hold every epoch. Step 5 of accepting one
-becomes: the plaintext holds epochs exactly 1 to some epoch that is not above
-the roster epoch; the later ones arrive as key updates. An invitation sealed
-after a removal holds every epoch to the roster epoch, as before.
+An invitation may hold fewer epochs than the roster epoch
+([step 5](#invitation)), as when the owner sealed it before a removal; the
+later epochs arrive as key updates. An invitation sealed after a removal holds
+every epoch to the roster epoch.
 
 A device that already holds a `04` for the project, as after being removed and
 invited again, writes no second `04`. If the invitation's mapping and the keys
@@ -879,7 +929,7 @@ lacks; otherwise it refuses.
 
 #### What devices accept
 
-Authorship rule 2 becomes, for an envelope with key epoch `e`:
+[Authorship](#authorship) rule 2 in full, for an envelope with key epoch `e`:
 
 | Case | Verdict |
 | --- | --- |
@@ -894,11 +944,9 @@ it applied earlier. One whose digest the manifest lacks becomes a rejected
 record, and the device rebuilds the view. An honest relay never causes this,
 since it stores no envelope of a closed epoch that the cut does not list.
 
-So the statement that a verdict only moves from "wait" to final changes for
-one case: an envelope of an epoch that is later closed is final once the cut is
-verified, and every device that has verified the cut holds the same verdict.
-
-Rule 4 gains `member.remove` among the kinds only the owner writes.
+So the statement that a verdict only moves from "wait" to final has one
+exception: an envelope of an epoch that is later closed is final once the cut
+is verified, and every device that has verified the cut holds the same verdict.
 
 #### A device's own unsent changes
 
@@ -916,11 +964,13 @@ closed epoch.
 
 A device that verifies a `03` naming its own account marks the project
 **removed** on that device. Every device of the person reaches this from the
-roster; no keyring record is needed. It stops syncing the project, keeps its
-tasks, and reports the removal once. Changes it had not pushed stay local, are
-reported, and can never be sent. This is a different state from having left
-(keyring type `06`), which is the member's own choice. A `02` that adds the
-account again ends it.
+roster, from which the state is derived; no keyring record is needed. It stops syncing the
+project, keeps its tasks, and reports the removal once. Changes it had not
+pushed stay local, are reported, and can never be sent. This is a different
+state from having left (keyring type `06`), which is the member's own choice.
+A `02` that adds the account again ends it. `sync repair` on such a device
+restores nothing of the project, reports it as removed, and does not count it
+as a project that failed.
 
 #### Threat model additions for removal
 
@@ -937,6 +987,7 @@ account again ends it.
 | A remaining member never receives a key update | Its device reports that it waits for a key; the owner's sync and repair post it again |
 | The removed member keeps the project's op-ID key | With the relay's help they can recognise the wire IDs of changes they already knew. They learn nothing new. The key is not changed, since that would change the wire ID of every op |
 | A relay restored from a backup lacks envelopes of a closed epoch | Members return their kept envelopes; the relay takes those the manifest lists and no others |
+| A member writes a `member.remove`, and a device whose version does not know that kind receives it | Accepted limit. Rule 4 lets a kind the version does not know through, and the upgraded device applies the stored op without judging it by rule 4 again. The effect is how that person is shown, and whether they can be assigned, on that device. Membership comes from the roster and is not affected |
 
 #### Tests for removal
 
@@ -979,7 +1030,7 @@ Add to the tests above:
   with each kind of error; two devices racing to write type `03`; a bundle
   published by a second device after the first.
 - **Roster:** a wrong index, `prev`, signer, duplicate account, duplicate person
-  ID, decreasing epoch, a second `01`, and an unknown type; two owner devices
+  ID, an epoch other than the roster epoch, a second `01`, and an unknown type; two owner devices
   racing to append; a truncated roster, a head below the verified one, and two
   rosters forked from conflicting proposals; `07` with no roster; a person ID
   that is already an actor in the log.
@@ -990,8 +1041,9 @@ Add to the tests above:
   acceptance on two devices at once; resuming after the `04` was written; a
   second invitation for the same project with other keys; an invitation
   replayed after acceptance; names with control characters.
-- **Keyring:** a 0.2 reader meeting types `03` to `07`; `05`, `06` and `07`
-  without their parent; an unknown `06` state; leave and rejoin.
+- **Keyring:** a 0.2 reader meeting types `03` to `08`, and a reader without
+  removal meeting `08`; `05`, `06` and `07` without their parent; an unknown
+  `06` state; leave and rejoin; two `08` records for one epoch.
 - **Authorship:** each rule broken by a member's device; an envelope above the
   roster epoch; a device key certified under two roster accounts, and a device
   ID reused with another key; an owner-signed op whose actor is a member, shown

@@ -65,7 +65,17 @@ The relay stores, for each account:
   signed it, so the relay sees which member pushed what, how much and when.
   It also holds each invitation, encrypted, with the sender's and the
   recipient's account IDs and the project's stream, until the recipient
-  accepts or declines it or the sender replaces it.
+  accepts or declines it, the sender replaces it, or the recipient is
+  removed;
+- when a member is removed: the removal in the roster, with the removed
+  account's ID and the new key epoch; each **key update**, the encrypted
+  message that gives a remaining member the new key, with its sender,
+  recipient, project stream, key epoch and size, until the recipient's device
+  applies it; and a **cut manifest**, a list of one 32-byte digest for each
+  change of the closed key epoch, which tells the relay nothing it does not
+  already hold. The roster stays readable by every account it has ever
+  listed, removed ones included, so a removed person's devices can confirm
+  the removal and can see later additions and removals.
 
 The relay's database holds no network addresses. Its log has one line for each
 request, with the account and device IDs shortened and the client's address cut
@@ -89,7 +99,8 @@ Every member of a shared project can read:
   else, such as "Dana, uploaded by Ray";
 - which of your devices made each change, as an opaque device ID, and so
   roughly how many devices you use;
-- who was invited, when, and by whom, who accepted, and who left;
+- who was invited, when, and by whom, who accepted, who left, and who was
+  removed and when;
 - each person's share code;
 - anything you put in a task's notes. The Neovim plugin's capture from a
   selection writes the file's path in its repository, the lines, the commit,
@@ -102,6 +113,13 @@ they hold the keys of the shared project only.
 **Leaving does not take anything back.** Members keep what they received, and
 the history names each person for the life of the project. The other members
 see that you left.
+
+**Being removed does not take anything back either.** A person the owner
+removes keeps everything their devices received before the removal, and sees
+nothing written after it. Their name and changes stay in the project's
+history, which says who removed them. On the relay, their account stays in
+the roster as removed, and they can still read the roster, so they can see
+which accounts are added or removed later; nothing else of the project.
 
 A project alias, the key a shared project has on your device when its owner's
 key is taken there, stays on your device and is never sent.
@@ -140,6 +158,7 @@ your name.
 | Your account from a relay | Not possible from Tracker yet. Ask the relay's operator, or delete the relay's database if it is yours | Ciphertext that nobody holds a key for is unreadable, but its metadata remains until deleted |
 | What you wrote in a shared project | Not possible | Other members hold copies |
 | Yourself from a shared project | Not possible in this version. `tracker share leave` stops syncing it on your devices | You stay among its people, and they keep everything you wrote |
+| Someone from a project you own | `tracker share remove` | They keep everything they received. Their account and person IDs, and the removal, stay in the roster on the relay; their name and changes stay in the history |
 
 ## Changes to this page
 

@@ -153,7 +153,10 @@ does not report it, and newer clients then refuse the sharing commands that
 need the relay, such as `tracker share id`, `invite` and `accept`, with a
 message that the relay must be upgraded; personal sync keeps working. Older clients keep working against a newer relay for projects that
 are not shared. An older device of someone who shares stops syncing the shared
-project until it is upgraded. The relay upgrades its database when it starts,
+project until it is upgraded. The same holds for removing a member: a relay
+from before removal does not report it (`"removal": true` in `/v1/info`), and
+`tracker share remove` then refuses before changing anything; a device from
+before removal stops syncing a project once someone is removed from it. The relay upgrades its database when it starts,
 and an older relay refuses a database that a newer one has upgraded, so keep a
 backup from before the upgrade if you may need to go back.
 
