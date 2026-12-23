@@ -6,8 +6,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwn
 
 use crate::payload::ObservedRemove;
 use crate::{
-    ActorId, Dependency, DeviceId, Error, Hlc, MemberInvite, MemberSet, OpId, ProjectCreate,
-    ProjectId, ProjectSet, TaskCreate, TaskLabel, TaskSet,
+    ActorId, Dependency, DeviceId, Error, Hlc, MemberInvite, MemberRemove, MemberSet, OpId,
+    ProjectCreate, ProjectId, ProjectSet, TaskCreate, TaskLabel, TaskSet,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -21,6 +21,7 @@ pub enum OpKind {
     DepRemove,
     MemberSet,
     MemberInvite,
+    MemberRemove,
     Unknown(String),
 }
 
@@ -36,6 +37,7 @@ impl OpKind {
             Self::DepRemove => "dep.remove",
             Self::MemberSet => "member.set",
             Self::MemberInvite => "member.invite",
+            Self::MemberRemove => "member.remove",
             Self::Unknown(kind) => kind,
         }
     }
@@ -53,6 +55,7 @@ impl From<String> for OpKind {
             "dep.remove" => Self::DepRemove,
             "member.set" => Self::MemberSet,
             "member.invite" => Self::MemberInvite,
+            "member.remove" => Self::MemberRemove,
             _ => Self::Unknown(kind),
         }
     }
@@ -103,7 +106,7 @@ where
 pub fn is_supported(kind: &OpKind, kind_ver: u16) -> bool {
     match (kind, kind_ver) {
         (OpKind::Unknown(_), _) => false,
-        (OpKind::MemberSet | OpKind::MemberInvite, version) => version == 1,
+        (OpKind::MemberSet | OpKind::MemberInvite | OpKind::MemberRemove, version) => version == 1,
         (_, 1) => true,
         (kind, 2) => *kind != OpKind::DepAdd,
         (OpKind::TaskSet, 3) => true,
@@ -130,6 +133,7 @@ impl Op {
             (OpKind::DepRemove, 2) => self.body_is::<ObservedRemove<Dependency>>(),
             (OpKind::MemberSet, 1) => self.body_is::<MemberSet>(),
             (OpKind::MemberInvite, 1) => self.body_is::<MemberInvite>(),
+            (OpKind::MemberRemove, 1) => self.body_is::<MemberRemove>(),
             _ => false,
         }
     }

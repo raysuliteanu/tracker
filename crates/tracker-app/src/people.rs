@@ -257,7 +257,7 @@ pub struct Assignable {
 }
 
 /// The people of `project` a task can be assigned to: me first, then the
-/// others by label. People who left are not offered, nor anyone no text
+/// others by label. People who left or were removed are not offered, nor anyone no text
 /// names uniquely, since a command could not name them either.
 pub fn assignable(view: &View, me: &Me, codes: &ShareCodes, project: ProjectId) -> Vec<Assignable> {
     let mut mine = Vec::new();
@@ -274,7 +274,7 @@ pub fn assignable(view: &View, me: &Me, codes: &ShareCodes, project: ProjectId) 
         .filter(|(id, _)| {
             view.people
                 .get(&(project, *id))
-                .is_none_or(|person| !person.left)
+                .is_none_or(|person| !person.left && !person.removed)
         })
         .filter_map(|(id, known)| {
             // A share code names one account; a name can be shared.
@@ -485,6 +485,7 @@ mod tests {
             id,
             name: name.map(str::to_owned),
             left: false,
+            removed: false,
             invited: code.map(|byte| Invitation {
                 account: account(byte),
                 stamp,
@@ -710,12 +711,16 @@ mod tests {
         let mut gone = person(SHARED, DANA_TOO, Some("Gone"), Some(0x44));
         gone.left = true;
         view.people.insert((SHARED, DANA_TOO), gone);
+        let removed_id = AccountId::from_bytes([0x45; 16]);
+        let mut removed = person(SHARED, removed_id, Some("Removed"), Some(0x45));
+        removed.removed = true;
+        view.people.insert((SHARED, removed_id), removed);
         let people = assignable(&view, &me(), &no_codes(), SHARED);
         let labels: Vec<_> = people.iter().map(|p| p.label.as_str()).collect();
         assert_eq!(
             labels,
             ["Ray (me)", "Dana", "tracker-share-1-77777-77777…"],
-            "people who left are not offered"
+            "people who left or were removed are not offered"
         );
         for person in &people {
             assert_eq!(

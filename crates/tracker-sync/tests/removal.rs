@@ -1,45 +1,48 @@
-//! Removing a member, as every device receives it (docs/sync-encryption.md,
-//! "Removing a member"; ADR 0019): the verdicts for envelopes of closed
-//! epochs, waiting for a cut, checking applied envelopes again when one
-//! arrives, manifests a relay got wrong, key updates and each of the
+//! Removing a member (docs/sync-encryption.md, "Removing a member"; ADR
+//! 0019): the owner's procedure, run on the in-process relay, interrupted
+//! after each request and finished by any device of the owner; unassigning;
+//! sealing unsent changes again; and what every device does with it: the
+//! verdicts for envelopes of closed epochs, waiting for a cut, checking
+//! applied envelopes again when one arrives, key updates and each of the
 //! recipient's checks, invitations that hold fewer epochs, a removed member
 //! invited again, and the removed member's own device.
 //!
-//! The owner's removal procedure is built by hand here from the crates'
-//! primitives: the new key in the owner's keyring, key updates, the removal
-//! record, the manifest and the cut. The in-process relay accepts removal and
-//! cut records on the roster; its routes for manifests and key updates are
-//! stood in for by `RemovalRelay` (tests/support/removal.rs).
+//! What a correct relay never serves comes from `RemovalRelay`
+//! (tests/support/removal.rs), a wrong manifest or a key update that the
+//! relay's own checks refuse, or from editing the relay's database, for an
+//! envelope that it lost.
 
 #![cfg(feature = "sharing")]
 #![allow(clippy::expect_used)]
 
 mod support;
 
-use std::sync::{Arc, Mutex};
-
-use support::{BeforeFirstPush, add_task, random, removal::RemovalRelay, secrets, sharing::*};
-use tracker_core::{ActorId, Hlc, Op, OpId, OpMeta, TaskPatch, set_task_fields};
-use tracker_crypto::{
-    EpochKeys, InvitationContent, InvitationHeader, KeyEpoch, KeyUpdateContent, KeyUpdateHeader,
-    KeyringRecord, ProjectKey, SealedKeyUpdate,
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+
+use support::{
+    BeforeFirstPush, InProcess, add_task, random, removal::RemovalRelay, secrets, sharing::*,
+};
+use tracker_core::{
+    AccountId, ActorId, Hlc, HlcClock, Op, OpId, OpKind, OpMeta, TaskId, TaskPatch, TaskStatus,
+    change_status, set_task_fields,
+};
+use tracker_crypto::{KeyEpoch, KeyUpdateContent, KeyUpdateHeader, ProjectKey, SealedKeyUpdate};
 use tracker_proto::{
     Ciphertext, DeviceId, Entry, Envelope, EnvelopeDigest, EnvelopeHeader, EnvelopeSignature,
-    InvalidManifest, Invitation, InvitationId, InvitationSignature, KemAlg, KemCiphertext,
-    KemKeyHash, KeyUpdate, KeyUpdateId, KeyUpdateSignature, Pull, RosterEntry, RosterPush,
-    RosterRecord, RosterSignature, Sequence, StreamId, SyncAccountId, VERSION, WireOpId, from_json,
-    manifest_hash,
+    InvalidManifest, KemAlg, KemCiphertext, KemKeyHash, KeyUpdate, KeyUpdateId, KeyUpdateSignature,
+    KeyUpdates, Pull, RosterRecord, Sequence, StreamId, SyncAccountId, VERSION, WireOpId,
+    from_json,
 };
 use tracker_sync::{
-    DeviceSecrets, KeyUpdateFault, Method, Request, Response, RosterFault, SecretStore,
-    SenderCheck, SyncError, Transport, TransportError,
+    DeviceSecrets, KeyUpdateFault, Method, RemovalOutcome, RemovalStep, Request, Response,
+    RosterFault, SecretStore, SenderCheck, SharingError, SyncError, Transport, TransportError,
 };
-
-/// The content key of `epoch` from 2 on, which the tests' owner makes.
-fn key(epoch: u32) -> [u8; 32] {
-    [0x40 + u8::try_from(epoch).expect("small"); 32]
-}
 
 fn keys(device: &Device) -> DeviceSecrets {
     secrets(device.home.path())
@@ -59,10 +62,24 @@ fn random_bytes<const N: usize>() -> [u8; N] {
     bytes
 }
 
+fn core(account: SyncAccountId) -> tracker_core::SyncAccountId {
+    tracker_core::SyncAccountId::from_bytes(*account.as_bytes())
+}
+
+/// A relay with removal, on a database file a test can edit.
+fn relay_file() -> (tempfile::TempDir, PathBuf, InProcess) {
+    let dir = tempfile::tempdir().expect("relay dir");
+    let database = dir.path().join("relay.sqlite3");
+    let relay = InProcess::at(&database).with_removal();
+    (dir, database, relay)
+}
+
 /// Alice owns `PROJECT` with one task; Bob and Carol accepted, and Dave too
 /// if asked for. The roster epoch is `epoch`.
 struct Party {
-    relay: RemovalRelay,
+    _dir: tempfile::TempDir,
+    database: PathBuf,
+    relay: InProcess,
     stream: StreamId,
     epoch: u32,
     alice: Device,
@@ -78,7 +95,7 @@ fn party() -> Party {
 /// As `party`, with Dave if `dave`, and with the project's key epoch
 /// `first` before it is shared, so that roster entry 1 names it.
 fn party_with(dave: bool, first: u32) -> Party {
-    let relay = RemovalRelay::new(sharing_relay());
+    let (dir, database, relay) = relay_file();
     let mut alice = account(&relay, 1);
     add_task(&mut alice.store, PROJECT, "Write the script");
     alice.sync(&relay);
@@ -100,6 +117,8 @@ fn party_with(dave: bool, first: u32) -> Party {
     }
     let mut members = members.into_iter();
     Party {
+        _dir: dir,
+        database,
         relay,
         stream,
         epoch: first,
@@ -110,14 +129,14 @@ fn party_with(dave: bool, first: u32) -> Party {
     }
 }
 
-/// Appends the owner's key for `epoch` to its keyring, as step 2 of a
-/// removal does.
-fn append_owner_key(relay: &RemovalRelay, owner: &Device, stream: StreamId, epoch: u32) {
-    let record = KeyringRecord::ProjectKey {
+/// Appends a key for `epoch` to the owner's keyring, as a removal's step 2
+/// does, but with a key of the test's own.
+fn append_owner_key(relay: &impl Transport, owner: &Device, stream: StreamId, epoch: u32) {
+    let record = tracker_crypto::KeyringRecord::ProjectKey {
         project_id: PROJECT,
         stream: *stream.as_bytes(),
         epoch: KeyEpoch::new(epoch).expect("epoch"),
-        key: ProjectKey::from_bytes(key(epoch)),
+        key: ProjectKey::from_bytes([0x40 + u8::try_from(epoch).expect("small"); 32]),
     };
     append_keyring_record(relay, owner, &record.encode());
 }
@@ -127,61 +146,40 @@ impl Party {
         self.alice.account()
     }
 
-    /// Appends an entry with `record`, signed by Alice's device.
-    fn append(&mut self, record: RosterRecord) {
-        let roster = relay_roster(&self.relay, &mut self.alice);
-        let head = roster.entries.last().expect("entries");
-        let mut entry = RosterEntry {
-            v: VERSION,
-            owner: head.owner,
-            stream: head.stream,
-            index: head.index.next().expect("index"),
-            prev: head.chain_hash().expect("hash"),
-            device: device_id(&self.alice),
-            record: record.encode(),
-            sig: RosterSignature::from_bytes([0; 64]),
-        };
-        entry.sig = RosterSignature::from_bytes(
-            keys(&self.alice)
-                .device
-                .sign(&entry.signature_frame().expect("frame")),
-        );
-        let token = sign_in(&self.relay, &self.alice);
-        let _: RosterEntry = call(
-            &self.relay,
-            Method::Post,
-            &format!(
-                "/v1/accounts/{}/streams/{}/roster",
-                self.owner(),
-                self.stream
-            ),
-            Some(serde_json::to_vec(&RosterPush {
-                entry,
-                if_head: head.index,
-            })),
-            Some(&token),
-        )
-        .expect("appended");
+    /// Alice removes `account` through `relay`.
+    fn remove_via(
+        &mut self,
+        relay: &impl Transport,
+        account: SyncAccountId,
+    ) -> Result<RemovalOutcome, SharingError> {
+        self.alice
+            .engine(relay)
+            .remove_member(project(), core(account), &mut random(), now())
     }
 
-    /// Alice's key for the next epoch, in her keyring.
-    fn new_key(&mut self) {
-        append_owner_key(&self.relay, &self.alice, self.stream, self.epoch + 1);
-    }
-
-    /// The removal record for `account`, which raises the roster epoch.
-    fn remove(&mut self, account: SyncAccountId) {
-        self.append(RosterRecord::Remove {
-            account_id: account,
-            new_epoch: self.epoch + 1,
-        });
+    /// Alice removes `account`, completely.
+    fn remove(&mut self, account: SyncAccountId) -> RemovalOutcome {
+        let relay = self.relay.clone();
+        let outcome = self.remove_via(&relay, account).expect("removed");
+        assert_eq!(outcome.waiting, None, "complete");
         self.epoch += 1;
+        outcome
+    }
+
+    fn remove_carol(&mut self) -> RemovalOutcome {
+        let carol = self.carol.account();
+        self.remove(carol)
+    }
+
+    /// The content key Alice holds for `epoch`.
+    fn key(&mut self, epoch: u32) -> [u8; 32] {
+        let relay = self.relay.clone();
+        held_key(&mut self.alice, &relay, epoch).expect("Alice holds the key")
     }
 
     /// The envelopes of `epoch` that the relay's stream holds.
     fn relay_envelopes(&self, epoch: u32) -> Vec<Envelope> {
         self.relay
-            .inner
             .entries(*self.owner().as_bytes(), *self.stream.as_bytes())
             .into_iter()
             .map(|entry| entry.envelope)
@@ -189,32 +187,46 @@ impl Party {
             .collect()
     }
 
-    /// The cut of the epoch just closed, listing every envelope of it on the
-    /// relay except `omit`. Returns the manifest.
-    fn cut(&mut self, omit: &[WireOpId]) -> Vec<EnvelopeDigest> {
-        let epoch = self.epoch - 1;
-        let mut digests: Vec<EnvelopeDigest> = self
-            .relay_envelopes(epoch)
-            .iter()
-            .filter(|envelope| !omit.contains(&envelope.op_id))
-            .map(|envelope| envelope.digest(self.owner()).expect("digest"))
-            .collect();
-        digests.sort();
-        self.relay
-            .set_manifest(self.owner(), self.stream, epoch, digests.clone());
-        self.append(RosterRecord::Cut {
-            epoch,
-            count: digests.len() as u64,
-            manifest_hash: manifest_hash(self.owner(), self.stream, epoch, &digests),
-        });
-        digests
+    /// The records of the relay's roster.
+    fn roster(&mut self) -> Vec<RosterRecord> {
+        let relay = self.relay.clone();
+        records(&relay_roster(&relay, &mut self.alice))
     }
 
-    /// A key update from Alice's device to `to` for `epoch`, carrying
-    /// `key(epoch)`, after `alter` changed its header or content before
-    /// sealing.
+    /// Edits the relay's database directly, as a relay that loses data.
+    fn edit_relay(&self, sql: &str, params: impl rusqlite::Params) {
+        let connection = rusqlite::Connection::open(&self.database).expect("open");
+        connection
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .expect("timeout");
+        connection.execute(sql, params).expect("edit");
+    }
+
+    /// Puts `envelope` in place of the one with wire op ID `replaced` in the
+    /// relay's database, as a relay that shows the owner another envelope
+    /// than it showed a member.
+    fn replace_envelope(&self, replaced: WireOpId, envelope: &Envelope) {
+        self.edit_relay(
+            "UPDATE entries SET op_id = ?4, key_epoch = ?5, device = ?6, ciphertext = ?7, sig = ?8
+             WHERE account_id = ?1 AND stream_id = ?2 AND op_id = ?3",
+            rusqlite::params![
+                self.owner().as_bytes(),
+                self.stream.as_bytes(),
+                replaced.as_bytes(),
+                envelope.op_id.as_bytes(),
+                envelope.key_epoch,
+                envelope.device.as_bytes(),
+                envelope.ciphertext.as_bytes(),
+                envelope.sig.as_bytes(),
+            ],
+        );
+    }
+
+    /// A key update from Alice's device to `to` for `epoch`, carrying `key`,
+    /// after `alter` changed its header or content before sealing.
     fn key_update_with(
         &self,
+        key: [u8; 32],
         to: &Device,
         epoch: u32,
         alter: impl FnOnce(&mut KeyUpdateHeader, &mut KeyUpdateContent),
@@ -233,7 +245,7 @@ impl Party {
         let mut content = KeyUpdateContent {
             project_id: PROJECT,
             epoch: KeyEpoch::new(epoch).expect("epoch"),
-            content_key: ProjectKey::from_bytes(key(epoch)),
+            content_key: ProjectKey::from_bytes(key),
         };
         alter(&mut header, &mut content);
         // Seal with the header's key fields as they must be for sealing, then
@@ -256,32 +268,21 @@ impl Party {
         wire(&sealed, sealed.sign(&keys(&self.alice).device))
     }
 
-    fn key_update(&self, to: &Device, epoch: u32) -> KeyUpdate {
-        self.key_update_with(to, epoch, |_, _| {})
+    fn key_update(&self, key: [u8; 32], to: &Device, epoch: u32) -> KeyUpdate {
+        self.key_update_with(key, to, epoch, |_, _| {})
     }
 
-    /// Posts a key update into `to`'s key updates.
-    fn post(&self, to: &Device, update: &KeyUpdate) {
-        let token = sign_in(&self.relay, &self.alice);
+    /// Posts a key update into `to`'s key updates, as Alice.
+    fn post(&self, relay: &impl Transport, to: &Device, update: &KeyUpdate) {
+        let token = sign_in(relay, &self.alice);
         let _: KeyUpdate = call(
-            &self.relay,
+            relay,
             Method::Post,
             &format!("/v1/accounts/{}/key-updates", to.account()),
             Some(serde_json::to_vec(update)),
             Some(&token),
         )
         .expect("posted");
-    }
-
-    /// Carol's whole removal: the new key, Bob's key update, the removal
-    /// record and the cut.
-    fn remove_carol(&mut self) {
-        self.new_key();
-        let update = self.key_update(&self.bob, self.epoch + 1);
-        self.post(&self.bob, &update);
-        let carol = self.carol.account();
-        self.remove(carol);
-        self.cut(&[]);
     }
 }
 
@@ -303,8 +304,35 @@ fn wire(sealed: &SealedKeyUpdate, sig: [u8; 64]) -> KeyUpdate {
     }
 }
 
+/// The key updates the relay holds for `device`'s account.
+fn pending_updates(relay: &impl Transport, device: &Device) -> Vec<KeyUpdate> {
+    let token = sign_in(relay, device);
+    let page: KeyUpdates = call(
+        relay,
+        Method::Get,
+        "/v1/key-updates?limit=256",
+        None,
+        Some(&token),
+    )
+    .expect("key updates");
+    page.updates
+}
+
+/// Deletes one of `device`'s key updates, as `device`.
+fn delete_update(relay: &impl Transport, device: &Device, id: KeyUpdateId) {
+    let token = sign_in(relay, device);
+    let _: serde_json::Value = call(
+        relay,
+        Method::Delete,
+        &format!("/v1/key-updates/{id}"),
+        None,
+        Some(&token),
+    )
+    .expect("deleted");
+}
+
 /// The key a device holds for the project at `epoch`, if any.
-fn held_key(device: &mut Device, relay: &RemovalRelay, epoch: u32) -> Option<[u8; 32]> {
+fn held_key(device: &mut Device, relay: &impl Transport, epoch: u32) -> Option<[u8; 32]> {
     let engine = device.engine(relay);
     engine
         .project_key(&PROJECT, KeyEpoch::new(epoch).expect("epoch"))
@@ -321,25 +349,15 @@ fn count_type(device: &Device, record_type: u8) -> usize {
 
 /// The key epoch of the envelope the relay holds last.
 fn last_relay_epoch(party: &Party) -> u32 {
-    party
-        .relay
-        .inner
-        .entries(*party.owner().as_bytes(), *party.stream.as_bytes())
-        .last()
-        .expect("an entry")
-        .envelope
-        .key_epoch
+    last_entry(party).envelope.key_epoch
 }
 
-fn last_op_id(party: &Party) -> WireOpId {
+fn last_entry(party: &Party) -> Entry {
     party
         .relay
-        .inner
         .entries(*party.owner().as_bytes(), *party.stream.as_bytes())
-        .last()
+        .pop()
         .expect("an entry")
-        .envelope
-        .op_id
 }
 
 fn fault_reasons(outcome: &tracker_sync::SyncOutcome) -> Vec<String> {
@@ -351,20 +369,676 @@ fn fault_reasons(outcome: &tracker_sync::SyncOutcome) -> Vec<String> {
         .collect()
 }
 
+/// Whether `device`'s view shows `person` removed from the project.
+fn shown_removed(device: &Device, person: AccountId) -> bool {
+    device
+        .store
+        .load_summary()
+        .expect("view")
+        .people
+        .get(&(project(), person))
+        .is_some_and(|said| said.removed)
+}
+
+fn count_kind(device: &Device, kind: OpKind) -> usize {
+    device.count_ops(kind)
+}
+
+// The owner's procedure.
+
+#[test]
+fn a_removal_is_seen_by_the_owners_other_device_the_remaining_member_and_the_removed_one() {
+    let mut party = party();
+    let mut laptop = second_device(&party.relay, 1);
+    let carol_person = party.carol.person();
+
+    let outcome = party.remove_carol();
+
+    assert_eq!(outcome.account, core(party.carol.account()));
+    assert_eq!(outcome.person, carol_person);
+    assert_eq!(outcome.new_epoch, 2);
+    assert_eq!(outcome.key_updates, 1, "Bob's");
+    assert_eq!(outcome.unassigned, 0);
+    assert!(matches!(
+        party.roster()[..],
+        [
+            ..,
+            RosterRecord::Remove { new_epoch: 2, .. },
+            RosterRecord::Cut { epoch: 1, .. }
+        ]
+    ));
+    assert!(
+        party
+            .alice
+            .store
+            .outgoing_removals()
+            .expect("intents")
+            .is_empty()
+    );
+    assert_eq!(count_kind(&party.alice, OpKind::MemberRemove), 1);
+    assert!(shown_removed(&party.alice, carol_person));
+
+    let outcome = laptop.sync(&party.relay);
+    assert_eq!(outcome.sharing.removals_completed, 0, "done already");
+    assert!(shown_removed(&laptop, carol_person));
+    assert_eq!(
+        count_kind(&laptop, OpKind::MemberRemove),
+        1,
+        "no second one"
+    );
+
+    let outcome = party.bob.sync(&party.relay);
+    assert_eq!(outcome.sharing.key_updates_applied, 1);
+    let key = party.key(2);
+    assert_eq!(held_key(&mut party.bob, &party.relay, 2), Some(key));
+    assert!(shown_removed(&party.bob, carol_person));
+    add_task(&mut party.bob.store, PROJECT, "After the removal");
+    party.bob.sync(&party.relay);
+    assert_eq!(last_relay_epoch(&party), 2);
+    laptop.sync(&party.relay);
+    assert!(
+        laptop
+            .titles(PROJECT)
+            .contains(&"After the removal".to_owned())
+    );
+
+    let outcome = party.carol.sync(&party.relay);
+    assert!(
+        outcome.pull.faults.is_empty(),
+        "{:?}",
+        fault_reasons(&outcome)
+    );
+    assert_eq!(outcome.sharing.removed_from.len(), 1);
+    assert_eq!(held_key(&mut party.carol, &party.relay, 2), None);
+    assert!(
+        !party
+            .carol
+            .titles(PROJECT)
+            .contains(&"After the removal".to_owned())
+    );
+}
+
+/// Where a removal is interrupted: the request, and whether the relay
+/// committed it before the connection dropped.
+struct Interruption {
+    what: &'static str,
+    method: Method,
+    path: &'static str,
+    after_sending: bool,
+    /// The intent's step after it.
+    step: RemovalStep,
+}
+
+fn interruptions() -> [Interruption; 5] {
+    [
+        Interruption {
+            what: "the key update, lost",
+            method: Method::Post,
+            path: "/key-updates",
+            after_sending: false,
+            step: RemovalStep::Intended,
+        },
+        Interruption {
+            what: "the key update, stored",
+            method: Method::Post,
+            path: "/key-updates",
+            after_sending: true,
+            step: RemovalStep::Intended,
+        },
+        Interruption {
+            what: "the removal record",
+            method: Method::Post,
+            path: "/roster",
+            after_sending: true,
+            step: RemovalStep::KeyUpdatesPosted,
+        },
+        Interruption {
+            what: "the manifest",
+            method: Method::Put,
+            path: "/cuts/",
+            after_sending: true,
+            step: RemovalStep::RemovalAppended,
+        },
+        Interruption {
+            what: "the cut",
+            method: Method::Post,
+            path: "/roster",
+            after_sending: true,
+            step: RemovalStep::RemovalAppended,
+        },
+    ]
+}
+
+/// Which device of the owner finishes an interrupted removal.
+#[derive(Debug, Clone, Copy)]
+enum Finisher {
+    Same,
+    Other,
+    Fresh,
+}
+
+#[test]
+fn an_interrupted_removal_is_finished_by_any_device_of_the_owner() {
+    for interruption in interruptions() {
+        // Before the removal record, only the device that holds the intent
+        // knows whom to remove.
+        let finishers: &[Finisher] = if interruption.path == "/key-updates" {
+            &[Finisher::Same]
+        } else {
+            &[Finisher::Same, Finisher::Other, Finisher::Fresh]
+        };
+        for finisher in finishers {
+            let what = format!("{} by {finisher:?}", interruption.what);
+            let mut party = party();
+            let mut laptop =
+                matches!(finisher, Finisher::Other).then(|| second_device(&party.relay, 1));
+            let carol = party.carol.account();
+            let carol_person = party.carol.person();
+            // The cut is the second roster post.
+            let skip = usize::from(interruption.what == "the cut");
+            let failing = fail_once(
+                &party.relay,
+                interruption.method,
+                interruption.path,
+                skip,
+                interruption.after_sending,
+            );
+
+            let outcome = party.remove_via(&failing, carol).expect(&what);
+
+            assert_eq!(outcome.waiting, Some(interruption.step), "{what}");
+            let intents = party.alice.store.outgoing_removals().expect("intents");
+            assert_eq!(intents.len(), 1, "{what}");
+            assert_eq!(intents[0].step, interruption.step, "{what}");
+            assert_eq!(intents[0].new_epoch, 2, "{what}");
+
+            let relay = party.relay.clone();
+            let finished_by = match finisher {
+                Finisher::Same => {
+                    party.alice.sync(&relay);
+                    &party.alice
+                }
+                Finisher::Other => {
+                    let laptop = laptop.as_mut().expect("laptop");
+                    let outcome = laptop.sync(&relay);
+                    assert_eq!(outcome.sharing.removals_completed, 1, "{what}");
+                    laptop
+                }
+                Finisher::Fresh => {
+                    laptop = Some(second_device(&relay, 1));
+                    laptop.as_ref().expect("laptop")
+                }
+            };
+            assert!(shown_removed(finished_by, carol_person), "{what}");
+            assert!(
+                matches!(
+                    party.roster()[..],
+                    [
+                        ..,
+                        RosterRecord::Remove { new_epoch: 2, .. },
+                        RosterRecord::Cut { epoch: 1, .. }
+                    ]
+                ),
+                "{what}"
+            );
+            // The device that was interrupted forgets its intent, and writes
+            // no second `member.remove`.
+            party.alice.sync(&relay);
+            assert!(
+                party
+                    .alice
+                    .store
+                    .outgoing_removals()
+                    .expect("intents")
+                    .is_empty(),
+                "{what}"
+            );
+            assert_eq!(count_kind(&party.alice, OpKind::MemberRemove), 1, "{what}");
+            let outcome = party.bob.sync(&relay);
+            assert_eq!(outcome.sharing.key_updates_applied, 1, "{what}");
+            add_task(&mut party.bob.store, PROJECT, "At epoch 2");
+            party.bob.sync(&relay);
+            assert_eq!(last_relay_epoch(&party), 2, "{what}");
+        }
+    }
+}
+
+/// Before Alice's removal record, Bob pushes a change; Alice's device reads
+/// the stream from a lagging copy that lacks it, so the relay refuses her
+/// first cut, and she builds the manifest again.
+struct Lagging {
+    inner: InProcess,
+    stream: StreamId,
+    bob: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    lagged: AtomicBool,
+}
+
+impl Transport for Lagging {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        if request.method == Method::Post && request.path.ends_with("/roster") {
+            let hook = self.bob.lock().expect("hook").take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let read_from_start = request.method == Method::Get
+            && request
+                .path
+                .contains(&format!("streams/{}?after=0", self.stream));
+        if read_from_start
+            && self.bob.lock().expect("hook").is_none()
+            && !self.lagged.swap(true, Ordering::SeqCst)
+        {
+            let mut response = self.inner.send(request)?;
+            let mut pull: Pull = from_json(&response.body).expect("pull");
+            pull.entries.pop();
+            pull.head = pull
+                .entries
+                .last()
+                .map_or(Sequence::ZERO, |entry| entry.seq);
+            response.body = serde_json::to_vec(&pull).expect("JSON");
+            return Ok(response);
+        }
+        self.inner.send(request)
+    }
+}
+
+#[test]
+fn a_member_pushing_during_a_removal_is_in_the_cut_after_the_owner_rebuilds_it() {
+    let Party {
+        relay,
+        stream,
+        mut alice,
+        bob,
+        carol,
+        ..
+    } = party();
+    let lagging = Lagging {
+        inner: relay.clone(),
+        stream,
+        bob: Mutex::new(Some(Box::new({
+            let relay = relay.clone();
+            let mut bob = bob;
+            move || {
+                add_task(&mut bob.store, PROJECT, "Just in time");
+                bob.sync(&relay);
+            }
+        }))),
+        lagged: AtomicBool::new(false),
+    };
+
+    let outcome = alice
+        .engine(&lagging)
+        .remove_member(project(), core(carol.account()), &mut random(), now())
+        .expect("removed");
+
+    assert!(lagging.lagged.load(Ordering::SeqCst), "a stale read");
+    assert_eq!(outcome.waiting, None);
+    let listed = relay
+        .entries(*alice.account().as_bytes(), *stream.as_bytes())
+        .iter()
+        .filter(|entry| entry.envelope.key_epoch == 1)
+        .count() as u64;
+    let roster = records(&relay_roster(&relay, &mut alice));
+    assert!(
+        roster.iter().any(
+            |record| matches!(record, RosterRecord::Cut { epoch: 1, count, .. } if *count == listed)
+        ),
+        "{roster:?}"
+    );
+    let mut laptop = second_device(&relay, 1);
+    let outcome = laptop.sync(&relay);
+    assert!(
+        outcome.pull.faults.is_empty(),
+        "{:?}",
+        fault_reasons(&outcome)
+    );
+    assert!(laptop.titles(PROJECT).contains(&"Just in time".to_owned()));
+}
+
+/// Adds a task as `owner` and gives it to `person` with `status`.
+fn add_assigned(owner: &mut Device, title: &str, person: AccountId, status: TaskStatus) -> TaskId {
+    add_task(&mut owner.store, PROJECT, title);
+    let mut write = owner.store.begin_write().expect("write");
+    let (actor, device) = support::store_identity(&write);
+    let task = write
+        .view()
+        .tasks
+        .values()
+        .find(|task| task.title == title)
+        .expect("the task")
+        .id;
+    let mut clock = HlcClock::resume(device, write.last_hlc().expect("clock").expect("ops"));
+    let mut meta = || OpMeta {
+        id: OpId::from_bytes(random_bytes()),
+        device,
+        actor: ActorId::from_bytes(*actor.as_bytes()),
+        hlc: clock.tick(now()).expect("tick"),
+    };
+    let patch = TaskPatch {
+        assignee: Some(Some(person)),
+        ..TaskPatch::default()
+    };
+    let op = set_task_fields(write.view(), task, patch, meta()).expect("assign");
+    write.append(&op, now()).expect("append");
+    if status != TaskStatus::Pending {
+        for op in change_status(write.view(), task, status, now(), meta()).expect("status") {
+            write.append(&op, now()).expect("append");
+        }
+    }
+    write.commit().expect("commit");
+    task
+}
+
+fn assignee(device: &Device, task: TaskId) -> Option<AccountId> {
+    device.store.load_summary().expect("view").tasks[&task].assignee
+}
+
+#[test]
+fn a_removal_unassigns_the_persons_open_tasks_and_keeps_finished_ones() {
+    let mut party = party();
+    let carol = party.carol.person();
+    let tasks: Vec<(TaskStatus, TaskId)> = [
+        TaskStatus::Pending,
+        TaskStatus::Active,
+        TaskStatus::Waiting,
+        TaskStatus::Done,
+        TaskStatus::Cancelled,
+    ]
+    .into_iter()
+    .map(|status| {
+        let title = format!("{status:?} for Carol");
+        (
+            status,
+            add_assigned(&mut party.alice, &title, carol, status),
+        )
+    })
+    .collect();
+    party.alice.sync(&party.relay);
+
+    let outcome = party.remove_carol();
+
+    assert_eq!(outcome.unassigned, 3);
+    for (status, task) in &tasks {
+        let kept = matches!(status, TaskStatus::Done | TaskStatus::Cancelled);
+        assert_eq!(
+            assignee(&party.alice, *task),
+            kept.then_some(carol),
+            "{status:?}"
+        );
+    }
+    party.bob.sync(&party.relay);
+    for (status, task) in &tasks {
+        let kept = matches!(status, TaskStatus::Done | TaskStatus::Cancelled);
+        assert_eq!(
+            assignee(&party.bob, *task),
+            kept.then_some(carol),
+            "{status:?}"
+        );
+    }
+
+    // A later assignment, as from a device that had not seen the removal, is
+    // not cleared again.
+    let late = add_assigned(&mut party.bob, "Late for Carol", carol, TaskStatus::Pending);
+    party.bob.sync(&party.relay);
+    let outcome = party.alice.sync(&party.relay);
+    assert_eq!(outcome.sharing.removals_completed, 0);
+    assert_eq!(assignee(&party.alice, late), Some(carol));
+    party.alice.sync(&party.relay);
+    assert_eq!(assignee(&party.alice, late), Some(carol));
+}
+
+#[test]
+fn an_unsent_change_sealed_at_the_closed_epoch_is_sealed_again_at_the_new_one() {
+    let mut party = party();
+    add_task(&mut party.bob.store, PROJECT, "Sealed too early");
+    // Bob's device seals it at epoch 1, and loses the connection.
+    let dropping = fail_once(&party.relay, Method::Post, "/ops", 0, false);
+    let _ = tracker_sync::sync_once(
+        &mut party.bob.store,
+        &dropping,
+        &secrets(party.bob.home.path()),
+        &mut random(),
+        now(),
+        None,
+    )
+    .expect_err("the push is lost");
+    let sealed = party.bob.store.outbox().expect("outbox");
+    let sealed: Vec<Envelope> = sealed
+        .iter()
+        .filter_map(|entry| entry.envelope.as_deref())
+        .map(|json| from_json(json.as_bytes()).expect("envelope"))
+        .collect();
+    assert_eq!(sealed.len(), 1);
+    assert_eq!(sealed[0].key_epoch, 1);
+
+    party.remove_carol();
+    let outcome = party.bob.sync(&party.relay);
+
+    assert!(
+        outcome.pull.faults.is_empty(),
+        "{:?}",
+        fault_reasons(&outcome)
+    );
+    assert_eq!(outcome.push.pushed, 1);
+    let last = last_entry(&party);
+    assert_eq!(last.envelope.op_id, sealed[0].op_id, "the same wire op ID");
+    assert_eq!(last.envelope.key_epoch, 2);
+    assert!(party.bob.store.outbox().expect("outbox").is_empty());
+    party.alice.sync(&party.relay);
+    assert!(
+        party
+            .alice
+            .titles(PROJECT)
+            .contains(&"Sealed too early".to_owned())
+    );
+}
+
+#[test]
+fn withdrawing_an_invitation_is_a_removal() {
+    let mut party = party();
+    let mut eve = invitee(&party.relay, 5);
+    party
+        .alice
+        .invite(&party.relay, &eve.code())
+        .expect("invite Eve");
+    assert_eq!(mailbox(&party.relay, &eve).len(), 1);
+    let eve_person = eve.person();
+
+    let outcome = party.remove(eve.account());
+
+    assert_eq!(outcome.person, eve_person);
+    assert_eq!(outcome.key_updates, 2, "Bob and Carol");
+    assert!(
+        mailbox(&party.relay, &eve).is_empty(),
+        "the invitation is gone"
+    );
+    assert!(shown_removed(&party.alice, eve_person));
+    eve.sync(&party.relay);
+    assert!(eve.seen_invitations(&party.relay).is_empty());
+    let outcome = party.carol.sync(&party.relay);
+    assert_eq!(outcome.sharing.key_updates_applied, 1);
+}
+
+#[test]
+fn a_removed_member_invited_again_rejoins_as_the_same_person() {
+    let mut party = party();
+    let carol_person = party.carol.person();
+    party.remove_carol();
+    party.bob.sync(&party.relay);
+    add_task(&mut party.bob.store, PROJECT, "While Carol was away");
+    party.bob.sync(&party.relay);
+    party.carol.sync(&party.relay);
+    assert_eq!(count_type(&party.carol, 4), 1);
+
+    let invited = party
+        .alice
+        .invite(&party.relay, &party.carol.code())
+        .expect("invited again");
+
+    assert!(invited.added, "a new roster entry");
+    assert_eq!(invited.person, carol_person);
+    assert!(matches!(
+        party.roster().last(),
+        Some(RosterRecord::Member { epoch: 2, .. })
+    ));
+    assert!(!shown_removed(&party.alice, carol_person));
+    assert_eq!(count_kind(&party.alice, OpKind::MemberInvite), 3);
+
+    party.carol.sync(&party.relay);
+    let id = party.carol.invitation(&party.relay);
+    let accepted = party
+        .carol
+        .accept(&party.relay, &id, SenderCheck::KnownOwner)
+        .expect("accepted again");
+
+    assert!(accepted.already_joined);
+    assert_eq!(count_type(&party.carol, 4), 1, "no second type 04");
+    assert_eq!(count_type(&party.carol, 5), 1, "epoch 2 as type 05");
+    assert!(
+        party
+            .carol
+            .store
+            .removed_projects()
+            .expect("removed")
+            .is_empty()
+    );
+    let titles = party.carol.titles(PROJECT);
+    assert!(
+        titles.contains(&"While Carol was away".to_owned()),
+        "{titles:?}"
+    );
+    add_task(&mut party.carol.store, PROJECT, "Carol is back");
+    party.carol.sync(&party.relay);
+    assert_eq!(last_relay_epoch(&party), 2);
+    party.bob.sync(&party.relay);
+    assert!(
+        party
+            .bob
+            .titles(PROJECT)
+            .contains(&"Carol is back".to_owned())
+    );
+}
+
+// What is refused before anything changes.
+
+#[test]
+fn a_removal_is_refused_before_anything_changes() {
+    // A relay that does not enforce removal.
+    let relay = sharing_relay();
+    let mut alice = account(&relay, 1);
+    let mut bob = invitee(&relay, 2);
+    alice.invite(&relay, &bob.code()).expect("invite");
+    bob.accept_from(&relay, &alice.code()).expect("accepts");
+    let before = relay_roster(&relay, &mut alice).entries.len();
+    let error = alice
+        .engine(&relay)
+        .remove_member(project(), core(bob.account()), &mut random(), now())
+        .expect_err("refused");
+    assert!(
+        matches!(error, SharingError::RelayWithoutRemoval),
+        "{error}"
+    );
+    assert_eq!(relay_roster(&relay, &mut alice).entries.len(), before);
+    assert!(alice.store.outgoing_removals().expect("intents").is_empty());
+
+    let mut party = party_with(true, 1);
+    let before = party.roster().len();
+    let relay = party.relay.clone();
+    let stranger = invitee(&relay, 7);
+    type Case = (&'static str, SyncAccountId, fn(&SharingError) -> bool);
+    let cases: [Case; 2] = [
+        ("the owner", party.owner(), |error| {
+            matches!(error, SharingError::RemoveOwner)
+        }),
+        ("not on the roster", stranger.account(), |error| {
+            matches!(error, SharingError::NotAMember)
+        }),
+    ];
+    for (what, account, expected) in cases {
+        let error = party.remove_via(&relay, account).expect_err(what);
+        assert!(expected(&error), "{what}: {error}");
+        assert_eq!(party.roster().len(), before, "{what}");
+        assert!(
+            party
+                .alice
+                .store
+                .outgoing_removals()
+                .expect("intents")
+                .is_empty()
+        );
+    }
+    // A member removes no one.
+    let error = party
+        .bob
+        .engine(&relay)
+        .remove_member(project(), core(party.carol.account()), &mut random(), now())
+        .expect_err("a member");
+    assert!(matches!(error, SharingError::RemoveNotOwner), "{error}");
+    // Removed already.
+    party.remove_carol();
+    let before = party.roster().len();
+    let carol = party.carol.account();
+    let error = party
+        .remove_via(&relay, carol)
+        .expect_err("removed already");
+    assert!(matches!(error, SharingError::NotAMember), "{error}");
+    assert_eq!(party.roster().len(), before);
+    // A removal this device has not finished.
+    let dave = party.dave.as_ref().expect("Dave").account();
+    let failing = fail_once(&relay, Method::Put, "/cuts/", 0, false);
+    let outcome = party.remove_via(&failing, dave).expect("interrupted");
+    assert_eq!(outcome.waiting, Some(RemovalStep::RemovalAppended));
+    let bob = party.bob.account();
+    let before = party.roster().len();
+    let error = party.remove_via(&relay, bob).expect_err("in progress");
+    assert!(matches!(error, SharingError::RemovalInProgress), "{error}");
+    assert_eq!(party.roster().len(), before);
+}
+
+#[test]
+fn a_removal_whose_manifest_would_exceed_the_relays_limit_is_refused() {
+    let dir = tempfile::tempdir().expect("relay dir");
+    let relay = InProcess::at(&dir.path().join("relay.sqlite3"))
+        .with_removal()
+        .with_max_cut_digests(3);
+    let mut alice = account(&relay, 1);
+    for title in ["One", "Two", "Three"] {
+        add_task(&mut alice.store, PROJECT, title);
+    }
+    let mut bob = invitee(&relay, 2);
+    alice.invite(&relay, &bob.code()).expect("invite");
+    bob.accept_from(&relay, &alice.code()).expect("accepts");
+    let before = relay_roster(&relay, &mut alice).entries.len();
+
+    let error = alice
+        .engine(&relay)
+        .remove_member(project(), core(bob.account()), &mut random(), now())
+        .expect_err("refused");
+
+    assert!(
+        matches!(error, SharingError::ManifestTooLarge { limit: 3, .. }),
+        "{error}"
+    );
+    assert_eq!(relay_roster(&relay, &mut alice).entries.len(), before);
+    assert!(alice.store.outgoing_removals().expect("intents").is_empty());
+}
+
 // What devices accept: each row of the table.
 
 #[test]
 fn an_envelope_at_the_roster_epoch_applies_only_within_its_signers_membership() {
     let mut party = party();
     party.remove_carol();
-    let relay = &party.relay;
-    party.bob.sync(relay);
-    assert_eq!(held_key(&mut party.bob, relay, 2), Some(key(2)));
+    let key = party.key(2);
+    let relay = party.relay.clone();
+    party.bob.sync(&relay);
+    assert_eq!(held_key(&mut party.bob, &relay, 2), Some(key));
 
     add_task(&mut party.bob.store, PROJECT, "After the removal");
-    party.bob.sync(&party.relay);
+    party.bob.sync(&relay);
     assert_eq!(last_relay_epoch(&party), 2, "sealed at the roster epoch");
-    party.alice.sync(&party.relay);
+    party.alice.sync(&relay);
     assert!(
         party
             .alice
@@ -375,8 +1049,8 @@ fn an_envelope_at_the_roster_epoch_applies_only_within_its_signers_membership() 
     // Carol, removed, still holds a certified device; with the new key and
     // a relay's help she writes at the roster epoch.
     let op = retitle(&party.alice, &party.carol, "Carol was here");
-    let forged = seal(&party, &op, 2, &party.carol, key(2));
-    let hostile = Injecting::new(&party.relay, party.stream, forged);
+    let forged = seal(&party, &op, 2, &party.carol, key);
+    let hostile = Injecting::new(&relay, party.stream, forged);
     let outcome = party.alice.sync(&hostile);
 
     assert!(outcome.pull.faults.is_empty(), "{:?}", outcome.pull.faults);
@@ -399,21 +1073,18 @@ fn an_envelope_at_the_roster_epoch_applies_only_within_its_signers_membership() 
 #[test]
 fn an_envelope_of_a_closed_epoch_applies_only_if_its_cut_lists_it() {
     let mut party = party();
+    let first = party.key(1);
     add_task(&mut party.bob.store, PROJECT, "Listed");
     party.bob.sync(&party.relay);
-    add_task(&mut party.bob.store, PROJECT, "Omitted");
-    party.bob.sync(&party.relay);
-    let omitted = last_op_id(&party);
-    // Alice's device has not pulled either. Her cut leaves one out, as if
-    // the relay had shown her a stream without it.
-    party.new_key();
-    let update = party.key_update(&party.bob, 2);
-    party.post(&party.bob, &update);
-    let carol = party.carol.account();
-    party.remove(carol);
-    party.cut(&[omitted]);
+    party.remove_carol();
+    // After the cut, a relay serves Bob's envelope of epoch 1 that the cut
+    // lacks, as one he wrote and the relay held back.
+    let op = retitle(&party.alice, &party.bob, "Omitted");
+    let omitted = seal(&party, &op, 1, &party.bob, first);
+    let relay = party.relay.clone();
+    let hostile = Injecting::new(&relay, party.stream, omitted);
 
-    let outcome = party.alice.sync(&party.relay);
+    let outcome = party.alice.sync(&hostile);
 
     assert!(outcome.pull.faults.is_empty(), "{:?}", outcome.pull.faults);
     let titles = party.alice.titles(PROJECT);
@@ -430,12 +1101,14 @@ fn an_envelope_of_a_closed_epoch_applies_only_if_its_cut_lists_it() {
 
 #[test]
 fn an_envelope_of_a_closed_epoch_waits_for_its_cut_then_applies() {
-    let mut party = party();
+    let mut party = party_with(true, 1);
     add_task(&mut party.bob.store, PROJECT, "Before the cut");
     party.bob.sync(&party.relay);
-    party.new_key();
-    let carol = party.carol.account();
-    party.remove(carol);
+    // Alice's removal of Dave stops after its removal record.
+    let dave = party.dave.as_ref().expect("Dave").account();
+    let failing = fail_once(&party.relay, Method::Put, "/cuts/", 0, false);
+    let outcome = party.remove_via(&failing, dave).expect("interrupted");
+    assert_eq!(outcome.waiting, Some(RemovalStep::RemovalAppended));
     let cursor = |device: &Device, stream: StreamId| {
         device
             .store
@@ -443,9 +1116,9 @@ fn an_envelope_of_a_closed_epoch_waits_for_its_cut_then_applies() {
             .expect("cursor")
             .map_or(0, |cursor| cursor.seq)
     };
-    let before = cursor(&party.alice, party.stream);
+    let before = cursor(&party.carol, party.stream);
 
-    let outcome = party.alice.sync(&party.relay);
+    let outcome = party.carol.sync(&party.relay);
 
     assert!(
         matches!(
@@ -455,14 +1128,14 @@ fn an_envelope_of_a_closed_epoch_waits_for_its_cut_then_applies() {
         "{:?}",
         outcome.pull.faults
     );
-    assert_eq!(cursor(&party.alice, party.stream), before, "it waits there");
+    assert_eq!(cursor(&party.carol, party.stream), before, "it waits there");
     assert!(
         !party
-            .alice
+            .carol
             .titles(PROJECT)
             .contains(&"Before the cut".to_owned())
     );
-    let status = party.alice.store.sync_status().expect("status");
+    let status = party.carol.store.sync_status().expect("status");
     assert!(
         status
             .last_error
@@ -470,8 +1143,9 @@ fn an_envelope_of_a_closed_epoch_waits_for_its_cut_then_applies() {
         "reported as a removal in progress"
     );
 
-    party.cut(&[]);
-    let outcome = party.alice.sync(&party.relay);
+    // Alice's next sync makes the cut.
+    party.alice.sync(&party.relay);
+    let outcome = party.carol.sync(&party.relay);
 
     assert!(
         outcome.pull.faults.is_empty(),
@@ -480,7 +1154,7 @@ fn an_envelope_of_a_closed_epoch_waits_for_its_cut_then_applies() {
     );
     assert!(
         party
-            .alice
+            .carol
             .titles(PROJECT)
             .contains(&"Before the cut".to_owned())
     );
@@ -491,8 +1165,8 @@ fn an_epoch_below_the_first_roster_entry_needs_no_cut() {
     // Shared at epoch 2, with history at epoch 1 from before.
     let mut party = party_with(false, 2);
     assert_eq!(party.relay_envelopes(1).len(), 2, "project and task");
-    party.remove_carol();
-    assert_eq!(party.epoch, 3);
+    let outcome = party.remove_carol();
+    assert_eq!(outcome.new_epoch, 3);
 
     let mut laptop = second_device(&party.relay, 2);
     let outcome = laptop.sync(&party.relay);
@@ -524,7 +1198,9 @@ fn a_cut_rejects_an_applied_envelope_it_does_not_list_and_the_view_is_rebuilt() 
     let mut party = party();
     add_task(&mut party.bob.store, PROJECT, "Late");
     party.bob.sync(&party.relay);
-    let late = last_op_id(&party);
+    let late = last_entry(&party).envelope.op_id;
+    add_task(&mut party.bob.store, PROJECT, "Later");
+    party.bob.sync(&party.relay);
     party.carol.sync(&party.relay);
     assert!(party.carol.titles(PROJECT).contains(&"Late".to_owned()));
     let stream = party.stream;
@@ -538,21 +1214,14 @@ fn a_cut_rejects_an_applied_envelope_it_does_not_list_and_the_view_is_rebuilt() 
         party.relay_envelopes(1).len(),
         "the kept envelopes of epoch 1, as really serialized"
     );
-    assert!(
-        party
-            .carol
-            .store
-            .kept_envelopes_at_epoch(stream.as_bytes(), 2)
-            .expect("kept")
-            .is_empty()
-    );
-    // Bob is removed, and the cut lacks his last envelope.
-    party.new_key();
-    let update = party.key_update(&party.carol, 2);
-    party.post(&party.carol, &update);
+    // The relay shows Alice's device another envelope of Bob's in its place,
+    // so her cut lacks it; then Bob is removed.
+    let first = party.key(1);
+    let op = retitle(&party.carol, &party.bob, "Shown to Alice");
+    let other = seal(&party, &op, 1, &party.bob, first);
+    party.replace_envelope(late, &other);
     let bob = party.bob.account();
     party.remove(bob);
-    party.cut(&[late]);
 
     let outcome = party.carol.sync(&party.relay);
 
@@ -565,6 +1234,7 @@ fn a_cut_rejects_an_applied_envelope_it_does_not_list_and_the_view_is_rebuilt() 
     let titles = party.carol.titles(PROJECT);
     assert!(!titles.contains(&"Late".to_owned()), "{titles:?}");
     assert!(titles.contains(&"Write the script".to_owned()));
+    assert!(titles.contains(&"Later".to_owned()));
     // Checked once: the next sync finds nothing more.
     assert_eq!(party.carol.sync(&party.relay).pull.rejected, 0);
 }
@@ -601,11 +1271,10 @@ fn a_manifest_that_fails_its_checks_is_a_relay_fault() {
         digests.sort();
         assert!(digests.len() >= 2, "{what}");
         corrupt(&mut digests);
-        party
-            .relay
-            .set_manifest(party.owner(), party.stream, 1, digests);
+        let hostile = RemovalRelay::new(party.relay.clone());
+        hostile.set_manifest(party.owner(), party.stream, 1, digests);
 
-        let outcome = party.bob.sync(&party.relay);
+        let outcome = party.bob.sync(&hostile);
 
         assert_eq!(
             outcome.sharing.faults,
@@ -616,11 +1285,7 @@ fn a_manifest_that_fails_its_checks_is_a_relay_fault() {
             party
                 .bob
                 .store
-                .cut_manifest(
-                    tracker_core::SyncAccountId::from_bytes(*party.owner().as_bytes()),
-                    party.stream.as_bytes(),
-                    1
-                )
+                .cut_manifest(core(party.owner()), party.stream.as_bytes(), 1)
                 .expect("read")
                 .is_none(),
             "{what}: not stored"
@@ -632,18 +1297,13 @@ fn a_manifest_that_fails_its_checks_is_a_relay_fault() {
 fn several_removals_while_a_member_is_offline_apply_in_order() {
     let mut party = party_with(true, 1);
     let dave = party.dave.take().expect("Dave");
-    // Carol's removal; the epoch-2 key update for Bob is delayed.
-    party.new_key();
-    let carol = party.carol.account();
-    party.remove(carol);
-    party.cut(&[]);
-    // Dave's, with nothing written at epoch 2: a cut with no envelope.
-    party.new_key();
-    let update = party.key_update(&party.bob, 3);
-    party.post(&party.bob, &update);
+    party.remove_carol();
     party.remove(dave.account());
-    let manifest = party.cut(&[]);
-    assert!(manifest.is_empty());
+    // The relay loses Bob's key update of epoch 2.
+    party.edit_relay(
+        "DELETE FROM key_updates WHERE recipient_id = ?1 AND epoch = 2",
+        [party.bob.account().as_bytes()],
+    );
 
     let outcome = party.bob.sync(&party.relay);
     assert_eq!(
@@ -652,16 +1312,25 @@ fn several_removals_while_a_member_is_offline_apply_in_order() {
     );
     assert!(outcome.sharing.key_update_faults.is_empty());
     assert_eq!(outcome.sharing.waiting_for_keys, vec![project()]);
-    assert_eq!(party.relay.key_updates().len(), 1, "it stays");
+    assert_eq!(
+        pending_updates(&party.relay, &party.bob).len(),
+        1,
+        "it stays"
+    );
 
-    let update = party.key_update(&party.bob, 2);
-    party.post(&party.bob, &update);
+    // Alice's device posts it again, as it has seen nothing of Bob's at
+    // epoch 2.
+    party.alice.sync(&party.relay);
     let outcome = party.bob.sync(&party.relay);
 
     assert_eq!(outcome.sharing.key_updates_applied, 2);
     assert!(outcome.sharing.waiting_for_keys.is_empty());
-    assert!(party.relay.key_updates().is_empty(), "deleted");
-    assert_eq!(held_key(&mut party.bob, &party.relay, 3), Some(key(3)));
+    assert!(
+        pending_updates(&party.relay, &party.bob).is_empty(),
+        "deleted"
+    );
+    let key = party.key(3);
+    assert_eq!(held_key(&mut party.bob, &party.relay, 3), Some(key));
     assert!(
         outcome.pull.faults.is_empty(),
         "{:?}",
@@ -670,6 +1339,17 @@ fn several_removals_while_a_member_is_offline_apply_in_order() {
     add_task(&mut party.bob.store, PROJECT, "At epoch 3");
     party.bob.sync(&party.relay);
     assert_eq!(last_relay_epoch(&party), 3);
+    // Once Alice's device verifies Bob's envelope at epoch 3, it forgets the
+    // key updates it saved for him.
+    party.alice.sync(&party.relay);
+    assert!(
+        party
+            .alice
+            .store
+            .outgoing_key_updates()
+            .expect("saved")
+            .is_empty()
+    );
 }
 
 // Key updates: the recipient's checks.
@@ -683,27 +1363,29 @@ fn a_key_update_is_applied_as_a_type_05_record_and_deleted() {
 
     assert_eq!(outcome.sharing.key_updates_applied, 1);
     assert_eq!(count_type(&party.bob, 5), 1);
-    assert!(party.relay.key_updates().is_empty());
+    assert!(pending_updates(&party.relay, &party.bob).is_empty());
     // Another device of Bob's reads it from the keyring.
     let mut laptop = second_device(&party.relay, 2);
-    assert_eq!(held_key(&mut laptop, &party.relay, 2), Some(key(2)));
+    let key = party.key(2);
+    assert_eq!(held_key(&mut laptop, &party.relay, 2), Some(key));
 }
 
 #[test]
 fn a_key_update_waits_for_its_removal_record() {
     let mut party = party();
-    party.new_key();
-    let update = party.key_update(&party.bob, 2);
-    party.post(&party.bob, &update);
+    let carol = party.carol.account();
+    // Alice's removal stops after the key updates, before the removal record.
+    let failing = fail_once(&party.relay, Method::Post, "/roster", 0, false);
+    let outcome = party.remove_via(&failing, carol).expect("interrupted");
+    assert_eq!(outcome.waiting, Some(RemovalStep::KeyUpdatesPosted));
+    assert_eq!(pending_updates(&party.relay, &party.bob).len(), 1);
 
     let outcome = party.bob.sync(&party.relay);
     assert_eq!(outcome.sharing.key_updates_applied, 0);
     assert!(outcome.sharing.key_update_faults.is_empty(), "not reported");
-    assert_eq!(party.relay.key_updates().len(), 1);
+    assert_eq!(pending_updates(&party.relay, &party.bob).len(), 1);
 
-    let carol = party.carol.account();
-    party.remove(carol);
-    party.cut(&[]);
+    party.alice.sync(&party.relay);
     let outcome = party.bob.sync(&party.relay);
     assert_eq!(outcome.sharing.key_updates_applied, 1);
 }
@@ -715,12 +1397,23 @@ type Alteration = (
     Option<&'static str>,
 );
 
+/// Bob's device after Carol's removal, reading key updates only from a relay
+/// that serves what the test posts to it: the real one is deleted.
+fn bob_behind_a_hostile_relay(party: &mut Party) -> RemovalRelay {
+    party.remove_carol();
+    for update in pending_updates(&party.relay, &party.bob) {
+        delete_update(&party.relay, &party.bob, update.id);
+    }
+    RemovalRelay::new(party.relay.clone())
+}
+
 #[test]
 fn an_altered_key_update_is_refused_or_waits() {
     let mut party = party();
-    party.remove_carol();
+    let hostile = bob_behind_a_hostile_relay(&mut party);
     // Each altered copy of a real update is posted alone, and cleared after.
-    let real = party.key_update(&party.bob, 2);
+    let key = party.key(2);
+    let real = party.key_update(key, &party.bob, 2);
     let alterations: Vec<Alteration> = vec![
         (
             "id",
@@ -781,9 +1474,9 @@ fn an_altered_key_update_is_refused_or_waits() {
     for (field, alter, expected) in alterations {
         let mut update = real.clone();
         alter(&mut update);
-        party.post(&party.bob, &update);
+        party.post(&hostile, &party.bob, &update);
 
-        let outcome = party.bob.sync(&party.relay);
+        let outcome = party.bob.sync(&hostile);
 
         assert_eq!(outcome.sharing.key_updates_applied, 0, "{field}");
         let faults: Vec<String> = outcome
@@ -800,42 +1493,30 @@ fn an_altered_key_update_is_refused_or_waits() {
             None => assert!(faults.is_empty(), "{field}: {faults:?}"),
         }
         assert!(
-            party
-                .relay
+            hostile
                 .key_updates()
                 .iter()
                 .any(|held| held.id == update.id),
             "{field}: it stays"
         );
-        assert_eq!(held_key(&mut party.bob, &party.relay, 2), None, "{field}");
-        // Clear it for the next case.
-        let token = sign_in(&party.relay, &party.bob);
-        let _: serde_json::Value = call(
-            &party.relay,
-            Method::Delete,
-            &format!("/v1/key-updates/{}", update.id),
-            None,
-            Some(&token),
-        )
-        .expect("deleted");
+        assert_eq!(held_key(&mut party.bob, &hostile, 2), None, "{field}");
+        delete_update(&hostile, &party.bob, update.id);
     }
 }
 
 #[test]
 fn a_key_update_to_another_recipient_or_from_a_device_the_owner_did_not_certify_is_refused() {
     let mut party = party();
-    party.new_key();
-    let carol = party.carol.account();
-    party.remove(carol);
-    party.cut(&[]);
+    let hostile = bob_behind_a_hostile_relay(&mut party);
+    let key = party.key(2);
     // Sealed to Bob's key, but addressed to Carol.
     let carol_account = *party.carol.account().as_bytes();
-    let wrong_recipient = party.key_update_with(&party.bob, 2, |header, _| {
+    let wrong_recipient = party.key_update_with(key, &party.bob, 2, |header, _| {
         header.recipient_account = carol_account;
     });
     // Signed by Bob's own device in Alice's name.
     let bob_device = *device_id(&party.bob).as_bytes();
-    let mut uncertified = party.key_update_with(&party.bob, 2, |header, _| {
+    let mut uncertified = party.key_update_with(key, &party.bob, 2, |header, _| {
         header.device = bob_device;
     });
     let sealed = SealedKeyUpdate::new(
@@ -859,8 +1540,8 @@ fn a_key_update_to_another_recipient_or_from_a_device_the_owner_did_not_certify_
         (wrong_recipient, "another account"),
         (uncertified, "not certified"),
     ] {
-        party.post(&party.bob, &update);
-        let outcome = party.bob.sync(&party.relay);
+        party.post(&hostile, &party.bob, &update);
+        let outcome = party.bob.sync(&hostile);
         let faults: Vec<String> = outcome
             .sharing
             .key_update_faults
@@ -869,16 +1550,8 @@ fn a_key_update_to_another_recipient_or_from_a_device_the_owner_did_not_certify_
             .collect();
         assert_eq!(faults.len(), 1, "{faults:?}");
         assert!(faults[0].contains(reason), "{faults:?}");
-        assert_eq!(held_key(&mut party.bob, &party.relay, 2), None);
-        let token = sign_in(&party.relay, &party.bob);
-        let _: serde_json::Value = call(
-            &party.relay,
-            Method::Delete,
-            &format!("/v1/key-updates/{}", update.id),
-            None,
-            Some(&token),
-        )
-        .expect("deleted");
+        assert_eq!(held_key(&mut party.bob, &hostile, 2), None);
+        delete_update(&hostile, &party.bob, update.id);
     }
 }
 
@@ -906,15 +1579,17 @@ fn a_key_update_from_a_member_rather_than_the_owner_waits_unreported() {
     }
     .seal(&header, &public, &mut random())
     .expect("seal");
+    let hostile = RemovalRelay::new(party.relay.clone());
     party.post(
+        &hostile,
         &party.bob,
         &wire(&sealed, sealed.sign(&keys(&party.carol).device)),
     );
 
-    let outcome = party.bob.sync(&party.relay);
+    let outcome = party.bob.sync(&hostile);
 
     assert!(outcome.sharing.key_update_faults.is_empty());
-    assert_eq!(held_key(&mut party.bob, &party.relay, 3), None);
+    assert_eq!(held_key(&mut party.bob, &hostile, 3), None);
 }
 
 #[test]
@@ -922,20 +1597,21 @@ fn a_key_update_for_a_held_epoch_is_deleted_if_the_same_and_reported_if_not() {
     let mut party = party();
     party.remove_carol();
     party.bob.sync(&party.relay);
+    let key = party.key(2);
 
-    let same = party.key_update(&party.bob, 2);
-    party.post(&party.bob, &same);
+    let same = party.key_update(key, &party.bob, 2);
+    party.post(&party.relay, &party.bob, &same);
     let outcome = party.bob.sync(&party.relay);
     assert!(outcome.sharing.key_update_faults.is_empty());
     assert!(
-        party.relay.key_updates().is_empty(),
+        pending_updates(&party.relay, &party.bob).is_empty(),
         "the same key: deleted"
     );
 
-    let other = party.key_update_with(&party.bob, 2, |_, content| {
+    let other = party.key_update_with(key, &party.bob, 2, |_, content| {
         content.content_key = ProjectKey::from_bytes([9; 32]);
     });
-    party.post(&party.bob, &other);
+    party.post(&party.relay, &party.bob, &other);
     let outcome = party.bob.sync(&party.relay);
     let faults: Vec<&KeyUpdateFault> = outcome
         .sharing
@@ -947,7 +1623,7 @@ fn a_key_update_for_a_held_epoch_is_deleted_if_the_same_and_reported_if_not() {
         matches!(faults.as_slice(), [KeyUpdateFault::Sender(_)]),
         "{faults:?}"
     );
-    assert_eq!(held_key(&mut party.bob, &party.relay, 2), Some(key(2)));
+    assert_eq!(held_key(&mut party.bob, &party.relay, 2), Some(key));
 }
 
 #[test]
@@ -955,6 +1631,7 @@ fn two_devices_of_a_member_applying_one_key_update_at_once_write_one_record() {
     let mut party = party();
     let mut laptop = second_device(&party.relay, 2);
     party.remove_carol();
+    let key = party.key(2);
     let Party { relay, bob, .. } = party;
     let relay = Arc::new(relay);
     // Bob's phone applies the update while his laptop is about to append
@@ -977,8 +1654,8 @@ fn two_devices_of_a_member_applying_one_key_update_at_once_write_one_record() {
     assert_eq!(outcome.sharing.key_updates_applied, 1);
     assert!(outcome.sharing.key_update_faults.is_empty());
     assert_eq!(count_type(&laptop, 5), 1, "one record");
-    assert_eq!(held_key(&mut laptop, relay.as_ref(), 2), Some(key(2)));
-    assert!(relay.key_updates().is_empty());
+    assert_eq!(held_key(&mut laptop, relay.as_ref(), 2), Some(key));
+    assert!(pending_updates(relay.as_ref(), &laptop).is_empty());
 }
 
 // Invitations.
@@ -993,14 +1670,8 @@ fn an_invitation_holding_fewer_epochs_than_the_roster_is_accepted_and_a_key_upda
         .expect("invite Eve");
     // Carol is removed before Eve accepts; Eve is a current member, so she
     // gets a key update too.
-    party.new_key();
-    for to in [&party.bob, &eve] {
-        let update = party.key_update(to, 2);
-        party.post(to, &update);
-    }
-    let carol = party.carol.account();
-    party.remove(carol);
-    party.cut(&[]);
+    let outcome = party.remove_carol();
+    assert_eq!(outcome.key_updates, 2, "Bob and Eve");
 
     let outcome = eve.sync(&party.relay);
     assert_eq!(outcome.sharing.key_updates_applied, 0, "no type 04 yet");
@@ -1018,7 +1689,8 @@ fn an_invitation_holding_fewer_epochs_than_the_roster_is_accepted_and_a_key_upda
     let outcome = eve.sync(&party.relay);
 
     assert_eq!(outcome.sharing.key_updates_applied, 1);
-    assert_eq!(held_key(&mut eve, &party.relay, 2), Some(key(2)));
+    let key = party.key(2);
+    assert_eq!(held_key(&mut eve, &party.relay, 2), Some(key));
     assert!(eve.titles(PROJECT).contains(&"Write the script".to_owned()));
     add_task(&mut eve.store, PROJECT, "From Eve");
     eve.sync(&party.relay);
@@ -1028,102 +1700,8 @@ fn an_invitation_holding_fewer_epochs_than_the_roster_is_accepted_and_a_key_upda
 }
 
 #[test]
-fn a_removed_member_invited_again_appends_the_epochs_it_lacks_and_syncs_again() {
-    let mut party = party();
-    party.remove_carol();
-    party.bob.sync(&party.relay);
-    add_task(&mut party.bob.store, PROJECT, "While Carol was away");
-    party.bob.sync(&party.relay);
-    let carol_record = member(&party.carol, 2);
-    party.append(carol_record);
-    // The owner's side of inviting a removed member again is not built:
-    // seal the invitation by hand, with every epoch to the roster epoch.
-    let first = held_key(&mut party.alice, &party.relay, 1).expect("epoch 1");
-    let public = party.carol.seed().public_key();
-    let header = InvitationHeader {
-        sender_account: *party.owner().as_bytes(),
-        recipient_account: *party.carol.account().as_bytes(),
-        project_stream: *party.stream.as_bytes(),
-        invite_id: random_bytes(),
-        alg: public.alg().tag(),
-        device: *device_id(&party.alice).as_bytes(),
-    };
-    let sealed = InvitationContent {
-        project_id: PROJECT,
-        op_id_key: keys(&party.alice)
-            .op_id_key
-            .for_stream(party.stream.as_bytes()),
-        keys: EpochKeys::new(vec![
-            ProjectKey::from_bytes(first),
-            ProjectKey::from_bytes(key(2)),
-        ])
-        .expect("keys"),
-        project_name: PROJECT_NAME.to_owned(),
-        owner_name: "Ray".to_owned(),
-    }
-    .seal(&header, &public, &mut random())
-    .expect("seal");
-    let invitation = Invitation {
-        v: VERSION,
-        id: InvitationId::from_bytes(header.invite_id),
-        from: party.owner(),
-        to: party.carol.account(),
-        stream: party.stream,
-        alg: KemAlg::new(header.alg).expect("alg"),
-        device: device_id(&party.alice),
-        kem_ct: KemCiphertext::try_from(sealed.kem_ct().to_vec()).expect("kem_ct"),
-        ciphertext: Ciphertext::try_from(sealed.ciphertext().to_vec()).expect("ciphertext"),
-        sig: InvitationSignature::from_bytes(sealed.sign(&keys(&party.alice).device)),
-    };
-    let token = sign_in(&party.relay, &party.alice);
-    let _: Invitation = call(
-        &party.relay,
-        Method::Post,
-        &format!("/v1/accounts/{}/mailbox", party.carol.account()),
-        Some(serde_json::to_vec(&invitation)),
-        Some(&token),
-    )
-    .expect("posted");
-    assert_eq!(count_type(&party.carol, 4), 1);
-
-    party.carol.sync(&party.relay);
-    let id = party.carol.invitation(&party.relay);
-    let accepted = party
-        .carol
-        .accept(&party.relay, &id, SenderCheck::KnownOwner)
-        .expect("accepted again");
-
-    assert!(accepted.already_joined);
-    assert_eq!(count_type(&party.carol, 4), 1, "no second type 04");
-    assert_eq!(count_type(&party.carol, 5), 1, "epoch 2 as type 05");
-    assert!(
-        party
-            .carol
-            .store
-            .removed_projects()
-            .expect("removed")
-            .is_empty()
-    );
-    let titles = party.carol.titles(PROJECT);
-    assert!(
-        titles.contains(&"While Carol was away".to_owned()),
-        "{titles:?}"
-    );
-    add_task(&mut party.carol.store, PROJECT, "Carol is back");
-    party.carol.sync(&party.relay);
-    assert_eq!(last_relay_epoch(&party), 2);
-    party.bob.sync(&party.relay);
-    assert!(
-        party
-            .bob
-            .titles(PROJECT)
-            .contains(&"Carol is back".to_owned())
-    );
-}
-
-#[test]
 fn an_invitation_after_the_owners_key_moved_ahead_names_the_roster_epoch() {
-    let relay = RemovalRelay::new(sharing_relay());
+    let (_dir, _database, relay) = relay_file();
     let mut alice = account(&relay, 1);
     add_task(&mut alice.store, PROJECT, "Write the script");
     alice.sync(&relay);
@@ -1145,9 +1723,7 @@ fn an_invitation_after_the_owners_key_moved_ahead_names_the_roster_epoch() {
     ));
     add_task(&mut alice.store, PROJECT, "Still at epoch 1");
     alice.sync(&relay);
-    let entries = relay
-        .inner
-        .entries(*alice.account().as_bytes(), *stream.as_bytes());
+    let entries = relay.entries(*alice.account().as_bytes(), *stream.as_bytes());
     assert_eq!(
         entries.last().expect("an entry").envelope.key_epoch,
         1,
@@ -1160,7 +1736,7 @@ fn an_invitation_after_the_owners_key_moved_ahead_names_the_roster_epoch() {
 // The removed member's device.
 
 #[test]
-fn a_removed_device_stops_syncing_the_project_and_keeps_its_data() {
+fn a_removed_device_stops_syncing_the_project_reports_it_once_and_keeps_its_data() {
     let mut party = party();
     party.remove_carol();
     add_task(&mut party.carol.store, PROJECT, "Never sent");
@@ -1175,9 +1751,11 @@ fn a_removed_device_stops_syncing_the_project_and_keeps_its_data() {
     );
     assert!(outcome.sharing.faults.is_empty());
     assert!(outcome.sharing.waiting_for_keys.is_empty());
-    let removed = party.carol.store.removed_projects().expect("removed");
-    assert_eq!(removed.len(), 1);
-    assert_eq!(removed[0].project, project());
+    let [(removed, unsent)] = outcome.sharing.removed_from.as_slice() else {
+        panic!("one removal: {:?}", outcome.sharing.removed_from);
+    };
+    assert_eq!(removed.project, project());
+    assert_eq!(*unsent, 1, "the change that stays");
     assert_eq!(
         party.relay_envelopes(1).len() + party.relay_envelopes(2).len(),
         before,
@@ -1196,6 +1774,18 @@ fn a_removed_device_stops_syncing_the_project_and_keeps_its_data() {
     let titles = party.carol.titles(PROJECT);
     assert!(titles.contains(&"Write the script".to_owned()));
     assert!(titles.contains(&"Never sent".to_owned()));
+    // Reported once: the caller marks it.
+    party
+        .carol
+        .store
+        .mark_removal_reported(removed.owner, &removed.stream, removed.index)
+        .expect("mark");
+    let outcome = party.carol.sync(&party.relay);
+    assert!(outcome.sharing.removed_from.is_empty());
+    assert_eq!(
+        party.carol.store.removed_projects().expect("removed").len(),
+        1
+    );
 }
 
 // A hostile client's envelope, and a relay view that serves it.
@@ -1207,7 +1797,7 @@ fn retitle(on: &Device, by: &Device, title: &str) -> Op {
     let task = *view
         .tasks
         .iter()
-        .find(|(_, task)| *task.project.as_bytes() == PROJECT)
+        .find(|(_, task)| *task.project.as_bytes() == PROJECT && task.title == "Write the script")
         .expect("a task")
         .0;
     let (_, device) = by.store.local_identity().expect("read").expect("id");
@@ -1263,13 +1853,13 @@ fn seal(party: &Party, op: &Op, epoch: u32, by: &Device, key: [u8; 32]) -> Envel
 
 /// Serves the project stream with `extra` after its real entries.
 struct Injecting<'a> {
-    inner: &'a RemovalRelay,
+    inner: &'a InProcess,
     stream: StreamId,
     extra: Envelope,
 }
 
 impl<'a> Injecting<'a> {
-    fn new(inner: &'a RemovalRelay, stream: StreamId, extra: Envelope) -> Self {
+    fn new(inner: &'a InProcess, stream: StreamId, extra: Envelope) -> Self {
         Self {
             inner,
             stream,

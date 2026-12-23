@@ -37,8 +37,9 @@ pub struct InvitationOutcome {
     pub project: ProjectId,
     pub recipient: tracker_core::SyncAccountId,
     pub person: AccountId,
-    /// Whether this invitation added the person to the roster. An invitation
-    /// to a person already on it adds no entry and emits no `member.invite`.
+    /// Whether this invitation added the person to the roster, as for a
+    /// removed person invited again. An invitation to a current member adds
+    /// no entry and emits no `member.invite`.
     pub added: bool,
     /// `Posted` once the invitation is in the invitee's mailbox.
     pub step: InvitationStep,
@@ -85,6 +86,8 @@ pub struct RosterPerson {
     /// they accepted. The owner's first one is written when sharing.
     pub accepted: bool,
     pub left: bool,
+    /// The roster removed the account, and has not added it again.
+    pub removed: bool,
 }
 
 /// What `sync_sharing` did.
@@ -123,6 +126,19 @@ pub struct SharingReport {
     /// Shared projects whose keyring lacks the key of the roster epoch,
     /// after a removal: they wait for the owner's key update.
     pub waiting_for_keys: Vec<ProjectId>,
+    /// Removals from own projects that this sync took on to their cut.
+    pub removals_continued: usize,
+    /// Removals that could not go on, by project (`None` when completing
+    /// them after the pull failed). They are tried again by the next sync.
+    pub unfinished_removals: Vec<(Option<ProjectId>, SharingError)>,
+    /// Removals whose `member.remove` this sync wrote, as on another device
+    /// of the owner than the one that removed.
+    pub removals_completed: usize,
+    /// Joined projects whose roster removed this account, not reported yet,
+    /// with how many of this device's changes there were never sent and
+    /// never will be. The caller shows each once, then marks it with
+    /// `Store::mark_removal_reported`.
+    pub removed_from: Vec<(tracker_store::RemovedProject, usize)>,
 }
 
 impl<T: Transport + ?Sized> SyncEngine<'_, T> {
@@ -136,8 +152,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// own code, a relay without sharing, a project that is not this
     /// account's, an account with no key bundle, a person ID that is an actor
     /// in the project's log or outbox after syncing the stream, and one that
-    /// the roster lists under another account. Inviting a person already on
-    /// the roster seals a new invitation and adds no entry.
+    /// the roster lists under another account, and while a removal from the
+    /// project has no cut. Inviting a current member seals a new invitation
+    /// and adds no entry; inviting a removed member adds them again.
     pub fn invite(
         &mut self,
         project: ProjectId,
@@ -188,8 +205,15 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         let bundle = self.fetch_key_bundle(code)?;
         let person = bundle.bundle.person_id;
         let chain = self.stored_chain(&target)?;
+        if chain.uncut_epoch().is_some() {
+            // The roster takes no entry but the cut until the removal is
+            // finished, which the next sync does.
+            return Err(SharingError::RemovalInProgress);
+        }
         let added = match chain.account(&recipient) {
-            Some(listed) if listed.person_id == person => false,
+            // Removed earlier: added again with a new entry, as the same
+            // person, whose ops are in the log already.
+            Some(listed) if listed.person_id == person => !chain.is_current_member(&recipient),
             Some(_) => {
                 return Err(SyncError::RelayFault(
                     "the key bundle names another person than the roster for its account"
@@ -298,10 +322,14 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 Err(error) => report.unfinished.push((invitation.invite_id, error)),
             }
         }
+        let faulted: Vec<ProjectId> = report.faults.iter().map(|(project, _)| *project).collect();
+        report.removals_continued =
+            self.continue_removals(&faulted, random, &mut report.unfinished_removals)?;
         if mailbox {
             self.sync_mailbox(&mut report, now)?;
             self.apply_key_updates(&mut report, random)?;
         }
+        report.removed_from = self.removals_to_report()?;
         report.waiting_for_keys = self.waiting_for_keys()?;
         report.names_unsaid = self.names_unsaid()?;
         Ok(report)
@@ -323,6 +351,12 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         let people = chain
             .accounts()
             .iter()
+            // An account added again after a removal is listed once.
+            .filter(|listed| {
+                chain
+                    .account(&listed.account_id)
+                    .is_some_and(|first| first.index == listed.index)
+            })
             .map(|listed| {
                 let id = AccountId::from_bytes(*listed.person_id.as_bytes());
                 let said = view.people.get(&(project, id));
@@ -332,10 +366,14 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                     share_code: ShareCode::from(listed.account_id),
                     person: id,
                     is_owner,
-                    from_epoch: if is_owner { 1 } else { listed.epoch },
+                    from_epoch: chain
+                        .membership(&listed.account_id)
+                        .last()
+                        .map_or(listed.epoch, |range| range.first),
                     name: said.and_then(|person| person.name.clone()),
                     accepted: said.is_some_and(|person| person.accepted.is_some()),
                     left: said.is_some_and(|person| person.left),
+                    removed: !chain.is_current_member(&listed.account_id),
                 }
             })
             .collect();
@@ -435,10 +473,12 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                         .load_summary()?
                         .people
                         .get(&(invitation.project, invitation.person))
-                        .is_some_and(|person| person.invited.is_some());
+                        .is_some_and(|person| person.invited.is_some() && !person.removed);
                     if invited {
                         // On the roster before this invitation: one
-                        // `member.invite` goes with each roster entry.
+                        // `member.invite` goes with each roster entry, and
+                        // one that adds a removed person again shows them
+                        // invited again.
                         let sealed = self.seal_invitation(&invitation, random)?;
                         self.store.record_sealed_invitation(&invite_id, &sealed)?;
                     } else {
@@ -504,13 +544,22 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         }
         self.append_roster(&target, |chain: &RosterChain| {
             if let Some(listed) = chain.account(&account_id) {
-                return if listed.person_id == person_id {
-                    Ok(None)
-                } else {
+                return if listed.person_id != person_id || listed.account_key != account_key {
                     Err(SyncError::RelayFault(
-                        "the roster lists the invitee's account with another person".to_owned(),
+                        "the roster lists the invitee's account with another person or key"
+                            .to_owned(),
                     )
                     .into())
+                } else if chain.is_current_member(&account_id) {
+                    Ok(None)
+                } else {
+                    // Removed earlier: a new entry adds the account again.
+                    Ok(Some(RosterRecord::Member {
+                        account_id,
+                        account_key,
+                        person_id,
+                        epoch: chain.epoch(),
+                    }))
                 };
             }
             if chain

@@ -889,6 +889,11 @@ fn change_json(
             person_name: people::person_name(view, me, codes, project, *person),
             account: hex(account.as_bytes()),
         },
+        What::PersonRemoved { person, account } => ChangeJson::PersonRemoved {
+            person: person.to_string(),
+            person_name: people::person_name(view, me, codes, project, *person),
+            account: hex(account.as_bytes()),
+        },
         What::Unknown => ChangeJson::Unknown,
     }
 }

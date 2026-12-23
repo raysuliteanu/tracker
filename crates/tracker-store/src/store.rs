@@ -13,10 +13,11 @@ use crate::{
     log::LOG_SCHEMA,
     view::{
         DEPENDENCY_SCHEMA, ENTITY_SCHEMA, FTS_SCHEMA, NAMES_SCHEMA, OCCURRENCE_SCHEMA,
-        PEOPLE_SCHEMA, RECURRENCE_SCHEMA, VIEW_SCHEMA,
+        PEOPLE_REMOVED_SCHEMA, PEOPLE_SCHEMA, RECURRENCE_SCHEMA, VIEW_SCHEMA,
     },
 };
 
+// Version 23 refolds for member.remove, and shows removed people.
 // Version 22 adds removing a member: removals, cuts and their manifests,
 // members added again, removal intents, saved key updates, and ops that a
 // cut rejected after they were applied.
@@ -37,7 +38,7 @@ use crate::{
 // Opening an older store refolds its whole log. Nothing else does, so increase
 // this whenever the fold changes its result for ops that a store may already
 // hold, including when it starts to support a kind or version that it skipped.
-const SCHEMA_VERSION: u32 = 22;
+const SCHEMA_VERSION: u32 = 23;
 
 /// The DDL that brings a store to each version, in order. A store below a
 /// version runs its steps. Versions with no step only refold. Never edit a
@@ -61,6 +62,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (21, PEOPLE_SCHEMA),
     (21, crate::sharing::SHARING_SCHEMA),
     (22, crate::sharing::REMOVAL_SCHEMA),
+    (23, PEOPLE_REMOVED_SCHEMA),
 ];
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -587,7 +589,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 22);
+        assert_eq!(version, 23);
     }
 
     #[test]

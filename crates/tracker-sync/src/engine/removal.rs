@@ -92,6 +92,14 @@ pub(super) fn is_closed(chain: &RosterChain, epoch: u32) -> bool {
         .is_some_and(|owner| owner.epoch <= epoch && epoch < chain.epoch())
 }
 
+/// See [`SyncEngine::held_envelope`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Held {
+    Push,
+    Wait,
+    Reseal,
+}
+
 impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// Fetches and verifies the manifest of every cut of the roster that has
     /// none stored. A manifest the relay does not serve, as to a removed
@@ -230,21 +238,29 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         )?)
     }
 
-    /// Whether this device may push an envelope it holds for a shared
-    /// project: one of a closed epoch only if the epoch's verified manifest
-    /// lists it. Before the cut nothing of a closed epoch is pushed.
-    pub(super) fn may_push_envelope(
+    /// What this device does with an envelope it holds for a shared
+    /// project's op. One of a closed epoch is pushed only if the epoch's
+    /// verified manifest lists it, and before the cut nothing of a closed
+    /// epoch is pushed. One the manifest lacks is sealed again at the roster
+    /// epoch, under the same wire op ID, if this device sealed it and the
+    /// relay never accepted it; any other stays here.
+    pub(super) fn held_envelope(
         &self,
         project: &[u8; 16],
         envelope: &Envelope,
-    ) -> Result<bool, SyncError> {
+        accepted: bool,
+    ) -> Result<Held, SyncError> {
         let Some(target) = self.roster_target(project) else {
-            return Ok(true);
+            return Ok(Held::Push);
         };
         if !is_closed(&self.stored_chain(&target)?, envelope.key_epoch) {
-            return Ok(true);
+            return Ok(Held::Push);
         }
-        Ok(self.manifest_lists(&target, envelope)? == Some(true))
+        Ok(match self.manifest_lists(&target, envelope)? {
+            Some(true) => Held::Push,
+            Some(false) if !accepted && envelope.device == self.device_id => Held::Reseal,
+            _ => Held::Wait,
+        })
     }
 
     /// The epoch and key to seal a new op of a project at: in a shared

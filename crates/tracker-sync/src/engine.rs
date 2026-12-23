@@ -40,6 +40,8 @@ mod membership;
 #[cfg(feature = "sharing")]
 mod removal;
 #[cfg(feature = "sharing")]
+mod remove;
+#[cfg(feature = "sharing")]
 mod repair;
 #[cfg(feature = "sharing")]
 mod roster;
@@ -56,6 +58,8 @@ pub use membership::{
 };
 #[cfg(feature = "sharing")]
 pub use removal::KeyUpdateFault;
+#[cfg(feature = "sharing")]
+pub use remove::RemovalOutcome;
 #[cfg(feature = "sharing")]
 pub use repair::{
     DisplacedOp, RegisteredDevice, RepairReport, SharedRepair, SharedRepairOutcome,
@@ -635,6 +639,10 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             };
             #[cfg(feature = "sharing")]
             let mut entry = entry;
+            // Whether the relay accepted the op already, which only the kept
+            // envelope of a shared project shows.
+            #[cfg(feature = "sharing")]
+            let mut accepted = false;
             // Before sealing, whatever wrote the op: a member's device never
             // seals another person's op, and no device uploads an op that
             // others would reject.
@@ -655,6 +663,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 // it, unchanged.
                 if entry.envelope.is_none() {
                     entry.envelope = self.store.kept_envelope(entry.op.id)?;
+                    accepted = entry.envelope.is_some();
                 }
                 match self.roster_gate(&project) {
                     Ok(()) => {}
@@ -680,17 +689,20 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 continue;
             }
             let stream = route.stream;
-            let envelope = match entry.envelope {
-                Some(json) => {
-                    let envelope = parse_envelope(&json)?;
-                    // One sealed at an epoch closed since waits; see
-                    // `may_push_envelope`.
-                    #[cfg(feature = "sharing")]
-                    if !self.may_push_envelope(&project, &envelope)? {
-                        continue;
-                    }
-                    envelope
+            #[cfg_attr(not(feature = "sharing"), allow(unused_mut))]
+            let mut held = entry.envelope.as_deref().map(parse_envelope).transpose()?;
+            // One sealed at an epoch closed since waits for the cut, then is
+            // sealed again if the manifest lacks it; see `held_envelope`.
+            #[cfg(feature = "sharing")]
+            if let Some(envelope) = &held {
+                match self.held_envelope(&project, envelope, accepted)? {
+                    removal::Held::Push => {}
+                    removal::Held::Wait => continue,
+                    removal::Held::Reseal => held = None,
                 }
+            }
+            let envelope = match held {
+                Some(envelope) => envelope,
                 None => {
                     #[cfg(feature = "sharing")]
                     let sealing = self.seal_key(&project)?;
@@ -858,6 +870,25 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 op: Some(*last.envelope.op_id.as_bytes()),
             };
             let page = self.store.apply_pulled(&records, now, &next)?;
+            // A member's verified envelope at an epoch shows that they hold
+            // its key: the owner's saved key updates up to it are done.
+            #[cfg(feature = "sharing")]
+            if !route.joined {
+                let mut verified: BTreeMap<tracker_core::SyncAccountId, u32> = BTreeMap::new();
+                for (record, entry) in records.iter().zip(&pull.entries) {
+                    if let (Pulled::Op(_) | Pulled::Future(_), Some(signer)) =
+                        (&record.content, record.signer)
+                        && *signer.account.as_bytes() != *self.account_id.as_bytes()
+                    {
+                        let epoch = verified.entry(signer.account).or_default();
+                        *epoch = (*epoch).max(entry.envelope.key_epoch);
+                    }
+                }
+                for (account, epoch) in verified {
+                    self.store
+                        .forget_key_updates(stream.as_bytes(), account, epoch)?;
+                }
+            }
             if let Some(seen) = seen.as_deref_mut() {
                 seen.ops.extend(
                     pull.entries[..records.len()]
@@ -1209,9 +1240,11 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 continue;
             }
             let settled = match open_keyring_entry(&self.secrets, self.account_id, &entry)? {
-                KeyringRecord::ProjectKey { project_id, .. } => {
-                    self.keyring.latest(&project_id).is_some()
-                }
+                // A key of a later epoch, as for a removal, is settled only
+                // once the keyring holds a key of that epoch.
+                KeyringRecord::ProjectKey {
+                    project_id, epoch, ..
+                } => self.keyring.key(&project_id, epoch).is_some(),
                 KeyringRecord::AccountIdentity { .. } => self.keyring.identity().is_some(),
                 KeyringRecord::Unknown { record_type, body } => {
                     self.keyring.settles_unknown(record_type, &body)

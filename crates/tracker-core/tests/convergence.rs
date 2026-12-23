@@ -5,9 +5,10 @@ use std::collections::BTreeSet;
 use proptest::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use tracker_core::{
-    AccountId, ActorId, Dependency, DeviceId, Hlc, LabelChange, MemberInvite, MemberSet, Op, OpId,
-    OpKind, Priority, ProjectCreate, ProjectId, ProjectSet, RecurrenceChange, RecurrenceRule,
-    SyncAccountId, TaskCreate, TaskId, TaskLabel, TaskSet, TaskStatus, Weekday, encode_body, fold,
+    AccountId, ActorId, Dependency, DeviceId, Hlc, LabelChange, MemberInvite, MemberRemove,
+    MemberSet, Op, OpId, OpKind, Priority, ProjectCreate, ProjectId, ProjectSet, RecurrenceChange,
+    RecurrenceRule, SyncAccountId, TaskCreate, TaskId, TaskLabel, TaskSet, TaskStatus, Weekday,
+    encode_body, fold,
 };
 
 use tracker_core::{OpMeta, add_dependency, remove_dependency, set_label};
@@ -38,6 +39,9 @@ enum ChangeKind {
     MemberInvite {
         other: bool,
         account: u8,
+    },
+    MemberRemove {
+        other: bool,
     },
 }
 
@@ -111,6 +115,7 @@ fn change_strategy() -> impl Strategy<Value = Change> {
             .prop_map(|(other, name, left)| ChangeKind::MemberSet { other, name, left }),
         (any::<bool>(), any::<u8>())
             .prop_map(|(other, account)| ChangeKind::MemberInvite { other, account }),
+        any::<bool>().prop_map(|other| ChangeKind::MemberRemove { other }),
     ];
 
     (2u64..1_000, 0u32..4, any::<bool>(), kind).prop_map(|(wall_ms, counter, device, kind)| {
@@ -474,6 +479,7 @@ fn change_op(index: usize, change: &Change) -> Op {
     let kind = match change.kind {
         ChangeKind::MemberSet { .. } => OpKind::MemberSet,
         ChangeKind::MemberInvite { .. } => OpKind::MemberInvite,
+        ChangeKind::MemberRemove { .. } => OpKind::MemberRemove,
         ChangeKind::Label(_, _) => OpKind::TaskLabel,
         ChangeKind::Dependency { add, .. } => {
             if add {
@@ -503,6 +509,10 @@ fn change_op(index: usize, change: &Change) -> Op {
             person: person(*other),
             account: SyncAccountId::from_bytes([*account; 32]),
         }),
+        ChangeKind::MemberRemove { other } => encode_body(&MemberRemove {
+            person: person(*other),
+            account: SyncAccountId::from_bytes([9; 32]),
+        }),
         change => {
             let mut set = TaskSet::new(TASK);
             match change {
@@ -527,7 +537,8 @@ fn change_op(index: usize, change: &Change) -> Op {
                 ChangeKind::Label(_, _)
                 | ChangeKind::Dependency { .. }
                 | ChangeKind::MemberSet { .. }
-                | ChangeKind::MemberInvite { .. } => {
+                | ChangeKind::MemberInvite { .. }
+                | ChangeKind::MemberRemove { .. } => {
                     unreachable!("labels, dependencies and members have separate payloads")
                 }
             }

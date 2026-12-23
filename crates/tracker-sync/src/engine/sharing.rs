@@ -87,6 +87,26 @@ pub enum SharingError {
     #[error("the roster already lists that person under another account")]
     PersonOnRoster,
     /// The relay is at fault with the project's roster.
+    #[error(
+        "the relay does not enforce the removal of members; it must be upgraded before anyone can be removed"
+    )]
+    RelayWithoutRemoval,
+    #[error("the project is shared with this account by its owner; only the owner can remove")]
+    RemoveNotOwner,
+    #[error("the owner cannot be removed from their own project")]
+    RemoveOwner,
+    #[error("that account is not a current member of the project")]
+    NotAMember,
+    #[error(
+        "a removal from this project is not finished on this device; sync to finish it before removing anyone else"
+    )]
+    RemovalInProgress,
+    #[error("another device of the owner changed the roster first; the removal was not made")]
+    RemovalSuperseded,
+    #[error(
+        "the project holds {count} changes since the last removal, more than the {limit} the relay accepts in one cut"
+    )]
+    ManifestTooLarge { count: u64, limit: u64 },
     #[error(transparent)]
     Roster(#[from] crate::RosterFault),
     #[error("the invitation cannot be sealed: {0}")]

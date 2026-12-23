@@ -25,8 +25,8 @@ pub use adoption::{Adoption, adopt_account, reassign_tasks};
 pub use clock::{Hlc, HlcClock};
 pub use commands::{
     AddTask, OpMeta, TaskPatch, add_project, add_project_with_key, add_task, archive_project,
-    change_status, complete_task, invite_member, rename_project, set_label, set_member_left,
-    set_member_name, set_ranking_mode, set_task_fields,
+    change_status, complete_task, invite_member, remove_member, rename_project, set_label,
+    set_member_left, set_member_name, set_ranking_mode, set_task_fields,
 };
 pub use dates::{DateFormat, parse_date_input, parse_due_date};
 pub use dependency::{
@@ -42,8 +42,8 @@ pub use naming::{
 };
 pub use op::{Op, OpKind, encode_body, is_supported};
 pub use payload::{
-    Dependency, LabelChange, MemberInvite, MemberSet, ProjectCreate, ProjectSet, RecurrenceChange,
-    TaskCreate, TaskLabel, TaskSet,
+    Dependency, LabelChange, MemberInvite, MemberRemove, MemberSet, ProjectCreate, ProjectSet,
+    RecurrenceChange, TaskCreate, TaskLabel, TaskSet,
 };
 pub use ranking::{Assignees, Factor, FactorName, RankFilter, RankedTask, rank};
 pub use recurrence::{RecurrenceRule, Weekday, next_due_date, occurrence_id, validate_recurrence};

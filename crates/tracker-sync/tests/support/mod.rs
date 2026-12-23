@@ -78,6 +78,22 @@ impl InProcess {
         self
     }
 
+    /// The same relay with sharing and the removal of members turned on, so
+    /// that `Info` reports both.
+    pub fn with_removal(mut self) -> Self {
+        self.config.sharing = true;
+        self.config.removal = true;
+        self.router = router(self.storage.clone(), self.config.clone());
+        self
+    }
+
+    /// The same relay, taking at most `limit` digests in one cut manifest.
+    pub fn with_max_cut_digests(mut self, limit: u64) -> Self {
+        self.config.sharing_limits.max_cut_digests = limit;
+        self.router = router(self.storage.clone(), self.config.clone());
+        self
+    }
+
     /// The same relay, seeing every request come from one address, so its
     /// rate limits apply.
     pub fn rate_limited(mut self) -> Self {

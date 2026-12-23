@@ -171,7 +171,7 @@ Op kinds (initial set):
 | `task.set` | One or more fields: title, notes, status, due, priority, assignee, recurrence, explicit position. Each field is an independent register (§6.2). |
 | `task.label` | Add or remove a label (set semantics, §6.3). |
 | `dep.add` / `dep.remove` | Dependency edge. |
-| `member.set`, `member.invite` | Sharing (M4): a person's display name in a project, and the record that the owner invited someone. They carry no authority; membership is the roster (§9.5). |
+| `member.set`, `member.invite`, `member.remove` | Sharing (M4): a person's display name in a project, and the records that the owner invited or removed someone. They carry no authority; membership is the roster (§9.5). |
 | `grant.*`, `key.*` | Reserved for later sharing phases. Not emitted. |
 
 Rules:

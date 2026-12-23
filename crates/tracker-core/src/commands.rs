@@ -10,12 +10,12 @@ use serde::Serialize;
 use crate::naming::{claim_key, derive_key, next_number};
 use crate::payload::ObservedRemove;
 use crate::{
-    AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, MemberInvite, MemberSet, Op, OpId,
-    OpKind, Priority, ProjectCreate, ProjectId, ProjectSet, RankingMode, RecurrenceChange,
-    RecurrenceRule, SyncAccountId, TaskCreate, TaskId, TaskLabel, TaskSet, TaskState, TaskStatus,
-    View, encode_body, fold_name, next_due_date, normalize_display_name, normalize_label,
-    normalize_project_name, normalize_text, normalize_title, occurrence_id, transition,
-    validate_label_count, validate_notes,
+    AccountId, ActorId, DeviceId, Error, Hlc, LabelChange, MemberInvite, MemberRemove, MemberSet,
+    Op, OpId, OpKind, Priority, ProjectCreate, ProjectId, ProjectSet, RankingMode,
+    RecurrenceChange, RecurrenceRule, SyncAccountId, TaskCreate, TaskId, TaskLabel, TaskSet,
+    TaskState, TaskStatus, View, encode_body, fold_name, next_due_date, normalize_display_name,
+    normalize_label, normalize_project_name, normalize_text, normalize_title, occurrence_id,
+    transition, validate_label_count, validate_notes,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -458,6 +458,24 @@ pub fn invite_member(
         project,
         OpKind::MemberInvite,
         &MemberInvite { person, account },
+    )
+}
+
+/// Records that the owner removed a person from the project, for the
+/// activity log. The roster, not this op, removes their access.
+pub fn remove_member(
+    view: &View,
+    project: ProjectId,
+    person: AccountId,
+    account: SyncAccountId,
+    meta: OpMeta,
+) -> Result<Op, Error> {
+    get_project(view, project)?;
+    operation(
+        meta,
+        project,
+        OpKind::MemberRemove,
+        &MemberRemove { person, account },
     )
 }
 

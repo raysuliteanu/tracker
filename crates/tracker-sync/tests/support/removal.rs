@@ -1,10 +1,13 @@
-//! A stand-in for the relay's routes for removing a member
-//! (docs/sync-wire-protocol.md, "Removing a member"): cut manifests and key
-//! updates, kept in memory in front of the in-process relay, which serves
-//! everything else. It knows each bearer's account from the sessions it saw
-//! signed in. It checks no authorization and no limits: those are the relay's
-//! own tests. Manifests are stored as given, unchecked, so that a test can
-//! serve one that is wrong.
+//! A relay that serves what a correct relay never would, for the tests of
+//! what a member's device does then (docs/sync-wire-protocol.md, "Removing a
+//! member"): a manifest that is not the one the cut names, and key updates
+//! that the relay's own checks would refuse, as from a member or with a
+//! field altered after signing. It stands in front of the in-process relay,
+//! which serves everything else, removals and cuts included. Key updates are
+//! kept in memory, so that a test serves only those it posted here; a
+//! manifest is served from memory only for an epoch a test set one for. It
+//! knows each bearer's account from the sessions it saw signed in, and
+//! checks no authorization and no limits.
 
 #![allow(clippy::expect_used, dead_code)]
 
@@ -109,12 +112,9 @@ impl RemovalRelay {
             (method, ["v1", "accounts", owner, "streams", stream, "cuts", epoch]) => {
                 let key = format!("{owner}/{stream}/{epoch}");
                 if method == Method::Put {
-                    let manifest: tracker_proto::CutManifest =
-                        from_json(request.body.as_deref()?).expect("manifest");
-                    state.manifests.insert(key, manifest.digests);
-                    return Some(respond(200, b"{}".to_vec()));
+                    return None;
                 }
-                let digests = state.manifests.get(&key)?;
+                let digests = state.manifests.get(&key)?.clone();
                 let after: usize = query(query_text, "after").map_or(0, |n| n.parse().expect("n"));
                 let limit: usize =
                     query(query_text, "limit").map_or(1024, |n| n.parse().expect("n"));
@@ -184,11 +184,15 @@ impl RemovalRelay {
 
 impl Transport for RemovalRelay {
     fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
-        let is_removal_route = request.path.contains("/cuts/")
-            || request.path.starts_with("/v1/key-updates")
-            || request.path.ends_with("/key-updates");
-        if is_removal_route {
-            return Ok(self.removal_route(&request).unwrap_or_else(not_found));
+        let key_updates =
+            request.path.starts_with("/v1/key-updates") || request.path.ends_with("/key-updates");
+        if key_updates || request.path.contains("/cuts/") {
+            match self.removal_route(&request) {
+                Some(response) => return Ok(response),
+                None if key_updates => return Ok(not_found()),
+                // A manifest no test set: the relay's own.
+                None => {}
+            }
         }
         let challenge = request.method == Method::Post && request.path == "/v1/challenges";
         let session = request.method == Method::Post && request.path == "/v1/sessions";

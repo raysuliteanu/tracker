@@ -755,6 +755,12 @@ pub enum ChangeJson {
         /// The sync account invited, as hexadecimal.
         account: String,
     },
+    PersonRemoved {
+        person: String,
+        person_name: String,
+        /// The sync account removed, as hexadecimal.
+        account: String,
+    },
     /// An op this version cannot read: see `op_kind` and `op_version`.
     Unknown,
 }

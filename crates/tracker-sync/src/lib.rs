@@ -20,8 +20,8 @@ pub use daemon::{DaemonSettings, SyncOutcome, run_daemon, run_daemon_with_wake, 
 pub use engine::{
     AcceptError, Accepted, BundleError, DisplacedOp, InvitationOutcome, InvitationRef,
     InvitationSummary, KeyUpdateFault, Left, PendingInvitation, ProjectRoster, PublishedBundle,
-    ReceivedInvitation, RegisteredDevice, RepairReport, RosterFault, RosterPerson, SenderCheck,
-    SharedRepair, SharedRepairOutcome, SharingError, SharingReport, UnrecoverableOp,
+    ReceivedInvitation, RegisteredDevice, RemovalOutcome, RepairReport, RosterFault, RosterPerson,
+    SenderCheck, SharedRepair, SharedRepairOutcome, SharingError, SharingReport, UnrecoverableOp,
     VerifiedBundle, WaitingAccount,
 };
 pub use engine::{PullReport, PushReport, SyncEngine, TooLarge};
@@ -44,7 +44,7 @@ pub use tracker_crypto::RecoveryPhrase;
 pub use tracker_proto::{InvalidRosterEntry, InvalidShareCode, ShareCode};
 pub use tracker_proto::{InviteCode, Origin};
 #[cfg(feature = "sharing")]
-pub use tracker_store::{IncomingState, InvitationStep};
+pub use tracker_store::{IncomingState, InvitationStep, RemovalStep, RemovedProject};
 pub use transport::{Method, Request, Response, Transport, TransportError};
 
 /// The share code of an account as the store records it, for commands that

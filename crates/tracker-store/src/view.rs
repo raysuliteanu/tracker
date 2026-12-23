@@ -47,6 +47,7 @@ impl Store {
         transaction.execute_batch(NAMES_SCHEMA)?;
         transaction.execute_batch(ENTITY_SCHEMA)?;
         transaction.execute_batch(PEOPLE_SCHEMA)?;
+        transaction.execute_batch(PEOPLE_REMOVED_SCHEMA)?;
         reindex_and_refold_all(&transaction)?;
         transaction.commit()?;
         Ok(())
@@ -291,8 +292,9 @@ fn insert_view(connection: &Connection, view: &View) -> Result<(), Error> {
 
 fn insert_people(connection: &Connection, view: &View) -> Result<(), Error> {
     let mut person_statement = connection.prepare(
-        "INSERT INTO people (project, person, name, has_left, invited_account, invited, accepted)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO people
+            (project, person, name, has_left, invited_account, invited, accepted, removed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     for person in view.people.values() {
         person_statement.execute(rusqlite::params![
@@ -311,6 +313,7 @@ fn insert_people(connection: &Connection, view: &View) -> Result<(), Error> {
                 .accepted
                 .map(|stamp| serde_json::to_string(&stamp))
                 .transpose()?,
+            person.removed,
         ])?;
     }
     let mut meta_statement = connection.prepare(
@@ -384,7 +387,8 @@ pub(crate) fn load_view(connection: &Connection, include_meta: bool) -> Result<V
 
 fn load_people(connection: &Connection) -> Result<BTreeMap<(ProjectId, AccountId), Person>, Error> {
     let mut statement = connection.prepare(
-        "SELECT project, person, name, has_left, invited_account, invited, accepted FROM people",
+        "SELECT project, person, name, has_left, invited_account, invited, accepted, removed
+         FROM people",
     )?;
     let rows = statement.query_map([], |row| {
         Ok((
@@ -395,10 +399,11 @@ fn load_people(connection: &Connection) -> Result<BTreeMap<(ProjectId, AccountId
             row.get::<_, Option<Vec<u8>>>(4)?,
             row.get::<_, Option<String>>(5)?,
             row.get::<_, Option<String>>(6)?,
+            row.get::<_, bool>(7)?,
         ))
     })?;
     rows.map(|row| {
-        let (project, id, name, left, account, invited, accepted) = row?;
+        let (project, id, name, left, account, invited, accepted, removed) = row?;
         let project = ProjectId::from(Uuid::parse_str(&project)?);
         let id = AccountId::from(Uuid::parse_str(&id)?);
         let invited = match (account, invited) {
@@ -423,6 +428,7 @@ fn load_people(connection: &Connection) -> Result<BTreeMap<(ProjectId, AccountId
                 id,
                 name,
                 left,
+                removed,
                 invited,
                 accepted,
             },
@@ -713,6 +719,10 @@ CREATE TABLE person_meta (
     PRIMARY KEY (project, person, field)
 ) WITHOUT ROWID;
 "#;
+
+/// Whether a `member.remove` shows the person as removed (version 23).
+pub(super) const PEOPLE_REMOVED_SCHEMA: &str =
+    "ALTER TABLE people ADD COLUMN removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1));";
 
 pub(super) const VIEW_SCHEMA: &str = r#"
 CREATE TABLE projects (

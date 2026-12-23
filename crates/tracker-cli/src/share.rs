@@ -843,6 +843,16 @@ fn sharing_error(error: SharingError) -> anyhow::Error {
             "the project is shared with you by its owner; only its owner can invite",
         )
         .into(),
+        SharingError::RelayWithoutRemoval => AppError::Sync(error.to_string()).into(),
+        SharingError::RemoveNotOwner
+        | SharingError::RemoveOwner
+        | SharingError::NotAMember
+        | SharingError::RemovalSuperseded
+        | SharingError::ManifestTooLarge { .. } => AppError::conflict(error.to_string()).into(),
+        SharingError::RemovalInProgress => AppError::conflict(
+            "a removal from this project is not finished; run tracker sync to finish it, then try again",
+        )
+        .into(),
         SharingError::PersonIsActor => AppError::conflict(
             "that person's ID already made changes in this project, so they cannot be invited to it; share another project with them",
         )

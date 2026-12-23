@@ -655,70 +655,79 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         target: &RosterTarget,
         next: impl Fn(&RosterChain) -> Result<Option<RosterRecord>, SharingError>,
     ) -> Result<RosterChain, SharingError> {
-        let owner = target.core_owner();
         for _ in 0..KEYRING_ATTEMPTS {
             let chain = self.sync_roster(target)?;
             let Some(record) = next(&chain)? else {
                 return Ok(chain);
             };
-            let index = chain
-                .head()
-                .next()
-                .ok_or_else(|| SyncError::RelayFault("the roster is full".to_owned()))?;
-            let record = record.encode();
-            let waiting = match self
-                .store
-                .roster_proposal(owner, target.stream.as_bytes())?
-            {
-                Some((proposed, json)) if proposed == index.get() => {
-                    let entry: RosterEntry = from_json(json.as_bytes()).map_err(|error| {
-                        SyncError::InvalidResponse(format!(
-                            "a stored roster proposal is invalid: {error}"
-                        ))
-                    })?;
-                    (entry.record == record && entry.prev == chain.head_hash()).then_some(entry)
-                }
-                _ => None,
-            };
-            let entry = match waiting {
-                Some(entry) => entry,
-                None => {
-                    let entry = self.sign_roster_entry(target, index, chain.head_hash(), record)?;
-                    let json = serde_json::to_string(&entry)
-                        .map_err(|error| SyncError::InvalidResponse(error.to_string()))?;
-                    self.store.propose_roster_entry(
-                        owner,
-                        target.stream.as_bytes(),
-                        index.get(),
-                        &json,
-                    )?;
-                    entry
-                }
-            };
-            let push = RosterPush {
-                entry: entry.clone(),
-                if_head: chain.head(),
-            };
-            let path = target.path();
-            match self
-                .authorized(|token| self.relay.post::<_, RosterEntry>(&path, &push, Some(token)))
-            {
-                Ok(stored) if stored == entry => {}
-                Ok(_) => {
-                    return Err(SyncError::RelayFault(
-                        "the relay answered a roster entry with another one".to_owned(),
-                    )
-                    .into());
-                }
-                // Another device appended first: refresh and ask again.
-                Err(SyncError::Rejected {
-                    code: ErrorCode::HeadChanged,
-                    ..
-                }) => {}
-                Err(error) => return Err(error.into()),
-            }
+            self.try_append_roster(target, &chain, record)?;
         }
         Err(SyncError::Busy.into())
+    }
+
+    /// One attempt to append `record` after the head of `chain`, reusing the
+    /// proposal this device stored for that index if it is the same entry.
+    /// `false` if another entry was appended first.
+    pub(super) fn try_append_roster(
+        &mut self,
+        target: &RosterTarget,
+        chain: &RosterChain,
+        record: RosterRecord,
+    ) -> Result<bool, SharingError> {
+        let owner = target.core_owner();
+        let index = chain
+            .head()
+            .next()
+            .ok_or_else(|| SyncError::RelayFault("the roster is full".to_owned()))?;
+        let record = record.encode();
+        let waiting = match self
+            .store
+            .roster_proposal(owner, target.stream.as_bytes())?
+        {
+            Some((proposed, json)) if proposed == index.get() => {
+                let entry: RosterEntry = from_json(json.as_bytes()).map_err(|error| {
+                    SyncError::InvalidResponse(format!(
+                        "a stored roster proposal is invalid: {error}"
+                    ))
+                })?;
+                (entry.record == record && entry.prev == chain.head_hash()).then_some(entry)
+            }
+            _ => None,
+        };
+        let entry = match waiting {
+            Some(entry) => entry,
+            None => {
+                let entry = self.sign_roster_entry(target, index, chain.head_hash(), record)?;
+                let json = serde_json::to_string(&entry)
+                    .map_err(|error| SyncError::InvalidResponse(error.to_string()))?;
+                self.store.propose_roster_entry(
+                    owner,
+                    target.stream.as_bytes(),
+                    index.get(),
+                    &json,
+                )?;
+                entry
+            }
+        };
+        let push = RosterPush {
+            entry: entry.clone(),
+            if_head: chain.head(),
+        };
+        let path = target.path();
+        match self.authorized(|token| self.relay.post::<_, RosterEntry>(&path, &push, Some(token)))
+        {
+            Ok(stored) if stored == entry => Ok(true),
+            Ok(_) => Err(SyncError::RelayFault(
+                "the relay answered a roster entry with another one".to_owned(),
+            )
+            .into()),
+            // Another device appended first: the caller refreshes and asks again.
+            Err(SyncError::Rejected {
+                code: ErrorCode::HeadChanged,
+                ..
+            }) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn sign_roster_entry(

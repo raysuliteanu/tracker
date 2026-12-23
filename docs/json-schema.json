@@ -298,6 +298,31 @@
           ]
         },
         {
+          "type": "object",
+          "properties": {
+            "account": {
+              "description": "The sync account removed, as hexadecimal.",
+              "type": "string"
+            },
+            "change": {
+              "type": "string",
+              "const": "person_removed"
+            },
+            "person": {
+              "type": "string"
+            },
+            "person_name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "change",
+            "person",
+            "person_name",
+            "account"
+          ]
+        },
+        {
           "description": "An op this version cannot read: see `op_kind` and `op_version`.",
           "type": "object",
           "properties": {

@@ -8,9 +8,9 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     AccountId, Dependency, Error, FieldMeta, FieldValue, Invitation, LabelChange, LabelRegister,
-    MemberInvite, MemberSet, Op, OpId, OpKind, Person, PersonField, Project, ProjectCreate,
-    ProjectField, ProjectId, ProjectSet, RankingMode, Stamp, Task, TaskCreate, TaskField, TaskId,
-    TaskLabel, TaskSet, TaskStatus, VersionedValue, View,
+    MemberInvite, MemberRemove, MemberSet, Op, OpId, OpKind, Person, PersonField, Project,
+    ProjectCreate, ProjectField, ProjectId, ProjectSet, RankingMode, Stamp, Task, TaskCreate,
+    TaskField, TaskId, TaskLabel, TaskSet, TaskStatus, VersionedValue, View,
 };
 use crate::{dependency::dependency_cycle, payload::ObservedRemove};
 
@@ -47,6 +47,7 @@ pub fn apply(view: &mut View, op: &Op) -> Result<(), Error> {
         OpKind::DepRemove => apply_dependency(view, op, false),
         OpKind::MemberSet => apply_member_set(view, op),
         OpKind::MemberInvite => apply_member_invite(view, op),
+        OpKind::MemberRemove => apply_member_remove(view, op),
         OpKind::Unknown(_) => Ok(()),
     };
     match applied {
@@ -133,9 +134,11 @@ pub fn affected_entities(op: &Op) -> BTreeSet<Entity> {
     }
     let entities = match op.kind {
         // People are part of their project's state: the fold needs the project.
-        OpKind::ProjectCreate | OpKind::ProjectSet | OpKind::MemberSet | OpKind::MemberInvite => {
-            Ok(vec![Entity::Project(op.project)])
-        }
+        OpKind::ProjectCreate
+        | OpKind::ProjectSet
+        | OpKind::MemberSet
+        | OpKind::MemberInvite
+        | OpKind::MemberRemove => Ok(vec![Entity::Project(op.project)]),
         OpKind::TaskCreate => {
             decode_body::<TaskCreate>(op).map(|body| vec![Entity::Task(body.task)])
         }
@@ -620,6 +623,32 @@ fn apply_member_invite(view: &mut View, op: &Op) -> Result<(), Error> {
     {
         person.invited = Some(invitation);
     }
+    // An invitation after a removal adds the person again.
+    update_person_field(
+        view,
+        op.project,
+        body.person,
+        PersonField::Removed,
+        invitation.stamp,
+        FieldValue::Bool(false),
+    );
+    Ok(())
+}
+
+/// The person is shown as removed until a later `member.invite`.
+fn apply_member_remove(view: &mut View, op: &Op) -> Result<(), Error> {
+    let body: MemberRemove = decode_body(op)?;
+    if person_mut(view, op.project, body.person).is_none() {
+        return Ok(());
+    }
+    update_person_field(
+        view,
+        op.project,
+        body.person,
+        PersonField::Removed,
+        stamp(op),
+        FieldValue::Bool(true),
+    );
     Ok(())
 }
 
@@ -633,6 +662,7 @@ fn person_mut(view: &mut View, project: ProjectId, id: AccountId) -> Option<&mut
         id,
         name: None,
         left: false,
+        removed: false,
         invited: None,
         accepted: None,
     }))
@@ -656,6 +686,7 @@ fn update_person_field(
         match (field, value) {
             (PersonField::Name, FieldValue::Text(name)) => person.name = Some(name),
             (PersonField::Left, FieldValue::Bool(left)) => person.left = left,
+            (PersonField::Removed, FieldValue::Bool(removed)) => person.removed = removed,
             _ => {}
         }
     }
@@ -881,9 +912,9 @@ mod tests {
 
     use crate::{
         AccountId, ActorId, Dependency, DeviceId, FieldValue, Hlc, Invitation, LabelChange,
-        MemberInvite, MemberSet, Op, OpId, OpKind, PersonField, Priority, ProjectCreate, ProjectId,
-        ProjectSet, RankingMode, Stamp, SyncAccountId, TaskCreate, TaskField, TaskId, TaskLabel,
-        TaskSet, TaskStatus, encode_body,
+        MemberInvite, MemberRemove, MemberSet, Op, OpId, OpKind, PersonField, Priority,
+        ProjectCreate, ProjectId, ProjectSet, RankingMode, Stamp, SyncAccountId, TaskCreate,
+        TaskField, TaskId, TaskLabel, TaskSet, TaskStatus, encode_body,
     };
 
     use super::fold;
@@ -1410,6 +1441,7 @@ mod tests {
             OpKind::DepRemove,
             OpKind::MemberSet,
             OpKind::MemberInvite,
+            OpKind::MemberRemove,
         ] {
             let mut ops = base_ops();
             let mut bad = op(12, 3, kind.clone(), &());
@@ -1599,6 +1631,7 @@ mod tests {
         for (kind, text) in [
             (OpKind::MemberSet, "member.set"),
             (OpKind::MemberInvite, "member.invite"),
+            (OpKind::MemberRemove, "member.remove"),
         ] {
             assert_eq!(kind.as_str(), text);
             assert_eq!(OpKind::from(text.to_owned()), kind);
@@ -1608,6 +1641,48 @@ mod tests {
         }
         assert!(member_set(12, 3, Some("Dana"), None).has_valid_body());
         assert!(member_invite(13, 3, DANA_ACCOUNT).has_valid_body());
+        assert!(member_remove(14, 3).has_valid_body());
+    }
+
+    fn member_remove(id: u8, wall_ms: u64) -> Op {
+        op(
+            id,
+            wall_ms,
+            OpKind::MemberRemove,
+            &MemberRemove {
+                person: DANA,
+                account: DANA_ACCOUNT,
+            },
+        )
+    }
+
+    #[test]
+    fn a_removed_person_shows_removed_until_invited_again() {
+        let mut ops = base_ops();
+        ops.push(member_invite(12, 3, DANA_ACCOUNT));
+        ops.push(member_set(13, 4, Some("Dana"), None));
+        ops.push(member_remove(14, 5));
+        let view = fold(&ops).expect("fold should succeed");
+        let person = &view.people[&(PROJECT, DANA)];
+        assert!(person.removed);
+        assert!(!person.left, "a different state from having left");
+        assert_eq!(person.name.as_deref(), Some("Dana"), "the name stays");
+
+        // An invitation clocked before the removal does not undo it.
+        let mut early = ops.clone();
+        early.push(member_invite(15, 4, DANA_ACCOUNT));
+        assert!(fold(&early).expect("fold").people[&(PROJECT, DANA)].removed);
+
+        ops.push(member_invite(16, 6, DANA_ACCOUNT));
+        let view = fold(&ops).expect("fold should succeed");
+        assert!(!view.people[&(PROJECT, DANA)].removed, "added again");
+        assert_eq!(
+            view.people[&(PROJECT, DANA)]
+                .invited
+                .map(|invite| invite.stamp),
+            Some(stamp_of(&ops[2])),
+            "the first invitation is still the one recorded"
+        );
     }
 
     #[test]

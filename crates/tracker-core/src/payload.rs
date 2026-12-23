@@ -223,6 +223,16 @@ pub struct MemberInvite {
     pub account: SyncAccountId,
 }
 
+/// Records that the owner removed a person from the project, which the
+/// roster did first. Like `member.invite`, it grants and takes away nothing:
+/// it is for the activity log, and shows the person as removed until a later
+/// `member.invite` adds them again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberRemove {
+    pub person: AccountId,
+    pub account: SyncAccountId,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct ObservedRemove<T> {
     pub target: T,

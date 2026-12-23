@@ -273,6 +273,9 @@ impl Writer<'_> {
                 Some("only its owner can change the project".to_owned())
             }
             Some(OpBody::MemberInvite(_)) if joined => Some("only its owner can invite".to_owned()),
+            Some(OpBody::MemberRemove(_)) if joined => {
+                Some("only its owner can remove a member".to_owned())
+            }
             Some(OpBody::MemberSet(member)) if member.person != self.account => {
                 Some("each person sets only their own display name".to_owned())
             }
@@ -329,15 +332,27 @@ impl Writer<'_> {
         crate::ids::resolve_id(value, self.view(), &self.aliases()?)
     }
 
-    /// The person `value` names among the people of `project`.
+    /// The person `value` names among the people of `project`, to assign a
+    /// task to. A person the owner removed from the project is refused, as
+    /// a person not in it is.
     pub fn person(&self, project: ProjectId, value: &str) -> anyhow::Result<AccountId> {
-        crate::people::find_person(
-            self.view(),
-            &crate::people::Me::new(self.account),
-            &crate::people::ShareCodes::from_roster(&self.transaction.shared_people()?),
-            Some(project),
-            value,
-        )
+        let me = crate::people::Me::new(self.account);
+        let codes = crate::people::ShareCodes::from_roster(&self.transaction.shared_people()?);
+        let person = crate::people::find_person(self.view(), &me, &codes, Some(project), value)?;
+        if self
+            .view()
+            .people
+            .get(&(project, person))
+            .is_some_and(|said| said.removed)
+        {
+            return Err(crate::error::AppError::conflict(format!(
+                "{} was removed from {}, so no task there can be assigned to them",
+                crate::people::person_name(self.view(), &me, &codes, project, person),
+                project_name(self.view(), project)
+            ))
+            .into());
+        }
+        Ok(person)
     }
 }
 

@@ -4,8 +4,8 @@
 use crate::fold::{decode_body, decode_task_set};
 use crate::payload::ObservedRemove;
 use crate::{
-    Dependency, LabelChange, MemberInvite, MemberSet, Op, OpKind, ProjectCreate, ProjectSet,
-    TaskCreate, TaskLabel, TaskSet,
+    Dependency, LabelChange, MemberInvite, MemberRemove, MemberSet, Op, OpKind, ProjectCreate,
+    ProjectSet, TaskCreate, TaskLabel, TaskSet,
 };
 
 /// An op's body. A `task.set` from before version 3 is read as version 3, and
@@ -21,6 +21,7 @@ pub enum OpBody {
     DepRemove(Dependency),
     MemberSet(MemberSet),
     MemberInvite(MemberInvite),
+    MemberRemove(MemberRemove),
 }
 
 /// The body of an op this version folds, or `None` for a kind or version it
@@ -50,6 +51,7 @@ pub fn decode_op(op: &Op) -> Option<OpBody> {
             OpKind::DepRemove => decode_body(op).map(OpBody::DepRemove),
             OpKind::MemberSet => decode_body(op).map(OpBody::MemberSet),
             OpKind::MemberInvite => decode_body(op).map(OpBody::MemberInvite),
+            OpKind::MemberRemove => decode_body(op).map(OpBody::MemberRemove),
             OpKind::Unknown(_) => return None,
         };
     body.ok()

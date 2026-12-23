@@ -169,3 +169,103 @@ fn a_member_writes_tasks_and_only_their_own_ops() {
     )
     .expect("a member adds tasks");
 }
+
+#[test]
+fn a_member_removes_no_one() {
+    let (_dir, mut context) = context();
+    let project = shared_project(&mut context, SharedRole::Joined { left: false });
+    let before = op_count(&context);
+
+    let error = context
+        .write(|writer| {
+            let meta = writer.next_meta()?;
+            let op = tracker_core::remove_member(
+                writer.view(),
+                project,
+                AccountId::from_bytes([9; 16]),
+                SyncAccountId::from_bytes([8; 32]),
+                meta,
+            )?;
+            writer.append(&op)
+        })
+        .expect_err("a member's member.remove");
+
+    assert_eq!(AppError::exit_code(&error), 4, "{error}");
+    assert!(error.to_string().contains("only its owner"), "{error}");
+    assert_eq!(op_count(&context), before);
+}
+
+#[test]
+fn no_task_is_assigned_to_a_removed_person() {
+    let (_dir, mut context) = context();
+    let project = shared_project(&mut context, SharedRole::Own);
+    let dana = AccountId::from_bytes([9; 16]);
+    let account = SyncAccountId::from_bytes([8; 32]);
+    let added = tracker_app::tasks::add_task(
+        &mut context,
+        tracker_app::tasks::NewTask {
+            project: Some("WK".to_owned()),
+            title: "Cut the trailer".to_owned(),
+            ..tracker_app::tasks::NewTask::default()
+        },
+    )
+    .expect("a task");
+    let task = added.name.clone();
+    // Dana was invited and said her name, as her acceptance does.
+    context
+        .write(|writer| {
+            let meta = writer.next_meta()?;
+            let op = tracker_core::invite_member(writer.view(), project, dana, account, meta)?;
+            writer.append(&op)
+        })
+        .expect("invited");
+    context
+        .store
+        .replace_shared_projects(&[])
+        .expect("unshared for the name op");
+    context
+        .write(|writer| {
+            let mut meta = writer.next_meta()?;
+            meta.actor = tracker_core::ActorId::from(dana.into_uuid());
+            let op =
+                tracker_core::set_member_name(writer.view(), project, "Dana".to_owned(), meta)?;
+            writer.append(&op)
+        })
+        .expect("Dana's name");
+    shared_project_again(&mut context, project);
+    tracker_app::tasks::assign_tasks(&mut context, std::slice::from_ref(&task), Some("Dana"))
+        .expect("Dana is a member");
+
+    context
+        .write(|writer| {
+            let meta = writer.next_meta()?;
+            let op = tracker_core::remove_member(writer.view(), project, dana, account, meta)?;
+            writer.append(&op)
+        })
+        .expect("removed");
+    let before = op_count(&context);
+
+    let error =
+        tracker_app::tasks::assign_tasks(&mut context, std::slice::from_ref(&task), Some("Dana"))
+            .expect_err("refused");
+
+    assert_eq!(AppError::exit_code(&error), 4, "{error}");
+    assert!(
+        error.to_string().contains("Dana was removed from Work"),
+        "{error}"
+    );
+    assert_eq!(op_count(&context), before);
+}
+
+fn shared_project_again(context: &mut Context, project: ProjectId) {
+    context
+        .store
+        .replace_shared_projects(&[SharedProject {
+            project,
+            stream: [1; 32],
+            owner: SyncAccountId::from_bytes([2; 32]),
+            owner_key: [3; 32],
+            role: SharedRole::Own,
+        }])
+        .expect("share it");
+}

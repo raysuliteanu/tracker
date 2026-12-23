@@ -74,6 +74,18 @@ fn sync<T: Transport + ?Sized>(
         let pull = engine.pull(now)?;
         // After the pull, which may bring a joined project's ops: a name is
         // said only in a project that is here.
+        // After the pull, which brings what members wrote before a removal,
+        // so that the unassigning sees their assignments.
+        #[cfg(feature = "sharing")]
+        match engine.complete_removals(&pull, now) {
+            Ok(0) => {}
+            Ok(completed) => {
+                sharing.removals_completed = completed;
+                push.add(engine.push(random)?);
+            }
+            Err(crate::SharingError::Sync(error)) => return Err(error),
+            Err(error) => sharing.unfinished_removals.push((None, error)),
+        }
         #[cfg(feature = "sharing")]
         if let Some(name) = name {
             if !engine.say_names_unsaid(name, now)?.is_empty() {

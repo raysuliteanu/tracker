@@ -11,7 +11,8 @@ task titles.
   to the primary source.
 - "Not" lists words to avoid for that meaning.
 - Entries marked *(sharing)* came with sharing, milestone M4. Phase 1 of
-  sharing is built; removing members (Phase 2) is not.
+  sharing is built; removing members (Phase 2) is built in the sync engine,
+  with no command yet.
 
 The [bibliography](#bibliography) collects the sources.
 
@@ -205,8 +206,15 @@ backend, in prose.
 
 **Remove** *(sharing)*. The owner takes a member off a project's roster with a
 roster record of type `03`, which starts a new key epoch that only current
-members receive, by key update. Withdrawing an invitation is the same. Not
-built yet. Not: leave, revoke, kick. See
+members receive, by key update, then cuts the closed epoch. Withdrawing an
+invitation is the same. The owner's `member.remove` op then shows the person
+**removed** in the project, and its open tasks are unassigned; inviting them
+again ends it. The removed member's own devices mark the project removed,
+stop syncing it and keep its data. A change that a device sealed at the
+closed epoch, and that the cut does not list, is **sealed again** at the new
+epoch under the same opaque op ID. In code: `SyncEngine::remove_member`, op
+kind `member.remove`, table `sync_outgoing_removals`. There is no command
+yet. Not: leave, revoke, kick. See
 [encryption specification](sync-encryption.md#removing-a-member).
 
 **Repair.** `tracker sync repair`: restore a relay's data from a device's local

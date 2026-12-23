@@ -156,7 +156,10 @@ fn may_write(op: &Op, person: &[u8; 16], is_owner: bool) -> Result<(), String> {
         | OpKind::DepAdd
         | OpKind::DepRemove
         | OpKind::Unknown(_) => Ok(()),
-        OpKind::ProjectCreate | OpKind::ProjectSet | OpKind::MemberInvite => {
+        OpKind::ProjectCreate
+        | OpKind::ProjectSet
+        | OpKind::MemberInvite
+        | OpKind::MemberRemove => {
             if is_owner {
                 Ok(())
             } else {
@@ -226,11 +229,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_owner_writes_project_ops_and_invitations() {
+    fn only_the_owner_writes_project_ops_invitations_and_removals() {
         for kind in [
             OpKind::ProjectCreate,
             OpKind::ProjectSet,
             OpKind::MemberInvite,
+            OpKind::MemberRemove,
         ] {
             assert!(may_write(&op(kind.clone(), 1, ME, vec![]), &ME, false).is_err());
             assert_eq!(may_write(&op(kind, 1, OTHER, vec![]), &ME, true), Ok(()));

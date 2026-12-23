@@ -135,6 +135,11 @@ pub enum What {
         person: AccountId,
         account: SyncAccountId,
     },
+    /// The owner removed the person from the project.
+    PersonRemoved {
+        person: AccountId,
+        account: SyncAccountId,
+    },
     /// An op of a kind or version this version does not read, or whose body
     /// does not decode. It is kept and shown, never dropped.
     Unknown,
@@ -519,6 +524,14 @@ fn changes(
             },
             replaced_by: None,
         }),
+        OpBody::MemberRemove(remove) => changes.push(Change {
+            task: None,
+            what: What::PersonRemoved {
+                person: remove.person,
+                account: remove.account,
+            },
+            replaced_by: None,
+        }),
     }
     changes
 }
@@ -782,6 +795,9 @@ impl<'a> Describer<'a> {
             What::PersonInvited { person, .. } => {
                 format!("invited {} to the project", self.person(project, *person))
             }
+            What::PersonRemoved { person, .. } => {
+                format!("removed {} from the project", self.person(project, *person))
+            }
             What::Unknown => "made a change this version of Tracker cannot read".to_owned(),
         })
     }
@@ -976,6 +992,7 @@ pub fn person_field_name(field: PersonField) -> &'static str {
     match field {
         PersonField::Name => "name",
         PersonField::Left => "left",
+        PersonField::Removed => "removed",
     }
 }
 

@@ -105,6 +105,10 @@ pub struct Person {
     pub id: AccountId,
     pub name: Option<String>,
     pub left: bool,
+    /// Whether the owner removed them, by a `member.remove` that no later
+    /// `member.invite` follows.
+    #[serde(default)]
+    pub removed: bool,
     /// The earliest `member.invite` for this person.
     pub invited: Option<Invitation>,
     /// The earliest `member.set` for this person, which is when they accepted.
@@ -184,6 +188,7 @@ pub enum TaskField {
 pub enum PersonField {
     Name,
     Left,
+    Removed,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
