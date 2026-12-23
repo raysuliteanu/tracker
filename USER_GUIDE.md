@@ -588,6 +588,64 @@ store, such as a test.
 | `TRACKER_RELAY_URL` | Reach the relay through another address than its origin, such as `http://127.0.0.1:8080` for a relay on the same machine. Plain HTTP only to a loopback address. |
 | `TZ` | The time zone for times shown to people. |
 
+### Checking the installation
+
+`tracker doctor` checks that Tracker is set up and working, and says what to
+do about each problem, with a command where there is one. It changes nothing
+and never prompts, so it is safe to run at any time, and its output can be
+pasted into a bug report.
+
+```text
+$ tracker doctor
+Tracker 0.2.0 (6fa2197), macos aarch64
+ok    configuration   ~/.config/tracker/config.toml
+ok    store           ~/.local/share/tracker, schema 21
+fail  project file    read /home/ray/code/.tracker.toml: Permission denied (os error 13)
+                        make it readable by this user, or work outside its directory (as another user, start a login shell with su -)
+ok    sync            enabled with https://relay.example
+ok    secrets         device keys readable in ~/.local/share/tracker/secrets
+ok    relay           https://relay.example answers over HTTPS with a trusted certificate; protocol 1; serves sharing
+ok    sign-in         the relay accepts this device
+warn  daemon          running version 0.1.0 (pid 4242), not this one (0.2.0 (6fa2197))
+                        tracker daemon restart
+ok    last sync       2 minutes ago; nothing waiting to be sent
+ok    sharing         1 shared project; it needs nothing
+1 problem, 1 warning.
+```
+
+Each line is `ok`, `warn`, `fail`, or `skip` for a check that does not apply
+or could not run because an earlier one failed. A failing check does not stop
+the others: a store that does not open still lets the project file be read,
+and the other way round.
+
+| Area | What is checked |
+| --- | --- |
+| `configuration` | `config.toml` can be read and is valid |
+| `store` | The data directory and database can be written by you; the database opens, and its schema is this version's. An older schema is a warning, since the next command upgrades it; a newer one fails |
+| `project file` | A `.tracker.toml` in this directory or above can be read and names a project in the store ([§5](#a-project-per-directory)) |
+| `sync` | Whether sync is enabled, disabled, or an earlier `sync enable` stopped half way |
+| `secrets` | The device's keys can be read, from the file or the system's credential store, and are this store's |
+| `relay` | The relay answers, over a trusted HTTPS connection, in this version's protocol, and serves sharing if the store has shared projects |
+| `sign-in` | The relay accepts this device |
+| `daemon` | The daemon runs, is this version, and starts at login |
+| `last sync` | When sync last succeeded, and how many changes wait to be sent; also `held changes`, `rejected` and `newer changes` when there are any ([§9](#when-sync-needs-attention)) |
+| `display name`, `shared project`, `sharing`, `invitations` | A name is set when you have shared projects; shared projects that need something done, by name; invitations that wait for an answer ([§10](#10-sharing-a-project)) |
+
+Only `relay` and `sign-in` contact the relay, each request with a five-second
+limit; `--offline` skips them. Signing in starts a session on the relay, as
+every sync does. Everything else reads local files only, and the store is
+opened read-only, never upgraded. With the keys in the Keychain, macOS may ask
+whether to allow access, as it does for sync.
+
+The output never contains the recovery phrase, keys, tokens, invite codes, or
+task and project content, except the names of shared projects that need
+something done. It shows the relay's address; `--redact` replaces it, and any
+share code, with a placeholder, for a public bug report.
+
+`tracker doctor` exits with code 1 when a check fails, and 0 otherwise;
+warnings do not change it. `--json` returns the same checks
+([§12](#json-output)).
+
 ## 9. Syncing your devices
 
 Tracker syncs your tasks between your own devices through a **relay**: a small
@@ -651,8 +709,8 @@ store elsewhere; `--secret-store os|file` chooses.
 Sync runs in the background. While sync is enabled, the first command that
 changes something starts the **daemon**, which syncs at once after every change,
 every `sync_poll` (five minutes by default), and when it starts. Only
-`sync enable`, `sync now` and `sync devices` contact the relay themselves, so a
-slow or unreachable relay never slows other commands down.
+`sync enable`, `sync now`, `sync devices` and `doctor` contact the relay
+themselves, so a slow or unreachable relay never slows other commands down.
 
 ```sh
 tracker sync status    # state, relay, last success, last error, pending changes
@@ -705,7 +763,9 @@ from its first change on, or from `tracker sync now`.
 
 While sync is failing, every command prints one `warning: sync ...` line on
 stderr, until a sync succeeds; the command itself still works, and `--json`
-output is unaffected. `tracker sync status` explains the problem. When the relay
+output is unaffected. `tracker sync status` explains the problem, and `tracker doctor`
+([§8](#checking-the-installation)) checks the relay, the device's keys and the
+daemon too. When the relay
 refused a request, the message ends with `(relay request <id>)`: give that ID to
 whoever runs the relay, and they can find the request in its log. Being offline
 is normal and is not reported, until a week passes without a successful sync
@@ -1119,7 +1179,7 @@ prompt, so a script is never stuck waiting.
 | Code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | Other error |
+| 1 | Other error; `doctor` found a problem |
 | 2 | Usage or invalid input |
 | 3 | Task, project, person or invitation not found |
 | 4 | Conflict, such as a transition that is not allowed, an ambiguous name or person, or a sharing refusal ([§10](#when-sharing-needs-attention)) |
@@ -1253,6 +1313,7 @@ to a new file.
 | `project` | The project `add` would use here ([§5](#a-project-per-directory)) |
 | `project list\|add\|key\|rename\|archive\|ranking` | Projects ([§5](#5-projects)) |
 | `config show\|get\|set\|edit\|path` | Settings ([§8](#8-configuration-and-files)) |
+| `doctor [--offline] [--redact]` | Check the installation, sync and sharing ([§8](#checking-the-installation)) |
 | `sync enable\|now\|status\|devices\|accept\|repair\|disable` | Sync ([§9](#9-syncing-your-devices)) |
 | `daemon start\|stop\|restart\|status\|install` | The sync daemon ([§9](#the-daemon)) |
 | `share id\|invite\|invites\|accept\|decline\|members\|leave\|rejoin\|alias` | Sharing a project ([§10](#10-sharing-a-project)) |

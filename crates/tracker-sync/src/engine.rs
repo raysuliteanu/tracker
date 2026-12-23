@@ -1528,41 +1528,59 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
     }
 
     fn sign_in(&self) -> Result<SessionToken, SyncError> {
-        let device_key = DeviceKey::from_bytes(self.enrollment.device_key);
-        let challenge: ChallengeResponse = self.relay.post(
-            "/v1/challenges",
-            &ChallengeRequest {
-                action: Action::Session,
-                account_id: self.account_id,
-                device_id: self.device_id,
-                device_key,
-            },
-            None,
+        let token = request_session(
+            &self.relay,
+            &self.origin,
+            self.account_id,
+            self.device_id,
+            &self.secrets,
         )?;
-        let proof = Proof::from_bytes(
-            self.secrets.device.sign(
-                &AuthProof {
-                    action: Action::Session,
-                    origin: &self.origin,
-                    account: self.account_id,
-                    device: self.device_id,
-                    device_key,
-                    challenge: challenge.challenge,
-                }
-                .frame(),
-            ),
-        );
-        let session: Session = self.relay.post(
-            "/v1/sessions",
-            &SessionRequest {
-                challenge: challenge.challenge,
-                proof,
-            },
-            None,
-        )?;
-        *self.session.borrow_mut() = Some(session.token);
-        Ok(session.token)
+        *self.session.borrow_mut() = Some(token);
+        Ok(token)
     }
+}
+
+/// Asks the relay for a session as the device whose keys `secrets` holds.
+pub(crate) fn request_session<T: Transport + ?Sized>(
+    relay: &Relay<'_, T>,
+    origin: &Origin,
+    account_id: SyncAccountId,
+    device_id: DeviceId,
+    secrets: &DeviceSecrets,
+) -> Result<SessionToken, SyncError> {
+    let device_key = DeviceKey::from_bytes(secrets.device.public());
+    let challenge: ChallengeResponse = relay.post(
+        "/v1/challenges",
+        &ChallengeRequest {
+            action: Action::Session,
+            account_id,
+            device_id,
+            device_key,
+        },
+        None,
+    )?;
+    let proof = Proof::from_bytes(
+        secrets.device.sign(
+            &AuthProof {
+                action: Action::Session,
+                origin,
+                account: account_id,
+                device: device_id,
+                device_key,
+                challenge: challenge.challenge,
+            }
+            .frame(),
+        ),
+    );
+    let session: Session = relay.post(
+        "/v1/sessions",
+        &SessionRequest {
+            challenge: challenge.challenge,
+            proof,
+        },
+        None,
+    )?;
+    Ok(session.token)
 }
 
 /// What a pull from the start of a stream found on the relay: every wire op

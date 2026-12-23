@@ -102,6 +102,28 @@ impl Store {
         Ok(Some(Self { connection, path }))
     }
 
+    /// The schema version this build opens without migrating.
+    pub const SCHEMA_VERSION: u32 = SCHEMA_VERSION;
+
+    /// The schema version of the store at `path`, read without creating,
+    /// migrating or writing it; `None` if there is no store there.
+    pub fn schema_version_at(path: impl AsRef<Path>) -> Result<Option<u32>, Error> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Ok(None);
+        }
+        let connection = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(Some(connection.pragma_query_value(
+            None,
+            "user_version",
+            |row| row.get(0),
+        )?))
+    }
+
     pub fn open_default() -> Result<Self, Error> {
         Self::open(StorePaths::discover()?.database())
     }
@@ -469,6 +491,29 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("version");
         assert_eq!(version, SCHEMA_VERSION + 1);
+    }
+
+    #[test]
+    fn schema_version_at_reads_without_creating_or_migrating() {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let path = temp.path().join("tracker.sqlite3");
+        assert_eq!(Store::schema_version_at(&path).expect("read"), None);
+        assert!(!path.exists(), "nothing is created");
+
+        drop(Store::open(&path).expect("store should open"));
+        Connection::open(&path)
+            .expect("open")
+            .pragma_update(None, "user_version", SCHEMA_VERSION - 1)
+            .expect("version");
+        assert_eq!(
+            Store::schema_version_at(&path).expect("read"),
+            Some(SCHEMA_VERSION - 1)
+        );
+        assert_eq!(
+            Store::schema_version_at(&path).expect("read"),
+            Some(SCHEMA_VERSION - 1),
+            "not migrated"
+        );
     }
 
     #[test]

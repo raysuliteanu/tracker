@@ -6,6 +6,7 @@ pub mod activity;
 pub mod config;
 pub mod context;
 pub mod dates;
+pub mod doctor;
 pub mod error;
 pub mod export;
 pub mod ids;

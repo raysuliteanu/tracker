@@ -134,6 +134,7 @@ fn run_command(cli: Cli) -> anyhow::Result<()> {
         Some(Command::Daemon(command)) => crate::daemon::command(command, json),
         #[cfg(feature = "sharing")]
         Some(Command::Share(command)) => crate::share::command(command, json),
+        Some(Command::Doctor(args)) => crate::doctor::command(args, json),
         Some(Command::Version) => {
             let version = env!("CARGO_PKG_VERSION");
             let sha = env!("GIT_SHA");

@@ -8,9 +8,13 @@ use tracker_cli::{Cli, error::AppError, terminal_line};
 fn main() {
     init_tracing();
     tracing::debug!("tracker logging initialized");
-    let result = tracker_cli::run(Cli::parse());
+    let cli = Cli::parse();
+    // Doctor reports what the warning would say, among its checks.
     #[cfg(feature = "sync")]
-    if let Some(warning) = tracker_cli::sync_warning() {
+    let doctor = matches!(cli.command, Some(tracker_cli::cli::Command::Doctor(_)));
+    let result = tracker_cli::run(cli);
+    #[cfg(feature = "sync")]
+    if !doctor && let Some(warning) = tracker_cli::sync_warning() {
         eprintln!("{}", terminal_line(&warning));
     }
     if let Err(error) = result {

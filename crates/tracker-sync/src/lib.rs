@@ -1,5 +1,6 @@
 //! The sync client. See docs/architecture.md §8 and the sync specifications.
 
+mod check;
 mod daemon;
 mod engine;
 mod enroll;
@@ -13,6 +14,7 @@ mod relay;
 mod secrets;
 mod transport;
 
+pub use check::{PROTOCOL_VERSION, RelayInfo, check_sign_in, relay_info};
 pub use daemon::{DaemonSettings, SyncOutcome, run_daemon, run_daemon_with_wake, sync_once};
 #[cfg(feature = "sharing")]
 pub use engine::{

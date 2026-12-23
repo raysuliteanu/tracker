@@ -34,6 +34,12 @@ impl HttpTransport {
     /// as for a local relay or one behind a proxy on the same machine. The
     /// relay origin used in proofs is separate and always HTTPS.
     pub fn new(base: &str) -> Result<Self, TransportError> {
+        Self::with_timeout(base, REQUEST_TIMEOUT)
+    }
+
+    /// As `new`, with each request, connecting included, limited to
+    /// `timeout`: for checks that must not wait long, as `tracker doctor`'s.
+    pub fn with_timeout(base: &str, timeout: Duration) -> Result<Self, TransportError> {
         check_base(base)?;
         // ring has no post-quantum key exchange, which is why rustls deprecates
         // its default provider. TLS here carries only end-to-end-encrypted
@@ -49,8 +55,8 @@ impl HttpTransport {
             .tls_config(tls)
             .http_status_as_error(false)
             .max_redirects(0)
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_global(Some(REQUEST_TIMEOUT))
+            .timeout_connect(Some(CONNECT_TIMEOUT.min(timeout)))
+            .timeout_global(Some(timeout))
             .user_agent(concat!("tracker/", env!("CARGO_PKG_VERSION")))
             .build();
         Ok(Self {

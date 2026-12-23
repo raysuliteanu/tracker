@@ -594,6 +594,101 @@
         "current"
       ]
     },
+    "DoctorCheckJson": {
+      "description": "One check of `doctor`.",
+      "type": "object",
+      "properties": {
+        "area": {
+          "description": "What was checked, such as `store` or `relay`.",
+          "type": "string"
+        },
+        "fix": {
+          "description": "What to do about it, as a command where there is one; null when\nnothing needs doing.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "status": {
+          "description": "`ok`, `warn`, `fail`, or `skip` when it did not apply or could not\nrun.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "area",
+        "status",
+        "message"
+      ]
+    },
+    "DoctorJson": {
+      "description": "What `doctor` found.",
+      "type": "object",
+      "properties": {
+        "arch": {
+          "type": "string"
+        },
+        "checks": {
+          "description": "One per line of the text output, in its order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DoctorCheckJson"
+          }
+        },
+        "commit": {
+          "description": "The commit it was built from; null if unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failed": {
+          "description": "How many checks have each status; `failed` above 0 means exit code 1.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "offline": {
+          "description": "True with `--offline`: the checks that contact the relay were skipped.",
+          "type": "boolean"
+        },
+        "os": {
+          "description": "The operating system and processor, such as `macos` and `aarch64`.",
+          "type": "string"
+        },
+        "redacted": {
+          "description": "True with `--redact`: the relay's address and share codes are hidden.",
+          "type": "boolean"
+        },
+        "skipped": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "version": {
+          "description": "This tracker's version, such as `0.1.0`.",
+          "type": "string"
+        },
+        "warnings": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "version",
+        "os",
+        "arch",
+        "offline",
+        "redacted",
+        "checks",
+        "failed",
+        "warnings",
+        "skipped"
+      ]
+    },
     "FactorJson": {
       "type": "object",
       "properties": {
@@ -2151,6 +2246,23 @@
             "kind": {
               "type": "string",
               "const": "rejoined"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "description": "`doctor`.",
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/DoctorJson"
+            },
+            "kind": {
+              "type": "string",
+              "const": "doctor"
             }
           },
           "required": [

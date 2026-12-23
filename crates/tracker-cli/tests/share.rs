@@ -469,6 +469,45 @@ fn every_command_warns_of_a_waiting_invitation_until_it_is_answered() {
 }
 
 #[test]
+fn doctor_names_what_sharing_needs() {
+    let (_runtime, url) = relay();
+    let (ray, ray_code, dana, _) = invited(&url);
+    let status = |value: &serde_json::Value, area: &str| {
+        value["result"]["data"]["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .filter(|check| check["area"] == area)
+            .map(|check| check["status"].as_str().expect("status").to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    let waiting = dana.json(&["doctor"]);
+    assert_eq!(status(&waiting, "invitations"), ["warn"], "{waiting}");
+    assert_eq!(status(&waiting, "relay"), ["ok"], "{waiting}");
+    let text = dana.ok(&["doctor", "--redact"]);
+    assert!(text.contains("tracker share invites"), "{text}");
+    assert!(!text.contains("tracker-share-"), "{text}");
+
+    dana.ok(&["share", "accept", "1", "--from", &ray_code]);
+    let joined = dana.json(&["doctor"]);
+    assert_eq!(status(&joined, "invitations"), Vec::<String>::new());
+    assert_eq!(status(&joined, "sharing"), ["ok"], "{joined}");
+    assert_eq!(status(&joined, "display name"), ["ok"], "{joined}");
+
+    // Without a name, the people of the shared project see none.
+    std::fs::write(ray.home().join("config.toml"), "schema_version = 1\n").expect("write");
+    let unnamed = ray.json(&["doctor"]);
+    assert_eq!(status(&unnamed, "display name"), ["warn"], "{unnamed}");
+    assert!(
+        !serde_json::to_string(&unnamed)
+            .expect("JSON")
+            .contains("Write the script"),
+        "no task content: {unnamed}"
+    );
+}
+
+#[test]
 fn names_from_another_account_are_escaped() {
     let (_runtime, url) = relay();
     let ray = Person::new(&url);

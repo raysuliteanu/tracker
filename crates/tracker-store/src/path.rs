@@ -49,6 +49,17 @@ impl StorePaths {
     }
 
     pub fn discover() -> Result<Self, Error> {
+        Self::discover_with(true)
+    }
+
+    /// As `discover`, but never moves a `config.toml` that an older version
+    /// left in the data directory, so it writes nothing: for checks such as
+    /// `tracker doctor`.
+    pub fn discover_read_only() -> Result<Self, Error> {
+        Self::discover_with(false)
+    }
+
+    fn discover_with(move_legacy: bool) -> Result<Self, Error> {
         let home = BaseDirs::new()
             .ok_or(Error::HomeNotFound)?
             .home_dir()
@@ -58,8 +69,10 @@ impl StorePaths {
         if std::env::var_os("TRACKER_HOME").is_some() {
             return Ok(paths);
         }
-        let legacy = default_data_dir(&env, &home, Platform::current()).join(CONFIG_FILE);
-        move_legacy_config(&legacy, &paths.config())?;
+        if move_legacy {
+            let legacy = default_data_dir(&env, &home, Platform::current()).join(CONFIG_FILE);
+            move_legacy_config(&legacy, &paths.config())?;
+        }
         paths.with_configured_data_dir(&home)
     }
 

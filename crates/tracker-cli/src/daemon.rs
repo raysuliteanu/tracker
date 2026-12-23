@@ -320,19 +320,13 @@ fn stop(paths: &StorePaths) -> anyhow::Result<Option<u32>> {
 fn install(paths: &StorePaths, json: bool) -> anyhow::Result<()> {
     let exe = std::env::current_exe().context("find the tracker binary")?;
     let environment = service_environment(paths);
-    let user_home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
-    let (path, contents, load) = if cfg!(target_os = "macos") {
-        let path = user_home
-            .join("Library/LaunchAgents")
-            .join(format!("{LAUNCHD_LABEL}.plist"));
+    let path = service_file()?;
+    let (contents, load) = if cfg!(target_os = "macos") {
         let load = format!("launchctl bootstrap gui/$(id -u) {}", path.display());
-        (path, launchd_agent(&exe, &environment, paths), load)
+        (launchd_agent(&exe, &environment, paths), load)
     } else {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map_or_else(|| user_home.join(".config"), PathBuf::from);
-        let path = config.join("systemd/user").join(SYSTEMD_UNIT);
         let load = format!("systemctl --user enable --now {SYSTEMD_UNIT}");
-        (path, systemd_unit(&exe, &environment), load)
+        (systemd_unit(&exe, &environment), load)
     };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).context("create the service directory")?;
@@ -340,6 +334,87 @@ fn install(paths: &StorePaths, json: bool) -> anyhow::Result<()> {
     std::fs::write(&path, contents).context("write the service file")?;
     let message = format!("wrote {}; load it with: {load}", path.display());
     report(json, message)
+}
+
+/// Where `install` writes the launchd agent (macOS) or systemd user unit.
+fn service_file() -> anyhow::Result<PathBuf> {
+    let user_home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
+    Ok(if cfg!(target_os = "macos") {
+        user_home
+            .join("Library/LaunchAgents")
+            .join(format!("{LAUNCHD_LABEL}.plist"))
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map_or_else(|| user_home.join(".config"), PathBuf::from)
+            .join("systemd/user")
+            .join(SYSTEMD_UNIT)
+    })
+}
+
+/// `tracker doctor`'s daemon check: running, of this version, and set to
+/// start at login. Whether the service manager has loaded the service file
+/// is not checked, only that it exists. Never starts anything, and creates
+/// no lock file.
+pub(crate) fn doctor_check(paths: &StorePaths) -> tracker_app::doctor::Check {
+    use tracker_app::doctor::Check;
+
+    const AREA: &str = "daemon";
+    let database = paths.database();
+    let mut lock = database.as_os_str().to_owned();
+    lock.push(".daemon-lock");
+    // daemon_pid creates the lock file if it is missing.
+    let pid = if Path::new(&lock).exists() {
+        match daemon_pid(&database) {
+            Ok(pid) => pid,
+            Err(error) => {
+                return Check::fail(AREA, format!("cannot tell whether it runs: {error}"));
+            }
+        }
+    } else {
+        None
+    };
+    let installed = service_file().is_ok_and(|path| path.exists());
+    let at_login = if installed {
+        "starts at login"
+    } else {
+        "not set to start at login"
+    };
+    let Some(pid) = pid else {
+        let check = Check::warn(
+            AREA,
+            format!("not running; {at_login}; the next change starts it"),
+        );
+        return if installed {
+            check.fix("tracker daemon start")
+        } else {
+            check.fix("tracker daemon start, and tracker daemon install to start it at login")
+        };
+    };
+    let check = match daemon_version(&socket(&database)) {
+        Some(theirs) if theirs == version() => Check::ok(
+            AREA,
+            format!("running (pid {pid}), this version; {at_login}"),
+        ),
+        Some(theirs) => Check::warn(
+            AREA,
+            format!(
+                "running version {} (pid {pid}), not this one ({})",
+                display_version(&theirs),
+                display_version(&version())
+            ),
+        )
+        .fix("tracker daemon restart"),
+        None => Check::warn(
+            AREA,
+            format!("running (pid {pid}), from a version too old to report it"),
+        )
+        .fix("tracker daemon restart"),
+    };
+    if installed || check.fix.is_some() {
+        check
+    } else {
+        Check::warn(AREA, check.message).fix("tracker daemon install")
+    }
 }
 
 /// The variables that locate the store, for a service that does not get the

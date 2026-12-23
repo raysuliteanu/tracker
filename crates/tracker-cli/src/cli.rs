@@ -83,6 +83,9 @@ pub enum Command {
     #[cfg(feature = "sharing")]
     #[command(subcommand)]
     Share(ShareCommand),
+    /// Check that Tracker is set up and working, and say what to fix.
+    /// Changes nothing.
+    Doctor(DoctorArgs),
     /// Print version and commit information.
     Version,
     /// Generate shell completions.
@@ -156,6 +159,16 @@ pub struct ActivityArgs {
     /// Only the most recent N changes, still oldest first.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
     pub limit: Option<u64>,
+}
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    /// Skip the checks that contact the relay.
+    #[arg(long)]
+    pub offline: bool,
+    /// Hide the relay's address and share codes, as for a public bug report.
+    #[arg(long)]
+    pub redact: bool,
 }
 
 #[derive(Debug, Args)]

@@ -143,6 +143,8 @@ pub enum ResultData {
         /// Changes pulled from the project's stream.
         pulled: usize,
     },
+    /// `doctor`.
+    Doctor(DoctorJson),
     /// `share alias`: the key a project shared with you has here.
     Alias {
         project: String,
@@ -152,6 +154,42 @@ pub enum ResultData {
         /// The key it has in this store instead, if any.
         alias: Option<String>,
     },
+}
+
+/// What `doctor` found.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DoctorJson {
+    /// This tracker's version, such as `0.1.0`.
+    pub version: String,
+    /// The commit it was built from; null if unknown.
+    pub commit: Option<String>,
+    /// The operating system and processor, such as `macos` and `aarch64`.
+    pub os: String,
+    pub arch: String,
+    /// True with `--offline`: the checks that contact the relay were skipped.
+    pub offline: bool,
+    /// True with `--redact`: the relay's address and share codes are hidden.
+    pub redacted: bool,
+    /// One per line of the text output, in its order.
+    pub checks: Vec<DoctorCheckJson>,
+    /// How many checks have each status; `failed` above 0 means exit code 1.
+    pub failed: usize,
+    pub warnings: usize,
+    pub skipped: usize,
+}
+
+/// One check of `doctor`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DoctorCheckJson {
+    /// What was checked, such as `store` or `relay`.
+    pub area: String,
+    /// `ok`, `warn`, `fail`, or `skip` when it did not apply or could not
+    /// run.
+    pub status: String,
+    pub message: String,
+    /// What to do about it, as a command where there is one; null when
+    /// nothing needs doing.
+    pub fix: Option<String>,
 }
 
 /// What `share invite` did.
