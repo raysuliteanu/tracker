@@ -6,6 +6,8 @@ mod aead;
 mod invitation;
 #[cfg(feature = "sharing")]
 mod kem;
+#[cfg(feature = "sharing")]
+mod key_update;
 mod keyring;
 mod keys;
 mod phrase;
@@ -18,6 +20,8 @@ pub use aead::OpenError;
 pub use invitation::{InvitationContent, InvitationError, InvitationHeader, SealedInvitation};
 #[cfg(feature = "sharing")]
 pub use kem::{Encapsulated, KemAlgorithm, KemError, KemPublicKey, KemSeed, KemSharedSecret};
+#[cfg(feature = "sharing")]
+pub use key_update::{KeyUpdateContent, KeyUpdateError, KeyUpdateHeader, SealedKeyUpdate};
 pub use keyring::{KeyringError, KeyringRecord};
 pub use keys::{
     AccountSecrets, DeviceSigningKey, EpochOverflow, InvalidSignature, KeyEpoch, KeyringKey,

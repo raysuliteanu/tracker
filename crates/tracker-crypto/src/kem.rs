@@ -4,6 +4,7 @@
 
 use std::{convert::Infallible, fmt};
 
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use x_wing::{
     Decapsulate, Decapsulator, Encapsulate, KeyExport, TryKeyInit,
@@ -207,6 +208,11 @@ impl KemPublicKey {
 
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// `SHA256(kem_public)`, the `kem_key` of a key update sealed to this key.
+    pub fn hash(&self) -> [u8; 32] {
+        Sha256::digest(&self.bytes).into()
     }
 
     /// Draws the encapsulation randomness, 64 bytes for X-Wing, from `random`
