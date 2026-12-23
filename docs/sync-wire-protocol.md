@@ -502,7 +502,7 @@ stand unchanged; where this one differs from them, it says so.
 
 #### Objects for removal
 
-`Info` gains `removal` (boolean) and `max_cut_digests` (integer). A client
+`Info` gains `removal` (boolean; absent means false) and `max_cut_digests` (integer; sent when `removal` is true, never `null`). A client
 treats an absent `removal` as `false` and refuses to remove a member on such a
 relay, before any request, since the relay would not enforce it.
 
@@ -511,7 +511,7 @@ relay, before any request, since the relay would not enforce it.
 | `KeyUpdate` | `v`, `id` (32), `from` (32), `to` (32), `stream` (32), `epoch` (positive integer), `alg` (integer), `kem_key` (32), `device` (16), `kem_ct` (1120 for `alg` 1; 1 to 4096 for another), `ciphertext` (at least 40), `sig` (64) |
 | `KeyUpdates` | `updates` (array of `KeyUpdate`), `next_after` (32 or `null`) |
 | `CutManifest` | `v`, `owner` (32), `stream` (32), `epoch` (positive integer), `digests` (array of 32-byte values, ascending, no repeats, at most `max_cut_digests`) |
-| `CutPage` | `epoch`, `count`, `digests` (array of 32-byte values), `next_after` (integer or `null`) |
+| `CutPage` | `epoch`, `count` (the manifest's number of digests), `digests` (array of 32-byte values), `next_after` (the number of digests returned so far, to pass as `after`, or `null` at the end) |
 
 Both sides reject unknown fields in `KeyUpdate` and `CutManifest`. Key updates
 have their own routes and are never returned by `GET /v1/mailbox`, so a client
