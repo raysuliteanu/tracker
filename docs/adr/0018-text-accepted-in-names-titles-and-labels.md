@@ -1,6 +1,6 @@
 # 0018. Say which text names, titles and labels accept
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-22
 - Deciders: Tracker owner and implementation agent
 
