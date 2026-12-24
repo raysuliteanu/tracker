@@ -125,11 +125,20 @@ for example `docs/2026-12-19-tui-design.md`. Do not use `docs/superpowers/` or o
 subdirectories, even when a skill such as superpowers' brainstorming or
 writing-plans suggests one.
 
+A design that adds or changes a signed record includes an authority check: a
+table with, for each such record, who signs it, whether that signer can read
+everything the record covers, and what a dishonest signer could leave out or
+add. Do this in the design, not later in the specification.
+
 ## Architecture decision records
 
 Update the ADR index at `docs/adr/README.md` in the same change that adds an
 ADR or changes its status. List ADRs in numeric order with their title, status,
 and a link to the record.
+
+An ADR whose decision needs a specification stays `proposed` until that
+specification is written. Offer the two to the owner for acceptance together,
+so that writing the specification cannot force a change to an accepted ADR.
 
 ## CLI documentation
 
