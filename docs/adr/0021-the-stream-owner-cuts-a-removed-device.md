@@ -1,6 +1,6 @@
 # 0021. The owner of a stream cuts a removed device's envelopes, and a retirement makes no cut
 
-- Status: proposed
+- Status: accepted (owner, 2026-12-23)
 - Date: 2026-12-23
 - Deciders: Tracker owner and implementation agent
 - Amends: decision 3 of [0020](0020-account-signed-device-list-and-rekey.md)

@@ -12,8 +12,7 @@ task titles.
 - "Not" lists words to avoid for that meaning.
 - Entries marked *(sharing)* came with sharing, milestone M4. Sharing and
   removing a member (`tracker share remove`) are built.
-- Entries marked *(device removal)* are specified as a proposal and not
-  built.
+- Entries marked *(device removal)* are specified and not built.
 
 The [bibliography](#bibliography) collects the sources.
 

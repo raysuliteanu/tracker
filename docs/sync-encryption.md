@@ -1059,8 +1059,8 @@ Status: **proposed 2026-12-23. Not accepted, and not built.** It specifies
 the [device removal design](2026-12-22-device-removal-design.md) under
 [ADR 0020](adr/0020-account-signed-device-list-and-rekey.md), with the
 manifest of [ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md)
-and the change that [ADR 0021](adr/0021-the-stream-owner-cuts-a-removed-device.md)
-proposes. The [wire protocol](sync-wire-protocol.md#removing-a-device) has the
+and [ADR 0021](adr/0021-the-stream-owner-cuts-a-removed-device.md), which
+the owner accepted on 2026-12-23. The [wire protocol](sync-wire-protocol.md#removing-a-device) has the
 objects and routes. Nothing above changes until this is accepted;
 [changes to earlier sections](#changes-to-earlier-sections) lists the rules it
 then replaces.
