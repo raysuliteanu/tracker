@@ -3,7 +3,8 @@
 use std::io::{BufRead as _, IsTerminal as _};
 
 use anyhow::Context as _;
-use tracker_store::{EnrollmentState, StorePaths};
+use tracker_app::devices::{self as device_list, OwnState};
+use tracker_store::{EnrollmentState, OwnDeviceState, StorePaths};
 use tracker_sync::{
     Enroll, FileSecretStore, HttpTransport, InviteCode, Origin, OsRandom, OsSecretStore,
     RecoveryPhrase, SecretBackend, SecretStore, SyncEngine, SyncError, create_account,
@@ -15,8 +16,19 @@ use crate::{
     cli::SyncEnableArgs,
     context::{Context, now_ms},
     error::AppError,
-    output::{DeviceJson, ResultData},
+    output::ResultData,
 };
+
+/// What joining with the phrase does on a store that is already enrolled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rejoin {
+    /// The device list removed or retired this device: it becomes a new one.
+    NewDevice,
+    /// A join stopped before this device's list entry: it finishes.
+    Finish,
+    /// The account has no device list: joining again creates it.
+    CreateList,
+}
 
 const LOSS_WARNING: &str = "Write this phrase down and keep it safe. It is shown only now. \
 If you lose it and every enrolled device, your synced data cannot be recovered.";
@@ -30,7 +42,7 @@ pub fn command(command: crate::cli::SyncCommand, json: bool) -> anyhow::Result<(
         SyncCommand::Repair(args) => repair(args, json),
         SyncCommand::Accept => accept(json),
         SyncCommand::Disable => disable(json),
-        SyncCommand::Devices => devices(json),
+        SyncCommand::Devices(args) => crate::devices::command(args, json),
     }
 }
 
@@ -55,27 +67,33 @@ pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
         .map_err(|_| AppError::usage("--invite is not a valid invite code"))?;
     let paths = StorePaths::discover().context("discover Tracker paths")?;
     let mut context = Context::open()?;
-    match context
-        .store
-        .enrollment()?
-        .map(|enrollment| enrollment.state)
-    {
-        Some(EnrollmentState::Disabled) => return re_enable(&paths, context, &origin, &args, json),
-        Some(EnrollmentState::Enrolled) => {
-            return Err(AppError::conflict("this store is already enrolled in sync").into());
-        }
-        // Another new account would conflict with the unfinished one.
-        Some(EnrollmentState::Registering) if !args.join && !args.resume => {
-            return Err(AppError::conflict(format!(
-                "an earlier tracker sync enable did not finish; run tracker sync enable --relay {} --resume and enter the recovery phrase it showed",
-                origin.as_str()
-            ))
-            .into());
-        }
-        _ => {}
-    }
-    let secrets = secret_store(&paths, backend);
     let transport = transport(&origin)?;
+    let rejoin = match context.store.enrollment()? {
+        Some(enrollment) => {
+            let rejoin = rejoin(&context, &enrollment, &origin, &args, &transport)?;
+            match enrollment.state {
+                _ if rejoin.is_some() => {}
+                EnrollmentState::Disabled => {
+                    return re_enable(&paths, context, &origin, &args, json);
+                }
+                EnrollmentState::Enrolled => {
+                    return Err(AppError::conflict("this store is already enrolled in sync").into());
+                }
+                // Another new account would conflict with the unfinished one.
+                EnrollmentState::Registering if !args.join && !args.resume => {
+                    return Err(AppError::conflict(format!(
+                        "an earlier tracker sync enable did not finish; run tracker sync enable --relay {} --resume and enter the recovery phrase it showed",
+                        origin.as_str()
+                    ))
+                    .into());
+                }
+                EnrollmentState::Registering => {}
+            }
+            rejoin
+        }
+        None => None,
+    };
+    let secrets = secret_store(&paths, backend);
     let mut random = OsRandom;
     let new_account = !args.join && !args.resume;
     let phrase = if new_account {
@@ -130,12 +148,20 @@ pub fn enable(args: SyncEnableArgs, json: bool) -> anyhow::Result<()> {
             renamed_inbox,
         });
     }
-    if new_account {
-        outln!("created a sync account at {}", origin.as_str())?;
-    } else if args.join {
-        outln!("joined the sync account at {}", origin.as_str())?;
-    } else {
-        outln!("finished enrolling with {}", origin.as_str())?;
+    match rejoin {
+        Some(Rejoin::NewDevice) => outln!(
+            "joined the sync account at {} as a new device",
+            origin.as_str()
+        )?,
+        Some(Rejoin::Finish) => {
+            outln!("finished adding this device to the account's device list")?;
+        }
+        Some(Rejoin::CreateList) => {
+            outln!("created the account's device list, with this device on it")?;
+        }
+        None if new_account => outln!("created a sync account at {}", origin.as_str())?,
+        None if args.join => outln!("joined the sync account at {}", origin.as_str())?,
+        None => outln!("finished enrolling with {}", origin.as_str())?,
     }
     if let Some(name) = renamed_inbox {
         outln!()?;
@@ -171,6 +197,46 @@ fn show_new_phrase(phrase: &RecoveryPhrase, origin: &Origin, json: bool) -> anyh
     std::io::stdout()
         .flush()
         .context("show the recovery phrase")
+}
+
+/// Whether `--join` joins an enrolled store again, and how. Plain enabling
+/// is refused for a store whose device the list removed or retired: it can
+/// sync again only as a new device, with the phrase.
+fn rejoin(
+    context: &Context,
+    enrollment: &tracker_store::Enrollment,
+    origin: &Origin,
+    args: &SyncEnableArgs,
+    transport: &HttpTransport,
+) -> anyhow::Result<Option<Rejoin>> {
+    let relay = &enrollment.relay;
+    match device_list::own_state(&context.store)? {
+        Some(own @ (OwnState::Removed { .. } | OwnState::Retired { .. })) => {
+            if !args.join {
+                return Err(
+                    AppError::conflict(format!("{}; {}", own.message(), own.fix(relay))).into(),
+                );
+            }
+            if relay != origin.as_str() {
+                return Err(AppError::conflict(format!(
+                    "this store was enrolled with {relay}; join with tracker sync enable --relay {relay} --join"
+                ))
+                .into());
+            }
+            Ok(Some(Rejoin::NewDevice))
+        }
+        Some(OwnState::NotListed) if args.join => Ok(Some(Rejoin::Finish)),
+        None if args.join
+            && enrollment.state == EnrollmentState::Enrolled
+            && relay == origin.as_str()
+            && context.store.own_device_state()?.is_none() =>
+        {
+            let info = tracker_sync::relay_info(transport)
+                .map_err(|error| AppError::Sync(error.to_string()))?;
+            Ok(info.device_list.then_some(Rejoin::CreateList))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Turns sync back on for the same relay and account, keeping keys, cursors
@@ -234,37 +300,6 @@ pub fn disable(json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn devices(json: bool) -> anyhow::Result<()> {
-    let paths = StorePaths::discover().context("discover Tracker paths")?;
-    let mut context = Context::open()?;
-    let enrollment = enrolled(&context)?;
-    let (origin, secrets) = recorded(&paths, &enrollment)?;
-    let transport = transport(&origin)?;
-    let engine = SyncEngine::open(&mut context.store, &transport, secrets.as_ref())
-        .map_err(|error| AppError::Sync(format!("cannot list devices: {error}")))?;
-    let current = engine.device_id();
-    let devices: Vec<DeviceJson> = engine
-        .devices()
-        .map_err(|error| AppError::Sync(format!("cannot list devices: {error}")))?
-        .into_iter()
-        .map(|device| DeviceJson {
-            id: device.device_id.to_string(),
-            current: device.device_id == current,
-        })
-        .collect();
-    if json {
-        return print_json(ResultData::Devices { devices });
-    }
-    for device in devices {
-        if device.current {
-            outln!("{}  (this device)", device.id)?;
-        } else {
-            outln!("{}", device.id)?;
-        }
-    }
-    Ok(())
-}
-
 pub fn status(json: bool) -> anyhow::Result<()> {
     let context = Context::open()?;
     let enrollment = context.store.enrollment()?;
@@ -284,6 +319,21 @@ pub fn status(json: bool) -> anyhow::Result<()> {
         })
         .transpose()
         .context("the recorded sync time is out of range")?;
+    let (device_state, device_since) = match context.store.own_device_state()? {
+        None => (None, None),
+        Some(OwnDeviceState::Live) => (Some("live"), None),
+        Some(OwnDeviceState::NotListed) => (Some("not_listed"), None),
+        Some(OwnDeviceState::Retired { time, .. }) => (Some("retired"), Some(time)),
+        Some(OwnDeviceState::Removed { time, .. }) => (Some("removed"), Some(time)),
+    };
+    let own = device_list::own_state(&context.store)?;
+    let waiting_removals: Vec<device_list::Row> = match &enrollment {
+        Some(enrollment) => stored_rows(&context.store, enrollment)?
+            .into_iter()
+            .filter(|row| row.removal_waiting)
+            .collect(),
+        None => Vec::new(),
+    };
     let relay = enrollment.map(|enrollment| enrollment.relay);
     if json {
         return print_json(ResultData::SyncStatus {
@@ -295,11 +345,37 @@ pub fn status(json: bool) -> anyhow::Result<()> {
             pending,
             quarantined,
             rejected,
+            device_state: device_state.map(str::to_owned),
+            device_state_since: device_since.and_then(device_list::rfc3339),
+            device_removals_waiting: waiting_removals
+                .iter()
+                .map(|row| row.id.to_string())
+                .collect(),
         });
     }
     outln!("sync: {}", state.replace('_', " "))?;
-    if let Some(relay) = relay {
+    if let Some(relay) = &relay {
         outln!("relay: {relay}")?;
+    }
+    if let (Some(own), Some(relay)) = (own, &relay) {
+        let what = match own {
+            OwnState::Removed { time } => format!(
+                "removed from your account on {}; its tasks stay here and no longer sync",
+                device_list::date(time)
+            ),
+            OwnState::Retired { time } => format!(
+                "retired from your account on {}; its tasks stay here and no longer sync",
+                device_list::date(time)
+            ),
+            OwnState::NotListed => {
+                "enrolled, but not on the account's device list, so it does not sync".to_owned()
+            }
+        };
+        outln!("this device: {what}")?;
+        outln!("{}", own.fix(relay))?;
+    }
+    for row in &waiting_removals {
+        outln!("{}", crate::devices::waiting_line(row))?;
     }
     let local_success = recorded
         .last_success
@@ -316,7 +392,12 @@ pub fn status(json: bool) -> anyhow::Result<()> {
     if rejected > 0 {
         outln!("rejected: {rejected} (kept, but cannot be applied)")?;
     }
-    if let Some(error) = recorded.last_error {
+    // The "this device" line says it already, after a removal or retirement.
+    let left = matches!(
+        own,
+        Some(OwnState::Removed { .. } | OwnState::Retired { .. })
+    );
+    if let Some(error) = recorded.last_error.filter(|_| !left) {
         outln!("last error: {error}")?;
     }
     if let Some(waiting) = recorded.waiting {
@@ -353,12 +434,19 @@ pub fn warning() -> Option<String> {
     // Read-only and never migrating: this runs after every command, including
     // ones such as help that do not otherwise touch the store.
     let store = tracker_store::Store::peek(paths.database()).ok()??;
-    let enrolled = store.enrollment().ok()??.state == EnrollmentState::Enrolled;
-    if !enrolled {
+    let enrollment = store.enrollment().ok()??;
+    if enrollment.state != EnrollmentState::Enrolled {
         return None;
     }
     if let Some(removed) = removed_warning(&store, &paths) {
         return Some(removed);
+    }
+    if let Ok(Some(own)) = device_list::own_state(&store) {
+        return Some(format!(
+            "warning: {}; {}",
+            own.message(),
+            own.fix(&enrollment.relay)
+        ));
     }
     let status = store.sync_status().ok()?;
     if let Some(error) = status.last_error {
@@ -378,6 +466,16 @@ pub fn warning() -> Option<String> {
         };
         return Some(format!(
             "warning: {unsupported} {changes} from a newer version of Tracker {verb} kept but not applied; upgrade tracker"
+        ));
+    }
+    if let Some(row) = stored_rows(&store, &enrollment)
+        .ok()?
+        .into_iter()
+        .find(|row| row.removal_waiting)
+    {
+        return Some(format!(
+            "warning: removing {} is not finished; run tracker sync now",
+            row.label()
         ));
     }
     if let Some(warning) = sharing_warning(&store) {
@@ -503,13 +601,41 @@ fn sharing_warning(store: &tracker_store::Store) -> Option<String> {
     })
 }
 
-/// The enrollment, if sync is enabled.
+/// The enrollment, if sync is enabled. A store whose device the list
+/// removed or retired is told so, with exit code 5, as when a sync found it.
 pub(crate) fn enrolled(context: &Context) -> anyhow::Result<tracker_store::Enrollment> {
-    Ok(context
-        .store
-        .enrollment()?
-        .filter(|enrollment| enrollment.state == EnrollmentState::Enrolled)
-        .ok_or_else(|| AppError::usage("sync is not enabled; run tracker sync enable"))?)
+    let enrollment = context.store.enrollment()?;
+    match &enrollment {
+        Some(enrollment) if enrollment.state == EnrollmentState::Enrolled => {
+            return Ok(enrollment.clone());
+        }
+        Some(enrollment) => {
+            if let Some(own @ (OwnState::Removed { .. } | OwnState::Retired { .. })) =
+                device_list::own_state(&context.store)?
+            {
+                return Err(AppError::Sync(format!(
+                    "{}; {}",
+                    own.message(),
+                    own.fix(&enrollment.relay)
+                ))
+                .into());
+            }
+        }
+        None => {}
+    }
+    Err(AppError::usage("sync is not enabled; run tracker sync enable").into())
+}
+
+/// The account's devices as this store last verified them.
+fn stored_rows(
+    store: &tracker_store::Store,
+    enrollment: &tracker_store::Enrollment,
+) -> anyhow::Result<Vec<device_list::Row>> {
+    let Some((_, me)) = store.local_identity()? else {
+        return Ok(Vec::new());
+    };
+    let account = tracker_core::SyncAccountId::from_bytes(enrollment.account_id);
+    Ok(device_list::rows(store, account, me, None)?.1)
 }
 
 /// The relay and secret store recorded at enrollment.
@@ -554,7 +680,7 @@ fn sync_recorded(
             }
             result => {
                 let outcome =
-                    result.map_err(|error| AppError::Sync(format!("sync failed: {error}")))?;
+                    result.map_err(|error| crate::devices::failure(error, &enrollment.relay))?;
                 return Ok((outcome.push.pushed, outcome));
             }
         }
@@ -702,16 +828,31 @@ pub fn now(json: bool) -> anyhow::Result<()> {
         outcome.pull.applied + outcome.pull.released,
     );
     let (quarantined, rejected) = (outcome.pull.quarantined, outcome.pull.rejected);
+    let changes = &outcome.device_changes;
     if json {
+        let ids = |devices: &[tracker_core::DeviceId]| {
+            devices.iter().map(ToString::to_string).collect::<Vec<_>>()
+        };
         return print_json(ResultData::Synced {
             pushed,
             pulled,
             quarantined,
             rejected,
             too_large: outcome.push.too_large.len(),
+            devices_removed: ids(&changes.removed),
+            device_removals_waiting: ids(&changes.waiting),
         });
     }
     outln!("synced: pushed {pushed}, pulled {pulled}")?;
+    if !changes.removed.is_empty() || !changes.waiting.is_empty() {
+        let rows = stored_rows(&context.store, &enrollment)?;
+        for row in rows.iter().filter(|row| changes.removed.contains(&row.id)) {
+            outln!("finished removing {}: it can no longer sync", row.label())?;
+        }
+        for row in rows.iter().filter(|row| changes.waiting.contains(&row.id)) {
+            outln!("{}", crate::devices::waiting_line(row))?;
+        }
+    }
     if quarantined > 0 {
         outln!("held {quarantined} changes from a device whose clock is more than a day ahead")?;
     }
@@ -762,7 +903,7 @@ fn waiting_streams(
 }
 
 /// The phrase from one line of standard input, or a hidden prompt.
-fn read_phrase(from_stdin: bool) -> anyhow::Result<RecoveryPhrase> {
+pub(crate) fn read_phrase(from_stdin: bool) -> anyhow::Result<RecoveryPhrase> {
     let text = if from_stdin {
         let mut line = zeroize::Zeroizing::new(String::new());
         std::io::stdin()

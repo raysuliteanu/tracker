@@ -17,6 +17,9 @@ pub struct RelayInfo {
     pub invite_required: bool,
     /// Whether it serves the sharing routes.
     pub sharing: bool,
+    /// Whether it keeps device lists, so that a device can be removed or
+    /// retire.
+    pub device_list: bool,
 }
 
 /// Asks the relay what it is. Needs no account.
@@ -26,6 +29,7 @@ pub fn relay_info<T: Transport + ?Sized>(transport: &T) -> Result<RelayInfo, Syn
         versions: info.versions,
         invite_required: info.invite_required,
         sharing: info.sharing,
+        device_list: info.device_list,
     })
 }
 

@@ -11,7 +11,10 @@ use tracker_store::{
     Enrollment, EnrollmentState, IncomingState, InvitationStep, SharedRole, Store, StorePaths,
 };
 
-use crate::config::{Config, PROJECT_FILE, ProjectFile};
+use crate::{
+    config::{Config, PROJECT_FILE, ProjectFile},
+    devices::OwnState,
+};
 
 /// How a check came out. Only `Fail` makes `tracker doctor` fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -345,21 +348,79 @@ pub fn sync(local: &Local, checks: &mut Vec<Check>) {
         return;
     };
     let relay = &enrollment.relay;
-    checks.push(match enrollment.state {
-        EnrollmentState::Enrolled => Check::ok(AREA, format!("enabled with {relay}")),
-        EnrollmentState::Registering => Check::fail(
+    let own = match local.store.as_ref().map(crate::devices::own_state) {
+        Some(Ok(own)) => own,
+        Some(Err(error)) => {
+            checks.push(Check::fail(
+                AREA,
+                format!("cannot read this device's state on the device list: {error:#}"),
+            ));
+            return;
+        }
+        None => None,
+    };
+    checks.push(match (enrollment.state, own) {
+        (_, Some(own @ (OwnState::Removed { .. } | OwnState::Retired { .. }))) => {
+            Check::warn(AREA, own.message()).fix(own.fix(relay))
+        }
+        (EnrollmentState::Enrolled, Some(own @ OwnState::NotListed)) => Check::fail(
+            AREA,
+            format!(
+                "enabled with {relay}, but this device is not on the account's device list, so it does not sync"
+            ),
+        )
+        .fix(own.fix(relay)),
+        (EnrollmentState::Enrolled, _) => Check::ok(AREA, format!("enabled with {relay}")),
+        (EnrollmentState::Registering, _) => Check::fail(
             AREA,
             format!("an earlier tracker sync enable with {relay} did not finish"),
         )
         .fix(format!(
             "tracker sync enable --relay {relay} --resume, with the recovery phrase it showed"
         )),
-        EnrollmentState::Disabled => Check::warn(
+        (EnrollmentState::Disabled, _) => Check::warn(
             AREA,
             format!("disabled; changes are kept here, not sent to {relay}"),
         )
         .fix(format!("tracker sync enable --relay {relay}")),
     });
+    device_removals(local, enrollment, checks);
+}
+
+/// The removals of other devices that this device began and has not
+/// finished, as the store last synced them.
+fn device_removals(local: &Local, enrollment: &Enrollment, checks: &mut Vec<Check>) {
+    const AREA: &str = "devices";
+    let Some(store) = &local.store else {
+        return;
+    };
+    let read = || -> anyhow::Result<_> {
+        let Some((_, me)) = store.local_identity()? else {
+            return Ok(Vec::new());
+        };
+        let account = tracker_core::SyncAccountId::from_bytes(enrollment.account_id);
+        Ok(crate::devices::rows(store, account, me, None)?.1)
+    };
+    match read() {
+        Ok(rows) => {
+            for row in rows.iter().filter(|row| row.removal_waiting) {
+                checks.push(
+                    Check::warn(
+                        AREA,
+                        format!("removing {} is not finished on this device", row.label()),
+                    )
+                    .fix(format!(
+                        "tracker sync now; if it still waits, tracker sync devices remove {} with the recovery phrase",
+                        row.short_id
+                    )),
+                );
+            }
+        }
+        Err(error) => checks.push(Check::fail(
+            AREA,
+            format!("cannot read the account's devices: {error:#}"),
+        )),
+    }
 }
 
 /// How long sync may go without a success, with changes pending, before it

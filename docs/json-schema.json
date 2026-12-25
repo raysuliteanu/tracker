@@ -602,9 +602,16 @@
       ]
     },
     "DeviceJson": {
-      "description": "One enrolled device, as `sync devices` lists it.",
+      "description": "One device of the account, as `sync devices` lists it.",
       "type": "object",
       "properties": {
+        "added": {
+          "description": "When the list added it, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "current": {
           "description": "Whether this is the device running the command.",
           "type": "boolean"
@@ -612,11 +619,138 @@
         "id": {
           "description": "The device's ID in the sync account.",
           "type": "string"
+        },
+        "name": {
+          "description": "The person's name for the device, from the account's keyring; null\nwithout one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "removal_waiting": {
+          "description": "Whether this device began removing it and the removal is not\nfinished.",
+          "type": "boolean"
+        },
+        "short_id": {
+          "description": "The start of the ID that text output shows, which names the device on\nthe command line.",
+          "type": "string"
+        },
+        "state": {
+          "description": "Its state on the account's device list: `live`, `retired`, `removed`,\nor `not_listed` for a device that is enrolled and not on the list.\nNull when the account has no device list.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state_since": {
+          "description": "When it retired or was removed, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "id",
-        "current"
+        "short_id",
+        "current",
+        "removal_waiting"
+      ]
+    },
+    "DeviceRemovedJson": {
+      "description": "`sync devices remove`.",
+      "type": "object",
+      "properties": {
+        "changes": {
+          "description": "How many of its changes the account keeps: those its device manifest\nlists. Only with `removed`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "device": {
+          "type": "string"
+        },
+        "finishes_without_phrase": {
+          "description": "With `waiting`: whether the next sync can finish it without the\nrecovery phrase.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "description": "`removed`; `already_removed`, which changed nothing; or `waiting`:\nthe relay could not be reached, and the removal is not finished.",
+          "type": "string"
+        },
+        "removed_at": {
+          "description": "When the list removed it, RFC 3339. Only with `already_removed`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "short_id": {
+          "type": "string"
+        },
+        "warnings": {
+          "description": "What the removal does not do, and what to do next.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "device",
+        "short_id",
+        "outcome",
+        "warnings"
+      ]
+    },
+    "DeviceRetiredJson": {
+      "description": "`sync devices retire`.",
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string"
+        },
+        "outcome": {
+          "description": "`retired`, or `waiting`: the relay could not be reached, and the next\nsync finishes it.",
+          "type": "string"
+        },
+        "retired_at": {
+          "description": "When it retired, RFC 3339. Only with `retired`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unsent": {
+          "description": "Changes the relay would not take, which stay on this device only.",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "device",
+        "outcome",
+        "unsent",
+        "warnings"
       ]
     },
     "DoctorCheckJson": {
@@ -1968,6 +2102,10 @@
             "data": {
               "type": "object",
               "properties": {
+                "device_list": {
+                  "description": "Whether the account has a device list. Without one, no device can\nbe removed or retire until it is created.",
+                  "type": "boolean"
+                },
                 "devices": {
                   "type": "array",
                   "items": {
@@ -1976,12 +2114,45 @@
                 }
               },
               "required": [
-                "devices"
+                "devices",
+                "device_list"
               ]
             },
             "kind": {
               "type": "string",
               "const": "devices"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/DeviceRemovedJson"
+            },
+            "kind": {
+              "type": "string",
+              "const": "device_removed"
+            }
+          },
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/DeviceRetiredJson"
+            },
+            "kind": {
+              "type": "string",
+              "const": "device_retired"
             }
           },
           "required": [
@@ -2034,6 +2205,27 @@
             "data": {
               "type": "object",
               "properties": {
+                "device_removals_waiting": {
+                  "description": "The IDs of devices whose removal this device began and has not\nfinished.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "device_state": {
+                  "description": "This device on the account's device list: `live`, `retired`,\n`removed` or `not_listed`. Null when the account has no device\nlist.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "device_state_since": {
+                  "description": "When this device retired or was removed, RFC 3339.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "last_error": {
                   "type": [
                     "string",
@@ -2085,7 +2277,8 @@
                 "state",
                 "pending",
                 "quarantined",
-                "rejected"
+                "rejected",
+                "device_removals_waiting"
               ]
             },
             "kind": {
@@ -2104,6 +2297,20 @@
             "data": {
               "type": "object",
               "properties": {
+                "device_removals_waiting": {
+                  "description": "The IDs of devices whose removal is still not finished.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "devices_removed": {
+                  "description": "The IDs of devices whose removal this sync finished.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
                 "pulled": {
                   "type": "integer",
                   "format": "uint",
@@ -2138,7 +2345,9 @@
                 "pulled",
                 "quarantined",
                 "rejected",
-                "too_large"
+                "too_large",
+                "devices_removed",
+                "device_removals_waiting"
               ]
             },
             "kind": {

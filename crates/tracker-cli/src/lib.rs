@@ -30,6 +30,8 @@ pub mod app;
 pub mod cli;
 #[cfg(feature = "sync")]
 mod daemon;
+#[cfg(feature = "sync")]
+mod devices;
 mod doctor;
 pub mod output;
 mod pager;

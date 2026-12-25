@@ -427,8 +427,8 @@ pub enum SyncCommand {
     Now,
     /// Stop syncing. Local data, keys and pending changes are kept.
     Disable,
-    /// List the account's enrolled devices.
-    Devices,
+    /// List the account's devices, or remove or retire one.
+    Devices(SyncDevicesArgs),
     /// Show whether sync is on, when it last succeeded, and what waits.
     Status,
     /// Restore what the relay lost, or move to another relay with --relay.
@@ -436,6 +436,45 @@ pub enum SyncCommand {
     /// Apply changes held because their device's clock is more than a day
     /// ahead, on this device only.
     Accept,
+}
+
+/// `tracker sync devices`: alone, list the devices.
+#[cfg(feature = "sync")]
+#[derive(Debug, Args)]
+pub struct SyncDevicesArgs {
+    #[command(subcommand)]
+    pub command: Option<DevicesCommand>,
+}
+
+#[cfg(feature = "sync")]
+#[derive(Debug, Subcommand)]
+#[command(next_display_order = None)]
+pub enum DevicesCommand {
+    /// Remove another device of the account, with the recovery phrase. It can
+    /// no longer sync, and keeps what it already has.
+    Remove(DevicesRemoveArgs),
+    /// Take this device out of the account, without the phrase. It sends what
+    /// it has not sent, stops syncing and keeps its tasks.
+    Retire(DevicesRetireArgs),
+}
+
+#[cfg(feature = "sync")]
+#[derive(Debug, Args)]
+pub struct DevicesRemoveArgs {
+    /// The device: the start of its ID, or its name, as sync devices shows
+    /// them.
+    pub device: String,
+    /// Read the recovery phrase from one line of standard input.
+    #[arg(long)]
+    pub phrase_stdin: bool,
+}
+
+#[cfg(feature = "sync")]
+#[derive(Debug, Args)]
+pub struct DevicesRetireArgs {
+    /// Retire without asking first; needed without a terminal.
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[cfg(feature = "sync")]

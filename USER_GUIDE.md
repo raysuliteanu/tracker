@@ -742,16 +742,31 @@ themselves, so a slow or unreachable relay never slows other commands down.
 ```sh
 tracker sync status    # state, relay, last success, last error or what it waits for, pending changes
 tracker sync now       # sync at once; exit code 5 if it cannot
-tracker sync devices   # the account's devices, this one marked
+tracker sync devices   # the account's devices, their states, this one marked
 tracker sync disable   # stop all network use; data and pending changes are kept
 ```
 
 `tracker sync enable --relay <same relay>` turns sync back on after `disable`,
 without the phrase, and sends what changed meanwhile.
 
-`sync devices` checks each device's certificate against the account's key; an
-invalid one fails the command with exit code 5, since the relay is then not
-trustworthy.
+`sync devices` shows each device by the start of its ID and its name (the host
+name it had when it joined), with its state on the account's **device list**,
+the signed list of the account's devices that every device checks:
+
+```text
+3f9a1c2e  mac-mini     live since 2026-12-12  (this device)
+7b20d4e1  linux-box    live since 2026-12-14
+c41e9a07  old-macbook  removed 2026-12-24
+```
+
+A device is `live`, `retired` (it took itself out), `removed` (another device
+removed it), or `not on the device list` (it joined but its join did not
+finish; joining again with the phrase finishes it). An account that has synced
+only with older versions has no device list yet: `sync devices` then shows no
+states, and the first device that joins with this version, or removes a device,
+creates it. `sync devices` checks each device's certificate against the
+account's key; an invalid one fails the command with exit code 5, since the
+relay is then not trustworthy.
 
 ### The daemon
 
@@ -825,6 +840,72 @@ applied; upgrade tracker`. Upgrading applies them.
   relay's own setting in the same way; then repair is refused too, and whoever
   runs the relay should check its origin.
 
+### Removing or retiring a device
+
+A device you no longer use, or have lost, can be taken out of the account. Two
+words are used exactly: you **remove** another device, which needs the
+recovery phrase, and a device you still have **retires** itself, which does
+not.
+
+**Removing a lost or stolen device.** On any other device of the account:
+
+```sh
+tracker sync devices remove c41e9a07     # the start of its ID, or its name
+```
+
+The device is named by the start of its ID or by its name, as `sync devices`
+shows them. Before it asks for the phrase, the command says what will happen;
+it reads the phrase from a hidden prompt, or with `--phrase-stdin` from
+standard input, as joining does. Then:
+
+- The removed device can no longer sync: the relay refuses it, and every device
+  of the account rejects anything new it signs. The changes it sent stay.
+- Changes it had not sent are lost.
+- **It keeps what it already has.** It still holds your tasks and the keys to
+  read them. This version of Tracker does not change the keys, so whoever holds
+  that device could still read changes written from now on, if they also get
+  them from the relay or from a copy of the relay's data. A later version will
+  change the keys when a device is removed.
+- Every other device of the account must run this version of Tracker or later
+  before the removal: an older version keeps accepting the removed device's
+  changes if a relay serves them.
+
+If the relay cannot be reached partway, the command says the removal is not
+finished and exits 0; `tracker sync now` finishes it, and `sync devices`,
+`sync status` and `doctor` list it until then. If it still waits after a sync,
+run the command again with the phrase. A device cannot remove itself, a device
+the relay holds more changes of than it accepts for a removal is refused with
+exit code 4 (ask whoever runs the relay to raise
+`TRACKER_SERVER_MAX_CUT_DIGESTS`), and removing a device that is already removed
+says so and changes nothing.
+
+On the removed device, the next sync stops with
+`this device was removed from your account on <date>; its tasks stay here and
+no longer sync`. Its tasks stay. To use it again, join the account again with
+the phrase, `tracker sync enable --relay <origin> --join`: it becomes a new
+device, with a new ID. What it had not sent before the removal stays on it
+only. `tracker sync enable` without `--join` is refused there.
+
+If you have no other device, join a new one with the phrase first, then remove
+the lost one from it.
+
+**Retiring a device you still have.** On the device itself:
+
+```sh
+tracker sync devices retire
+```
+
+It asks first; without a terminal, pass `--yes`. It sends what it has not sent,
+then takes itself out of the account and turns sync off. Its tasks stay, and
+joining again with the phrase later makes it a new device. If the account has
+no device list yet, retiring is refused until one exists: creating it needs the
+phrase once, so run `tracker sync enable --relay <origin> --join` on that device
+first. A retired device keeps the keys to everything synced so far; if you are
+not sure it was wiped, remove it from another device as well.
+
+Removing a device does not help if someone has the recovery phrase: the phrase
+is the account. Then start over with a new phrase ([Starting over](#starting-over)).
+
 ### What the relay can and cannot see
 
 The relay, its operator, its backups and anyone on the network cannot read task
@@ -851,7 +932,8 @@ account, including its history. Sharing a project adds what
 | A device's database is damaged, or you want to rebuild it from its history | Restore it from a log export and join again (below). Its secrets are kept. |
 | The phrase is lost, but a device still works | Synced data stays usable on that device, but no device can be added. Start over (below) to get a new phrase. |
 | The phrase and every device are lost | The data cannot be recovered by anyone, including the relay's operator. |
-| The phrase leaked, or a device was stolen | Start over (below). Tracker cannot remove a device from an account, and whoever has the phrase or the device can still read what was already synced. |
+| A device was lost or stolen | Remove it from another device with the phrase ([Removing or retiring a device](#removing-or-retiring-a-device)). It can no longer sync, but it keeps what was already synced, and this version does not change the keys it holds. |
+| The phrase leaked | Start over (below). Whoever has the phrase can read everything synced to the account, and add devices. |
 | The relay was restored from an older backup | Commands warn that the relay lost data. Run `tracker sync repair` on each device: it uploads everything that device has. |
 | You want to use another relay | Run `tracker sync repair --relay <new origin>` on each device. A device switches only after the move succeeds. |
 
@@ -930,9 +1012,9 @@ the same account is called bob. On alice:
 6. Run `tracker sync now` on alice and then on bob. Both should list the same
    tasks.
 
-Alice joins as a new device: the relay keeps its old device ID, unused, since a
-device cannot be removed from an account. Once alice works, delete
-`~/tracker-old`. Without sync, steps 1 to 4 are the whole restore.
+Alice joins as a new device, and its old device ID stays on the account,
+unused; `tracker sync devices remove <old ID>` on alice takes it out. Once
+alice works, delete `~/tracker-old`. Without sync, steps 1 to 4 are the whole restore.
 
 #### Starting over
 

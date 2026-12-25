@@ -32,13 +32,65 @@ pub struct LabelJson {
     pub tasks: u64,
 }
 
-/// One enrolled device, as `sync devices` lists it.
+/// One device of the account, as `sync devices` lists it.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct DeviceJson {
     /// The device's ID in the sync account.
     pub id: String,
+    /// The start of the ID that text output shows, which names the device on
+    /// the command line.
+    pub short_id: String,
+    /// The person's name for the device, from the account's keyring; null
+    /// without one.
+    pub name: Option<String>,
     /// Whether this is the device running the command.
     pub current: bool,
+    /// Its state on the account's device list: `live`, `retired`, `removed`,
+    /// or `not_listed` for a device that is enrolled and not on the list.
+    /// Null when the account has no device list.
+    pub state: Option<String>,
+    /// When the list added it, RFC 3339.
+    pub added: Option<String>,
+    /// When it retired or was removed, RFC 3339.
+    pub state_since: Option<String>,
+    /// Whether this device began removing it and the removal is not
+    /// finished.
+    pub removal_waiting: bool,
+}
+
+/// `sync devices remove`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeviceRemovedJson {
+    pub device: String,
+    pub short_id: String,
+    pub name: Option<String>,
+    /// `removed`; `already_removed`, which changed nothing; or `waiting`:
+    /// the relay could not be reached, and the removal is not finished.
+    pub outcome: String,
+    /// How many of its changes the account keeps: those its device manifest
+    /// lists. Only with `removed`.
+    pub changes: Option<u64>,
+    /// When the list removed it, RFC 3339. Only with `already_removed`.
+    pub removed_at: Option<String>,
+    /// With `waiting`: whether the next sync can finish it without the
+    /// recovery phrase.
+    pub finishes_without_phrase: Option<bool>,
+    /// What the removal does not do, and what to do next.
+    pub warnings: Vec<String>,
+}
+
+/// `sync devices retire`.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DeviceRetiredJson {
+    pub device: String,
+    /// `retired`, or `waiting`: the relay could not be reached, and the next
+    /// sync finishes it.
+    pub outcome: String,
+    /// When it retired, RFC 3339. Only with `retired`.
+    pub retired_at: Option<String>,
+    /// Changes the relay would not take, which stay on this device only.
+    pub unsent: usize,
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -72,7 +124,12 @@ pub enum ResultData {
     },
     Devices {
         devices: Vec<DeviceJson>,
+        /// Whether the account has a device list. Without one, no device can
+        /// be removed or retire until it is created.
+        device_list: bool,
     },
+    DeviceRemoved(DeviceRemovedJson),
+    DeviceRetired(DeviceRetiredJson),
     DaemonStatus {
         running: bool,
         pid: Option<u32>,
@@ -94,6 +151,15 @@ pub enum ResultData {
         pending: u64,
         quarantined: u64,
         rejected: u64,
+        /// This device on the account's device list: `live`, `retired`,
+        /// `removed` or `not_listed`. Null when the account has no device
+        /// list.
+        device_state: Option<String>,
+        /// When this device retired or was removed, RFC 3339.
+        device_state_since: Option<String>,
+        /// The IDs of devices whose removal this device began and has not
+        /// finished.
+        device_removals_waiting: Vec<String>,
     },
     Synced {
         pushed: usize,
@@ -105,6 +171,10 @@ pub enum ResultData {
         /// Local changes larger than the relay accepts, which stay unsent
         /// until the relay's limit is raised.
         too_large: usize,
+        /// The IDs of devices whose removal this sync finished.
+        devices_removed: Vec<String>,
+        /// The IDs of devices whose removal is still not finished.
+        device_removals_waiting: Vec<String>,
     },
     SyncEnabled {
         relay: String,
