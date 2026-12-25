@@ -33,6 +33,7 @@ use crate::{
 
 #[cfg(feature = "sharing")]
 mod authorship;
+mod envelope_digests;
 #[cfg(feature = "sharing")]
 mod invite;
 #[cfg(feature = "sharing")]
@@ -444,6 +445,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 };
                 let entries: Vec<KeyringEntry> =
                     relayed.into_iter().map(|(entry, _)| entry).collect();
+                self.record_keyring_entries(&entries)?;
                 self.store.replace_keyring(&entries, &cursor)?;
                 self.keyring = state;
                 #[cfg(feature = "sharing")]
@@ -466,6 +468,12 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     .authorized(|token| self.relay.post::<_, PushResult>(&path, &push, Some(token)))
                 {
                     Ok(result) => {
+                        self.record_pushed(
+                            self.account_id,
+                            self.keyring_stream,
+                            &push.envelopes,
+                            &result.entries,
+                        )?;
                         if let Some(entry) = result.entries.first() {
                             head = entry.seq.get();
                         }
@@ -765,6 +773,12 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                         report.conflicts.push(op.id);
                     }
                 }
+                self.record_pushed(
+                    route.owner,
+                    route.stream,
+                    batch.iter().map(|(_, envelope)| envelope),
+                    &result.entries,
+                )?;
                 report.pushed += acknowledged.len();
                 self.store.acknowledge(&acknowledged)?;
             }
@@ -795,6 +809,13 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     ));
                 }
                 Err(error) => return Err(error),
+            }
+        }
+        // A page of each stream an earlier version pulled, so that the
+        // one-time read never holds a sync up for long.
+        for (stream, error) in self.read_older_envelopes(1)? {
+            if !report.faults.iter().any(|(faulty, _)| *faulty == stream) {
+                report.faults.push((stream, error));
             }
         }
         #[cfg(feature = "sharing")]
@@ -869,6 +890,13 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 seq: last.seq.get(),
                 op: Some(*last.envelope.op_id.as_bytes()),
             };
+            self.record_signers(
+                route.owner,
+                stream,
+                pull.entries[..records.len()]
+                    .iter()
+                    .map(|entry| &entry.envelope),
+            )?;
             let page = self.store.apply_pulled(&records, now, &next)?;
             // A member's verified envelope at an epoch shows that they hold
             // its key: the owner's saved key updates up to it are done.
@@ -1107,6 +1135,12 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 .authorized(|token| self.relay.post::<_, PushResult>(&path, &push, Some(token)))
             {
                 Ok(result) => {
+                    self.record_pushed(
+                        self.account_id,
+                        self.keyring_stream,
+                        &push.envelopes,
+                        &result.entries,
+                    )?;
                     if let Some(entry) = result.entries.first() {
                         head = entry.seq.get();
                     }
@@ -1343,6 +1377,11 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 .last()
                 .map(|entry| (entry.seq, entry.envelope.op_id));
             if let Some((seq, op)) = last {
+                self.record_signers(
+                    self.account_id,
+                    stream,
+                    pull.entries.iter().map(|entry| &entry.envelope),
+                )?;
                 self.store.commit_keyring_page(
                     &page,
                     &StreamCursor {

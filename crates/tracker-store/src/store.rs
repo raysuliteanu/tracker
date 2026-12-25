@@ -17,6 +17,8 @@ use crate::{
     },
 };
 
+// Version 25 records the signing device and digest of each envelope, and
+// reads once the streams that an earlier version pulled.
 // Version 24 adds removing a device: device lists, their proposals and
 // manifests, device cuts on rosters and their manifests, device change
 // intents, the report of this device's removal, and device names.
@@ -41,7 +43,7 @@ use crate::{
 // Opening an older store refolds its whole log. Nothing else does, so increase
 // this whenever the fold changes its result for ops that a store may already
 // hold, including when it starts to support a kind or version that it skipped.
-const SCHEMA_VERSION: u32 = 24;
+const SCHEMA_VERSION: u32 = 25;
 
 /// The DDL that brings a store to each version, in order. A store below a
 /// version runs its steps. Versions with no step only refold. Never edit a
@@ -67,6 +69,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (22, crate::sharing::REMOVAL_SCHEMA),
     (23, PEOPLE_REMOVED_SCHEMA),
     (24, crate::devices::DEVICE_REMOVAL_SCHEMA),
+    (25, crate::envelope_digests::ENVELOPE_DIGEST_SCHEMA),
 ];
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -459,6 +462,7 @@ mod tests {
                 "sync_device_names",
                 "sync_roster_device_cuts",
                 "sync_device_cut_digests",
+                "sync_envelope_digests",
             ] {
                 assert_eq!(count(&store, table), 0, "{table} starts empty");
             }
@@ -526,6 +530,8 @@ mod tests {
                 (18, "sync_quarantine"),
                 (18, "accepted_future"),
                 (19, "sync_status"),
+                // The stream that version 13 pulled is read once again.
+                (13, "sync_envelope_digest_reads"),
             ];
             for (since, table) in expected_rows {
                 assert_eq!(
@@ -618,7 +624,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 24);
+        assert_eq!(version, 25);
     }
 
     #[test]

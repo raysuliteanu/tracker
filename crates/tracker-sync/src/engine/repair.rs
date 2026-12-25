@@ -1006,6 +1006,12 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                             "the push result has the wrong number of entries".to_owned(),
                         ));
                     }
+                    self.record_pushed(
+                        target.owner,
+                        target.stream,
+                        batch.iter().map(|(_, envelope)| envelope),
+                        &result.entries,
+                    )?;
                     for ((op, sent), entry) in batch.iter().zip(&result.entries) {
                         if entry.envelope == *sent {
                             repair.envelopes_uploaded.push(*op);
