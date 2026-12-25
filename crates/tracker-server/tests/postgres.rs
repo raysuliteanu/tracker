@@ -270,7 +270,10 @@ async fn a_migrated_stream_counts_the_bytes_it_held() {
     // Back to the schema before streams counted their bytes.
     client
         .batch_execute(
-            "DROP TABLE device_list_devices;
+            "DROP TABLE device_manifests;
+             DROP TABLE device_cut_manifests;
+             DROP INDEX entries_device;
+             DROP TABLE device_list_devices;
              DROP TABLE device_list_entries;
              DROP TABLE device_lists;
              DROP TABLE cut_manifests;
@@ -330,7 +333,10 @@ async fn a_migrated_roster_keeps_its_members() {
     // key updates.
     client
         .batch_execute(
-            "DROP TABLE device_list_devices;
+            "DROP TABLE device_manifests;
+             DROP TABLE device_cut_manifests;
+             DROP INDEX entries_device;
+             DROP TABLE device_list_devices;
              DROP TABLE device_list_entries;
              DROP TABLE device_lists;
              DROP TABLE cut_manifests;

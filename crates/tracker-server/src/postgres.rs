@@ -6,24 +6,24 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use tokio_postgres::{NoTls, Row, error::SqlState};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, CutManifest, Device,
-    DeviceId, DeviceKey, DeviceListChain, DeviceListEntry, DeviceListRecord, DeviceState, Entry,
-    Envelope, EnvelopeDigest, EnvelopeSignature, Invitation, InvitationId, KeyBundle, KeyUpdate,
-    KeyUpdateId, ManifestHash, RosterChain, RosterChange, RosterCut, RosterEntry, Sequence,
-    StreamId, SyncAccountId, WireOpId,
+    DeviceCutManifest, DeviceId, DeviceKey, DeviceListChain, DeviceListEntry, DeviceListRecord,
+    DeviceManifest, DeviceState, Entry, Envelope, EnvelopeDigest, EnvelopeSignature, Invitation,
+    InvitationId, KeyBundle, KeyUpdate, KeyUpdateId, ManifestHash, RosterChain, RosterChange,
+    RosterCut, RosterDeviceCut, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
     BundlePut, ChallengeUse, Charge, DeviceListPage, IssuedChallenge, KeyUpdateQuota, ListStanding,
-    MailboxQuota, NO_CERTIFICATE, NewAccount, NewSession, Quota, Registered, RosterPage,
-    RosterQuota, Storage, StorageError, StoredAccount, StoredManifest, StreamPage, Usage,
-    action_from, action_name, backend, certified_device, charge_append, charge_bytes, check_listed,
-    check_stream_bytes, check_unique_op_ids, count_from_db, device_list_change,
+    MailboxQuota, ManifestPut, NO_CERTIFICATE, NewAccount, NewSession, Quota, Registered,
+    RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StoredManifest, StreamPage,
+    Usage, action_from, action_name, backend, certified_device, charge_append, charge_bytes,
+    check_listed, check_stream_bytes, check_unique_op_ids, count_from_db, device_list_change,
     device_list_entry_bytes, digests_from_db, digests_to_db, fixed, from_db, invitation_bytes,
-    key_update_bytes, kind_from, manifest_bytes, manifest_for_cut, new_bytes, plan_append,
-    plan_bundle_put, recharge_bytes, resumed_device_list, resumed_roster, roster_change,
-    roster_entry_bytes, roster_epoch, standing_from, state_name, stored_bundle,
-    stored_device_list_entry, stored_invitation, stored_key_update, stored_roster_entry,
-    time_to_db, to_db,
+    key_update_bytes, kind_from, manifest_bytes, manifest_for_cut, manifest_matching, new_bytes,
+    plan_append, plan_bundle_put, plan_manifest_put, recharge_bytes, resumed_device_list,
+    resumed_roster, roster_change, roster_entry_bytes, roster_epoch, signed_by, standing_from,
+    state_name, stored_bundle, stored_device_list_entry, stored_invitation, stored_key_update,
+    stored_roster_entry, time_to_db, to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
@@ -238,6 +238,30 @@ CREATE TABLE device_list_devices (
     state TEXT NOT NULL CHECK (state IN ('live', 'retired', 'removed')),
     PRIMARY KEY (account_id, device_id)
 );
+"#,
+    // Device manifests and device cut manifests, their digests stored one
+    // after another; and the envelopes of a device in an account's streams,
+    // which a removal's check reads.
+    r#"
+CREATE TABLE device_manifests (
+    account_id BYTEA NOT NULL REFERENCES accounts,
+    device_id BYTEA NOT NULL,
+    manifest_hash BYTEA NOT NULL,
+    digests BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_id, device_id)
+);
+CREATE TABLE device_cut_manifests (
+    owner_id BYTEA NOT NULL REFERENCES accounts,
+    stream_id BYTEA NOT NULL,
+    account_id BYTEA NOT NULL,
+    device_id BYTEA NOT NULL,
+    manifest_hash BYTEA NOT NULL,
+    digests BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (owner_id, stream_id, account_id, device_id)
+);
+CREATE INDEX entries_device ON entries (account_id, device);
 "#,
 ];
 
@@ -918,6 +942,13 @@ impl Storage for PostgresStorage {
                     return Err(StorageError::HeadChanged);
                 }
             }
+            // A list append takes the owner's row lock too, so the head is
+            // current, and a removal that follows sees these entries.
+            if let Some(checked) = charge.device_list_head
+                && device_list_head(&transaction, account).await? != to_db(checked)
+            {
+                return Err(StorageError::DeviceListChanged);
+            }
             let mut usage_of = |id: &[u8]| usages.remove(id).ok_or(StorageError::NotFound);
             let owner = usage_of(account_bytes)?;
             let pusher = if charge.pusher == *account {
@@ -1439,8 +1470,12 @@ impl Storage for PostgresStorage {
         }
         // The owner's row lock orders a cut with the owner's manifest puts
         // and with every append to the stream that adds an entry.
-        if let RosterChange::Cut(cut) = &change {
-            check_cut(&transaction, owner, stream, cut).await?;
+        match &change {
+            RosterChange::Cut(cut) => check_cut(&transaction, owner, stream, cut).await?,
+            RosterChange::DeviceCut(cut) => {
+                check_device_cut(&transaction, owner, stream, cut).await?;
+            }
+            RosterChange::Added(_) | RosterChange::Removed(_) => {}
         }
         // The invitation and key updates that the owner left a removed
         // account for the project, deleted below; the owner's row lock orders
@@ -1564,12 +1599,7 @@ impl Storage for PostgresStorage {
                         .map_err(backend)?;
                 }
             }
-            RosterChange::Cut(_) => {}
-            // Refused before storage, until the relay enforces device
-            // removal; the transaction is dropped, so nothing is stored.
-            RosterChange::DeviceCut(_) => {
-                return Err(backend("the relay does not store device cuts yet"));
-            }
+            RosterChange::Cut(_) | RosterChange::DeviceCut(_) => {}
         }
         transaction.commit().await.map_err(backend)?;
         Ok(entry.clone())
@@ -1724,15 +1754,17 @@ impl Storage for PostgresStorage {
         owner: &SyncAccountId,
         stream: &StreamId,
         device: &DeviceId,
-    ) -> Result<Vec<(SyncAccountId, Device)>, StorageError> {
+    ) -> Result<Vec<(SyncAccountId, DeviceKey)>, StorageError> {
         let client = self.pool.get().await.map_err(backend)?;
         client
             .query(
-                "SELECT d.account_id, d.device_key, d.certificate
-                 FROM roster_members m JOIN devices d
-                    ON d.account_id = m.account_id AND d.device_id = $3
-                 WHERE m.owner_id = $1 AND m.stream_id = $2 AND octet_length(d.certificate) > 0
-                 ORDER BY m.idx",
+                &format!(
+                    "SELECT d.account_id, d.device_key
+                     FROM roster_members m JOIN devices d
+                        ON d.account_id = m.account_id AND d.device_id = $3
+                     WHERE m.owner_id = $1 AND m.stream_id = $2 AND {SIGNS}
+                     ORDER BY m.idx"
+                ),
                 &[
                     &owner.as_bytes().as_slice(),
                     &stream.as_bytes().as_slice(),
@@ -1745,11 +1777,7 @@ impl Storage for PostgresStorage {
             .map(|row| {
                 Ok((
                     SyncAccountId::from_bytes(fixed(row.get(0))?),
-                    Device {
-                        device_id: *device,
-                        device_key: DeviceKey::from_bytes(fixed(row.get(1))?),
-                        certificate: Certificate::from_bytes(fixed(row.get(2))?),
-                    },
+                    DeviceKey::from_bytes(fixed(row.get(1))?),
                 ))
             })
             .collect()
@@ -1932,6 +1960,233 @@ impl Storage for PostgresStorage {
     ) -> Result<Option<Vec<EnvelopeDigest>>, StorageError> {
         let client = self.pool.get().await.map_err(backend)?;
         manifest_from(&client, owner, stream, epoch)
+            .await?
+            .map(|(_, digests)| digests_from_db(&digests))
+            .transpose()
+    }
+
+    async fn put_device_manifest(
+        &self,
+        manifest: &DeviceManifest,
+        hash: ManifestHash,
+        quota: Quota,
+    ) -> Result<(), StorageError> {
+        let (account, device) = (&manifest.account, &manifest.device);
+        let account_bytes = account.as_bytes().as_slice();
+        let device_bytes = device.as_bytes().as_slice();
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        // The account's row lock, as a list append takes it, orders puts
+        // with the removal that makes the manifest immutable.
+        let stored_bytes: i64 = transaction
+            .query_opt(
+                "SELECT stored_bytes FROM accounts WHERE account_id = $1 FOR UPDATE",
+                &[&account_bytes],
+            )
+            .await
+            .map_err(backend)?
+            .ok_or(StorageError::NotFound)?
+            .get(0);
+        let removal = device_list_from(&transaction, account)
+            .await?
+            .and_then(|list| list.device(*device).and_then(|listed| listed.removed))
+            .map(|removal| (removal.count, removal.manifest_hash));
+        let stored = stored_count(
+            &transaction,
+            "device_manifests",
+            "account_id = $1 AND device_id = $2",
+            &[&account_bytes, &device_bytes],
+        )
+        .await?;
+        let count = manifest.digests.len() as u64;
+        let ManifestPut::Store { released } =
+            plan_manifest_put(removal, stored.as_ref(), count, &hash)?
+        else {
+            return Ok(());
+        };
+        let stored_bytes = recharge_bytes(
+            count_from_db(stored_bytes),
+            released,
+            manifest_bytes(count),
+            quota,
+        )?;
+        transaction
+            .execute(
+                "UPDATE accounts SET stored_bytes = $2 WHERE account_id = $1",
+                &[&account_bytes, &time_to_db(stored_bytes)],
+            )
+            .await
+            .map_err(backend)?;
+        transaction
+            .execute(
+                "INSERT INTO device_manifests (account_id, device_id, manifest_hash, digests)
+                 VALUES ($1, $2, $3, $4)
+                 ON CONFLICT (account_id, device_id) DO UPDATE SET
+                    manifest_hash = excluded.manifest_hash,
+                    digests = excluded.digests,
+                    created_at = now()",
+                &[
+                    &account_bytes,
+                    &device_bytes,
+                    &hash.as_bytes().as_slice(),
+                    &digests_to_db(&manifest.digests),
+                ],
+            )
+            .await
+            .map_err(backend)?;
+        transaction.commit().await.map_err(backend)
+    }
+
+    async fn device_manifest_page(
+        &self,
+        account: &SyncAccountId,
+        device: &DeviceId,
+        after: u64,
+        limit: u32,
+    ) -> Result<Option<(u64, Vec<EnvelopeDigest>)>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        digest_page(
+            &client,
+            "device_manifests",
+            "account_id = $3 AND device_id = $4",
+            &[
+                &account.as_bytes().as_slice(),
+                &device.as_bytes().as_slice(),
+            ],
+            after,
+            limit,
+        )
+        .await
+    }
+
+    async fn device_manifest_digests(
+        &self,
+        account: &SyncAccountId,
+        device: &DeviceId,
+    ) -> Result<Option<Vec<EnvelopeDigest>>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        device_manifest_from(&client, account, device)
+            .await?
+            .map(|(_, digests)| digests_from_db(&digests))
+            .transpose()
+    }
+
+    async fn put_device_cut_manifest(
+        &self,
+        manifest: &DeviceCutManifest,
+        hash: ManifestHash,
+        quota: Quota,
+    ) -> Result<(), StorageError> {
+        let (owner, stream) = (&manifest.owner, &manifest.stream);
+        let key: [&[u8]; 4] = [
+            owner.as_bytes(),
+            stream.as_bytes(),
+            manifest.account.as_bytes(),
+            manifest.device.as_bytes(),
+        ];
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        // The owner's row lock, as a roster append takes it, orders puts with
+        // the device cut that makes the manifest immutable.
+        let stored_bytes: i64 = transaction
+            .query_opt(
+                "SELECT stored_bytes FROM accounts WHERE account_id = $1 FOR UPDATE",
+                &[&key[0]],
+            )
+            .await
+            .map_err(backend)?
+            .ok_or(StorageError::NotFound)?
+            .get(0);
+        let roster = roster_from(&transaction, owner, stream)
+            .await?
+            .ok_or(StorageError::NotFound)?;
+        let cut = roster
+            .device_cut(&manifest.account, manifest.device)
+            .map(|cut| (cut.count, cut.manifest_hash));
+        let stored = stored_count(
+            &transaction,
+            "device_cut_manifests",
+            DEVICE_CUT_WHERE,
+            &[&key[0], &key[1], &key[2], &key[3]],
+        )
+        .await?;
+        let count = manifest.digests.len() as u64;
+        let ManifestPut::Store { released } =
+            plan_manifest_put(cut, stored.as_ref(), count, &hash)?
+        else {
+            return Ok(());
+        };
+        let stored_bytes = recharge_bytes(
+            count_from_db(stored_bytes),
+            released,
+            manifest_bytes(count),
+            quota,
+        )?;
+        transaction
+            .execute(
+                "UPDATE accounts SET stored_bytes = $2 WHERE account_id = $1",
+                &[&key[0], &time_to_db(stored_bytes)],
+            )
+            .await
+            .map_err(backend)?;
+        transaction
+            .execute(
+                "INSERT INTO device_cut_manifests
+                    (owner_id, stream_id, account_id, device_id, manifest_hash, digests)
+                 VALUES ($1, $2, $3, $4, $5, $6)
+                 ON CONFLICT (owner_id, stream_id, account_id, device_id) DO UPDATE SET
+                    manifest_hash = excluded.manifest_hash,
+                    digests = excluded.digests,
+                    created_at = now()",
+                &[
+                    &key[0],
+                    &key[1],
+                    &key[2],
+                    &key[3],
+                    &hash.as_bytes().as_slice(),
+                    &digests_to_db(&manifest.digests),
+                ],
+            )
+            .await
+            .map_err(backend)?;
+        transaction.commit().await.map_err(backend)
+    }
+
+    async fn device_cut_page(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        account: &SyncAccountId,
+        device: &DeviceId,
+        after: u64,
+        limit: u32,
+    ) -> Result<Option<(u64, Vec<EnvelopeDigest>)>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        digest_page(
+            &client,
+            "device_cut_manifests",
+            "owner_id = $3 AND stream_id = $4 AND account_id = $5 AND device_id = $6",
+            &[
+                &owner.as_bytes().as_slice(),
+                &stream.as_bytes().as_slice(),
+                &account.as_bytes().as_slice(),
+                &device.as_bytes().as_slice(),
+            ],
+            after,
+            limit,
+        )
+        .await
+    }
+
+    async fn device_cut_digests(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        account: &SyncAccountId,
+        device: &DeviceId,
+    ) -> Result<Option<Vec<EnvelopeDigest>>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        device_cut_manifest_from(&client, owner, stream, account, device)
             .await?
             .map(|(_, digests)| digests_from_db(&digests))
             .transpose()
@@ -2631,18 +2886,217 @@ async fn enroll_listed_device(
     Ok(())
 }
 
-/// The check that a device's removal has its device manifest stored, listing
-/// every envelope the device signed in the account's streams. Device
-/// manifests are not stored yet (TRK-308), so there is none, and the removal
-/// is refused as the specification refuses one whose manifest is missing.
+/// Whether the device row `d` signs for its account: one that the account's
+/// device list has added, whatever its state; for an account with no list,
+/// one with a certificate (docs/sync-wire-protocol.md, "Push checks").
+const SIGNS: &str =
+    "CASE WHEN EXISTS (SELECT 1 FROM device_lists l WHERE l.account_id = d.account_id)
+    THEN EXISTS (SELECT 1 FROM device_list_devices x
+        WHERE x.account_id = d.account_id AND x.device_id = d.device_id)
+    ELSE octet_length(d.certificate) > 0 END";
+
+const DEVICE_CUT_WHERE: &str =
+    "owner_id = $1 AND stream_id = $2 AND account_id = $3 AND device_id = $4";
+
+/// The head of `account`'s device list, or 0 if it has none.
+async fn device_list_head(
+    client: &impl deadpool_postgres::GenericClient,
+    account: &SyncAccountId,
+) -> Result<i64, StorageError> {
+    Ok(client
+        .query_opt(
+            "SELECT head FROM device_lists WHERE account_id = $1",
+            &[&account.as_bytes().as_slice()],
+        )
+        .await
+        .map_err(backend)?
+        .map_or(0, |row| row.get(0)))
+}
+
+/// The hash and the number of digests of the manifest in `table` that
+/// `condition` selects.
+async fn stored_count(
+    client: &impl deadpool_postgres::GenericClient,
+    table: &str,
+    condition: &str,
+    parameters: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<Option<(Vec<u8>, i64)>, StorageError> {
+    Ok(client
+        .query_opt(
+            &format!(
+                "SELECT manifest_hash, octet_length(digests)::BIGINT / 32 FROM {table}
+                 WHERE {condition}"
+            ),
+            parameters,
+        )
+        .await
+        .map_err(backend)?
+        .map(|row| (row.get(0), row.get(1))))
+}
+
+/// The number of digests of the manifest in `table` that `condition`
+/// selects with `key`, numbered from `$3`, and up to `limit` of them after
+/// the first `after`.
+async fn digest_page(
+    client: &impl deadpool_postgres::GenericClient,
+    table: &str,
+    condition: &str,
+    key: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+    after: u64,
+    limit: u32,
+) -> Result<Option<(u64, Vec<EnvelopeDigest>)>, StorageError> {
+    // Past the end, substring returns nothing.
+    let start = time_to_db(after.saturating_mul(32).saturating_add(1));
+    let length = i64::from(limit) * 32;
+    let mut parameters: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&start, &length];
+    parameters.extend_from_slice(key);
+    client
+        .query_opt(
+            &format!(
+                "SELECT octet_length(digests)::BIGINT / 32,
+                    substring(digests FROM LEAST($1::BIGINT, 2147483647)::INT FOR ($2::BIGINT)::INT)
+                 FROM {table} WHERE {condition}"
+            ),
+            &parameters,
+        )
+        .await
+        .map_err(backend)?
+        .map(|row| {
+            let digests: Vec<u8> = row.get(1);
+            Ok((count_from_db(row.get(0)), digests_from_db(&digests)?))
+        })
+        .transpose()
+}
+
+async fn device_manifest_from(
+    client: &impl deadpool_postgres::GenericClient,
+    account: &SyncAccountId,
+    device: &DeviceId,
+) -> Result<Option<StoredManifest>, StorageError> {
+    Ok(client
+        .query_opt(
+            "SELECT manifest_hash, digests FROM device_manifests
+             WHERE account_id = $1 AND device_id = $2",
+            &[
+                &account.as_bytes().as_slice(),
+                &device.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(backend)?
+        .map(|row| (row.get(0), row.get(1))))
+}
+
+async fn device_cut_manifest_from(
+    client: &impl deadpool_postgres::GenericClient,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+    account: &SyncAccountId,
+    device: &DeviceId,
+) -> Result<Option<StoredManifest>, StorageError> {
+    Ok(client
+        .query_opt(
+            &format!(
+                "SELECT manifest_hash, digests FROM device_cut_manifests WHERE {DEVICE_CUT_WHERE}"
+            ),
+            &[
+                &owner.as_bytes().as_slice(),
+                &stream.as_bytes().as_slice(),
+                &account.as_bytes().as_slice(),
+                &device.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(backend)?
+        .map(|row| (row.get(0), row.get(1))))
+}
+
+/// Refuses a device's removal unless its stored device manifest has the
+/// removal's count and hash and lists every envelope whose `device` is that
+/// device in every stream the account owns.
 async fn check_device_manifest(
-    _client: &impl deadpool_postgres::GenericClient,
-    _account: &SyncAccountId,
-    _device: &DeviceId,
-    _count: u64,
-    _hash: &ManifestHash,
+    client: &impl deadpool_postgres::GenericClient,
+    account: &SyncAccountId,
+    device: &DeviceId,
+    count: u64,
+    hash: &ManifestHash,
 ) -> Result<(), StorageError> {
-    Err(StorageError::HeadChanged)
+    let digests = manifest_matching(
+        device_manifest_from(client, account, device).await?,
+        count,
+        hash,
+    )?;
+    let rows = client
+        .query(
+            "SELECT seq, op_id, v, key_epoch, device, ciphertext, sig, stream_id FROM entries
+             WHERE account_id = $1 AND device = $2",
+            &[
+                &account.as_bytes().as_slice(),
+                &device.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(backend)?;
+    for row in &rows {
+        let entry = entry_from(row, StreamId::from_bytes(fixed(row.get(7))?))?;
+        check_listed(&digests, *account, &entry.envelope)?;
+    }
+    Ok(())
+}
+
+/// Refuses a device cut unless its stored device cut manifest has the cut's
+/// count and hash and lists every envelope in the stream that the cut's
+/// device signed, with the key that its account gives it.
+async fn check_device_cut(
+    client: &impl deadpool_postgres::GenericClient,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+    cut: &RosterDeviceCut,
+) -> Result<(), StorageError> {
+    let (account, device) = (cut.account_id, cut.device_id);
+    let digests = manifest_matching(
+        device_cut_manifest_from(client, owner, stream, &account, &device).await?,
+        cut.count,
+        &cut.manifest_hash,
+    )?;
+    let key: Option<Vec<u8>> = client
+        .query_opt(
+            &format!(
+                "SELECT d.device_key FROM devices d
+                 WHERE d.account_id = $1 AND d.device_id = $2 AND {SIGNS}"
+            ),
+            &[
+                &account.as_bytes().as_slice(),
+                &device.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(backend)?
+        .map(|row| row.get(0));
+    // With no key, no envelope is the device's signature.
+    let Some(key) = key else {
+        return Ok(());
+    };
+    let key = DeviceKey::from_bytes(fixed(key)?);
+    let rows = client
+        .query(
+            "SELECT seq, op_id, v, key_epoch, device, ciphertext, sig FROM entries
+             WHERE account_id = $1 AND stream_id = $2 AND device = $3",
+            &[
+                &owner.as_bytes().as_slice(),
+                &stream.as_bytes().as_slice(),
+                &device.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(backend)?;
+    for row in &rows {
+        let envelope = entry_from(row, *stream)?.envelope;
+        if signed_by(*owner, &envelope, &key) {
+            check_listed(&digests, *owner, &envelope)?;
+        }
+    }
+    Ok(())
 }
 
 async fn key_bundle_from(

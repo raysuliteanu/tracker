@@ -6,13 +6,13 @@ pub mod client;
 
 use tracker_proto::{
     AccountKey, Action, BundleKey, BundleKeys, BundleSignature, Certificate, Challenge,
-    ChallengeRequest, Ciphertext, CutManifest, Device, DeviceId, DeviceKey, DeviceListEntry,
-    DeviceListHash, DeviceListRecord, DeviceListSignature, DeviceState, Envelope, EnvelopeDigest,
-    EnvelopeSignature, Invitation, InvitationId, InvitationSignature, KemAlg, KemCiphertext,
-    KemKeyHash, KemPublicKey, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdateSignature,
-    MembershipRange, PersonId, RosterAccount, RosterCut, RosterEntry, RosterHash, RosterRecord,
-    RosterRemoval, RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
-    manifest_hash,
+    ChallengeRequest, Ciphertext, CutManifest, Device, DeviceCutManifest, DeviceId, DeviceKey,
+    DeviceListEntry, DeviceListHash, DeviceListRecord, DeviceListSignature, DeviceManifest,
+    DeviceState, Envelope, EnvelopeDigest, EnvelopeSignature, Invitation, InvitationId,
+    InvitationSignature, KemAlg, KemCiphertext, KemKeyHash, KemPublicKey, KeyBundle, KeyUpdate,
+    KeyUpdateId, KeyUpdateSignature, MembershipRange, PersonId, RosterAccount, RosterCut,
+    RosterEntry, RosterHash, RosterRecord, RosterRemoval, RosterSignature, Sequence, StreamId,
+    StreamKind, SyncAccountId, WireOpId, manifest_hash,
 };
 use tracker_server::{
     ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, ListStanding, MailboxQuota, NewAccount,
@@ -1597,6 +1597,7 @@ pub async fn a_shared_append_charges_bytes_to_the_owner_and_ops_to_the_pusher(
         quota,
         max_stream_bytes: None,
         roster_head: None,
+        device_list_head: None,
     };
     let append = |op: u8, pusher: u8| async move {
         storage
@@ -1668,6 +1669,7 @@ pub async fn a_shared_streams_bytes_are_limited(storage: &impl Storage) {
         quota: Quota::UNLIMITED,
         max_stream_bytes: Some(max),
         roster_head: None,
+        device_list_head: None,
     };
     let stream = project(1);
     // Bytes stored before the limit applied count against it.
@@ -1740,7 +1742,7 @@ pub async fn roster_devices_are_found_among_the_rosters_accounts(storage: &impl 
             .await
             .expect("query")
             .into_iter()
-            .map(|(account, device)| (account, device.device_key.as_bytes()[0]))
+            .map(|(account, key)| (account, key.as_bytes()[0]))
             .collect::<Vec<_>>()
     };
 
@@ -1757,6 +1759,583 @@ pub async fn roster_devices_are_found_among_the_rosters_accounts(storage: &impl 
     assert_eq!(found(project(1), 3).await, [(sharing_id(3), 3)]);
     assert_eq!(found(project(1), 4).await, []);
     assert_eq!(found(project(2), 1).await, [], "no roster");
+
+    // Once account 3 has a device list, its devices are those the list has
+    // added, whatever their state, with or without a certificate; its
+    // certified device 3 is not on the list.
+    let first = device_list_entry(3, None, &add_device(7, 70));
+    let retirement = DeviceListRecord::Retire {
+        device_id: DeviceId::from_bytes([7; 16]),
+        time: 2,
+    };
+    let second = device_list_entry(3, Some(&first), &retirement);
+    for entry in [&first, &second] {
+        storage
+            .append_device_list(entry, Quota::UNLIMITED)
+            .await
+            .expect("list");
+    }
+    assert_eq!(found(project(1), 3).await, [], "not on the list");
+    assert_eq!(
+        found(project(1), 7).await,
+        [(sharing_id(3), 70)],
+        "retired, and enrolled by the list alone"
+    );
+}
+
+/// An envelope of `stream` signed by device `device`, otherwise as
+/// [`envelope`].
+pub fn envelope_by(stream: StreamId, op: u8, device: u8) -> Envelope {
+    Envelope {
+        device: DeviceId::from_bytes([device; 16]),
+        ..envelope(stream, op)
+    }
+}
+
+/// An envelope of `owner`'s `stream` signed for real by `key` as device
+/// `device`.
+pub fn signed_envelope(
+    owner: SyncAccountId,
+    stream: StreamId,
+    op: u8,
+    device: u8,
+    key: &ed25519_dalek::SigningKey,
+) -> Envelope {
+    use ed25519_dalek::Signer as _;
+    let unsigned = envelope_by(stream, op, device);
+    let header = unsigned.header(owner).expect("version 1");
+    let sig = key.sign(&header.signature_frame(&unsigned.ciphertext));
+    Envelope {
+        sig: EnvelopeSignature::from_bytes(sig.to_bytes()),
+        ..unsigned
+    }
+}
+
+/// The device manifest of `account`'s device `device` that lists
+/// `envelopes`, of streams that `account` owns.
+pub fn device_manifest(account: u8, device: u8, envelopes: &[&Envelope]) -> DeviceManifest {
+    let mut digests: Vec<EnvelopeDigest> = envelopes
+        .iter()
+        .map(|envelope| envelope.digest(sharing_id(account)).expect("version 1"))
+        .collect();
+    digests.sort();
+    DeviceManifest {
+        v: 1,
+        account: sharing_id(account),
+        device: DeviceId::from_bytes([device; 16]),
+        digests,
+    }
+}
+
+/// The removal record that names `manifest`.
+pub fn device_removal(manifest: &DeviceManifest) -> DeviceListRecord {
+    DeviceListRecord::Remove {
+        device_id: manifest.device,
+        time: 3,
+        count: manifest.digests.len() as u64,
+        manifest_hash: manifest.hash().expect("version 1"),
+    }
+}
+
+pub async fn put_device_manifest(
+    storage: &impl Storage,
+    manifest: &DeviceManifest,
+    quota: Quota,
+) -> Result<(), StorageError> {
+    storage
+        .put_device_manifest(manifest, manifest.hash().expect("version 1"), quota)
+        .await
+}
+
+/// The device cut manifest, in `owner`'s project `stream`, of `account`'s
+/// device `device`, listing `envelopes` of that stream.
+pub fn device_cut_manifest(
+    owner: u8,
+    stream: StreamId,
+    account: u8,
+    device: u8,
+    envelopes: &[&Envelope],
+) -> DeviceCutManifest {
+    let mut digests: Vec<EnvelopeDigest> = envelopes
+        .iter()
+        .map(|envelope| envelope.digest(sharing_id(owner)).expect("version 1"))
+        .collect();
+    digests.sort();
+    DeviceCutManifest {
+        v: 1,
+        owner: sharing_id(owner),
+        stream,
+        account: sharing_id(account),
+        device: DeviceId::from_bytes([device; 16]),
+        digests,
+    }
+}
+
+/// The roster's device cut record that names `manifest`.
+pub fn device_cut(manifest: &DeviceCutManifest) -> RosterRecord {
+    RosterRecord::DeviceCut {
+        account_id: manifest.account,
+        device_id: manifest.device,
+        count: manifest.digests.len() as u64,
+        manifest_hash: manifest.hash().expect("version 1"),
+    }
+}
+
+pub async fn put_device_cut_manifest(
+    storage: &impl Storage,
+    manifest: &DeviceCutManifest,
+    quota: Quota,
+) -> Result<(), StorageError> {
+    storage
+        .put_device_cut_manifest(manifest, manifest.hash().expect("version 1"), quota)
+        .await
+}
+
+/// Account 1 with a list of devices 1 and 2, and envelopes that device 2
+/// signed in two of its streams, one shared; envelopes of device 1 there,
+/// and of device 2 in account 3's stream, which no removal of account 1's
+/// device concerns. Returns device 2's envelopes.
+async fn a_device_with_envelopes(storage: &impl Storage) -> [Envelope; 2] {
+    for n in [1, 3] {
+        create(storage, &sharing_account(n)).await.expect("create");
+    }
+    let first = device_list_entry(1, None, &add_device(1, 1));
+    let second = device_list_entry(1, Some(&first), &add_device(2, 20));
+    for entry in [&first, &second] {
+        storage
+            .append_device_list(entry, Quota::UNLIMITED)
+            .await
+            .expect("list");
+    }
+    roster(storage, 1, project(2), &[]).await;
+    let private = envelope_by(project(1), 1, 2);
+    let shared = envelope_by(project(2), 2, 2);
+    for (account, stream, envelopes) in [
+        (
+            1,
+            project(1),
+            vec![private.clone(), envelope_by(project(1), 3, 1)],
+        ),
+        (
+            1,
+            project(2),
+            vec![shared.clone(), envelope_by(project(2), 4, 1)],
+        ),
+        (3, project(3), vec![envelope_by(project(3), 5, 2)]),
+    ] {
+        append(storage, &sharing_id(account), &stream, &envelopes, None)
+            .await
+            .expect("append");
+    }
+    [private, shared]
+}
+
+pub async fn a_removal_needs_a_device_manifest_that_lists_the_devices_envelopes(
+    storage: &impl Storage,
+) {
+    let [private, shared] = a_device_with_envelopes(storage).await;
+    let account = sharing_id(1);
+    let head = storage
+        .device_list(&account)
+        .await
+        .expect("read")
+        .expect("list");
+    let previous = storage
+        .device_list_entry(&account, head.head())
+        .await
+        .expect("read")
+        .expect("entry");
+    session_of(storage, account, 2, 42).await;
+    let remove = |manifest: &DeviceManifest| {
+        device_list_entry(1, Some(&previous), &device_removal(manifest))
+    };
+    let both = device_manifest(1, 2, &[&private, &shared]);
+    assert_eq!(
+        storage
+            .append_device_list(&remove(&both), Quota::UNLIMITED)
+            .await,
+        Err(StorageError::HeadChanged),
+        "no device manifest is stored"
+    );
+    let partial = device_manifest(1, 2, &[&private]);
+    put_device_manifest(storage, &partial, Quota::UNLIMITED)
+        .await
+        .expect("put");
+    assert_eq!(
+        storage
+            .append_device_list(&remove(&partial), Quota::UNLIMITED)
+            .await,
+        Err(StorageError::HeadChanged),
+        "a shared stream of the account holds an envelope that the manifest lacks"
+    );
+    put_device_manifest(storage, &both, Quota::UNLIMITED)
+        .await
+        .expect("replace");
+    let mut wrong_count = remove(&both);
+    let mut wrong_hash = remove(&both);
+    if let DeviceListRecord::Remove {
+        device_id,
+        manifest_hash,
+        ..
+    } = device_removal(&both)
+    {
+        wrong_count.record = DeviceListRecord::Remove {
+            device_id,
+            time: 3,
+            count: 3,
+            manifest_hash,
+        }
+        .encode();
+        wrong_hash.record = DeviceListRecord::Remove {
+            device_id,
+            time: 3,
+            count: 2,
+            manifest_hash: partial.hash().expect("version 1"),
+        }
+        .encode();
+    }
+    for (case, entry) in [("count", wrong_count), ("hash", wrong_hash)] {
+        assert_eq!(
+            storage.append_device_list(&entry, Quota::UNLIMITED).await,
+            Err(StorageError::HeadChanged),
+            "a stored manifest whose {case} differs"
+        );
+    }
+    assert_eq!(
+        storage.session(&[42; 32], NOW).await,
+        Ok(Some((account, DeviceId::from_bytes([2; 16])))),
+        "nothing changed"
+    );
+
+    let removal = remove(&both);
+    assert_eq!(
+        storage.append_device_list(&removal, Quota::UNLIMITED).await,
+        Ok(removal.clone()),
+        "the manifest lists every envelope of the device in the account's streams"
+    );
+    assert_eq!(
+        storage.session(&[42; 32], NOW).await,
+        Ok(None),
+        "the removal ends the device's sessions"
+    );
+    assert_eq!(
+        storage
+            .device_standing(&account, &DeviceId::from_bytes([2; 16]))
+            .await,
+        Ok(ListStanding::Listed(DeviceState::Removed))
+    );
+}
+
+pub async fn a_device_manifest_is_replaced_until_its_removal_and_then_immutable(
+    storage: &impl Storage,
+) {
+    let [private, shared] = a_device_with_envelopes(storage).await;
+    let account = sharing_id(1);
+    // Two list entries that add a device count 161 bytes each, the roster's
+    // owner record 173, and the envelopes 160; a manifest of two digests
+    // counts 96.
+    let stored: u64 = 2 * 161 + 173 + 160;
+    let put = |manifest: DeviceManifest, max_bytes: u64| async move {
+        let quota = Quota {
+            max_bytes,
+            max_ops_per_hour: 100,
+        };
+        put_device_manifest(storage, &manifest, quota).await
+    };
+    let both = device_manifest(1, 2, &[&private, &shared]);
+    let one = device_manifest(1, 2, &[&private]);
+    assert_eq!(
+        put(both.clone(), stored + 95).await,
+        Err(StorageError::QuotaExceeded),
+        "a device manifest counts against the account's bytes"
+    );
+    put(both.clone(), stored + 96).await.expect("fits");
+    put(one.clone(), stored + 96)
+        .await
+        .expect("a later put replaces it");
+    put(both.clone(), stored + 96)
+        .await
+        .expect("the replaced one's bytes were released");
+    assert_eq!(
+        put_device_manifest(storage, &device_manifest(4, 2, &[]), Quota::UNLIMITED).await,
+        Err(StorageError::NotFound),
+        "no account"
+    );
+
+    let previous = storage
+        .device_list_entry(&account, seq(2))
+        .await
+        .expect("read")
+        .expect("entry");
+    storage
+        .append_device_list(
+            &device_list_entry(1, Some(&previous), &device_removal(&both)),
+            Quota::UNLIMITED,
+        )
+        .await
+        .expect("removal");
+    assert_eq!(
+        put(one, u64::MAX).await,
+        Err(StorageError::IdentityConflict),
+        "immutable once the device is removed"
+    );
+    put(both.clone(), stored + 96)
+        .await
+        .expect("the same again changes nothing and costs nothing");
+    let device = DeviceId::from_bytes([2; 16]);
+    assert_eq!(
+        storage.device_manifest_digests(&account, &device).await,
+        Ok(Some(both.digests.clone()))
+    );
+    assert_eq!(
+        storage.device_manifest_page(&account, &device, 1, 5).await,
+        Ok(Some((2, both.digests[1..].to_vec())))
+    );
+    assert_eq!(
+        storage.device_manifest_page(&account, &device, 3, 5).await,
+        Ok(Some((2, Vec::new())))
+    );
+    let other = DeviceId::from_bytes([1; 16]);
+    assert_eq!(
+        storage.device_manifest_digests(&account, &other).await,
+        Ok(None)
+    );
+    assert_eq!(
+        storage.device_manifest_page(&account, &other, 0, 5).await,
+        Ok(None)
+    );
+}
+
+/// Account 1's roster for project 1, listing account 2, whose list holds
+/// device 5 with a real key; in the stream, an envelope that device 5
+/// signed, one that names device 5 and is signed by another key, and one of
+/// device 1. Returns the first two and device 5's key.
+async fn a_member_device_with_envelopes(
+    storage: &impl Storage,
+) -> (Envelope, Envelope, ed25519_dalek::SigningKey) {
+    for n in 1..=2 {
+        create(storage, &sharing_account(n)).await.expect("create");
+    }
+    roster(storage, 1, project(1), &[2]).await;
+    let key = ed25519_dalek::SigningKey::from_bytes(&[55; 32]);
+    let first = device_list_entry(2, None, &add_device(2, 2));
+    let second = device_list_entry(
+        2,
+        Some(&first),
+        &DeviceListRecord::Add {
+            device_id: DeviceId::from_bytes([5; 16]),
+            device_key: DeviceKey::from_bytes(key.verifying_key().to_bytes()),
+            time: 1,
+        },
+    );
+    for entry in [&first, &second] {
+        storage
+            .append_device_list(entry, Quota::UNLIMITED)
+            .await
+            .expect("list");
+    }
+    let signed = signed_envelope(sharing_id(1), project(1), 1, 5, &key);
+    let forged = envelope_by(project(1), 2, 5);
+    append(
+        storage,
+        &sharing_id(1),
+        &project(1),
+        &[
+            signed.clone(),
+            forged.clone(),
+            envelope_by(project(1), 3, 1),
+        ],
+        None,
+    )
+    .await
+    .expect("append");
+    (signed, forged, key)
+}
+
+pub async fn a_device_cut_needs_a_manifest_that_lists_the_devices_signed_envelopes(
+    storage: &impl Storage,
+) {
+    let (signed, _forged, _) = a_member_device_with_envelopes(storage).await;
+    let append_cut = |manifest: DeviceCutManifest| async move {
+        storage
+            .append_roster(
+                &roster_record_entry(1, project(1), 3, &device_cut(&manifest)),
+                NO_ROSTER_LIMITS,
+            )
+            .await
+    };
+    let listed = device_cut_manifest(1, project(1), 2, 5, &[&signed]);
+    assert_eq!(
+        append_cut(listed.clone()).await,
+        Err(StorageError::HeadChanged),
+        "no device cut manifest is stored"
+    );
+    let empty = device_cut_manifest(1, project(1), 2, 5, &[]);
+    put_device_cut_manifest(storage, &empty, Quota::UNLIMITED)
+        .await
+        .expect("put");
+    assert_eq!(
+        append_cut(empty).await,
+        Err(StorageError::HeadChanged),
+        "the stream holds an envelope that the device signed and the manifest lacks"
+    );
+    assert_eq!(
+        append_cut(listed.clone()).await,
+        Err(StorageError::HeadChanged),
+        "the stored manifest is not the cut's"
+    );
+    put_device_cut_manifest(storage, &listed, Quota::UNLIMITED)
+        .await
+        .expect("replace");
+    append_cut(listed.clone())
+        .await
+        .expect("an envelope that names the device and is not its signature need not be listed");
+    let roster = storage
+        .roster(&sharing_id(1), &project(1))
+        .await
+        .expect("read")
+        .expect("roster");
+    assert_eq!(
+        roster
+            .device_cut(&sharing_id(2), DeviceId::from_bytes([5; 16]))
+            .map(|cut| (cut.count, cut.index)),
+        Some((1, seq(3)))
+    );
+    assert_eq!((roster.head(), roster.epoch()), (seq(3), 1));
+}
+
+pub async fn a_device_cut_manifest_is_replaced_until_its_cut_and_then_immutable(
+    storage: &impl Storage,
+) {
+    let (signed, forged, _) = a_member_device_with_envelopes(storage).await;
+    // The roster's two entries count 173 and 205 bytes and the envelopes
+    // 120; a manifest of two digests counts 96.
+    let stored: u64 = 173 + 205 + 120;
+    let put = |manifest: DeviceCutManifest, max_bytes: u64| async move {
+        let quota = Quota {
+            max_bytes,
+            max_ops_per_hour: 100,
+        };
+        put_device_cut_manifest(storage, &manifest, quota).await
+    };
+    let both = device_cut_manifest(1, project(1), 2, 5, &[&signed, &forged]);
+    let one = device_cut_manifest(1, project(1), 2, 5, &[&signed]);
+    assert_eq!(
+        put(both.clone(), stored + 95).await,
+        Err(StorageError::QuotaExceeded),
+        "a device cut manifest counts against the owner's bytes"
+    );
+    put(both.clone(), stored + 96).await.expect("fits");
+    put(one.clone(), stored + 96)
+        .await
+        .expect("a later put replaces it");
+    put(both.clone(), stored + 96)
+        .await
+        .expect("the replaced one's bytes were released");
+    assert_eq!(
+        put_device_cut_manifest(
+            storage,
+            &device_cut_manifest(1, project(2), 2, 5, &[]),
+            Quota::UNLIMITED
+        )
+        .await,
+        Err(StorageError::NotFound),
+        "no roster"
+    );
+
+    storage
+        .append_roster(
+            &roster_record_entry(1, project(1), 3, &device_cut(&both)),
+            NO_ROSTER_LIMITS,
+        )
+        .await
+        .expect("cut");
+    assert_eq!(
+        put(one, u64::MAX).await,
+        Err(StorageError::IdentityConflict),
+        "immutable once cut"
+    );
+    put(both.clone(), stored + 96)
+        .await
+        .expect("the same again changes nothing");
+    let (owner, member, device) = (sharing_id(1), sharing_id(2), DeviceId::from_bytes([5; 16]));
+    assert_eq!(
+        storage
+            .device_cut_digests(&owner, &project(1), &member, &device)
+            .await,
+        Ok(Some(both.digests.clone()))
+    );
+    assert_eq!(
+        storage
+            .device_cut_page(&owner, &project(1), &member, &device, 0, 1)
+            .await,
+        Ok(Some((2, both.digests[..1].to_vec())))
+    );
+    assert_eq!(
+        storage
+            .device_cut_page(&owner, &project(1), &member, &device, 2, 1)
+            .await,
+        Ok(Some((2, Vec::new())))
+    );
+    let other = DeviceId::from_bytes([2; 16]);
+    assert_eq!(
+        storage
+            .device_cut_digests(&owner, &project(1), &member, &other)
+            .await,
+        Ok(None)
+    );
+    assert_eq!(
+        storage
+            .device_cut_page(&owner, &project(1), &member, &other, 0, 1)
+            .await,
+        Ok(None)
+    );
+}
+
+pub async fn a_push_checked_against_an_old_device_list_stores_nothing(storage: &impl Storage) {
+    create(storage, &sharing_account(1)).await.expect("create");
+    let at = |head: u64| Charge {
+        pusher: sharing_id(1),
+        quota: Quota::UNLIMITED,
+        max_stream_bytes: None,
+        roster_head: None,
+        device_list_head: Some(seq(head)),
+    };
+    let push = |op: u8, head: u64| async move {
+        storage
+            .append_charged(
+                &sharing_id(1),
+                &project(1),
+                &[envelope(project(1), op)],
+                None,
+                at(head),
+                NOW,
+            )
+            .await
+    };
+    push(1, 0).await.expect("no list, so head 0");
+    storage
+        .append_device_list(
+            &device_list_entry(1, None, &add_device(1, 1)),
+            Quota::UNLIMITED,
+        )
+        .await
+        .expect("list");
+    assert_eq!(push(2, 0).await, Err(StorageError::DeviceListChanged));
+    assert_eq!(
+        storage
+            .read(&sharing_id(1), &project(1), Sequence::ZERO, 10)
+            .await
+            .map(|page| page.map_or(0, |page| page.entries.len())),
+        Ok(1),
+        "nothing was stored"
+    );
+    push(2, 1).await.expect("the current head");
+    assert_eq!(
+        push(1, 0).await.map(|entries| entries.len()),
+        Ok(1),
+        "a retry stores nothing new, so it needs no check"
+    );
 }
 
 pub async fn a_removal_closes_a_membership_until_the_account_is_added_again(
@@ -2326,6 +2905,7 @@ pub async fn a_push_checked_against_an_old_roster_stores_nothing(storage: &impl 
         quota: Quota::UNLIMITED,
         max_stream_bytes: None,
         roster_head: Some(seq(head)),
+        device_list_head: None,
     };
     let push = |op: u8, head: u64| async move {
         storage
@@ -2437,6 +3017,7 @@ pub fn limited_to(pusher: u8, max: u64) -> Charge {
         quota: Quota::UNLIMITED,
         max_stream_bytes: Some(max),
         roster_head: None,
+        device_list_head: None,
     }
 }
 
@@ -2460,6 +3041,7 @@ pub async fn cross_pushes<S: Storage + Clone + 'static>(first: S, second: S) {
                 quota,
                 max_stream_bytes: Some(u64::MAX),
                 roster_head: None,
+                device_list_head: None,
             };
             storage
                 .append_charged(&account_id(owner), &stream, &batch, None, charge, NOW)
@@ -2491,6 +3073,7 @@ pub async fn cross_pushes<S: Storage + Clone + 'static>(first: S, second: S) {
             quota,
             max_stream_bytes: None,
             roster_head: None,
+            device_list_head: None,
         };
         let stream = project(3);
         assert_eq!(
@@ -2923,6 +3506,11 @@ macro_rules! storage_suite {
             a_retirement_ends_sessions_and_a_removal_needs_its_manifest,
             device_list_entries_count_against_stored_bytes,
             concurrent_device_list_appends_keep_one,
+            a_removal_needs_a_device_manifest_that_lists_the_devices_envelopes,
+            a_device_manifest_is_replaced_until_its_removal_and_then_immutable,
+            a_device_cut_needs_a_manifest_that_lists_the_devices_signed_envelopes,
+            a_device_cut_manifest_is_replaced_until_its_cut_and_then_immutable,
+            a_push_checked_against_an_old_device_list_stores_nothing,
         );
     };
     ($fresh:expr; $($case:ident,)*) => {$(

@@ -2,9 +2,9 @@
 //! the list routes called by a live, a retired and an unlisted device of the
 //! account, by a co-member, by a non-member and without a bearer; the device
 //! list checks; and what the relay refuses a device that its account's list
-//! does not hold as live. A device cannot be removed yet: a removal needs a
-//! device manifest, which the relay does not store yet, so a `02` is refused
-//! as one whose manifest is missing.
+//! does not hold as live. Here a `02` has no device manifest, so it is
+//! refused; removals, and the routes as a removed device calls them, are in
+//! device_removal.rs.
 
 #![allow(clippy::expect_used)]
 

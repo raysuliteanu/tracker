@@ -22,11 +22,12 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use tracker_proto::{
     Account, AccountKey, Action, AuthProof, Challenge, ChallengeRequest, ChallengeResponse,
-    CreateAccount, CutManifest, CutPage, Device, DeviceId, DeviceKey, DeviceList, DeviceListChain,
-    DeviceListEntry, DeviceListKey, DeviceListPull, DeviceListPush, DeviceListRecord,
-    DeviceListSignature, DeviceListSigners, DeviceRecord, DeviceState, EnvelopeDigest, ErrorCode,
-    Info, InvalidDeviceListEntry, InvalidDeviceListRecord, InvalidRosterEntry, InvalidRosterRecord,
-    Invitation, InvitationId, JoinDevice, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdates, Mailbox,
+    CreateAccount, CutManifest, CutPage, Device, DeviceCutManifest, DeviceId, DeviceKey,
+    DeviceList, DeviceListChain, DeviceListEntry, DeviceListKey, DeviceListPull, DeviceListPush,
+    DeviceListRecord, DeviceListSignature, DeviceListSigners, DeviceManifest, DeviceRecord,
+    DeviceState, DigestPage, EnvelopeDigest, ErrorCode, Info, InvalidDeviceListEntry,
+    InvalidDeviceListRecord, InvalidRosterEntry, InvalidRosterRecord, Invitation, InvitationId,
+    JoinDevice, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdates, Mailbox, ManifestHash,
     MembershipRange, Origin, Pull, Push, PushResult, RosterChain, RosterChange, RosterEntry,
     RosterPull, RosterPush, RosterRecord, RosterSignature, RosterSigners, Sequence, Session,
     SessionRequest, SessionToken, StreamId, StreamList, SyncAccountId, VERSION, WireOpId,
@@ -69,8 +70,9 @@ pub(crate) const MAX_DEVICE_LIST_PUSH_BYTES: usize = 2 * 1024;
 /// The digests of a manifest returned in one page, at most and by default.
 const MAX_CUT_PAGE: u32 = 16 * 1024;
 
-/// The largest `CutManifest` body read, checked before parsing: room for
-/// `max_cut_digests` digests of 43 base64url characters, quoted and separated.
+/// The largest `CutManifest`, `DeviceManifest` or `DeviceCutManifest` body
+/// read, checked before parsing: room for `max_cut_digests` digests of 43
+/// base64url characters, quoted and separated.
 pub(crate) fn max_cut_manifest_bytes(max_cut_digests: u64) -> usize {
     usize::try_from(max_cut_digests.saturating_mul(46))
         .unwrap_or(usize::MAX)
@@ -191,6 +193,13 @@ impl From<StorageError> for ApiError {
                 Self(StatusCode::CONFLICT, ErrorCode::SequenceExhausted, None)
             }
             StorageError::DuplicateOpId { index } => invalid_request().at(index),
+            // Callers check the push again; one that kept losing ends here.
+            StorageError::DeviceListChanged => {
+                crate::logging::record_reason(
+                    "the device list kept changing while a push was stored",
+                );
+                unavailable()
+            }
             StorageError::Backend(message) => {
                 // The detail stays in the server's log, never in a response.
                 tracing::error!(error = %message, "storage error");
@@ -931,18 +940,43 @@ async fn push_own<S: Storage>(
         )
         .map_err(|_| invalid_envelope().at(index))?;
     }
-    let entries = state
-        .storage
-        .append(
-            &account,
-            &stream,
-            &push.envelopes,
-            push.if_head,
-            state.config.quota,
-            now()?,
-        )
-        .await?;
-    Ok(PushResult { entries })
+    // Stored only while the list is the one that serves the bearer's device,
+    // so that nothing it signs slips in after a removal that its manifest
+    // does not list ("Push checks").
+    for _ in 0..ROSTER_ATTEMPTS {
+        let list = state.storage.device_list(&account).await?;
+        let standing = list.as_ref().map_or(ListStanding::NoList, |list| {
+            list.state(device)
+                .map_or(ListStanding::NotListed, ListStanding::Listed)
+        });
+        if let Some((code, reason)) = refusal(standing, Serves::Live) {
+            crate::logging::record_reason(reason);
+            return Err(ApiError(StatusCode::FORBIDDEN, code, None));
+        }
+        let charge = Charge {
+            pusher: account,
+            quota: state.config.quota,
+            max_stream_bytes: None,
+            roster_head: None,
+            device_list_head: Some(list.map_or(Sequence::ZERO, |list| list.head())),
+        };
+        match state
+            .storage
+            .append_charged(
+                &account,
+                &stream,
+                &push.envelopes,
+                push.if_head,
+                charge,
+                now()?,
+            )
+            .await
+        {
+            Err(StorageError::DeviceListChanged) => {}
+            entries => return Ok(PushResult { entries: entries? }),
+        }
+    }
+    Err(StorageError::DeviceListChanged.into())
 }
 
 /// How many times a push to a shared stream is checked against a roster that
@@ -965,20 +999,26 @@ async fn push_shared<S: Storage>(
         }
         roster = member_roster(state, &roster.owner(), &roster.stream(), bearer).await?;
     }
-    crate::logging::record_reason("the roster kept changing while the push was stored");
+    crate::logging::record_reason(
+        "the roster or the owner's device list kept changing while the push was stored",
+    );
     Err(unavailable())
 }
 
 /// A push to a shared project stream, checked against `roster`
 /// (docs/sync-wire-protocol.md, "Shared project streams" and "Epoch checks
 /// on a push"). In place of "matching signer and bearer device": each
-/// envelope is signed by an enrolled device of some account that the roster
-/// has listed, at a key epoch within one of that account's membership ranges
-/// and not above the roster epoch. So a member can return another member's
+/// envelope is signed by a device of some account that the roster has listed
+/// (for an account with a device list, one its list has added, whatever its
+/// state), at a key epoch within one of that account's membership ranges and
+/// not above the roster epoch. So a member can return another member's
 /// envelope unchanged, a removed one's included, which repair needs. An epoch
 /// that a removal closed takes only what its cut's manifest lists, and
-/// nothing before the cut. `None` if the roster changed before the push was
-/// stored.
+/// nothing before the cut. An account counts for a device that the roster
+/// cut only if the device cut's manifest lists the envelope, and the owner
+/// for a device its list removed only if the device manifest does ("Push
+/// checks"). `None` if the roster or the owner's device list changed before
+/// the push was stored.
 async fn push_checked<S: Storage>(
     state: &AppState<S>,
     bearer: &SyncAccountId,
@@ -994,13 +1034,28 @@ async fn push_checked<S: Storage>(
     // Epochs below that of entry 1 are from before sharing: no removal
     // closed them, and they need no cut.
     let first_shared = roster.accounts().first().map_or(0, |owner| owner.epoch);
-    // The enrolled devices with each ID among the roster's accounts, with
-    // the membership of each one's account.
-    let mut signers: std::collections::HashMap<DeviceId, Vec<(DeviceKey, Vec<MembershipRange>)>> =
+    // Read once, and its head checked again when the push is stored.
+    let owner_list = state.storage.device_list(&owner).await?;
+    // The devices with each ID among the roster's accounts, with the
+    // membership of each one's account.
+    type Signers = Vec<(SyncAccountId, DeviceKey, Vec<MembershipRange>)>;
+    let mut signers: std::collections::HashMap<DeviceId, Signers> =
         std::collections::HashMap::new();
     // The manifests of closed epochs, as stored.
     let mut manifests: std::collections::HashMap<u32, Option<Vec<EnvelopeDigest>>> =
         std::collections::HashMap::new();
+    // The owner's device manifests, and the device cut manifests, as stored.
+    let mut removed: std::collections::HashMap<DeviceId, Option<Vec<EnvelopeDigest>>> =
+        std::collections::HashMap::new();
+    let mut device_cuts: std::collections::HashMap<
+        (SyncAccountId, DeviceId),
+        Option<Vec<EnvelopeDigest>>,
+    > = std::collections::HashMap::new();
+    let listed = |digests: Option<&Option<Vec<EnvelopeDigest>>>, digest: &EnvelopeDigest| {
+        digests
+            .and_then(Option::as_ref)
+            .is_some_and(|digests| digests.binary_search(digest).is_ok())
+    };
     for (index, envelope) in push.envelopes.iter().enumerate() {
         if envelope.stream != stream {
             crate::logging::record_reason("envelope names another stream than the path");
@@ -1009,47 +1064,78 @@ async fn push_checked<S: Storage>(
         let header = envelope
             .header(owner)
             .map_err(|_| invalid_envelope().at(index))?;
-        if let std::collections::hash_map::Entry::Vacant(slot) = signers.entry(envelope.device) {
+        let device = envelope.device;
+        if let std::collections::hash_map::Entry::Vacant(slot) = signers.entry(device) {
             let devices = state
                 .storage
-                .roster_devices(&owner, &stream, &envelope.device)
+                .roster_devices(&owner, &stream, &device)
                 .await?
                 .into_iter()
-                .map(|(account, device)| (device.device_key, roster.membership(&account)))
+                .map(|(account, key)| (account, key, roster.membership(&account)))
                 .collect();
             slot.insert(devices);
         }
-        let frame = header.signature_frame(&envelope.ciphertext);
         let epoch = envelope.key_epoch;
-        // If several accounts have a device that verifies, the widest of
-        // their ranges applies; clients decide the signer. In a block of its
-        // own, so that no borrowing iterator is held across an await.
-        let in_range = {
-            let mut verifying = signers
-                .get(&envelope.device)
-                .into_iter()
-                .flatten()
-                .filter(|(key, _)| {
-                    VerifyingKey::from_bytes(key.as_bytes())
-                        .and_then(|key| {
-                            key.verify_strict(
-                                &frame,
-                                &Signature::from_bytes(envelope.sig.as_bytes()),
-                            )
-                        })
-                        .is_ok()
-                })
-                .peekable();
-            if verifying.peek().is_none() {
-                crate::logging::record_reason(
-                    "envelope is not signed by an enrolled device of an account on the roster",
-                );
-                return Err(invalid_envelope().at(index));
+        let verifying: Vec<(SyncAccountId, Vec<MembershipRange>)> = signers
+            .get(&device)
+            .into_iter()
+            .flatten()
+            .filter(|(_, key, _)| crate::storage::signed_by(owner, envelope, key))
+            .map(|(account, _, membership)| (*account, membership.clone()))
+            .collect();
+        if verifying.is_empty() {
+            crate::logging::record_reason(
+                "envelope is not signed by a device of an account on the roster",
+            );
+            return Err(invalid_envelope().at(index));
+        }
+        // An account counts as the signer unless a removal of the device
+        // limits it to a manifest that does not list the envelope.
+        let digest = header.digest(&envelope.ciphertext, &envelope.sig);
+        let mut counting = Vec::new();
+        for (account, membership) in verifying {
+            if roster.device_cut(&account, device).is_some() {
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    device_cuts.entry((account, device))
+                {
+                    slot.insert(
+                        state
+                            .storage
+                            .device_cut_digests(&owner, &stream, &account, &device)
+                            .await?,
+                    );
+                }
+                if !listed(device_cuts.get(&(account, device)), &digest) {
+                    continue;
+                }
             }
-            verifying
-                .flat_map(|(_, membership)| membership)
-                .any(|range| range.contains(epoch))
-        };
+            let removed_by_owner = account == owner
+                && owner_list.as_ref().and_then(|list| list.state(device))
+                    == Some(DeviceState::Removed);
+            if removed_by_owner {
+                if let std::collections::hash_map::Entry::Vacant(slot) = removed.entry(device) {
+                    slot.insert(
+                        state
+                            .storage
+                            .device_manifest_digests(&owner, &device)
+                            .await?,
+                    );
+                }
+                if !listed(removed.get(&device), &digest) {
+                    continue;
+                }
+            }
+            counting.push(membership);
+        }
+        if counting.is_empty() {
+            crate::logging::record_reason(
+                "envelope of a removed device is not in the manifest of its removal",
+            );
+            return Err(invalid_envelope().at(index));
+        }
+        // If several accounts count, the widest of their ranges applies;
+        // clients decide the signer.
+        let in_range = counting.iter().flatten().any(|range| range.contains(epoch));
         if !in_range || epoch > roster_epoch {
             crate::logging::record_reason(
                 "envelope key epoch is outside its signer's membership or above the roster epoch",
@@ -1066,12 +1152,7 @@ async fn push_checked<S: Storage>(
             if let std::collections::hash_map::Entry::Vacant(slot) = manifests.entry(epoch) {
                 slot.insert(state.storage.cut_digests(&owner, &stream, epoch).await?);
             }
-            let digest = header.digest(&envelope.ciphertext, &envelope.sig);
-            let listed = manifests
-                .get(&epoch)
-                .and_then(Option::as_ref)
-                .is_some_and(|digests| digests.binary_search(&digest).is_ok());
-            if !listed {
+            if !listed(manifests.get(&epoch), &digest) {
                 crate::logging::record_reason(
                     "envelope of a closed key epoch is not in its cut's manifest",
                 );
@@ -1084,6 +1165,7 @@ async fn push_checked<S: Storage>(
         quota: state.config.quota,
         max_stream_bytes: Some(state.config.sharing_limits.max_project_bytes),
         roster_head: Some(roster.head()),
+        device_list_head: Some(owner_list.map_or(Sequence::ZERO, |list| list.head())),
     };
     match state
         .storage
@@ -1091,8 +1173,9 @@ async fn push_checked<S: Storage>(
         .await
     {
         Ok(entries) => Ok(Some(PushResult { entries })),
-        // With no `if_head`, only the roster's head can have changed.
-        Err(StorageError::HeadChanged) => Ok(None),
+        // With no `if_head`, only the roster's head can have changed, or the
+        // owner's device list.
+        Err(StorageError::HeadChanged | StorageError::DeviceListChanged) => Ok(None),
         Err(error) => Err(refused(
             error,
             &[(
@@ -1441,10 +1524,6 @@ impl RosterSigners for EnrolledSigner {
     }
 }
 
-/// Device removal is not built in the relay yet: until it checks a device
-/// cut's manifest, it refuses a `05` as a record type it does not know.
-const DEVICE_CUT_REFUSED: &str = "roster device cut, which this relay does not enforce yet";
-
 /// The answer to an entry that cannot follow the roster, with the reason for
 /// the log.
 fn invalid_roster_entry(error: InvalidRosterEntry) -> ApiError {
@@ -1486,19 +1565,15 @@ fn invalid_roster_entry(error: InvalidRosterEntry) -> ApiError {
         InvalidRosterEntry::CutMissing => "roster entry is not the cut that a closed epoch needs",
         InvalidRosterEntry::NotClosed => "roster cut names an epoch that no removal closed",
         InvalidRosterEntry::CutRepeated => "roster cut names an epoch that already has one",
-        InvalidRosterEntry::DeviceCutAccount | InvalidRosterEntry::DeviceCutRepeated => {
-            DEVICE_CUT_REFUSED
+        InvalidRosterEntry::DeviceCutAccount => {
+            "roster device cut names an account that is not the owner or listed"
+        }
+        InvalidRosterEntry::DeviceCutRepeated => {
+            "roster device cut names an account and device that already have one"
         }
     };
     crate::logging::record_reason(reason);
-    if error.is_unknown_type()
-        || matches!(
-            error,
-            InvalidRosterEntry::Version(_)
-                | InvalidRosterEntry::DeviceCutAccount
-                | InvalidRosterEntry::DeviceCutRepeated
-        )
-    {
+    if error.is_unknown_type() || matches!(error, InvalidRosterEntry::Version(_)) {
         ApiError(StatusCode::BAD_REQUEST, ErrorCode::UnsupportedVersion, None)
     } else {
         invalid_request()
@@ -1599,19 +1674,23 @@ async fn append_roster_entry<S: Storage>(
             None,
         )));
     }
-    // The roster rules of a removal and a cut are the chain's. A cut's
-    // manifest is checked by storage, in the append's transaction, so that
-    // no push or manifest put falls between the check and the cut.
+    // The roster rules of a removal, a cut and a device cut are the chain's.
+    // A cut's or device cut's manifest is checked by storage, in the
+    // append's transaction, so that no push or manifest put falls between
+    // the check and the cut.
     let change = verdict.map_err(|error| refuse(invalid_roster_entry(error)))?;
-    if matches!(change, RosterChange::DeviceCut(_)) {
-        crate::logging::record_reason(DEVICE_CUT_REFUSED);
-        return Err(refuse(unsupported_version()));
-    }
-    let head_changed = if matches!(change, RosterChange::Cut(_)) {
-        "roster head changed, or the cut's manifest is missing, differs from the cut, \
-         or lacks an envelope of its epoch"
-    } else {
-        "roster head is not the one the append expected"
+    let head_changed = match change {
+        RosterChange::Cut(_) => {
+            "roster head changed, or the cut's manifest is missing, differs from the cut, \
+             or lacks an envelope of its epoch"
+        }
+        RosterChange::DeviceCut(_) => {
+            "roster head changed, or the device cut's manifest is missing, differs from the \
+             device cut, or lacks an envelope that the device signed"
+        }
+        RosterChange::Added(_) | RosterChange::Removed(_) => {
+            "roster head is not the one the append expected"
+        }
     };
     let limits = RosterQuota {
         quota: state.config.quota,
@@ -1931,6 +2010,246 @@ pub(crate) async fn cut_page<S: Storage>(
         digests,
         next_after: (received < count).then_some(received),
     }))
+}
+
+/// Counts a manifest put against the bearer's rate, before any other check,
+/// so a flood of invalid puts is limited too. Device manifests and device
+/// cut manifests share the bucket of cut manifests.
+fn limit_manifest_put<S>(state: &AppState<S>, bearer: &SyncAccountId) -> Result<(), Response> {
+    state
+        .limiter
+        .manifest_put(bearer.as_bytes(), state.config.sharing_limits)
+        .map_err(|wait| {
+            crate::logging::record_reason("manifest puts over the account's rate");
+            crate::limits::rate_limited(wait)
+        })
+}
+
+/// A device manifest or device cut manifest from a body, checked as a cut
+/// manifest is: the order and the absence of repeats by parsing, then the
+/// version and the relay's limit.
+fn parsed_manifest<T: DeserializeOwned>(
+    state_limit: u64,
+    body: Result<Bytes, BytesRejection>,
+    hash: impl FnOnce(&T) -> Option<(usize, ManifestHash)>,
+) -> Result<(T, ManifestHash), ApiError> {
+    let manifest: T = parse(&bounded(body)?)?;
+    let Some((count, hash)) = hash(&manifest) else {
+        crate::logging::record_reason("manifest of an unsupported version");
+        return Err(unsupported_version());
+    };
+    if count as u64 > state_limit {
+        crate::logging::record_reason("manifest holds more digests than the relay's limit");
+        return Err(too_large());
+    }
+    Ok((manifest, hash))
+}
+
+/// The query of a manifest page: `after`, and a limit up to
+/// [`MAX_CUT_PAGE`].
+fn digest_query(query: Result<Query<CutQuery>, QueryRejection>) -> Result<(u64, u32), ApiError> {
+    let Query(query) = query.map_err(|_| invalid_request())?;
+    let after: u64 = query
+        .after
+        .ok_or_else(invalid_request)?
+        .parse()
+        .map_err(|_| invalid_request())?;
+    let limit = query.limit.unwrap_or(MAX_CUT_PAGE);
+    if !(1..=MAX_CUT_PAGE).contains(&limit) {
+        return Err(invalid_request());
+    }
+    Ok((after, limit))
+}
+
+/// A page of a stored manifest read after `after`, or `404` if none is
+/// stored.
+fn digest_page(
+    after: u64,
+    page: Option<(u64, Vec<EnvelopeDigest>)>,
+) -> Result<Json<DigestPage>, ApiError> {
+    let (count, digests) = page.ok_or_else(|| {
+        crate::logging::record_reason("no manifest is stored for the device");
+        not_found()
+    })?;
+    if after > count {
+        return Err(invalid_cursor());
+    }
+    let received = after + digests.len() as u64;
+    Ok(Json(DigestPage {
+        count,
+        digests,
+        next_after: (received < count).then_some(received),
+    }))
+}
+
+/// Stores a device manifest of the bearer's account
+/// (docs/sync-wire-protocol.md, "Manifests"): replaced by a later put until
+/// the list removes the device, and immutable after.
+pub(crate) async fn put_device_manifest<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(device): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let (bearer, _) = authenticate(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    limit_manifest_put(&state, &bearer)?;
+    store_device_manifest(&state, &bearer, &device, body)
+        .await
+        .map(|()| Json(serde_json::json!({})))
+        .map_err(IntoResponse::into_response)
+}
+
+async fn store_device_manifest<S: Storage>(
+    state: &AppState<S>,
+    bearer: &SyncAccountId,
+    device: &str,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<(), ApiError> {
+    let device: DeviceId = device.parse().map_err(|_| invalid_request())?;
+    let (manifest, hash) = parsed_manifest(
+        state.config.sharing_limits.max_cut_digests,
+        body,
+        |manifest: &DeviceManifest| Some((manifest.digests.len(), manifest.hash().ok()?)),
+    )?;
+    if manifest.account != *bearer || manifest.device != device {
+        crate::logging::record_reason(
+            "device manifest names another account than the bearer's or another device",
+        );
+        return Err(invalid_request());
+    }
+    state
+        .storage
+        .put_device_manifest(&manifest, hash, state.config.quota)
+        .await
+        .map_err(|error| {
+            refused(
+                error,
+                &[
+                    (
+                        StorageError::IdentityConflict,
+                        "device manifest differs from the stored removal",
+                    ),
+                    (
+                        StorageError::QuotaExceeded,
+                        "account's stored bytes are used",
+                    ),
+                ],
+            )
+        })
+}
+
+/// A page of a device manifest of the bearer's account.
+pub(crate) async fn device_manifest_page<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(device): Path<String>,
+    query: Result<Query<CutQuery>, QueryRejection>,
+) -> Result<Json<DigestPage>, ApiError> {
+    let (bearer, _) = authenticate(&state, &headers).await?;
+    let device: DeviceId = device.parse().map_err(|_| invalid_request())?;
+    let (after, limit) = digest_query(query)?;
+    let page = state
+        .storage
+        .device_manifest_page(&bearer, &device, after, limit)
+        .await?;
+    digest_page(after, page)
+}
+
+/// The path of a device cut manifest: owner, stream, account and device.
+fn device_cut_path(
+    (owner, stream, account, device): &(String, String, String, String),
+) -> Result<(SyncAccountId, StreamId, SyncAccountId, DeviceId), ApiError> {
+    Ok((
+        owner.parse().map_err(|_| invalid_request())?,
+        stream.parse().map_err(|_| invalid_request())?,
+        account.parse().map_err(|_| invalid_request())?,
+        device.parse().map_err(|_| invalid_request())?,
+    ))
+}
+
+/// Stores a device cut manifest, as a cut manifest is stored, with the
+/// roster's device cut in place of the cut ("Manifests").
+pub(crate) async fn put_device_cut_manifest<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(path): Path<(String, String, String, String)>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<serde_json::Value>, Response> {
+    let (bearer, _) = authenticate(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    limit_manifest_put(&state, &bearer)?;
+    store_device_cut_manifest(&state, &bearer, &path, body)
+        .await
+        .map(|()| Json(serde_json::json!({})))
+        .map_err(IntoResponse::into_response)
+}
+
+async fn store_device_cut_manifest<S: Storage>(
+    state: &AppState<S>,
+    bearer: &SyncAccountId,
+    path: &(String, String, String, String),
+    body: Result<Bytes, BytesRejection>,
+) -> Result<(), ApiError> {
+    let (owner, stream, account, device) = device_cut_path(path)?;
+    let (manifest, hash) = parsed_manifest(
+        state.config.sharing_limits.max_cut_digests,
+        body,
+        |manifest: &DeviceCutManifest| Some((manifest.digests.len(), manifest.hash().ok()?)),
+    )?;
+    if manifest.owner != owner
+        || manifest.stream != stream
+        || manifest.account != account
+        || manifest.device != device
+    {
+        crate::logging::record_reason(
+            "device cut manifest names another owner, stream, account or device",
+        );
+        return Err(invalid_request());
+    }
+    // The owner may put one at any time; a current member only once the
+    // device cut is stored. To anyone else, the roster does not exist.
+    let roster = member_roster(state, &owner, &stream, bearer).await?;
+    if *bearer != owner && roster.device_cut(&account, device).is_none() {
+        crate::logging::record_reason("a member puts a device cut manifest only after its cut");
+        return Err(not_found());
+    }
+    state
+        .storage
+        .put_device_cut_manifest(&manifest, hash, state.config.quota)
+        .await
+        .map_err(|error| {
+            refused(
+                error,
+                &[
+                    (
+                        StorageError::IdentityConflict,
+                        "device cut manifest differs from the stored device cut",
+                    ),
+                    (StorageError::QuotaExceeded, "owner's stored bytes are used"),
+                ],
+            )
+        })
+}
+
+/// A page of a device cut manifest, for a current member.
+pub(crate) async fn device_cut_page<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(path): Path<(String, String, String, String)>,
+    query: Result<Query<CutQuery>, QueryRejection>,
+) -> Result<Json<DigestPage>, ApiError> {
+    let (bearer, _) = authenticate(&state, &headers).await?;
+    let (owner, stream, account, device) = device_cut_path(&path)?;
+    on_roster(&state, &owner, &stream, &bearer).await?;
+    let (after, limit) = digest_query(query)?;
+    let page = state
+        .storage
+        .device_cut_page(&owner, &stream, &account, &device, after, limit)
+        .await?;
+    digest_page(after, page)
 }
 
 /// Leaves a key update for a current member (docs/sync-wire-protocol.md,
@@ -2331,8 +2650,8 @@ mod tests {
     use super::{Serves, refusal};
     use crate::storage::ListStanding;
 
-    /// Over HTTP a device cannot be removed yet, since a removal needs a
-    /// device manifest; so every standing is checked here.
+    /// Every standing on every kind of route; device_removal.rs checks the
+    /// routes themselves as a removed device calls them.
     #[test]
     fn each_route_serves_the_devices_that_the_specification_names() {
         let live = ListStanding::Listed(DeviceState::Live);

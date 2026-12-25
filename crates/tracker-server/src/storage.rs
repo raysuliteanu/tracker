@@ -7,13 +7,13 @@ use std::{collections::HashMap, future::Future};
 use thiserror::Error;
 use tracker_proto::{
     AccountKey, BundleKeys, BundleSignature, Certificate, Challenge, ChallengeRequest, Ciphertext,
-    CutManifest, Device, DeviceId, DeviceKey, DeviceListChain, DeviceListChange, DeviceListEntry,
-    DeviceListHash, DeviceListRecordBytes, DeviceListSignature, DeviceState, Entry, Envelope,
-    EnvelopeDigest, Invitation, InvitationId, InvitationSignature, KemAlg, KemCiphertext,
-    KemKeyHash, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdateSignature, ManifestHash, PersonId,
-    RosterAccount, RosterChain, RosterChange, RosterCut, RosterEntry, RosterHash, RosterRecord,
-    RosterRecordBytes, RosterRemoval, RosterSignature, Sequence, StreamId, StreamKind,
-    SyncAccountId, WireOpId,
+    CutManifest, Device, DeviceCutManifest, DeviceId, DeviceKey, DeviceListChain, DeviceListChange,
+    DeviceListEntry, DeviceListHash, DeviceListRecordBytes, DeviceListSignature, DeviceManifest,
+    DeviceState, Entry, Envelope, EnvelopeDigest, Invitation, InvitationId, InvitationSignature,
+    KemAlg, KemCiphertext, KemKeyHash, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdateSignature,
+    ManifestHash, PersonId, RosterAccount, RosterChain, RosterChange, RosterCut, RosterDeviceCut,
+    RosterEntry, RosterHash, RosterRecord, RosterRecordBytes, RosterRemoval, RosterSignature,
+    Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
 };
 
 /// An account with its first device and empty keyring, created together.
@@ -152,6 +152,10 @@ pub enum StorageError {
     InvalidInvite,
     #[error("envelope {index} repeats an op ID from earlier in the batch")]
     DuplicateOpId { index: usize },
+    /// The device list of the stream's owner changed after the push was
+    /// checked against it; the caller checks the push again.
+    #[error("the owner's device list changed while the push was checked")]
+    DeviceListChanged,
     /// Details for the server's log. They must not reach a client.
     #[error("storage failed: {0}")]
     Backend(String),
@@ -288,8 +292,10 @@ pub trait Storage: Send + Sync {
     /// with the key it gives; a device ID bound to another key, or a key
     /// enrolled under another account, is `IdentityConflict`. An entry that
     /// removes or retires a device ends its sessions. An entry that removes
-    /// a device needs a stored device manifest that matches it; none is
-    /// stored yet, so it is `HeadChanged`. A missing account is `NotFound`.
+    /// a device needs, in the same transaction, a stored device manifest
+    /// whose count and hash are the entry's, listing every envelope whose
+    /// `device` is that device in every stream the account owns; otherwise
+    /// it is `HeadChanged`. A missing account is `NotFound`.
     fn append_device_list(
         &self,
         entry: &DeviceListEntry,
@@ -332,6 +338,7 @@ pub trait Storage: Send + Sync {
             quota,
             max_stream_bytes: None,
             roster_head: None,
+            device_list_head: None,
         };
         self.append_charged(account, stream, envelopes, if_head, charge, now)
     }
@@ -477,6 +484,12 @@ pub trait Storage: Send + Sync {
     /// manifest for that epoch whose count and hash are the cut's, listing
     /// every envelope of that epoch that the stream holds; otherwise it is
     /// `HeadChanged`, and the owner's device builds the manifest again.
+    ///
+    /// A device cut needs, in the same transaction, a stored device cut
+    /// manifest whose count and hash are the cut's, listing every envelope
+    /// in the stream whose `device` is the cut's device and whose signature
+    /// verifies under the key that [`Storage::roster_devices`] gives that
+    /// device of the cut's account; otherwise it is `HeadChanged`.
     fn append_roster(
         &self,
         entry: &RosterEntry,
@@ -516,6 +529,74 @@ pub trait Storage: Send + Sync {
         owner: &SyncAccountId,
         stream: &StreamId,
         epoch: u32,
+    ) -> impl Future<Output = Result<Option<Vec<EnvelopeDigest>>, StorageError>> + Send;
+
+    /// Stores `manifest`, whose hash the caller computed as `hash`, under its
+    /// account and device (docs/sync-wire-protocol.md, "Manifests"). In one
+    /// transaction, by the account's device list: before the list removes
+    /// the device, the manifest replaces any stored one; once it does, the
+    /// manifest must have the removal's count and hash (`IdentityConflict`
+    /// otherwise), and is stored only if it was lost. A missing account is
+    /// `NotFound`. The change in bytes is charged to the account under
+    /// `quota`. The caller has checked that the bearer may put it.
+    fn put_device_manifest(
+        &self,
+        manifest: &DeviceManifest,
+        hash: ManifestHash,
+        quota: Quota,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
+
+    /// The number of digests in the stored device manifest of `account`'s
+    /// `device`, and up to `limit` of them after the first `after`, or `None`
+    /// if none is stored.
+    fn device_manifest_page(
+        &self,
+        account: &SyncAccountId,
+        device: &DeviceId,
+        after: u64,
+        limit: u32,
+    ) -> impl Future<Output = Result<Option<(u64, Vec<EnvelopeDigest>)>, StorageError>> + Send;
+
+    /// Every digest of the stored device manifest of `account`'s `device`, in
+    /// order, or `None` if none is stored.
+    fn device_manifest_digests(
+        &self,
+        account: &SyncAccountId,
+        device: &DeviceId,
+    ) -> impl Future<Output = Result<Option<Vec<EnvelopeDigest>>, StorageError>> + Send;
+
+    /// Stores `manifest`, whose hash the caller computed as `hash`, under its
+    /// owner, stream, account and device, as [`Storage::put_cut_manifest`]
+    /// does with the roster's device cut of that account and device in place
+    /// of the cut of an epoch. A missing roster is `NotFound`. The change in
+    /// bytes is charged to the owner.
+    fn put_device_cut_manifest(
+        &self,
+        manifest: &DeviceCutManifest,
+        hash: ManifestHash,
+        quota: Quota,
+    ) -> impl Future<Output = Result<(), StorageError>> + Send;
+
+    /// As [`Storage::device_manifest_page`], for the device cut manifest of
+    /// `account`'s `device` in `owner`'s `stream`.
+    fn device_cut_page(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        account: &SyncAccountId,
+        device: &DeviceId,
+        after: u64,
+        limit: u32,
+    ) -> impl Future<Output = Result<Option<(u64, Vec<EnvelopeDigest>)>, StorageError>> + Send;
+
+    /// As [`Storage::device_manifest_digests`], for the device cut manifest
+    /// of `account`'s `device` in `owner`'s `stream`.
+    fn device_cut_digests(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        account: &SyncAccountId,
+        device: &DeviceId,
     ) -> impl Future<Output = Result<Option<Vec<EnvelopeDigest>>, StorageError>> + Send;
 
     /// Leaves `update` for its recipient and returns the key update held
@@ -581,15 +662,18 @@ pub trait Storage: Send + Sync {
         limit: u32,
     ) -> impl Future<Output = Result<Vec<Invitation>, StorageError>> + Send;
 
-    /// The enrolled devices with ID `device` of the accounts that `owner`'s
-    /// roster for `stream` lists, with their accounts: the envelope signers
-    /// that the shared-stream push rule tries.
+    /// The keys of the devices with ID `device` of the accounts that
+    /// `owner`'s roster for `stream` has listed, with their accounts: the
+    /// envelope signers that the shared-stream push rule tries
+    /// (docs/sync-wire-protocol.md, "Push checks"). An account with a device
+    /// list has the devices that its list has added, whatever their state
+    /// now; one with no list has its enrolled devices with a certificate.
     fn roster_devices(
         &self,
         owner: &SyncAccountId,
         stream: &StreamId,
         device: &DeviceId,
-    ) -> impl Future<Output = Result<Vec<(SyncAccountId, Device)>, StorageError>> + Send;
+    ) -> impl Future<Output = Result<Vec<(SyncAccountId, DeviceKey)>, StorageError>> + Send;
 
     /// Removes the invitation with `id` from `account`'s mailbox, if there is
     /// one, and releases its bytes from its sender's usage.
@@ -696,14 +780,77 @@ pub(crate) fn manifest_for_cut(
     stored: Option<StoredManifest>,
     cut: &RosterCut,
 ) -> Result<Vec<EnvelopeDigest>, StorageError> {
+    manifest_matching(stored, cut.count, &cut.manifest_hash)
+}
+
+/// The digests of a stored manifest, if its count and hash are a signed
+/// record's: a cut's, a device cut's or a device removal's. Otherwise
+/// `HeadChanged`, so that the device puts the manifest or builds it again.
+pub(crate) fn manifest_matching(
+    stored: Option<StoredManifest>,
+    count: u64,
+    manifest_hash: &ManifestHash,
+) -> Result<Vec<EnvelopeDigest>, StorageError> {
     let Some((hash, digests)) = stored else {
         return Err(StorageError::HeadChanged);
     };
     let digests = digests_from_db(&digests)?;
-    if digests.len() as u64 != cut.count || hash.as_slice() != cut.manifest_hash.as_bytes() {
+    if digests.len() as u64 != count || hash.as_slice() != manifest_hash.as_bytes() {
         return Err(StorageError::HeadChanged);
     }
     Ok(digests)
+}
+
+/// Whether `envelope`, of `owner`'s stream, carries a valid signature by
+/// `key`.
+pub(crate) fn signed_by(owner: SyncAccountId, envelope: &Envelope, key: &DeviceKey) -> bool {
+    let Ok(header) = envelope.header(owner) else {
+        return false;
+    };
+    ed25519_dalek::VerifyingKey::from_bytes(key.as_bytes())
+        .and_then(|key| {
+            key.verify_strict(
+                &header.signature_frame(&envelope.ciphertext),
+                &ed25519_dalek::Signature::from_bytes(envelope.sig.as_bytes()),
+            )
+        })
+        .is_ok()
+}
+
+/// What a put of a device manifest or a device cut manifest does, decided
+/// against the record that signs it, if one is stored, and the stored
+/// manifest's hash and count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManifestPut {
+    /// Nothing changes: the stored manifest is the one put.
+    Keep,
+    /// The manifest is stored in place of one that counted `released` bytes.
+    Store { released: u64 },
+}
+
+/// Applies the put rules of "Cut manifests" and "Manifests" in
+/// docs/sync-wire-protocol.md: before the signed record, a put replaces the
+/// stored manifest; after it, a put must equal the record's count and hash,
+/// and stores the manifest only if it was lost.
+pub(crate) fn plan_manifest_put(
+    signed: Option<(u64, ManifestHash)>,
+    stored: Option<&(Vec<u8>, i64)>,
+    count: u64,
+    hash: &ManifestHash,
+) -> Result<ManifestPut, StorageError> {
+    match signed {
+        Some((signed_count, signed_hash)) if signed_count != count || signed_hash != *hash => {
+            return Err(StorageError::IdentityConflict);
+        }
+        Some(_) if stored.is_some() => return Ok(ManifestPut::Keep),
+        _ => {}
+    }
+    if stored.is_some_and(|(stored, _)| stored.as_slice() == hash.as_bytes()) {
+        return Ok(ManifestPut::Keep);
+    }
+    Ok(ManifestPut::Store {
+        released: stored.map_or(0, |(_, count)| manifest_bytes(count_from_db(*count))),
+    })
 }
 
 /// Refuses a cut while the stream holds an envelope of its epoch that its
@@ -838,10 +985,18 @@ pub(crate) fn roster_change(
             manifest_hash,
             index,
         }),
-        // The relay refuses a device cut until it enforces device removal.
-        RosterRecord::DeviceCut { .. } => {
-            return Err(backend("a stored roster entry is a device cut"));
-        }
+        RosterRecord::DeviceCut {
+            account_id,
+            device_id,
+            count,
+            manifest_hash,
+        } => RosterChange::DeviceCut(RosterDeviceCut {
+            account_id,
+            device_id,
+            count,
+            manifest_hash,
+            index,
+        }),
     })
 }
 
@@ -1155,6 +1310,12 @@ pub struct Charge {
     /// (`HeadChanged`) and the caller checks the push again, so that no
     /// envelope of an epoch that a removal closed slips in after its cut.
     pub roster_head: Option<Sequence>,
+    /// The head of the device list of the stream's owner that the push was
+    /// checked against, 0 if it had none. If the list has changed since,
+    /// nothing new is stored (`DeviceListChanged`) and the caller checks the
+    /// push again, so that no envelope of a device slips in after its
+    /// removal without its device manifest listing it.
+    pub device_list_head: Option<Sequence>,
 }
 
 /// Per-account limits, enforced in the append transaction so that every server

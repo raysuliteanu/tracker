@@ -33,6 +33,10 @@ fn defaults_serve_sqlite_on_localhost() {
     assert!(settings.config.trusted_proxies.is_empty());
     assert!(settings.config.sharing, "every sharing route is served");
     assert!(settings.config.removal, "and removal is enforced");
+    assert!(
+        settings.config.device_list,
+        "and device lists are kept, so a device can be removed"
+    );
     assert_eq!(settings.config.sharing_limits.max_cut_digests, 262_144);
 }
 

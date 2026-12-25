@@ -121,7 +121,7 @@ The command prints the code once; the relay stores only its digest.
 | `TRACKER_SERVER_INVITE_REQUIRED` | `1` to require an invite code to create an account. | `0` |
 | `TRACKER_SERVER_MAX_OP_BYTES` | The largest encrypted change the relay accepts, from 65536 to 1048576. Raise it only if a device reports changes too large to send, which can happen for tasks created before Tracker limited field sizes. Never lower it once changes are stored. | `65536` |
 | `TRACKER_SERVER_MAX_PROJECT_BYTES` | The most ciphertext one shared project may hold, from 1048576 to just below the 1 GiB account quota. Its bytes also count against the owner's quota; this limit keeps the members of one project from using up the owner's storage for the others. | `268435456` |
-| `TRACKER_SERVER_MAX_CUT_DIGESTS` | The most changes that one key epoch of a shared project may hold when its owner removes a member, from 1024 to 4194304. The relay keeps a list of 32 bytes per change of the closed epoch, counted against the owner's quota; the relay reports the limit, and an owner's device refuses a removal that would exceed it. Never lower it below a list the relay already holds. | `262144` |
+| `TRACKER_SERVER_MAX_CUT_DIGESTS` | The most changes that one key epoch of a shared project may hold when its owner removes a member, from 1024 to 4194304. The relay keeps a list of 32 bytes per change of the closed epoch, counted against the owner's quota; the relay reports the limit, and an owner's device refuses a removal that would exceed it. The same limit bounds the lists kept when a device is removed: one of the changes the device made in its account's streams, and one per shared project of the changes it made there. Never lower it below a list the relay already holds. | `262144` |
 | `TRACKER_SERVER_LOG` | Log filter, such as `info` or `debug`. | `info` |
 | `TRACKER_SERVER_LOG_FORMAT` | `text`, or `json` for a log collector. | `text` |
 | `TRACKER_SERVER_LOG_DETAIL` | `short`, or `full` to keep whole account and device IDs and client addresses during an investigation (see Logs). | `short` |
@@ -131,14 +131,16 @@ The relay limits each client address to 600 requests and 20 challenges a
 minute, and each account to 1 GiB of ciphertext and 100,000 new ops an hour.
 For sharing, it also limits each account to 600 key bundle fetches, 100
 device registrations from another device's record, 100 roster creations,
-600 invitations posted to mailboxes, 600 key updates and 100 cut manifests an
-hour; it refuses such a registration once the account has 100 devices, a new
+600 invitations posted to mailboxes, 600 key updates and 100 manifests an
+hour (cut manifests, and the device manifests and device cut manifests of a
+device's removal, counted together); it refuses such a registration once the account has 100 devices, a new
 roster once it owns 1,000, a new invitation once 1,000 it sent wait in
 mailboxes, and a new key update once 1,000 it sent wait for their recipients.
 It limits each account to 100 entries an hour appended to device lists, its
-own or another account's. Device list entries count against their account's
-1 GiB.
-Roster entries, cut manifests and every change pushed to a shared project
+own or another account's. Device list entries and device manifests count
+against their account's 1 GiB.
+Roster entries, cut manifests, device cut manifests and every change pushed
+to a shared project
 count against the owner's 1 GiB, and invitations and key updates against the
 sender's until the recipient deletes them. New changes count against the
 hourly limit of the account that pushes them, owner or member.
@@ -159,7 +161,10 @@ are not shared. An older device of someone who shares stops syncing the shared
 project until it is upgraded. The same holds for removing a member: a relay
 from before removal does not report it (`"removal": true` in `/v1/info`), and
 `tracker share remove` then refuses before changing anything; a device from
-before removal stops syncing a project once someone is removed from it. The relay upgrades its database when it starts,
+before removal stops syncing a project once someone is removed from it.
+Likewise a relay from before device lists does not report them
+(`"device_list": true` in `/v1/info`), and a device refuses to remove another
+device of its account there. The relay upgrades its database when it starts,
 and an older relay refuses a database that a newer one has upgraded, so keep a
 backup from before the upgrade if you may need to go back.
 
@@ -180,7 +185,13 @@ cut manifest of the key epoch that the removal closed: a list of 32-byte
 digests, one for each change of that epoch, which tells nothing beyond the
 changes it already holds. An account that keeps a device list stores it in
 clear, signed by its account key or by the device itself: the ID and public
-key of each of its devices, and when each was added and retired. So your database shows which accounts share
+key of each of its devices, and when each was added, retired and removed.
+When a device is removed, the relay also stores its device manifest, the
+digests of the changes it made in its account's streams, and for each shared
+project where it is cut, a device cut manifest of the changes it made there;
+like a cut manifest, these tell nothing beyond the changes the relay already
+holds. Device names are stored encrypted, as changes, and you cannot see
+them. So your database shows which accounts share
 which project streams, and how much each of them writes there, and when. Accounts are random
 keys: nothing in the database ties one to a person, but network addresses in
 full-detail logs could. You cannot see task content, project names, people's
@@ -198,6 +209,19 @@ removal on, the relay takes no new change of the closed epoch, and after the
 cut only those the manifest lists, which lets repair return them. A manifest
 cannot be changed once its cut is recorded. `TRACKER_SERVER_MAX_CUT_DIGESTS`
 bounds its size.
+
+**Removing a device.** When a device of an account that keeps a device list
+removes another, it first uploads the device manifest of the changes that
+device made in the account's streams. The relay records the removal only once
+the manifest lists every such change it holds, and ends the removed device's
+sessions. From then on it answers the removed device only with the account's
+device list, and takes a change that device signed into the account's streams
+only if the manifest lists it. In a shared project, the project's owner then
+records a device cut in the roster after uploading the device cut manifest of
+the changes the device made there; from then on the project takes only those
+of its changes. Until the device cut, a removal in a member's own list changes
+nothing in a project that someone else owns. Neither manifest can be changed
+once its removal or device cut is recorded.
 
 **Backups and restores.** Restoring an older backup loses what came after it,
 and devices tell their people to run `tracker sync repair`. For a shared

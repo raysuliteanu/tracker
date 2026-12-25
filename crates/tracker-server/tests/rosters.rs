@@ -428,18 +428,22 @@ async fn each_broken_rule_is_refused_and_nothing_is_stored() {
     unknown.record = RosterRecordBytes::try_from(vec![6, 1, 2, 3]).expect("record");
     owner.sign_roster(&mut unknown);
     cases.push(("an unknown record type", unknown, UNSUPPORTED));
-    // The relay does not enforce device cuts yet, so it refuses one as it
-    // refused the type before it was specified.
-    let device_cut = RosterRecord::DeviceCut {
-        account_id: owner.account_id(),
+    // Device cuts are checked in full in device_removal.rs.
+    let device_cut = |account: &Client| RosterRecord::DeviceCut {
+        account_id: account.account_id(),
         device_id: DeviceId::from_bytes([7; 16]),
         count: 0,
         manifest_hash: ManifestHash::from_bytes([0; 32]),
     };
     cases.push((
-        "a device cut",
-        next(&owner, &entries, &device_cut),
-        UNSUPPORTED,
+        "a device cut of an account the roster has never listed",
+        next(&owner, &entries, &device_cut(&stranger)),
+        INVALID,
+    ));
+    cases.push((
+        "a device cut whose manifest is not stored",
+        next(&owner, &entries, &device_cut(&owner)),
+        HEAD_CHANGED,
     ));
     let mut other_version = valid.clone();
     other_version.v = 2;

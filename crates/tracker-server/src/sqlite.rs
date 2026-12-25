@@ -10,24 +10,24 @@ use std::{
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, CutManifest, Device,
-    DeviceId, DeviceKey, DeviceListChain, DeviceListEntry, DeviceListRecord, DeviceState, Entry,
-    Envelope, EnvelopeDigest, EnvelopeSignature, Invitation, InvitationId, KeyBundle, KeyUpdate,
-    KeyUpdateId, ManifestHash, RosterChain, RosterChange, RosterCut, RosterEntry, Sequence,
-    StreamId, SyncAccountId, WireOpId,
+    DeviceCutManifest, DeviceId, DeviceKey, DeviceListChain, DeviceListEntry, DeviceListRecord,
+    DeviceManifest, DeviceState, Entry, Envelope, EnvelopeDigest, EnvelopeSignature, Invitation,
+    InvitationId, KeyBundle, KeyUpdate, KeyUpdateId, ManifestHash, RosterChain, RosterChange,
+    RosterCut, RosterDeviceCut, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
     BundlePut, ChallengeUse, Charge, DeviceListPage, IssuedChallenge, KeyUpdateQuota, ListStanding,
-    MailboxQuota, NO_CERTIFICATE, NewAccount, NewSession, Quota, Registered, RosterPage,
-    RosterQuota, Storage, StorageError, StoredAccount, StoredManifest, StreamPage, Usage,
-    action_from, action_name, backend, certified_device, charge_append, charge_bytes, check_listed,
-    check_stream_bytes, check_unique_op_ids, count_from_db, device_list_change,
+    MailboxQuota, ManifestPut, NO_CERTIFICATE, NewAccount, NewSession, Quota, Registered,
+    RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StoredManifest, StreamPage,
+    Usage, action_from, action_name, backend, certified_device, charge_append, charge_bytes,
+    check_listed, check_stream_bytes, check_unique_op_ids, count_from_db, device_list_change,
     device_list_entry_bytes, digests_from_db, digests_to_db, fixed, from_db, invitation_bytes,
-    key_update_bytes, kind_from, manifest_bytes, manifest_for_cut, new_bytes, plan_append,
-    plan_bundle_put, recharge_bytes, resumed_device_list, resumed_roster, roster_change,
-    roster_entry_bytes, roster_epoch, standing_from, state_name, stored_bundle,
-    stored_device_list_entry, stored_invitation, stored_key_update, stored_roster_entry,
-    time_to_db, to_db,
+    key_update_bytes, kind_from, manifest_bytes, manifest_for_cut, manifest_matching, new_bytes,
+    plan_append, plan_bundle_put, plan_manifest_put, recharge_bytes, resumed_device_list,
+    resumed_roster, roster_change, roster_entry_bytes, roster_epoch, signed_by, standing_from,
+    state_name, stored_bundle, stored_device_list_entry, stored_invitation, stored_key_update,
+    stored_roster_entry, time_to_db, to_db,
 };
 
 /// Applied in order, by `PRAGMA user_version`, and never edited once released.
@@ -234,6 +234,30 @@ CREATE TABLE device_list_devices (
     state TEXT NOT NULL CHECK (state IN ('live', 'retired', 'removed')),
     PRIMARY KEY (account_id, device_id)
 );
+"#,
+    // Device manifests and device cut manifests, their digests stored one
+    // after another; and the envelopes of a device in an account's streams,
+    // which a removal's check reads.
+    r#"
+CREATE TABLE device_manifests (
+    account_id BLOB NOT NULL REFERENCES accounts,
+    device_id BLOB NOT NULL,
+    manifest_hash BLOB NOT NULL,
+    digests BLOB NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (account_id, device_id)
+);
+CREATE TABLE device_cut_manifests (
+    owner_id BLOB NOT NULL REFERENCES accounts,
+    stream_id BLOB NOT NULL,
+    account_id BLOB NOT NULL,
+    device_id BLOB NOT NULL,
+    manifest_hash BLOB NOT NULL,
+    digests BLOB NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (owner_id, stream_id, account_id, device_id)
+);
+CREATE INDEX entries_device ON entries (account_id, device);
 "#,
 ];
 
@@ -914,6 +938,11 @@ impl Storage for SqliteStorage {
                         return Err(StorageError::HeadChanged);
                     }
                 }
+                if let Some(checked) = charge.device_list_head
+                    && device_list_head(&transaction, &account)? != to_db(checked)
+                {
+                    return Err(StorageError::DeviceListChanged);
+                }
                 check_stream_bytes(count_from_db(stream_bytes), added_bytes, charge.max_stream_bytes)?;
                 let owner = usage_from(&transaction, &account)?;
                 let pusher = if charge.pusher == account {
@@ -1430,8 +1459,12 @@ impl Storage for SqliteStorage {
             if head == 0 && count_from_db(rosters) >= u64::from(limits.max_rosters) {
                 return Err(StorageError::QuotaExceeded);
             }
-            if let RosterChange::Cut(cut) = &change {
-                check_cut(&transaction, &owner, &stream, cut)?;
+            match &change {
+                RosterChange::Cut(cut) => check_cut(&transaction, &owner, &stream, cut)?,
+                RosterChange::DeviceCut(cut) => {
+                    check_device_cut(&transaction, &owner, &stream, cut)?;
+                }
+                RosterChange::Added(_) | RosterChange::Removed(_) => {}
             }
             // The invitation and key updates that the owner left a removed
             // account for the project, deleted below.
@@ -1555,12 +1588,7 @@ impl Storage for SqliteStorage {
                             .map_err(backend)?;
                     }
                 }
-                RosterChange::Cut(_) => {}
-                // Refused before storage, until the relay enforces device
-                // removal; the transaction is dropped, so nothing is stored.
-                RosterChange::DeviceCut(_) => {
-                    return Err(backend("the relay does not store device cuts yet"));
-                }
+                RosterChange::Cut(_) | RosterChange::DeviceCut(_) => {}
             }
             transaction.commit().map_err(backend)?;
             Ok(entry)
@@ -1709,39 +1737,29 @@ impl Storage for SqliteStorage {
         owner: &SyncAccountId,
         stream: &StreamId,
         device: &DeviceId,
-    ) -> Result<Vec<(SyncAccountId, Device)>, StorageError> {
+    ) -> Result<Vec<(SyncAccountId, DeviceKey)>, StorageError> {
         let (owner, stream, device) = (*owner, *stream, *device);
         self.run(move |connection| {
             let mut statement = connection
-                .prepare(
-                    "SELECT d.account_id, d.device_key, d.certificate
+                .prepare(&format!(
+                    "SELECT d.account_id, d.device_key
                      FROM roster_members m JOIN devices d
                         ON d.account_id = m.account_id AND d.device_id = ?3
-                     WHERE m.owner_id = ?1 AND m.stream_id = ?2 AND length(d.certificate) > 0
-                     ORDER BY m.idx",
-                )
+                     WHERE m.owner_id = ?1 AND m.stream_id = ?2 AND {SIGNS}
+                     ORDER BY m.idx"
+                ))
                 .map_err(backend)?;
             statement
                 .query_map(
                     params![owner.as_bytes(), stream.as_bytes(), device.as_bytes()],
-                    |row| {
-                        Ok((
-                            row.get::<_, Vec<u8>>(0)?,
-                            row.get::<_, Vec<u8>>(1)?,
-                            row.get::<_, Vec<u8>>(2)?,
-                        ))
-                    },
+                    |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
                 )
                 .map_err(backend)?
                 .map(|row| {
-                    let (account, key, certificate) = row.map_err(backend)?;
+                    let (account, key) = row.map_err(backend)?;
                     Ok((
                         SyncAccountId::from_bytes(fixed(account)?),
-                        Device {
-                            device_id: device,
-                            device_key: DeviceKey::from_bytes(fixed(key)?),
-                            certificate: Certificate::from_bytes(fixed(certificate)?),
-                        },
+                        DeviceKey::from_bytes(fixed(key)?),
                     ))
                 })
                 .collect()
@@ -1903,6 +1921,206 @@ impl Storage for SqliteStorage {
         let (owner, stream) = (*owner, *stream);
         self.run(move |connection| {
             manifest_from(connection, &owner, &stream, epoch)?
+                .map(|(_, digests)| digests_from_db(&digests))
+                .transpose()
+        })
+        .await
+    }
+
+    async fn put_device_manifest(
+        &self,
+        manifest: &DeviceManifest,
+        hash: ManifestHash,
+        quota: Quota,
+    ) -> Result<(), StorageError> {
+        let manifest = manifest.clone();
+        self.run(move |connection| {
+            // The write lock orders puts with the list append that removes.
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let (account, device) = (manifest.account, manifest.device);
+            let usage = usage_from(&transaction, &account)?;
+            let removal = device_list_from(&transaction, &account)?
+                .and_then(|list| list.device(device).and_then(|listed| listed.removed))
+                .map(|removal| (removal.count, removal.manifest_hash));
+            let where_device = "account_id = ?1 AND device_id = ?2";
+            let key = params![account.as_bytes(), device.as_bytes()];
+            let stored = stored_count(&transaction, "device_manifests", where_device, key)?;
+            let count = manifest.digests.len() as u64;
+            let ManifestPut::Store { released } =
+                plan_manifest_put(removal, stored.as_ref(), count, &hash)?
+            else {
+                return Ok(());
+            };
+            let stored_bytes = recharge_bytes(usage.bytes, released, manifest_bytes(count), quota)?;
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = ?2 WHERE account_id = ?1",
+                    params![account.as_bytes(), time_to_db(stored_bytes)],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "INSERT INTO device_manifests (account_id, device_id, manifest_hash, digests)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (account_id, device_id) DO UPDATE SET
+                        manifest_hash = excluded.manifest_hash,
+                        digests = excluded.digests,
+                        created_at = unixepoch()",
+                    params![
+                        account.as_bytes(),
+                        device.as_bytes(),
+                        hash.as_bytes(),
+                        digests_to_db(&manifest.digests),
+                    ],
+                )
+                .map_err(backend)?;
+            transaction.commit().map_err(backend)
+        })
+        .await
+    }
+
+    async fn device_manifest_page(
+        &self,
+        account: &SyncAccountId,
+        device: &DeviceId,
+        after: u64,
+        limit: u32,
+    ) -> Result<Option<(u64, Vec<EnvelopeDigest>)>, StorageError> {
+        let (account, device) = (*account, *device);
+        self.run(move |connection| {
+            digest_page(
+                connection,
+                "device_manifests",
+                "account_id = ?1 AND device_id = ?2",
+                vec![account.as_bytes().to_vec(), device.as_bytes().to_vec()],
+                after,
+                limit,
+            )
+        })
+        .await
+    }
+
+    async fn device_manifest_digests(
+        &self,
+        account: &SyncAccountId,
+        device: &DeviceId,
+    ) -> Result<Option<Vec<EnvelopeDigest>>, StorageError> {
+        let (account, device) = (*account, *device);
+        self.run(move |connection| {
+            device_manifest_from(connection, &account, &device)?
+                .map(|(_, digests)| digests_from_db(&digests))
+                .transpose()
+        })
+        .await
+    }
+
+    async fn put_device_cut_manifest(
+        &self,
+        manifest: &DeviceCutManifest,
+        hash: ManifestHash,
+        quota: Quota,
+    ) -> Result<(), StorageError> {
+        let manifest = manifest.clone();
+        self.run(move |connection| {
+            // The write lock orders puts with the roster append that cuts.
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let (owner, stream) = (manifest.owner, manifest.stream);
+            let (account, device) = (manifest.account, manifest.device);
+            let roster =
+                roster_from(&transaction, &owner, &stream)?.ok_or(StorageError::NotFound)?;
+            let cut = roster
+                .device_cut(&account, device)
+                .map(|cut| (cut.count, cut.manifest_hash));
+            let where_device =
+                "owner_id = ?1 AND stream_id = ?2 AND account_id = ?3 AND device_id = ?4";
+            let key = params![
+                owner.as_bytes(),
+                stream.as_bytes(),
+                account.as_bytes(),
+                device.as_bytes()
+            ];
+            let stored = stored_count(&transaction, "device_cut_manifests", where_device, key)?;
+            let count = manifest.digests.len() as u64;
+            let ManifestPut::Store { released } =
+                plan_manifest_put(cut, stored.as_ref(), count, &hash)?
+            else {
+                return Ok(());
+            };
+            let stored_bytes = usage_from(&transaction, &owner)?.bytes;
+            let stored_bytes =
+                recharge_bytes(stored_bytes, released, manifest_bytes(count), quota)?;
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = ?2 WHERE account_id = ?1",
+                    params![owner.as_bytes(), time_to_db(stored_bytes)],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "INSERT INTO device_cut_manifests
+                        (owner_id, stream_id, account_id, device_id, manifest_hash, digests)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT (owner_id, stream_id, account_id, device_id) DO UPDATE SET
+                        manifest_hash = excluded.manifest_hash,
+                        digests = excluded.digests,
+                        created_at = unixepoch()",
+                    params![
+                        owner.as_bytes(),
+                        stream.as_bytes(),
+                        account.as_bytes(),
+                        device.as_bytes(),
+                        hash.as_bytes(),
+                        digests_to_db(&manifest.digests),
+                    ],
+                )
+                .map_err(backend)?;
+            transaction.commit().map_err(backend)
+        })
+        .await
+    }
+
+    async fn device_cut_page(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        account: &SyncAccountId,
+        device: &DeviceId,
+        after: u64,
+        limit: u32,
+    ) -> Result<Option<(u64, Vec<EnvelopeDigest>)>, StorageError> {
+        let key = vec![
+            owner.as_bytes().to_vec(),
+            stream.as_bytes().to_vec(),
+            account.as_bytes().to_vec(),
+            device.as_bytes().to_vec(),
+        ];
+        self.run(move |connection| {
+            digest_page(
+                connection,
+                "device_cut_manifests",
+                "owner_id = ?1 AND stream_id = ?2 AND account_id = ?3 AND device_id = ?4",
+                key,
+                after,
+                limit,
+            )
+        })
+        .await
+    }
+
+    async fn device_cut_digests(
+        &self,
+        owner: &SyncAccountId,
+        stream: &StreamId,
+        account: &SyncAccountId,
+        device: &DeviceId,
+    ) -> Result<Option<Vec<EnvelopeDigest>>, StorageError> {
+        let (owner, stream, account, device) = (*owner, *stream, *account, *device);
+        self.run(move |connection| {
+            device_cut_manifest_from(connection, &owner, &stream, &account, &device)?
                 .map(|(_, digests)| digests_from_db(&digests))
                 .transpose()
         })
@@ -2567,18 +2785,199 @@ fn enroll_listed_device(
     Ok(())
 }
 
-/// The check that a device's removal has its device manifest stored, listing
-/// every envelope the device signed in the account's streams. Device
-/// manifests are not stored yet (TRK-308), so there is none, and the removal
-/// is refused as the specification refuses one whose manifest is missing.
+/// Whether the device row `d` signs for its account: one that the account's
+/// device list has added, whatever its state; for an account with no list,
+/// one with a certificate (docs/sync-wire-protocol.md, "Push checks").
+const SIGNS: &str =
+    "CASE WHEN EXISTS (SELECT 1 FROM device_lists l WHERE l.account_id = d.account_id)
+    THEN EXISTS (SELECT 1 FROM device_list_devices x
+        WHERE x.account_id = d.account_id AND x.device_id = d.device_id)
+    ELSE length(d.certificate) > 0 END";
+
+/// The head of `account`'s device list, or 0 if it has none.
+fn device_list_head(connection: &Connection, account: &SyncAccountId) -> Result<i64, StorageError> {
+    Ok(connection
+        .query_row(
+            "SELECT head FROM device_lists WHERE account_id = ?1",
+            [account.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(backend)?
+        .unwrap_or(0))
+}
+
+/// The hash and the number of digests of the manifest in `table` that
+/// `condition` selects.
+fn stored_count(
+    connection: &Connection,
+    table: &str,
+    condition: &str,
+    parameters: impl rusqlite::Params,
+) -> Result<Option<(Vec<u8>, i64)>, StorageError> {
+    connection
+        .query_row(
+            &format!("SELECT manifest_hash, length(digests) / 32 FROM {table} WHERE {condition}"),
+            parameters,
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(backend)
+}
+
+/// The number of digests of the manifest in `table` that `condition`
+/// selects with `key`, and up to `limit` of them after the first `after`.
+fn digest_page(
+    connection: &Connection,
+    table: &str,
+    condition: &str,
+    key: Vec<Vec<u8>>,
+    after: u64,
+    limit: u32,
+) -> Result<Option<(u64, Vec<EnvelopeDigest>)>, StorageError> {
+    let (start, length) = (key.len() + 1, key.len() + 2);
+    let mut parameters: Vec<rusqlite::types::Value> =
+        key.into_iter().map(rusqlite::types::Value::Blob).collect();
+    // Past the end, substr returns nothing.
+    parameters.push(time_to_db(after.saturating_mul(32).saturating_add(1)).into());
+    parameters.push((i64::from(limit) * 32).into());
+    let row: Option<(i64, Vec<u8>)> = connection
+        .query_row(
+            &format!(
+                "SELECT length(digests) / 32, substr(digests, ?{start}, ?{length}) FROM {table}
+                 WHERE {condition}"
+            ),
+            rusqlite::params_from_iter(parameters),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(backend)?;
+    row.map(|(count, digests)| Ok((count_from_db(count), digests_from_db(&digests)?)))
+        .transpose()
+}
+
+fn device_manifest_from(
+    connection: &Connection,
+    account: &SyncAccountId,
+    device: &DeviceId,
+) -> Result<Option<StoredManifest>, StorageError> {
+    connection
+        .query_row(
+            "SELECT manifest_hash, digests FROM device_manifests
+             WHERE account_id = ?1 AND device_id = ?2",
+            params![account.as_bytes(), device.as_bytes()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(backend)
+}
+
+fn device_cut_manifest_from(
+    connection: &Connection,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+    account: &SyncAccountId,
+    device: &DeviceId,
+) -> Result<Option<StoredManifest>, StorageError> {
+    connection
+        .query_row(
+            "SELECT manifest_hash, digests FROM device_cut_manifests
+             WHERE owner_id = ?1 AND stream_id = ?2 AND account_id = ?3 AND device_id = ?4",
+            params![
+                owner.as_bytes(),
+                stream.as_bytes(),
+                account.as_bytes(),
+                device.as_bytes()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(backend)
+}
+
+/// Refuses a device's removal unless its stored device manifest has the
+/// removal's count and hash and lists every envelope whose `device` is that
+/// device in every stream the account owns.
 fn check_device_manifest(
-    _connection: &Connection,
-    _account: &SyncAccountId,
-    _device: &DeviceId,
-    _count: u64,
-    _hash: &ManifestHash,
+    connection: &Connection,
+    account: &SyncAccountId,
+    device: &DeviceId,
+    count: u64,
+    hash: &ManifestHash,
 ) -> Result<(), StorageError> {
-    Err(StorageError::HeadChanged)
+    let digests = manifest_matching(
+        device_manifest_from(connection, account, device)?,
+        count,
+        hash,
+    )?;
+    let mut statement = connection
+        .prepare(
+            "SELECT seq, op_id, v, key_epoch, device, ciphertext, sig, stream_id FROM entries
+             WHERE account_id = ?1 AND device = ?2",
+        )
+        .map_err(backend)?;
+    let rows = statement
+        .query_map(params![account.as_bytes(), device.as_bytes()], |row| {
+            let stream = row.get::<_, Vec<u8>>(7)?;
+            Ok(fixed(stream).and_then(|stream| entry_from(row, StreamId::from_bytes(stream))))
+        })
+        .map_err(backend)?;
+    for row in rows {
+        check_listed(&digests, *account, &row.map_err(backend)??.envelope)?;
+    }
+    Ok(())
+}
+
+/// Refuses a device cut unless its stored device cut manifest has the cut's
+/// count and hash and lists every envelope in the stream that the cut's
+/// device signed, with the key that its account gives it.
+fn check_device_cut(
+    connection: &Connection,
+    owner: &SyncAccountId,
+    stream: &StreamId,
+    cut: &RosterDeviceCut,
+) -> Result<(), StorageError> {
+    let (account, device) = (cut.account_id, cut.device_id);
+    let digests = manifest_matching(
+        device_cut_manifest_from(connection, owner, stream, &account, &device)?,
+        cut.count,
+        &cut.manifest_hash,
+    )?;
+    let key: Option<Vec<u8>> = connection
+        .query_row(
+            &format!(
+                "SELECT d.device_key FROM devices d
+                 WHERE d.account_id = ?1 AND d.device_id = ?2 AND {SIGNS}"
+            ),
+            params![account.as_bytes(), device.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(backend)?;
+    // With no key, no envelope is the device's signature.
+    let Some(key) = key else {
+        return Ok(());
+    };
+    let key = DeviceKey::from_bytes(fixed(key)?);
+    let mut statement = connection
+        .prepare(
+            "SELECT seq, op_id, v, key_epoch, device, ciphertext, sig FROM entries
+             WHERE account_id = ?1 AND stream_id = ?2 AND device = ?3",
+        )
+        .map_err(backend)?;
+    let rows = statement
+        .query_map(
+            params![owner.as_bytes(), stream.as_bytes(), device.as_bytes()],
+            |row| Ok(entry_from(row, *stream)),
+        )
+        .map_err(backend)?;
+    for row in rows {
+        let envelope = row.map_err(backend)??.envelope;
+        if signed_by(*owner, &envelope, &key) {
+            check_listed(&digests, *owner, &envelope)?;
+        }
+    }
+    Ok(())
 }
 
 fn key_bundle_from(

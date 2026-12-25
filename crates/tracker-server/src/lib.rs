@@ -113,6 +113,18 @@ pub fn router<S: Storage + Clone + 'static>(storage: S, config: Config) -> Route
                 .post(api::account_device_list_push::<S>)
                 .layer(DefaultBodyLimit::max(api::MAX_DEVICE_LIST_PUSH_BYTES)),
         )
+        .route(
+            "/v1/device-list/manifests/{device}",
+            get(api::device_manifest_page::<S>)
+                .put(api::put_device_manifest::<S>)
+                .layer(DefaultBodyLimit::max(manifest_limit)),
+        )
+        .route(
+            "/v1/accounts/{account}/streams/{stream}/device-cuts/{member}/{device}",
+            get(api::device_cut_page::<S>)
+                .put(api::put_device_cut_manifest::<S>)
+                .layer(DefaultBodyLimit::max(manifest_limit)),
+        )
         .fallback(not_found)
         // Room for a full batch as base64 JSON.
         .layer(DefaultBodyLimit::max(body_limit))

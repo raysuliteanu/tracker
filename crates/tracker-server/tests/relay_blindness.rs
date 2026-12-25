@@ -1,10 +1,12 @@
 //! AC-27 on the relay side, with sharing: after a scenario with three
 //! accounts, key bundles, a roster, an invitation in the mailbox, pushes by
 //! the owner and the member, a device registration, and the removal of a
-//! second member with its key update, cut and manifest, every table holds no
-//! seeded plaintext and no secret identifier, and its columns are those the
-//! relay is meant to see (docs/sync-wire-protocol.md, "Sharing" and "Removing
-//! a member"; docs/sync-encryption.md, "What the relay sees").
+//! second member with its key update, cut and manifest, and the removal of
+//! the owner's named second device with its device manifest and device cut,
+//! every table holds no seeded plaintext, no device name and no secret
+//! identifier, and its columns are those the relay is meant to see
+//! (docs/sync-wire-protocol.md, "Sharing", "Removing a member" and "Removing
+//! a device"; docs/sync-encryption.md, "What the relay sees").
 //!
 //! The ciphertext is sealed by the test with the real keys and formats, and
 //! the seeded strings sit inside it. On Postgres, set
@@ -27,27 +29,52 @@ use support::client::{
     Client, ORIGIN, call, cut_of, post_invitation, post_key_update, post_roster, put_manifest,
 };
 use tracker_crypto::{
-    EntropyError, EpochKeys, InvitationContent, InvitationHeader, KemAlgorithm, KemSeed, KeyEpoch,
-    KeyUpdateContent, KeyUpdateHeader, KeyringKey, KeyringRecord, ProjectKey, ProjectOpIdKey,
-    SecureRandom,
+    DeviceNameRecord, EntropyError, EpochKeys, InvitationContent, InvitationHeader, KemAlgorithm,
+    KemSeed, KeyEpoch, KeyUpdateContent, KeyUpdateHeader, KeyringKey, KeyringRecord, ProjectKey,
+    ProjectOpIdKey, SecureRandom,
 };
 use tracker_proto::{
-    BundleKey, BundleKeys, Ciphertext, DeviceId, Envelope, EnvelopeHeader, EnvelopeSignature,
-    Invitation, InvitationId, InvitationSignature, KemAlg, KemCiphertext, KemKeyHash, KeyUpdate,
-    KeyUpdateId, KeyUpdateSignature, RosterEntry, RosterHash, RosterRecord, StreamId,
-    SyncAccountId, WireOpId,
+    BundleKey, BundleKeys, Ciphertext, DeviceCutManifest, DeviceId, DeviceListEntry,
+    DeviceListHash, DeviceListRecord, DeviceListSignature, DeviceManifest, Envelope,
+    EnvelopeHeader, EnvelopeSignature, Invitation, InvitationId, InvitationSignature, KemAlg,
+    KemCiphertext, KemKeyHash, KeyUpdate, KeyUpdateId, KeyUpdateSignature, RosterEntry, RosterHash,
+    RosterRecord, StreamId, SyncAccountId, WireOpId,
 };
 use tracker_server::{Config, PostgresStorage, SqliteStorage, Storage, router};
 
 /// The plaintext the people type, which the relay must never hold.
-const SEEDS: [&str; 6] = [
+const SEEDS: [&str; 7] = [
     "Zanzibar project",
     "Quixotic task title",
     "Xylophone notes",
     "flamingo-label",
     "Ophelia Owner",
     "Mortimer Member",
+    // A device name, which only the keyring holds.
+    "Gertrude's phone",
 ];
+
+/// The entry of `account`'s device list after `entries` that holds
+/// `record`, signed by the account key.
+fn list_entry(
+    account: &Client,
+    entries: &[DeviceListEntry],
+    record: &DeviceListRecord,
+) -> DeviceListEntry {
+    let mut entry = DeviceListEntry {
+        v: 1,
+        account: account.account_id(),
+        index: tracker_proto::Sequence::new(entries.len() as u64 + 1).expect("index"),
+        prev: entries.last().map_or(DeviceListHash::ZERO, |last| {
+            last.chain_hash().expect("version 1")
+        }),
+        record: record.encode(),
+        sig: DeviceListSignature::from_bytes([0; 64]),
+    };
+    let frame = entry.signature_frame().expect("version 1");
+    entry.sig = DeviceListSignature::from_bytes(account.account.sign(&frame).to_bytes());
+    entry
+}
 
 /// A deterministic source, for tests only: SHA-256 of a counter.
 struct TestRandom(u64);
@@ -428,6 +455,141 @@ async fn scenario<S: Storage + Clone + 'static>(storage: S) -> Secrets {
     .await)
     .await;
 
+    // A second device of the owner's, named in the keyring, writes in the
+    // project, and is removed: the owner's device list, the device manifest,
+    // the removal, and the device cut in the roster with its manifest.
+    let phone = Client::new(1, 12);
+    ok(phone.join(&app).await).await;
+    let phones = phone.session(&app).await;
+    let mut list: Vec<DeviceListEntry> = Vec::new();
+    for record in [
+        DeviceListRecord::Add {
+            device_id: DeviceId::from_bytes(owner.device_id),
+            device_key: owner.device_key(),
+            time: 1,
+        },
+        DeviceListRecord::Add {
+            device_id: DeviceId::from_bytes(phone.device_id),
+            device_key: phone.device_key(),
+            time: 2,
+        },
+    ] {
+        let entry = list_entry(&owner, &list, &record);
+        let body = json!({ "entry": entry, "if_head": list.len().to_string() });
+        ok(call(&app, "POST", "/v1/device-list", Some(body), Some(&owners)).await).await;
+        list.push(entry);
+    }
+    let name = DeviceNameRecord::new(phone.device_id, SEEDS[6].to_owned()).expect("name");
+    let named = sealed(
+        &phone,
+        owner_id,
+        keyring,
+        WireOpId::from_bytes(tracker_crypto::random_bytes(random).expect("random")),
+        0,
+        keyring_key
+            .seal(b"keyring", &name.encode(), random)
+            .expect("seal"),
+    );
+    push(
+        &app,
+        &phones,
+        &format!("/v1/streams/{keyring}/ops"),
+        std::slice::from_ref(&named),
+        Some("3"),
+    )
+    .await;
+    let phone_local: [u8; 16] = tracker_crypto::random_bytes(random).expect("random");
+    let phone_op = sealed(
+        &phone,
+        owner_id,
+        stream,
+        op_id(&op_id_key, phone_local),
+        3,
+        seal(
+            3,
+            op("task.edit", task_id, json!({ "notes": SEEDS[2] })),
+            random,
+        ),
+    );
+    push(
+        &app,
+        &phones,
+        &format!("/v1/streams/{stream}/ops"),
+        std::slice::from_ref(&phone_op),
+        None,
+    )
+    .await;
+    let mut phone_digests = vec![
+        named.digest(owner_id).expect("version 1"),
+        phone_op.digest(owner_id).expect("version 1"),
+    ];
+    phone_digests.sort();
+    let device_manifest = DeviceManifest {
+        v: 1,
+        account: owner_id,
+        device: DeviceId::from_bytes(phone.device_id),
+        digests: phone_digests,
+    };
+    let manifest_uri = format!(
+        "/v1/device-list/manifests/{}",
+        DeviceId::from_bytes(phone.device_id)
+    );
+    ok(call(
+        &app,
+        "PUT",
+        &manifest_uri,
+        Some(json!(device_manifest)),
+        Some(&owners),
+    )
+    .await)
+    .await;
+    let removal = list_entry(
+        &owner,
+        &list,
+        &DeviceListRecord::Remove {
+            device_id: device_manifest.device,
+            time: 3,
+            count: 2,
+            manifest_hash: device_manifest.hash().expect("version 1"),
+        },
+    );
+    let body = json!({ "entry": removal, "if_head": "2" });
+    ok(call(&app, "POST", "/v1/device-list", Some(body), Some(&owners)).await).await;
+    let device_cut_manifest = DeviceCutManifest {
+        v: 1,
+        owner: owner_id,
+        stream,
+        account: owner_id,
+        device: device_manifest.device,
+        digests: vec![phone_op.digest(owner_id).expect("version 1")],
+    };
+    let device_cut_uri = format!("{shared}/device-cuts/{owner_id}/{}", device_manifest.device);
+    ok(call(
+        &app,
+        "PUT",
+        &device_cut_uri,
+        Some(json!(device_cut_manifest)),
+        Some(&owners),
+    )
+    .await)
+    .await;
+    append(&RosterRecord::DeviceCut {
+        account_id: owner_id,
+        device_id: device_manifest.device,
+        count: 1,
+        manifest_hash: device_cut_manifest.hash().expect("version 1"),
+    })
+    .await;
+    ok(call(
+        &app,
+        "GET",
+        &format!("{device_cut_uri}?after=0"),
+        None,
+        Some(&members),
+    )
+    .await)
+    .await;
+
     let mut bytes: Vec<(&'static str, Vec<u8>)> = vec![
         ("project ID", project_id.to_vec()),
         ("task ID", task_id.to_vec()),
@@ -449,6 +611,11 @@ async fn scenario<S: Storage + Clone + 'static>(storage: S) -> Secrets {
             "removed member's device seed",
             removed.device.to_bytes().to_vec(),
         ),
+        (
+            "owner's removed device seed",
+            phone.device.to_bytes().to_vec(),
+        ),
+        ("removed device's local op ID", phone_local.to_vec()),
     ];
     for key in &content_keys {
         bytes.push(("content key", key.to_vec()));
@@ -465,6 +632,7 @@ async fn scenario<S: Storage + Clone + 'static>(storage: S) -> Secrets {
             ("owner's session token", owners),
             ("member's session token", members),
             ("removed member's session token", removeds),
+            ("removed device's session token", phones),
         ],
     }
 }
@@ -501,6 +669,30 @@ const SCHEMA: &[(&str, &[&str])] = &[
             "device_id",
             "device_key",
             "expires_at",
+        ],
+    ),
+    // Device manifests and device cut manifests: digests of envelopes the
+    // relay holds, and their hash.
+    (
+        "device_cut_manifests",
+        &[
+            "account_id",
+            "created_at",
+            "device_id",
+            "digests",
+            "manifest_hash",
+            "owner_id",
+            "stream_id",
+        ],
+    ),
+    (
+        "device_manifests",
+        &[
+            "account_id",
+            "created_at",
+            "device_id",
+            "digests",
+            "manifest_hash",
         ],
     ),
     // Device lists: signed records of device IDs and keys, and the state
