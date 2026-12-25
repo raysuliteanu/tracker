@@ -112,6 +112,8 @@ impl Settings {
         // The binary serves every sharing route and enforces removal.
         config.sharing = true;
         config.removal = true;
+        // Not `device_list` yet: until the relay stores device manifests and
+        // checks pushes against them (TRK-308), it refuses every removal.
         config.invite_required = match var("TRACKER_SERVER_INVITE_REQUIRED").as_deref() {
             None | Some("0") => false,
             Some("1") => true,

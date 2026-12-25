@@ -22,9 +22,11 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use tracker_proto::{
     Account, AccountKey, Action, AuthProof, Challenge, ChallengeRequest, ChallengeResponse,
-    CreateAccount, CutManifest, CutPage, Device, DeviceId, DeviceKey, DeviceList, DeviceRecord,
-    EnvelopeDigest, ErrorCode, Info, InvalidRosterEntry, InvalidRosterRecord, Invitation,
-    InvitationId, JoinDevice, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdates, Mailbox,
+    CreateAccount, CutManifest, CutPage, Device, DeviceId, DeviceKey, DeviceList, DeviceListChain,
+    DeviceListEntry, DeviceListKey, DeviceListPull, DeviceListPush, DeviceListRecord,
+    DeviceListSignature, DeviceListSigners, DeviceRecord, DeviceState, EnvelopeDigest, ErrorCode,
+    Info, InvalidDeviceListEntry, InvalidDeviceListRecord, InvalidRosterEntry, InvalidRosterRecord,
+    Invitation, InvitationId, JoinDevice, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdates, Mailbox,
     MembershipRange, Origin, Pull, Push, PushResult, RosterChain, RosterChange, RosterEntry,
     RosterPull, RosterPush, RosterRecord, RosterSignature, RosterSigners, Sequence, Session,
     SessionRequest, SessionToken, StreamId, StreamList, SyncAccountId, VERSION, WireOpId,
@@ -34,8 +36,8 @@ use tracker_proto::{
 use crate::{
     limits::{RateLimits, SharingLimits},
     storage::{
-        ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, MailboxQuota, NewAccount,
-        NewSession, Quota, RosterQuota, Storage, StorageError,
+        ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, ListStanding, MailboxQuota,
+        NewAccount, NewSession, Quota, RosterQuota, Storage, StorageError,
     },
 };
 
@@ -61,6 +63,9 @@ pub(crate) const MAX_INVITATION_BYTES: usize = 16 * 1024;
 /// an X-Wing encapsulation is about 2 KiB; a key encapsulation of another
 /// `alg` may take up to 5.5 KiB.
 pub(crate) const MAX_KEY_UPDATE_BYTES: usize = 8 * 1024;
+/// The largest `DeviceListPush` body read, checked before parsing. A valid
+/// one, with a record of the most bytes, is under 700 bytes.
+pub(crate) const MAX_DEVICE_LIST_PUSH_BYTES: usize = 2 * 1024;
 /// The digests of a manifest returned in one page, at most and by default.
 const MAX_CUT_PAGE: u32 = 16 * 1024;
 
@@ -100,6 +105,12 @@ pub struct Config {
     /// removal of members. The relay enforces it either way; `Config::new`
     /// leaves it off, so that a test can embed a relay from before removal.
     pub removal: bool,
+    /// Whether `Info` reports that the relay keeps device lists, so that a
+    /// device can be removed. The relay serves the device list routes, and
+    /// refuses devices as an account's list says, either way; `Config::new`
+    /// leaves it off, so that a test can embed a relay from before device
+    /// lists.
+    pub device_list: bool,
     /// How much personal metadata the logs keep.
     pub log_detail: crate::LogDetail,
     /// Proxies whose `X-Forwarded-For` header names the client. Trust no
@@ -128,6 +139,7 @@ impl Config {
             sharing_limits: SharingLimits::default(),
             sharing: false,
             removal: false,
+            device_list: false,
             trusted_proxies: Vec::new(),
         }
     }
@@ -430,11 +442,13 @@ pub(crate) async fn create_session<S: Storage>(
     let now = now()?;
     let request =
         verified_request(&state, body.challenge, Action::Session, &body.proof, now).await?;
+    // A device that a device list enrolled has no certificate, and is still
+    // issued a session.
     let enrolled = state
         .storage
-        .device(&request.account_id, &request.device_id)
+        .device_key(&request.account_id, &request.device_id)
         .await?;
-    if enrolled.is_none_or(|device| device.device_key != request.device_key) {
+    if enrolled != Some(request.device_key) {
         crate::logging::record_reason("device is not enrolled, or its key changed");
         return Err(invalid_proof());
     }
@@ -460,8 +474,68 @@ pub(crate) async fn create_session<S: Storage>(
     }))
 }
 
-/// The account and device of the request's bearer token.
+/// Which devices of an account that has a device list a route serves
+/// (docs/sync-wire-protocol.md, "What the relay refuses a device"). For an
+/// account with no list, every route serves every enrolled device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Serves {
+    /// Live devices only: every route but the two below.
+    Live,
+    /// Every device that the list has not removed or retired, so that one
+    /// it does not hold can append its own entry: `POST /v1/device-list`.
+    Unretired,
+    /// Every enrolled device, so that a removed one can verify its removal
+    /// and one that joined can find the head: `GET /v1/device-list`.
+    Enrolled,
+}
+
+/// The refusal of a device that stands where it does on its account's list,
+/// on a route that serves `serves`; `None` if the route serves it.
+fn refusal(standing: ListStanding, serves: Serves) -> Option<(ErrorCode, &'static str)> {
+    let removed = (
+        ErrorCode::DeviceRemoved,
+        "the account's device list removed or retired the bearer's device",
+    );
+    let not_listed = (
+        ErrorCode::DeviceNotListed,
+        "the account's device list does not hold the bearer's device",
+    );
+    match (standing, serves) {
+        (ListStanding::NoList | ListStanding::Listed(DeviceState::Live), _)
+        | (_, Serves::Enrolled)
+        | (ListStanding::NotListed, Serves::Unretired) => None,
+        (ListStanding::Listed(DeviceState::Retired | DeviceState::Removed), _) => Some(removed),
+        (ListStanding::NotListed, Serves::Live) => Some(not_listed),
+    }
+}
+
+/// The account and device of the request's bearer token, for a route that
+/// serves only live devices of an account that has a device list.
 async fn authenticate<S: Storage>(
+    state: &AppState<S>,
+    headers: &HeaderMap,
+) -> Result<(SyncAccountId, DeviceId), ApiError> {
+    authenticate_for(state, headers, Serves::Live).await
+}
+
+/// The account and device of the request's bearer token, if the route
+/// serves the device.
+async fn authenticate_for<S: Storage>(
+    state: &AppState<S>,
+    headers: &HeaderMap,
+    serves: Serves,
+) -> Result<(SyncAccountId, DeviceId), ApiError> {
+    let (account, device) = bearer(state, headers).await?;
+    let standing = state.storage.device_standing(&account, &device).await?;
+    if let Some((code, reason)) = refusal(standing, serves) {
+        crate::logging::record_reason(reason);
+        return Err(ApiError(StatusCode::FORBIDDEN, code, None));
+    }
+    Ok((account, device))
+}
+
+/// The account and device of the request's bearer token.
+async fn bearer<S: Storage>(
     state: &AppState<S>,
     headers: &HeaderMap,
 ) -> Result<(SyncAccountId, DeviceId), ApiError> {
@@ -574,8 +648,10 @@ pub(crate) async fn info<S: Storage>(State(state): State<AppState<S>>) -> Json<I
         max_batch_bytes: config.max_batch_bytes,
         sharing: config.sharing,
         removal,
-        max_cut_digests: removal.then_some(config.sharing_limits.max_cut_digests),
-        device_list: false,
+        // The limit of a device manifest too.
+        max_cut_digests: (removal || config.device_list)
+            .then_some(config.sharing_limits.max_cut_digests),
+        device_list: config.device_list,
     })
 }
 
@@ -836,7 +912,7 @@ async fn push_own<S: Storage>(
     }
     let signer = state
         .storage
-        .device(&account, &device)
+        .device_key(&account, &device)
         .await?
         .ok_or_else(invalid_token)?;
     for (index, envelope) in push.envelopes.iter().enumerate() {
@@ -848,7 +924,7 @@ async fn push_own<S: Storage>(
             .header(account)
             .map_err(|_| invalid_envelope().at(index))?;
         verify(
-            signer.device_key.as_bytes(),
+            signer.as_bytes(),
             &header.signature_frame(&envelope.ciphertext),
             envelope.sig.as_bytes(),
             "envelope signature does not verify for its device",
@@ -1088,7 +1164,7 @@ pub(crate) async fn put_key_bundle<S: Storage>(
         .ok_or_else(invalid_token)?;
     let enrolled = state
         .storage
-        .device(&account, &device)
+        .device_key(&account, &device)
         .await?
         .ok_or_else(invalid_token)?;
     // The chain, in the order of "Account encryption key and key bundle" in
@@ -1103,7 +1179,7 @@ pub(crate) async fn put_key_bundle<S: Storage>(
             "key bundle's account key is not the account's",
         ));
     }
-    if bundle.device.device_id != device || bundle.device.device_key != enrolled.device_key {
+    if bundle.device.device_id != device || bundle.device.device_key != enrolled {
         return Err(invalid_bundle("key bundle's device is not the bearer's"));
     }
     let certificate = device_certificate_frame(
@@ -1183,19 +1259,31 @@ pub(crate) async fn account_device<S: Storage>(
     let (bearer, _) = authenticate(&state, &headers).await?;
     let account: SyncAccountId = account.parse().map_err(|_| invalid_request())?;
     let device: DeviceId = device.parse().map_err(|_| invalid_request())?;
-    // A removed member must still verify the owner's signatures on the
-    // roster it may read; registering stays for co-members.
-    let listed_by_owner =
-        bearer != account && state.storage.owner_has_listed(&account, &bearer).await?;
-    if !listed_by_owner {
-        in_scope(&state, &bearer, &account).await?;
-    }
+    may_look_up_devices(&state, &bearer, &account).await?;
     state
         .storage
         .device(&account, &device)
         .await?
         .map(Json)
         .ok_or_else(not_found)
+}
+
+/// Refuses a device lookup of `account` to a bearer that may not make one,
+/// exactly as if `account` did not exist (docs/sync-wire-protocol.md,
+/// "Access after a removal"). A removed member must still verify the
+/// owner's signatures on the roster it may read; registering stays for
+/// co-members.
+async fn may_look_up_devices<S: Storage>(
+    state: &AppState<S>,
+    bearer: &SyncAccountId,
+    account: &SyncAccountId,
+) -> Result<(), ApiError> {
+    let listed_by_owner =
+        bearer != account && state.storage.owner_has_listed(account, bearer).await?;
+    if !listed_by_owner {
+        in_scope(state, bearer, account).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn register_account_device<S: Storage>(
@@ -1618,11 +1706,11 @@ async fn deliver<S: Storage>(
     }
     let enrolled = state
         .storage
-        .device(bearer, device)
+        .device_key(bearer, device)
         .await?
         .ok_or_else(invalid_token)?;
     verify(
-        enrolled.device_key.as_bytes(),
+        enrolled.as_bytes(),
         &header.signature_frame(&invitation.kem_ct, &invitation.ciphertext),
         invitation.sig.as_bytes(),
         "invitation signature does not verify",
@@ -1903,11 +1991,11 @@ async fn deliver_key_update<S: Storage>(
     }
     let enrolled = state
         .storage
-        .device(bearer, device)
+        .device_key(bearer, device)
         .await?
         .ok_or_else(invalid_token)?;
     verify(
-        enrolled.device_key.as_bytes(),
+        enrolled.as_bytes(),
         &header.signature_frame(&update.kem_ct, &update.ciphertext),
         update.sig.as_bytes(),
         "key update signature does not verify",
@@ -1997,4 +2085,282 @@ pub(crate) async fn delete_key_update<S: Storage>(
     let id: KeyUpdateId = id.parse().map_err(|_| invalid_request())?;
     state.storage.delete_key_update(&account, &id).await?;
     Ok(Json(serde_json::json!({})))
+}
+
+/// The bearer's own account's device list, for any of its enrolled devices,
+/// so that a removed one can verify its removal and one that joined can find
+/// the head (docs/sync-wire-protocol.md, "Routes for device removal").
+pub(crate) async fn device_list_pull<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    query: Result<Query<RosterQuery>, QueryRejection>,
+) -> Result<Json<DeviceListPull>, ApiError> {
+    let (account, _) = authenticate_for(&state, &headers, Serves::Enrolled).await?;
+    device_list_page(&state, &account, query).await.map(Json)
+}
+
+/// Another account's device list, for a bearer that may look up its devices.
+pub(crate) async fn account_device_list_pull<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    query: Result<Query<RosterQuery>, QueryRejection>,
+) -> Result<Json<DeviceListPull>, ApiError> {
+    let (bearer, _) = authenticate(&state, &headers).await?;
+    let account: SyncAccountId = account.parse().map_err(|_| invalid_request())?;
+    may_look_up_devices(&state, &bearer, &account).await?;
+    device_list_page(&state, &account, query).await.map(Json)
+}
+
+/// A device list's entries after a cursor, as a roster pull. An account with
+/// no list answers as for a missing roster.
+async fn device_list_page<S: Storage>(
+    state: &AppState<S>,
+    account: &SyncAccountId,
+    query: Result<Query<RosterQuery>, QueryRejection>,
+) -> Result<DeviceListPull, ApiError> {
+    let Query(query) = query.map_err(|_| invalid_request())?;
+    let after: Sequence = query
+        .after
+        .ok_or_else(invalid_request)?
+        .parse()
+        .map_err(|_| invalid_request())?;
+    let limit = page_limit(query.limit)?;
+    let page = state
+        .storage
+        .device_list_page(account, after, limit)
+        .await?
+        .ok_or_else(|| {
+            crate::logging::record_reason("the account has no device list");
+            not_found()
+        })?;
+    if after > page.head {
+        return Err(invalid_cursor());
+    }
+    Ok(DeviceListPull {
+        head: page.head,
+        entries: page.entries,
+    })
+}
+
+/// Appends to the bearer's own account's device list, for a device that the
+/// list has not removed or retired: one that it does not hold may append its
+/// own entry.
+pub(crate) async fn device_list_push<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<DeviceListEntry>, Response> {
+    let (account, _) = authenticate_for(&state, &headers, Serves::Unretired)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    limit_device_list_append(&state, &account)?;
+    append_device_list_entry(&state, &account, body)
+        .await
+        .map(Json)
+        .map_err(IntoResponse::into_response)
+}
+
+/// Appends to another account's device list, for a bearer that may look up
+/// its devices: the entry proves itself, which lets a co-member return
+/// entries that a restored relay lost.
+pub(crate) async fn account_device_list_push<S: Storage>(
+    State(state): State<AppState<S>>,
+    headers: HeaderMap,
+    Path(account): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<DeviceListEntry>, Response> {
+    let (bearer, _) = authenticate(&state, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    limit_device_list_append(&state, &bearer)?;
+    let refuse = IntoResponse::into_response;
+    let account: SyncAccountId = account.parse().map_err(|_| refuse(invalid_request()))?;
+    may_look_up_devices(&state, &bearer, &account)
+        .await
+        .map_err(refuse)?;
+    append_device_list_entry(&state, &account, body)
+        .await
+        .map(Json)
+        .map_err(refuse)
+}
+
+/// Counts a device list append for the bearer's account, before any other
+/// check, so that a flood of invalid ones is limited too.
+fn limit_device_list_append<S>(
+    state: &AppState<S>,
+    bearer: &SyncAccountId,
+) -> Result<(), Response> {
+    state
+        .limiter
+        .device_list_append(bearer.as_bytes(), state.config.sharing_limits)
+        .map_err(|wait| {
+            crate::logging::record_reason("device list appends over the account's rate");
+            crate::limits::rate_limited(wait)
+        })
+}
+
+/// The device list signer as the relay checks it: a strict Ed25519
+/// signature under the key that the record's type names.
+struct Ed25519Signers;
+
+impl DeviceListSigners for Ed25519Signers {
+    fn verifies(&self, key: &DeviceListKey, message: &[u8], sig: &DeviceListSignature) -> bool {
+        VerifyingKey::from_bytes(key.as_bytes())
+            .and_then(|key| key.verify_strict(message, &Signature::from_bytes(sig.as_bytes())))
+            .is_ok()
+    }
+}
+
+/// The answer to an entry that cannot follow the device list, with the
+/// reason for the log.
+fn invalid_device_list_entry(error: InvalidDeviceListEntry) -> ApiError {
+    let reason = match error {
+        InvalidDeviceListEntry::Version(_) => "device list entry of an unsupported version",
+        InvalidDeviceListEntry::Record(InvalidDeviceListRecord::UnknownType(_)) => {
+            "device list record of a type this relay does not know"
+        }
+        InvalidDeviceListEntry::OtherAccount => "device list entry names another account",
+        InvalidDeviceListEntry::Index => "device list entry index is not the one after the head",
+        InvalidDeviceListEntry::Prev => "device list entry prev is not the hash of the head entry",
+        InvalidDeviceListEntry::Record(InvalidDeviceListRecord::Length) => {
+            "device list record has the wrong length for its type"
+        }
+        InvalidDeviceListEntry::Record(InvalidDeviceListRecord::Position) => {
+            "device list entry 1 does not add a device"
+        }
+        InvalidDeviceListEntry::Signature => {
+            "device list entry signature does not verify under the key its type names"
+        }
+        InvalidDeviceListEntry::NotListed => "device list entry names a device the list lacks",
+        InvalidDeviceListEntry::DeviceListed => {
+            "device list entry adds a device ID the list already holds"
+        }
+        InvalidDeviceListEntry::KeyListed => {
+            "device list entry adds a device key the list already holds"
+        }
+        InvalidDeviceListEntry::AlreadyRemoved => {
+            "device list entry names a device the list removed"
+        }
+        InvalidDeviceListEntry::AlreadyRetired => {
+            "device list entry retires a device that already retired"
+        }
+        InvalidDeviceListEntry::Generation => {
+            "device list entry's generation is not the last one + 1"
+        }
+    };
+    crate::logging::record_reason(reason);
+    if error.is_unknown_type() || matches!(error, InvalidDeviceListEntry::Version(_)) {
+        unsupported_version()
+    } else {
+        invalid_request()
+    }
+}
+
+/// Appends the next entry of `account`'s device list, or creates the list
+/// with entry 1 (docs/sync-wire-protocol.md, "Device list checks"). The
+/// caller has checked that the bearer may append to it.
+async fn append_device_list_entry<S: Storage>(
+    state: &AppState<S>,
+    account: &SyncAccountId,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<DeviceListEntry, ApiError> {
+    let DeviceListPush { entry, if_head } = parse(&bounded(body)?)?;
+    let storage = &state.storage;
+    let stored = storage.account(account).await?.ok_or_else(not_found)?;
+    if storage
+        .device_list_entry(account, entry.index)
+        .await?
+        .is_some_and(|stored| stored == entry)
+    {
+        return Ok(entry);
+    }
+    if entry.account != *account {
+        crate::logging::record_reason("device list entry names another account than the path");
+        return Err(invalid_request());
+    }
+    let chain = storage
+        .device_list(account)
+        .await?
+        .unwrap_or_else(|| DeviceListChain::new(stored.account_key));
+    // Before the entry's own checks, so that the loser of a race is told to
+    // refresh rather than that its index is wrong.
+    if if_head != chain.head() {
+        crate::logging::record_reason("device list head is not the one the append expected");
+        return Err(ApiError(StatusCode::CONFLICT, ErrorCode::HeadChanged, None));
+    }
+    // This relay does not change the keys (no `rekey`), so it refuses a new
+    // keyring generation as a record it does not know.
+    if matches!(entry.record(), Ok(DeviceListRecord::Generation { .. })) {
+        crate::logging::record_reason("device list keyring generation, which this relay lacks");
+        return Err(unsupported_version());
+    }
+    let change = chain
+        .verify_next(&entry, &Ed25519Signers)
+        .map_err(invalid_device_list_entry)?;
+    let head_changed = if matches!(change.record, DeviceListRecord::Remove { .. }) {
+        "device list head changed, or the removed device's manifest is missing or differs"
+    } else {
+        "device list head is not the one the append expected"
+    };
+    storage
+        .append_device_list(&entry, state.config.quota)
+        .await
+        .map_err(|error| {
+            refused(
+                error,
+                &[
+                    (StorageError::HeadChanged, head_changed),
+                    (
+                        StorageError::IdentityConflict,
+                        "device ID has another key, or the key is enrolled under another account",
+                    ),
+                    (
+                        StorageError::QuotaExceeded,
+                        "account's stored bytes are used",
+                    ),
+                ],
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use tracker_proto::{DeviceState, ErrorCode};
+
+    use super::{Serves, refusal};
+    use crate::storage::ListStanding;
+
+    /// Over HTTP a device cannot be removed yet, since a removal needs a
+    /// device manifest; so every standing is checked here.
+    #[test]
+    fn each_route_serves_the_devices_that_the_specification_names() {
+        let live = ListStanding::Listed(DeviceState::Live);
+        let retired = ListStanding::Listed(DeviceState::Retired);
+        let removed = ListStanding::Listed(DeviceState::Removed);
+        let unlisted = ListStanding::NotListed;
+        let no_list = ListStanding::NoList;
+        let code = |standing, serves| refusal(standing, serves).map(|(code, _)| code);
+        for serves in [Serves::Live, Serves::Unretired, Serves::Enrolled] {
+            assert_eq!(code(no_list, serves), None, "{serves:?}");
+            assert_eq!(code(live, serves), None, "{serves:?}");
+        }
+        for standing in [live, retired, removed, unlisted] {
+            assert_eq!(code(standing, Serves::Enrolled), None, "{standing:?}");
+        }
+        for serves in [Serves::Live, Serves::Unretired] {
+            for standing in [retired, removed] {
+                assert_eq!(
+                    code(standing, serves),
+                    Some(ErrorCode::DeviceRemoved),
+                    "{standing:?} {serves:?}"
+                );
+            }
+        }
+        assert_eq!(code(unlisted, Serves::Unretired), None);
+        assert_eq!(
+            code(unlisted, Serves::Live),
+            Some(ErrorCode::DeviceNotListed)
+        );
+    }
 }

@@ -66,6 +66,9 @@ pub struct SharingLimits {
     /// The key updates an account may have waiting for their recipients at
     /// once.
     pub max_key_updates: u32,
+    /// Device list entries that one account's devices append, to its own
+    /// list or to another account's.
+    pub device_list_appends_per_hour: u32,
 }
 
 impl Default for SharingLimits {
@@ -84,6 +87,7 @@ impl Default for SharingLimits {
             manifest_puts_per_hour: 100,
             key_update_posts_per_hour: 600,
             max_key_updates: 1000,
+            device_list_appends_per_hour: 100,
         }
     }
 }
@@ -98,6 +102,7 @@ enum Kind {
     MailboxPost,
     ManifestPut,
     KeyUpdatePost,
+    DeviceListAppend,
 }
 
 /// Whose rate a bucket counts.
@@ -227,6 +232,20 @@ impl Limiter {
         self.take(
             (Subject::Account(*account), Kind::KeyUpdatePost),
             limits.key_update_posts_per_hour,
+            HOUR,
+            Instant::now(),
+        )
+    }
+
+    /// Takes a device list append for `account`.
+    pub(crate) fn device_list_append(
+        &self,
+        account: &[u8; 32],
+        limits: SharingLimits,
+    ) -> Result<(), Duration> {
+        self.take(
+            (Subject::Account(*account), Kind::DeviceListAppend),
+            limits.device_list_appends_per_hour,
             HOUR,
             Instant::now(),
         )

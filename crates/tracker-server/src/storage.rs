@@ -7,11 +7,13 @@ use std::{collections::HashMap, future::Future};
 use thiserror::Error;
 use tracker_proto::{
     AccountKey, BundleKeys, BundleSignature, Certificate, Challenge, ChallengeRequest, Ciphertext,
-    CutManifest, Device, DeviceId, DeviceKey, Entry, Envelope, EnvelopeDigest, Invitation,
-    InvitationId, InvitationSignature, KemAlg, KemCiphertext, KemKeyHash, KeyBundle, KeyUpdate,
-    KeyUpdateId, KeyUpdateSignature, ManifestHash, PersonId, RosterAccount, RosterChain,
-    RosterChange, RosterCut, RosterEntry, RosterHash, RosterRecord, RosterRecordBytes,
-    RosterRemoval, RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
+    CutManifest, Device, DeviceId, DeviceKey, DeviceListChain, DeviceListChange, DeviceListEntry,
+    DeviceListHash, DeviceListRecordBytes, DeviceListSignature, DeviceState, Entry, Envelope,
+    EnvelopeDigest, Invitation, InvitationId, InvitationSignature, KemAlg, KemCiphertext,
+    KemKeyHash, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdateSignature, ManifestHash, PersonId,
+    RosterAccount, RosterChain, RosterChange, RosterCut, RosterEntry, RosterHash, RosterRecord,
+    RosterRecordBytes, RosterRemoval, RosterSignature, Sequence, StreamId, StreamKind,
+    SyncAccountId, WireOpId,
 };
 
 /// An account with its first device and empty keyring, created together.
@@ -77,6 +79,25 @@ pub struct StreamPage {
 pub struct RosterPage {
     pub head: Sequence,
     pub entries: Vec<RosterEntry>,
+}
+
+/// One consistent view of a device list: its head, and entries after a cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceListPage {
+    pub head: Sequence,
+    pub entries: Vec<DeviceListEntry>,
+}
+
+/// Where a device stands on its account's device list
+/// (docs/sync-wire-protocol.md, "What the relay refuses a device").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListStanding {
+    /// The account has no device list, so nothing changes for its devices.
+    NoList,
+    /// The list has added the device; it is live, retired or removed.
+    Listed(DeviceState),
+    /// The account has a list that has not added the device.
+    NotListed,
 }
 
 /// The limits that a roster append is checked against, in its transaction.
@@ -209,11 +230,71 @@ pub trait Storage: Send + Sync {
         now: u64,
     ) -> impl Future<Output = Result<Option<(SyncAccountId, DeviceId)>, StorageError>> + Send;
 
+    /// The device with its certificate. A device that only a device list
+    /// enrolled has none, and is not returned.
     fn device(
         &self,
         account: &SyncAccountId,
         device: &DeviceId,
     ) -> impl Future<Output = Result<Option<Device>, StorageError>> + Send;
+
+    /// The key of an enrolled device, whether a certificate or a device list
+    /// enrolled it.
+    fn device_key(
+        &self,
+        account: &SyncAccountId,
+        device: &DeviceId,
+    ) -> impl Future<Output = Result<Option<DeviceKey>, StorageError>> + Send;
+
+    /// The verified state of `account`'s device list, or `None` if it has
+    /// none or the account does not exist.
+    fn device_list(
+        &self,
+        account: &SyncAccountId,
+    ) -> impl Future<Output = Result<Option<DeviceListChain>, StorageError>> + Send;
+
+    /// Up to `limit` device list entries after index `after`, with the head
+    /// they were read with, or `None` if the account has no list.
+    fn device_list_page(
+        &self,
+        account: &SyncAccountId,
+        after: Sequence,
+        limit: u32,
+    ) -> impl Future<Output = Result<Option<DeviceListPage>, StorageError>> + Send;
+
+    /// The stored device list entry at `index`, as received.
+    fn device_list_entry(
+        &self,
+        account: &SyncAccountId,
+        index: Sequence,
+    ) -> impl Future<Output = Result<Option<DeviceListEntry>, StorageError>> + Send;
+
+    /// Where `device` stands on `account`'s device list.
+    fn device_standing(
+        &self,
+        account: &SyncAccountId,
+        device: &DeviceId,
+    ) -> impl Future<Output = Result<ListStanding, StorageError>> + Send;
+
+    /// Appends `entry`, which the caller has verified against the list at
+    /// head `entry.index - 1`, and returns the entry stored at its index
+    /// (docs/sync-wire-protocol.md, "Device list checks"). In one
+    /// transaction: an entry byte-identical to the stored one at its index
+    /// changes nothing; otherwise the head must still be `entry.index - 1`
+    /// (`HeadChanged`). The entry's bytes are charged to the account's stored
+    /// bytes under `quota` (`QuotaExceeded`).
+    ///
+    /// An entry that adds a device enrolls it if the relay does not know it,
+    /// with the key it gives; a device ID bound to another key, or a key
+    /// enrolled under another account, is `IdentityConflict`. An entry that
+    /// removes or retires a device ends its sessions. An entry that removes
+    /// a device needs a stored device manifest that matches it; none is
+    /// stored yet, so it is `HeadChanged`. A missing account is `NotFound`.
+    fn append_device_list(
+        &self,
+        entry: &DeviceListEntry,
+        quota: Quota,
+    ) -> impl Future<Output = Result<DeviceListEntry, StorageError>> + Send;
 
     /// Appends a batch to `account`'s `stream` atomically and returns one
     /// entry per envelope, in order. An envelope whose op ID the stream holds
@@ -795,6 +876,112 @@ pub(crate) fn resumed_roster(
         changes,
     )
     .ok_or_else(|| backend("stored roster is inconsistent"))
+}
+
+/// The bytes a stored device list entry counts against its account: what is
+/// kept beside the account, which names the list.
+pub(crate) fn device_list_entry_bytes(entry: &DeviceListEntry) -> u64 {
+    // Index, prev, record and signature.
+    (8 + 32 + entry.record.as_bytes().len() + 64) as u64
+}
+
+/// A device list entry from its stored columns: `v`, index, prev, record and
+/// signature.
+pub(crate) fn stored_device_list_entry(
+    account: SyncAccountId,
+    v: i64,
+    index: i64,
+    columns: [Vec<u8>; 3],
+) -> Result<DeviceListEntry, StorageError> {
+    let [prev, record, sig] = columns;
+    Ok(DeviceListEntry {
+        v: u32::try_from(v).map_err(backend)?,
+        account,
+        index: from_db(index)?,
+        prev: DeviceListHash::from_bytes(fixed(prev)?),
+        record: DeviceListRecordBytes::try_from(record).map_err(backend)?,
+        sig: DeviceListSignature::from_bytes(fixed(sig)?),
+    })
+}
+
+/// What a stored device list entry changed. The relay verified it before
+/// storing it, so a record it cannot read is a backend fault.
+pub(crate) fn device_list_change(
+    entry: &DeviceListEntry,
+) -> Result<DeviceListChange, StorageError> {
+    Ok(DeviceListChange {
+        index: entry.index,
+        record: entry.record().map_err(backend)?,
+    })
+}
+
+/// The stored state of a device list, resumed from its head and its entries
+/// in index order; inconsistent state is a backend fault.
+pub(crate) fn resumed_device_list(
+    account_key: AccountKey,
+    head: i64,
+    head_hash: Vec<u8>,
+    entries: &[DeviceListEntry],
+) -> Result<DeviceListChain, StorageError> {
+    let changes = entries
+        .iter()
+        .map(device_list_change)
+        .collect::<Result<_, _>>()?;
+    DeviceListChain::resume(
+        account_key,
+        from_db(head)?,
+        DeviceListHash::from_bytes(fixed(head_hash)?),
+        changes,
+    )
+    .ok_or_else(|| backend("stored device list is inconsistent"))
+}
+
+pub(crate) fn state_name(state: DeviceState) -> &'static str {
+    match state {
+        DeviceState::Live => "live",
+        DeviceState::Retired => "retired",
+        DeviceState::Removed => "removed",
+    }
+}
+
+/// A device's standing from whether its account has a list and the state
+/// stored for it there.
+pub(crate) fn standing_from(
+    has_list: bool,
+    state: Option<&str>,
+) -> Result<ListStanding, StorageError> {
+    Ok(match (has_list, state) {
+        (false, _) => ListStanding::NoList,
+        (true, None) => ListStanding::NotListed,
+        (true, Some("live")) => ListStanding::Listed(DeviceState::Live),
+        (true, Some("retired")) => ListStanding::Listed(DeviceState::Retired),
+        (true, Some("removed")) => ListStanding::Listed(DeviceState::Removed),
+        (true, Some(other)) => {
+            return Err(StorageError::Backend(format!(
+                "unknown device state {other}"
+            )));
+        }
+    })
+}
+
+/// A device that only a device list enrolled has no certificate; it is
+/// stored as no bytes, so that the column stays required.
+pub(crate) const NO_CERTIFICATE: &[u8] = &[];
+
+/// A device as stored, if it has a certificate.
+pub(crate) fn certified_device(
+    device_id: DeviceId,
+    key: Vec<u8>,
+    certificate: Vec<u8>,
+) -> Result<Option<Device>, StorageError> {
+    if certificate.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Device {
+        device_id,
+        device_key: DeviceKey::from_bytes(fixed(key)?),
+        certificate: Certificate::from_bytes(fixed(certificate)?),
+    }))
 }
 
 /// What a key bundle put does, decided against the stored bundle.

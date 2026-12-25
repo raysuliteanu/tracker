@@ -135,6 +135,9 @@ device registrations from another device's record, 100 roster creations,
 hour; it refuses such a registration once the account has 100 devices, a new
 roster once it owns 1,000, a new invitation once 1,000 it sent wait in
 mailboxes, and a new key update once 1,000 it sent wait for their recipients.
+It limits each account to 100 entries an hour appended to device lists, its
+own or another account's. Device list entries count against their account's
+1 GiB.
 Roster entries, cut manifests and every change pushed to a shared project
 count against the owner's 1 GiB, and invitations and key updates against the
 sender's until the recipient deletes them. New changes count against the
@@ -175,7 +178,9 @@ waiting for members with the same and the key epoch they are for, and, for each
 change, the device that signed it. When a member is removed, it also stores the
 cut manifest of the key epoch that the removal closed: a list of 32-byte
 digests, one for each change of that epoch, which tells nothing beyond the
-changes it already holds. So your database shows which accounts share
+changes it already holds. An account that keeps a device list stores it in
+clear, signed by its account key or by the device itself: the ID and public
+key of each of its devices, and when each was added and retired. So your database shows which accounts share
 which project streams, and how much each of them writes there, and when. Accounts are random
 keys: nothing in the database ties one to a person, but network addresses in
 full-detail logs could. You cannot see task content, project names, people's

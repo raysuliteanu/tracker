@@ -503,7 +503,27 @@ const SCHEMA: &[(&str, &[&str])] = &[
             "expires_at",
         ],
     ),
-    // The account's devices and their certificates.
+    // Device lists: signed records of device IDs and keys, and the state
+    // derived for each device.
+    ("device_list_devices", &["account_id", "device_id", "state"]),
+    (
+        "device_list_entries",
+        &[
+            "account_id",
+            "created_at",
+            "idx",
+            "prev",
+            "record",
+            "sig",
+            "v",
+        ],
+    ),
+    (
+        "device_lists",
+        &["account_id", "created_at", "head", "head_hash"],
+    ),
+    // The account's devices and their certificates; a device that a device
+    // list enrolled has none.
     (
         "devices",
         &[

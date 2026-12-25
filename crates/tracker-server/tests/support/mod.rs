@@ -6,16 +6,17 @@ pub mod client;
 
 use tracker_proto::{
     AccountKey, Action, BundleKey, BundleKeys, BundleSignature, Certificate, Challenge,
-    ChallengeRequest, Ciphertext, CutManifest, Device, DeviceId, DeviceKey, Envelope,
-    EnvelopeDigest, EnvelopeSignature, Invitation, InvitationId, InvitationSignature, KemAlg,
-    KemCiphertext, KemKeyHash, KemPublicKey, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdateSignature,
+    ChallengeRequest, Ciphertext, CutManifest, Device, DeviceId, DeviceKey, DeviceListEntry,
+    DeviceListHash, DeviceListRecord, DeviceListSignature, DeviceState, Envelope, EnvelopeDigest,
+    EnvelopeSignature, Invitation, InvitationId, InvitationSignature, KemAlg, KemCiphertext,
+    KemKeyHash, KemPublicKey, KeyBundle, KeyUpdate, KeyUpdateId, KeyUpdateSignature,
     MembershipRange, PersonId, RosterAccount, RosterCut, RosterEntry, RosterHash, RosterRecord,
     RosterRemoval, RosterSignature, Sequence, StreamId, StreamKind, SyncAccountId, WireOpId,
     manifest_hash,
 };
 use tracker_server::{
-    ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, MailboxQuota, NewAccount, NewSession,
-    Quota, Registered, RosterPage, RosterQuota, Storage, StorageError,
+    ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, ListStanding, MailboxQuota, NewAccount,
+    NewSession, Quota, Registered, RosterPage, RosterQuota, Storage, StorageError,
 };
 
 pub fn account_id(n: u8) -> SyncAccountId {
@@ -2545,6 +2546,333 @@ pub async fn cross_invitations<S: Storage + Clone + 'static>(first: S, second: S
     }
 }
 
+/// The type `01` record that adds device `n` with key `key`.
+pub fn add_device(n: u8, key: u8) -> DeviceListRecord {
+    DeviceListRecord::Add {
+        device_id: DeviceId::from_bytes([n; 16]),
+        device_key: DeviceKey::from_bytes([key; 32]),
+        time: 1,
+    }
+}
+
+/// The entry of `account`'s device list that follows `previous` and holds
+/// `record`. Storage checks no signature, so `sig` is filler.
+pub fn device_list_entry(
+    account: u8,
+    previous: Option<&DeviceListEntry>,
+    record: &DeviceListRecord,
+) -> DeviceListEntry {
+    DeviceListEntry {
+        v: 1,
+        account: sharing_id(account),
+        index: seq(previous.map_or(0, |entry| entry.index.get()) + 1),
+        prev: previous.map_or(DeviceListHash::ZERO, |entry| {
+            entry.chain_hash().expect("version 1")
+        }),
+        record: record.encode(),
+        sig: DeviceListSignature::from_bytes([7; 64]),
+    }
+}
+
+/// A session of `account`'s device `device`, with token digest `[token; 32]`.
+pub async fn session_of(storage: &impl Storage, account: SyncAccountId, device: u8, token: u8) {
+    let authorization = challenge_for(storage, Action::Session, device).await;
+    storage
+        .create_session(
+            &NewSession {
+                token_digest: [token; 32],
+                account,
+                device: DeviceId::from_bytes([device; 16]),
+                expires_at: NOW + 900,
+            },
+            &authorization,
+        )
+        .await
+        .expect("session");
+}
+
+pub async fn a_device_list_is_appended_in_order_and_read_back(storage: &impl Storage) {
+    create(storage, &sharing_account(1)).await.expect("create");
+    create(storage, &sharing_account(2)).await.expect("create");
+    let account = sharing_id(1);
+    let unlisted = device(3, 3);
+    storage
+        .register_device_record(&account, &unlisted, 100)
+        .await
+        .expect("register");
+    assert_eq!(storage.device_list(&account).await, Ok(None));
+    assert_eq!(
+        storage.device_list_page(&account, Sequence::ZERO, 10).await,
+        Ok(None)
+    );
+    assert_eq!(
+        storage.device_standing(&account, &unlisted.device_id).await,
+        Ok(ListStanding::NoList)
+    );
+
+    let first = device_list_entry(1, None, &add_device(1, 1));
+    // Device 9 is not enrolled: the entry enrolls it, with no certificate.
+    let second = device_list_entry(1, Some(&first), &add_device(9, 9));
+    for entry in [&first, &second] {
+        assert_eq!(
+            storage
+                .append_device_list(entry, Quota::UNLIMITED)
+                .await
+                .as_ref(),
+            Ok(entry)
+        );
+    }
+    assert_eq!(
+        storage.append_device_list(&first, Quota::UNLIMITED).await,
+        Ok(first.clone()),
+        "a replayed entry changes nothing"
+    );
+    let other = device_list_entry(1, None, &add_device(3, 3));
+    for refused in [
+        &other,
+        &device_list_entry(1, Some(&second), &add_device(4, 4)),
+    ] {
+        let mut refused = refused.clone();
+        if refused.index.get() == 3 {
+            refused.index = seq(4);
+        }
+        assert_eq!(
+            storage.append_device_list(&refused, Quota::UNLIMITED).await,
+            Err(StorageError::HeadChanged),
+            "another entry at a stored index, or one past the next"
+        );
+    }
+
+    let page = storage
+        .device_list_page(&account, Sequence::ZERO, 10)
+        .await
+        .expect("page")
+        .expect("list");
+    assert_eq!(
+        (page.head, page.entries),
+        (seq(2), vec![first.clone(), second.clone()])
+    );
+    assert_eq!(
+        storage
+            .device_list_page(&account, seq(1), 1)
+            .await
+            .map(|page| page.map(|page| page.entries)),
+        Ok(Some(vec![second.clone()]))
+    );
+    assert_eq!(
+        storage.device_list_entry(&account, seq(2)).await,
+        Ok(Some(second.clone()))
+    );
+    assert_eq!(storage.device_list_entry(&account, seq(3)).await, Ok(None));
+    let list = storage
+        .device_list(&account)
+        .await
+        .expect("list")
+        .expect("a list");
+    assert_eq!(list.head(), seq(2));
+    assert_eq!(list.head_hash(), second.chain_hash().expect("version 1"));
+    assert_eq!(list.devices().len(), 2);
+
+    let listed = DeviceId::from_bytes([9; 16]);
+    for (account, device, standing) in [
+        (
+            account,
+            device(1, 1).device_id,
+            ListStanding::Listed(DeviceState::Live),
+        ),
+        (account, listed, ListStanding::Listed(DeviceState::Live)),
+        (account, unlisted.device_id, ListStanding::NotListed),
+        (sharing_id(2), device(2, 2).device_id, ListStanding::NoList),
+    ] {
+        assert_eq!(
+            storage.device_standing(&account, &device).await,
+            Ok(standing)
+        );
+    }
+
+    // Enrolled by the list: it has a key and no certificate, so it is not
+    // among the devices with certificates until it registers with one.
+    assert_eq!(
+        storage.device_key(&account, &listed).await,
+        Ok(Some(DeviceKey::from_bytes([9; 32])))
+    );
+    assert_eq!(storage.device(&account, &listed).await, Ok(None));
+    assert_eq!(
+        storage
+            .list_devices(&account, None, 10)
+            .await
+            .map(|devices| devices.len()),
+        Ok(2)
+    );
+    let certified = device(9, 9);
+    assert_eq!(
+        storage
+            .register_device_record(&account, &certified, 100)
+            .await,
+        Ok(Registered::Existing)
+    );
+    assert_eq!(storage.device(&account, &listed).await, Ok(Some(certified)));
+    assert_eq!(
+        storage
+            .register_device_record(&account, &device(9, 10), 100)
+            .await,
+        Err(StorageError::IdentityConflict),
+        "and never with another key"
+    );
+}
+
+pub async fn a_device_list_entry_never_rebinds_a_device_or_key(storage: &impl Storage) {
+    create(storage, &sharing_account(1)).await.expect("create");
+    create(storage, &sharing_account(2)).await.expect("create");
+    let first = device_list_entry(1, None, &add_device(1, 1));
+    storage
+        .append_device_list(&first, Quota::UNLIMITED)
+        .await
+        .expect("first");
+    for record in [
+        // Device 1 is enrolled with key 1.
+        add_device(1, 5),
+        // Key 2 is the key of account 2's device.
+        add_device(5, 2),
+    ] {
+        let entry = device_list_entry(1, Some(&first), &record);
+        assert_eq!(
+            storage.append_device_list(&entry, Quota::UNLIMITED).await,
+            Err(StorageError::IdentityConflict)
+        );
+    }
+    assert_eq!(
+        storage
+            .device_list_page(&sharing_id(1), Sequence::ZERO, 10)
+            .await
+            .map(|page| page.map(|page| page.head)),
+        Ok(Some(seq(1))),
+        "nothing is stored"
+    );
+    assert_eq!(
+        storage
+            .device_key(&sharing_id(1), &DeviceId::from_bytes([5; 16]))
+            .await,
+        Ok(None)
+    );
+}
+
+pub async fn a_retirement_ends_sessions_and_a_removal_needs_its_manifest(storage: &impl Storage) {
+    create(storage, &sharing_account(1)).await.expect("create");
+    let account = sharing_id(1);
+    let first = device_list_entry(1, None, &add_device(1, 1));
+    storage
+        .append_device_list(&first, Quota::UNLIMITED)
+        .await
+        .expect("first");
+    session_of(storage, account, 1, 40).await;
+    assert_eq!(
+        storage.session(&[40; 32], NOW).await,
+        Ok(Some((account, device(1, 1).device_id)))
+    );
+
+    let removal = DeviceListRecord::Remove {
+        device_id: device(1, 1).device_id,
+        time: 2,
+        count: 0,
+        manifest_hash: tracker_proto::ManifestHash::from_bytes([0; 32]),
+    };
+    assert_eq!(
+        storage
+            .append_device_list(
+                &device_list_entry(1, Some(&first), &removal),
+                Quota::UNLIMITED
+            )
+            .await,
+        Err(StorageError::HeadChanged),
+        "no device manifest is stored"
+    );
+    assert_eq!(
+        storage.session(&[40; 32], NOW).await,
+        Ok(Some((account, device(1, 1).device_id))),
+        "and nothing changed"
+    );
+
+    let retirement = DeviceListRecord::Retire {
+        device_id: device(1, 1).device_id,
+        time: 2,
+    };
+    storage
+        .append_device_list(
+            &device_list_entry(1, Some(&first), &retirement),
+            Quota::UNLIMITED,
+        )
+        .await
+        .expect("retire");
+    assert_eq!(storage.session(&[40; 32], NOW).await, Ok(None));
+    assert_eq!(
+        storage
+            .device_standing(&account, &device(1, 1).device_id)
+            .await,
+        Ok(ListStanding::Listed(DeviceState::Retired))
+    );
+    // A session is still issued to the retired device.
+    session_of(storage, account, 1, 41).await;
+    assert_eq!(
+        storage.session(&[41; 32], NOW).await,
+        Ok(Some((account, device(1, 1).device_id)))
+    );
+}
+
+pub async fn device_list_entries_count_against_stored_bytes(storage: &impl Storage) {
+    create(storage, &sharing_account(1)).await.expect("create");
+    let first = device_list_entry(1, None, &add_device(1, 1));
+    // Index, prev, a record of 57 bytes and the signature.
+    let entry_bytes = 8 + 32 + 57 + 64;
+    let quota = Quota {
+        max_bytes: entry_bytes,
+        max_ops_per_hour: u64::MAX,
+    };
+    storage
+        .append_device_list(&first, quota)
+        .await
+        .expect("the first fits");
+    assert_eq!(
+        storage
+            .append_device_list(
+                &device_list_entry(1, Some(&first), &add_device(2, 7)),
+                quota
+            )
+            .await,
+        Err(StorageError::QuotaExceeded)
+    );
+    assert_eq!(
+        storage.append_device_list(&first, quota).await,
+        Ok(first),
+        "a replay costs nothing"
+    );
+}
+
+pub async fn concurrent_device_list_appends_keep_one(storage: &impl Storage) {
+    create(storage, &sharing_account(1)).await.expect("create");
+    let ours = device_list_entry(1, None, &add_device(1, 1));
+    let theirs = device_list_entry(1, None, &add_device(8, 8));
+
+    let (a, b) = tokio::join!(
+        storage.append_device_list(&ours, Quota::UNLIMITED),
+        storage.append_device_list(&theirs, Quota::UNLIMITED)
+    );
+
+    let winner = match (a, b) {
+        (Ok(won), Err(StorageError::HeadChanged)) | (Err(StorageError::HeadChanged), Ok(won)) => {
+            won
+        }
+        other => panic!("one append should win and one lose: {other:?}"),
+    };
+    assert_eq!(
+        storage
+            .device_list_page(&sharing_id(1), Sequence::ZERO, 10)
+            .await
+            .map(|page| page.map(|page| page.entries)),
+        Ok(Some(vec![winner]))
+    );
+}
+
 /// Runs every case, each against a fresh, empty store.
 #[macro_export]
 macro_rules! storage_suite {
@@ -2590,6 +2918,11 @@ macro_rules! storage_suite {
             a_manifest_is_replaced_until_its_cut_and_then_immutable,
             a_manifest_is_read_in_pages,
             a_push_checked_against_an_old_roster_stores_nothing,
+            a_device_list_is_appended_in_order_and_read_back,
+            a_device_list_entry_never_rebinds_a_device_or_key,
+            a_retirement_ends_sessions_and_a_removal_needs_its_manifest,
+            device_list_entries_count_against_stored_bytes,
+            concurrent_device_list_appends_keep_one,
         );
     };
     ($fresh:expr; $($case:ident,)*) => {$(

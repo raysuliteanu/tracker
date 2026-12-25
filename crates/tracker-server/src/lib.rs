@@ -27,8 +27,9 @@ pub use postgres::PostgresStorage;
 pub use settings::{Command, Database, ProxyNetwork, Settings, USAGE, wants_help};
 pub use sqlite::SqliteStorage;
 pub use storage::{
-    ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, MailboxQuota, NewAccount, NewSession,
-    Quota, Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StreamPage,
+    ChallengeUse, Charge, DeviceListPage, IssuedChallenge, KeyUpdateQuota, ListStanding,
+    MailboxQuota, NewAccount, NewSession, Quota, Registered, RosterPage, RosterQuota, Storage,
+    StorageError, StoredAccount, StreamPage,
 };
 
 /// The relay's routes, serving `storage` as `config` describes.
@@ -100,6 +101,18 @@ pub fn router<S: Storage + Clone + 'static>(storage: S, config: Config) -> Route
         )
         .route("/v1/key-updates", get(api::key_updates::<S>))
         .route("/v1/key-updates/{id}", delete(api::delete_key_update::<S>))
+        .route(
+            "/v1/device-list",
+            get(api::device_list_pull::<S>)
+                .post(api::device_list_push::<S>)
+                .layer(DefaultBodyLimit::max(api::MAX_DEVICE_LIST_PUSH_BYTES)),
+        )
+        .route(
+            "/v1/accounts/{account}/device-list",
+            get(api::account_device_list_pull::<S>)
+                .post(api::account_device_list_push::<S>)
+                .layer(DefaultBodyLimit::max(api::MAX_DEVICE_LIST_PUSH_BYTES)),
+        )
         .fallback(not_found)
         // Room for a full batch as base64 JSON.
         .layer(DefaultBodyLimit::max(body_limit))

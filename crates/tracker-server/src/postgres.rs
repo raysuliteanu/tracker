@@ -6,20 +6,24 @@ use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use tokio_postgres::{NoTls, Row, error::SqlState};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, CutManifest, Device,
-    DeviceId, DeviceKey, Entry, Envelope, EnvelopeDigest, EnvelopeSignature, Invitation,
-    InvitationId, KeyBundle, KeyUpdate, KeyUpdateId, ManifestHash, RosterChain, RosterChange,
-    RosterCut, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
+    DeviceId, DeviceKey, DeviceListChain, DeviceListEntry, DeviceListRecord, DeviceState, Entry,
+    Envelope, EnvelopeDigest, EnvelopeSignature, Invitation, InvitationId, KeyBundle, KeyUpdate,
+    KeyUpdateId, ManifestHash, RosterChain, RosterChange, RosterCut, RosterEntry, Sequence,
+    StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
-    BundlePut, ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, MailboxQuota, NewAccount,
-    NewSession, Quota, Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount,
-    StoredManifest, StreamPage, Usage, action_from, action_name, backend, charge_append,
-    charge_bytes, check_listed, check_stream_bytes, check_unique_op_ids, count_from_db,
-    digests_from_db, digests_to_db, fixed, from_db, invitation_bytes, key_update_bytes, kind_from,
-    manifest_bytes, manifest_for_cut, new_bytes, plan_append, plan_bundle_put, recharge_bytes,
-    resumed_roster, roster_change, roster_entry_bytes, roster_epoch, stored_bundle,
-    stored_invitation, stored_key_update, stored_roster_entry, time_to_db, to_db,
+    BundlePut, ChallengeUse, Charge, DeviceListPage, IssuedChallenge, KeyUpdateQuota, ListStanding,
+    MailboxQuota, NO_CERTIFICATE, NewAccount, NewSession, Quota, Registered, RosterPage,
+    RosterQuota, Storage, StorageError, StoredAccount, StoredManifest, StreamPage, Usage,
+    action_from, action_name, backend, certified_device, charge_append, charge_bytes, check_listed,
+    check_stream_bytes, check_unique_op_ids, count_from_db, device_list_change,
+    device_list_entry_bytes, digests_from_db, digests_to_db, fixed, from_db, invitation_bytes,
+    key_update_bytes, kind_from, manifest_bytes, manifest_for_cut, new_bytes, plan_append,
+    plan_bundle_put, recharge_bytes, resumed_device_list, resumed_roster, roster_change,
+    roster_entry_bytes, roster_epoch, standing_from, state_name, stored_bundle,
+    stored_device_list_entry, stored_invitation, stored_key_update, stored_roster_entry,
+    time_to_db, to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
@@ -207,6 +211,32 @@ CREATE TABLE key_updates (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (sender_id, stream_id, recipient_id, epoch),
     UNIQUE (recipient_id, update_id)
+);
+"#,
+    // Device lists, with the state of each device they added. A device that
+    // a list enrolled has no certificate: its `certificate` is empty.
+    r#"
+CREATE TABLE device_lists (
+    account_id BYTEA PRIMARY KEY REFERENCES accounts,
+    head BIGINT NOT NULL CHECK (head > 0),
+    head_hash BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE device_list_entries (
+    account_id BYTEA NOT NULL REFERENCES device_lists,
+    idx BIGINT NOT NULL CHECK (idx > 0),
+    v BIGINT NOT NULL,
+    prev BYTEA NOT NULL,
+    record BYTEA NOT NULL,
+    sig BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_id, idx)
+);
+CREATE TABLE device_list_devices (
+    account_id BYTEA NOT NULL REFERENCES device_lists,
+    device_id BYTEA NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('live', 'retired', 'removed')),
+    PRIMARY KEY (account_id, device_id)
 );
 "#,
 ];
@@ -439,6 +469,8 @@ impl Storage for PostgresStorage {
         consume(&transaction, authorization).await?;
         let registered = if insert_device(&transaction, account, device).await? {
             Registered::Created
+        } else if certify_listed_device(&transaction, account, device).await? {
+            Registered::Existing
         } else {
             match device_from(&transaction, account, &device.device_id).await? {
                 Some(existing) if existing == *device => Registered::Existing,
@@ -461,6 +493,7 @@ impl Storage for PostgresStorage {
             .query(
                 "SELECT device_id, device_key, certificate FROM devices
                  WHERE account_id = $1 AND ($2::BYTEA IS NULL OR device_id > $2)
+                    AND octet_length(certificate) > 0
                  ORDER BY device_id LIMIT $3",
                 &[&account.as_bytes().as_slice(), &after, &i64::from(limit)],
             )
@@ -544,6 +577,234 @@ impl Storage for PostgresStorage {
     ) -> Result<Option<Device>, StorageError> {
         let client = self.pool.get().await.map_err(backend)?;
         device_from(&client, account, device).await
+    }
+
+    async fn device_key(
+        &self,
+        account: &SyncAccountId,
+        device: &DeviceId,
+    ) -> Result<Option<DeviceKey>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        device_key_from(&client, account, device).await
+    }
+
+    async fn device_list(
+        &self,
+        account: &SyncAccountId,
+    ) -> Result<Option<DeviceListChain>, StorageError> {
+        let mut client = self.pool.get().await.map_err(backend)?;
+        // One snapshot, so the head and the entries agree.
+        let transaction = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await
+            .map_err(backend)?;
+        let list = device_list_from(&transaction, account).await?;
+        transaction.commit().await.map_err(backend)?;
+        Ok(list)
+    }
+
+    async fn device_list_page(
+        &self,
+        account: &SyncAccountId,
+        after: Sequence,
+        limit: u32,
+    ) -> Result<Option<DeviceListPage>, StorageError> {
+        let account_bytes = account.as_bytes().as_slice();
+        let client = self.pool.get().await.map_err(backend)?;
+        let Some(row) = client
+            .query_opt(
+                "SELECT head FROM device_lists WHERE account_id = $1",
+                &[&account_bytes],
+            )
+            .await
+            .map_err(backend)?
+        else {
+            return Ok(None);
+        };
+        let head: i64 = row.get(0);
+        // Entries up to the head read above were committed with it, so the
+        // page and the head agree even while another append commits.
+        let entries = client
+            .query(
+                "SELECT v, idx, prev, record, sig FROM device_list_entries
+                 WHERE account_id = $1 AND idx > $2 AND idx <= $3
+                 ORDER BY idx LIMIT $4",
+                &[&account_bytes, &to_db(after), &head, &i64::from(limit)],
+            )
+            .await
+            .map_err(backend)?
+            .iter()
+            .map(|row| device_list_entry_from(row, *account))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(DeviceListPage {
+            head: from_db(head)?,
+            entries,
+        }))
+    }
+
+    async fn device_list_entry(
+        &self,
+        account: &SyncAccountId,
+        index: Sequence,
+    ) -> Result<Option<DeviceListEntry>, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        device_list_entry_at(&client, account, index).await
+    }
+
+    async fn device_standing(
+        &self,
+        account: &SyncAccountId,
+        device: &DeviceId,
+    ) -> Result<ListStanding, StorageError> {
+        let client = self.pool.get().await.map_err(backend)?;
+        let row = client
+            .query_one(
+                "SELECT
+                    EXISTS (SELECT 1 FROM device_lists WHERE account_id = $1),
+                    (SELECT state FROM device_list_devices
+                        WHERE account_id = $1 AND device_id = $2)",
+                &[
+                    &account.as_bytes().as_slice(),
+                    &device.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(backend)?;
+        let state: Option<String> = row.get(1);
+        standing_from(row.get(0), state.as_deref())
+    }
+
+    async fn append_device_list(
+        &self,
+        entry: &DeviceListEntry,
+        quota: Quota,
+    ) -> Result<DeviceListEntry, StorageError> {
+        let change = device_list_change(entry)?;
+        let head_hash = entry.chain_hash().map_err(backend)?;
+        let account = &entry.account;
+        let account_bytes = account.as_bytes().as_slice();
+        let mut client = self.pool.get().await.map_err(backend)?;
+        let transaction = client.transaction().await.map_err(backend)?;
+        // The account's row lock orders every append to its list across
+        // instances, for the head and the stored bytes.
+        let stored_bytes: i64 = transaction
+            .query_opt(
+                "SELECT stored_bytes FROM accounts WHERE account_id = $1 FOR UPDATE",
+                &[&account_bytes],
+            )
+            .await
+            .map_err(backend)?
+            .ok_or(StorageError::NotFound)?
+            .get(0);
+        if let Some(stored) = device_list_entry_at(&transaction, account, entry.index).await? {
+            return if stored == *entry {
+                Ok(stored)
+            } else {
+                Err(StorageError::HeadChanged)
+            };
+        }
+        let head: i64 = transaction
+            .query_opt(
+                "SELECT head FROM device_lists WHERE account_id = $1",
+                &[&account_bytes],
+            )
+            .await
+            .map_err(backend)?
+            .map_or(0, |row| row.get(0));
+        if from_db(head)?.next() != Some(entry.index) {
+            return Err(StorageError::HeadChanged);
+        }
+        let stored_bytes = charge_bytes(
+            count_from_db(stored_bytes),
+            device_list_entry_bytes(entry),
+            quota,
+        )?;
+        let (device, state) = match change.record {
+            DeviceListRecord::Add {
+                device_id,
+                device_key,
+                ..
+            } => {
+                enroll_listed_device(&transaction, account, &device_id, &device_key).await?;
+                (device_id, DeviceState::Live)
+            }
+            DeviceListRecord::Remove {
+                device_id,
+                count,
+                manifest_hash,
+                ..
+            } => {
+                check_device_manifest(&transaction, account, &device_id, count, &manifest_hash)
+                    .await?;
+                (device_id, DeviceState::Removed)
+            }
+            DeviceListRecord::Retire { device_id, .. } => (device_id, DeviceState::Retired),
+            // Refused before storage on a relay without `rekey`; the
+            // transaction is dropped, so nothing is stored.
+            DeviceListRecord::Generation { .. } => {
+                return Err(backend("the relay does not store keyring generations"));
+            }
+        };
+        transaction
+            .execute(
+                "UPDATE accounts SET stored_bytes = $2 WHERE account_id = $1",
+                &[&account_bytes, &time_to_db(stored_bytes)],
+            )
+            .await
+            .map_err(backend)?;
+        transaction
+            .execute(
+                "INSERT INTO device_lists (account_id, head, head_hash) VALUES ($1, $2, $3)
+                 ON CONFLICT (account_id) DO UPDATE SET
+                    head = excluded.head,
+                    head_hash = excluded.head_hash",
+                &[
+                    &account_bytes,
+                    &to_db(entry.index),
+                    &head_hash.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(backend)?;
+        transaction
+            .execute(
+                "INSERT INTO device_list_entries (account_id, idx, v, prev, record, sig)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+                &[
+                    &account_bytes,
+                    &to_db(entry.index),
+                    &i64::from(entry.v),
+                    &entry.prev.as_bytes().as_slice(),
+                    &entry.record.as_bytes(),
+                    &entry.sig.as_bytes().as_slice(),
+                ],
+            )
+            .await
+            .map_err(backend)?;
+        let device_bytes = device.as_bytes().as_slice();
+        transaction
+            .execute(
+                "INSERT INTO device_list_devices (account_id, device_id, state)
+                 VALUES ($1, $2, $3)
+                 ON CONFLICT (account_id, device_id) DO UPDATE SET state = excluded.state",
+                &[&account_bytes, &device_bytes, &state_name(state)],
+            )
+            .await
+            .map_err(backend)?;
+        if state != DeviceState::Live {
+            transaction
+                .execute(
+                    "DELETE FROM sessions WHERE account_id = $1 AND device_id = $2",
+                    &[&account_bytes, &device_bytes],
+                )
+                .await
+                .map_err(backend)?;
+        }
+        transaction.commit().await.map_err(backend)?;
+        Ok(entry.clone())
     }
 
     async fn append_charged(
@@ -927,6 +1188,10 @@ impl Storage for PostgresStorage {
             )
             .await
             .map_err(backend)?;
+        if certify_listed_device(&transaction, account, device).await? {
+            transaction.commit().await.map_err(backend)?;
+            return Ok(Registered::Existing);
+        }
         if let Some(existing) = device_from(&transaction, account, &device.device_id).await? {
             return if existing == *device {
                 Ok(Registered::Existing)
@@ -950,7 +1215,10 @@ impl Storage for PostgresStorage {
         if count_from_db(count) >= u64::from(max_devices) {
             return Err(StorageError::QuotaExceeded);
         }
-        insert_device(&transaction, account, device).await?;
+        // A device that a device list enrolled with another key.
+        if !insert_device(&transaction, account, device).await? {
+            return Err(StorageError::IdentityConflict);
+        }
         transaction.commit().await.map_err(backend)?;
         Ok(Registered::Created)
     }
@@ -1463,7 +1731,7 @@ impl Storage for PostgresStorage {
                 "SELECT d.account_id, d.device_key, d.certificate
                  FROM roster_members m JOIN devices d
                     ON d.account_id = m.account_id AND d.device_id = $3
-                 WHERE m.owner_id = $1 AND m.stream_id = $2
+                 WHERE m.owner_id = $1 AND m.stream_id = $2 AND octet_length(d.certificate) > 0
                  ORDER BY m.idx",
                 &[
                     &owner.as_bytes().as_slice(),
@@ -2190,14 +2458,191 @@ async fn device_from(
         )
         .await
         .map_err(backend)?
-        .map(|row| {
-            Ok(Device {
-                device_id: *device,
-                device_key: DeviceKey::from_bytes(fixed(row.get(0))?),
-                certificate: Certificate::from_bytes(fixed(row.get(1))?),
-            })
+        .map_or(Ok(None), |row| {
+            certified_device(*device, row.get(0), row.get(1))
         })
+}
+
+async fn device_key_from(
+    client: &impl deadpool_postgres::GenericClient,
+    account: &SyncAccountId,
+    device: &DeviceId,
+) -> Result<Option<DeviceKey>, StorageError> {
+    client
+        .query_opt(
+            "SELECT device_key FROM devices WHERE account_id = $1 AND device_id = $2",
+            &[
+                &account.as_bytes().as_slice(),
+                &device.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(backend)?
+        .map(|row| Ok(DeviceKey::from_bytes(fixed(row.get(0))?)))
         .transpose()
+}
+
+/// Gives a device that a device list enrolled, with no certificate, the
+/// certificate of `device` if its key is the same. Returns whether it did.
+async fn certify_listed_device(
+    client: &impl deadpool_postgres::GenericClient,
+    account: &SyncAccountId,
+    device: &Device,
+) -> Result<bool, StorageError> {
+    let certified = client
+        .execute(
+            "UPDATE devices SET certificate = $4
+             WHERE account_id = $1 AND device_id = $2 AND device_key = $3
+                AND octet_length(certificate) = 0",
+            &[
+                &account.as_bytes().as_slice(),
+                &device.device_id.as_bytes().as_slice(),
+                &device.device_key.as_bytes().as_slice(),
+                &device.certificate.as_bytes().as_slice(),
+            ],
+        )
+        .await
+        .map_err(backend)?;
+    Ok(certified == 1)
+}
+
+async fn device_list_from(
+    client: &impl deadpool_postgres::GenericClient,
+    account: &SyncAccountId,
+) -> Result<Option<DeviceListChain>, StorageError> {
+    let account_bytes = account.as_bytes().as_slice();
+    let Some(row) = client
+        .query_opt(
+            "SELECT a.account_key, l.head, l.head_hash
+             FROM device_lists l JOIN accounts a ON a.account_id = l.account_id
+             WHERE l.account_id = $1",
+            &[&account_bytes],
+        )
+        .await
+        .map_err(backend)?
+    else {
+        return Ok(None);
+    };
+    let (account_key, head, head_hash): (Vec<u8>, i64, Vec<u8>) =
+        (row.get(0), row.get(1), row.get(2));
+    let entries = client
+        .query(
+            "SELECT v, idx, prev, record, sig FROM device_list_entries
+             WHERE account_id = $1 AND idx <= $2 ORDER BY idx",
+            &[&account_bytes, &head],
+        )
+        .await
+        .map_err(backend)?
+        .iter()
+        .map(|row| device_list_entry_from(row, *account))
+        .collect::<Result<Vec<_>, _>>()?;
+    resumed_device_list(
+        AccountKey::from_bytes(fixed(account_key)?),
+        head,
+        head_hash,
+        &entries,
+    )
+    .map(Some)
+}
+
+async fn device_list_entry_at(
+    client: &impl deadpool_postgres::GenericClient,
+    account: &SyncAccountId,
+    index: Sequence,
+) -> Result<Option<DeviceListEntry>, StorageError> {
+    client
+        .query_opt(
+            "SELECT v, idx, prev, record, sig FROM device_list_entries
+             WHERE account_id = $1 AND idx = $2",
+            &[&account.as_bytes().as_slice(), &to_db(index)],
+        )
+        .await
+        .map_err(backend)?
+        .map(|row| device_list_entry_from(&row, *account))
+        .transpose()
+}
+
+fn device_list_entry_from(
+    row: &Row,
+    account: SyncAccountId,
+) -> Result<DeviceListEntry, StorageError> {
+    stored_device_list_entry(
+        account,
+        row.get(0),
+        row.get(1),
+        [row.get(2), row.get(3), row.get(4)],
+    )
+}
+
+/// Enrolls the device that a device list entry adds, if the relay does not
+/// know it, with the key the entry gives and no certificate. The caller
+/// holds the account's row lock.
+async fn enroll_listed_device(
+    client: &impl deadpool_postgres::GenericClient,
+    account: &SyncAccountId,
+    device: &DeviceId,
+    key: &DeviceKey,
+) -> Result<(), StorageError> {
+    if let Some(known) = device_key_from(client, account, device).await? {
+        return if known == *key {
+            Ok(())
+        } else {
+            Err(StorageError::IdentityConflict)
+        };
+    }
+    // As for a registration from a record, after the account's row lock.
+    let key_bytes = key.as_bytes();
+    let key_lock = i32::from_be_bytes([key_bytes[0], key_bytes[1], key_bytes[2], key_bytes[3]]);
+    client
+        .execute(
+            "SELECT pg_advisory_xact_lock($1, $2)",
+            &[&DEVICE_KEY_LOCK, &key_lock],
+        )
+        .await
+        .map_err(backend)?;
+    let elsewhere: bool = client
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM devices WHERE device_key = $2 AND account_id <> $1)",
+            &[&account.as_bytes().as_slice(), &key_bytes.as_slice()],
+        )
+        .await
+        .map_err(backend)?
+        .get(0);
+    if elsewhere {
+        return Err(StorageError::IdentityConflict);
+    }
+    let added = client
+        .execute(
+            "INSERT INTO devices (account_id, device_id, device_key, certificate)
+             VALUES ($1, $2, $3, $4) ON CONFLICT (account_id, device_id) DO NOTHING",
+            &[
+                &account.as_bytes().as_slice(),
+                &device.as_bytes().as_slice(),
+                &key_bytes.as_slice(),
+                &NO_CERTIFICATE,
+            ],
+        )
+        .await
+        .map_err(backend)?;
+    // A join of the same device ID may have committed since the lookup.
+    if added == 0 && device_key_from(client, account, device).await? != Some(*key) {
+        return Err(StorageError::IdentityConflict);
+    }
+    Ok(())
+}
+
+/// The check that a device's removal has its device manifest stored, listing
+/// every envelope the device signed in the account's streams. Device
+/// manifests are not stored yet (TRK-308), so there is none, and the removal
+/// is refused as the specification refuses one whose manifest is missing.
+async fn check_device_manifest(
+    _client: &impl deadpool_postgres::GenericClient,
+    _account: &SyncAccountId,
+    _device: &DeviceId,
+    _count: u64,
+    _hash: &ManifestHash,
+) -> Result<(), StorageError> {
+    Err(StorageError::HeadChanged)
 }
 
 async fn key_bundle_from(

@@ -10,20 +10,24 @@ use std::{
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
 use tracker_proto::{
     AccountKey, Certificate, Challenge, ChallengeRequest, Ciphertext, CutManifest, Device,
-    DeviceId, DeviceKey, Entry, Envelope, EnvelopeDigest, EnvelopeSignature, Invitation,
-    InvitationId, KeyBundle, KeyUpdate, KeyUpdateId, ManifestHash, RosterChain, RosterChange,
-    RosterCut, RosterEntry, Sequence, StreamId, SyncAccountId, WireOpId,
+    DeviceId, DeviceKey, DeviceListChain, DeviceListEntry, DeviceListRecord, DeviceState, Entry,
+    Envelope, EnvelopeDigest, EnvelopeSignature, Invitation, InvitationId, KeyBundle, KeyUpdate,
+    KeyUpdateId, ManifestHash, RosterChain, RosterChange, RosterCut, RosterEntry, Sequence,
+    StreamId, SyncAccountId, WireOpId,
 };
 
 use crate::storage::{
-    BundlePut, ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, MailboxQuota, NewAccount,
-    NewSession, Quota, Registered, RosterPage, RosterQuota, Storage, StorageError, StoredAccount,
-    StoredManifest, StreamPage, Usage, action_from, action_name, backend, charge_append,
-    charge_bytes, check_listed, check_stream_bytes, check_unique_op_ids, count_from_db,
-    digests_from_db, digests_to_db, fixed, from_db, invitation_bytes, key_update_bytes, kind_from,
-    manifest_bytes, manifest_for_cut, new_bytes, plan_append, plan_bundle_put, recharge_bytes,
-    resumed_roster, roster_change, roster_entry_bytes, roster_epoch, stored_bundle,
-    stored_invitation, stored_key_update, stored_roster_entry, time_to_db, to_db,
+    BundlePut, ChallengeUse, Charge, DeviceListPage, IssuedChallenge, KeyUpdateQuota, ListStanding,
+    MailboxQuota, NO_CERTIFICATE, NewAccount, NewSession, Quota, Registered, RosterPage,
+    RosterQuota, Storage, StorageError, StoredAccount, StoredManifest, StreamPage, Usage,
+    action_from, action_name, backend, certified_device, charge_append, charge_bytes, check_listed,
+    check_stream_bytes, check_unique_op_ids, count_from_db, device_list_change,
+    device_list_entry_bytes, digests_from_db, digests_to_db, fixed, from_db, invitation_bytes,
+    key_update_bytes, kind_from, manifest_bytes, manifest_for_cut, new_bytes, plan_append,
+    plan_bundle_put, recharge_bytes, resumed_device_list, resumed_roster, roster_change,
+    roster_entry_bytes, roster_epoch, standing_from, state_name, stored_bundle,
+    stored_device_list_entry, stored_invitation, stored_key_update, stored_roster_entry,
+    time_to_db, to_db,
 };
 
 /// Applied in order, by `PRAGMA user_version`, and never edited once released.
@@ -203,6 +207,32 @@ CREATE TABLE key_updates (
     created_at INTEGER NOT NULL DEFAULT (unixepoch()),
     PRIMARY KEY (sender_id, stream_id, recipient_id, epoch),
     UNIQUE (recipient_id, update_id)
+);
+"#,
+    // Device lists, with the state of each device they added. A device that
+    // a list enrolled has no certificate: its `certificate` is empty.
+    r#"
+CREATE TABLE device_lists (
+    account_id BLOB PRIMARY KEY REFERENCES accounts,
+    head INTEGER NOT NULL CHECK (head > 0),
+    head_hash BLOB NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE TABLE device_list_entries (
+    account_id BLOB NOT NULL REFERENCES device_lists,
+    idx INTEGER NOT NULL CHECK (idx > 0),
+    v INTEGER NOT NULL,
+    prev BLOB NOT NULL,
+    record BLOB NOT NULL,
+    sig BLOB NOT NULL,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (account_id, idx)
+);
+CREATE TABLE device_list_devices (
+    account_id BLOB NOT NULL REFERENCES device_lists,
+    device_id BLOB NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('live', 'retired', 'removed')),
+    PRIMARY KEY (account_id, device_id)
 );
 "#,
 ];
@@ -456,6 +486,8 @@ impl Storage for SqliteStorage {
             consume(&transaction, &authorization)?;
             let registered = if insert_device(&transaction, &account, &device)? {
                 Registered::Created
+            } else if certify_listed_device(&transaction, &account, &device)? {
+                Registered::Existing
             } else {
                 match device_from(&transaction, &account, &device.device_id)? {
                     Some(existing) if existing == device => Registered::Existing,
@@ -480,6 +512,7 @@ impl Storage for SqliteStorage {
                 .prepare(
                     "SELECT device_id, device_key, certificate FROM devices
                      WHERE account_id = ?1 AND (?2 IS NULL OR device_id > ?2)
+                        AND length(certificate) > 0
                      ORDER BY device_id LIMIT ?3",
                 )
                 .map_err(backend)?;
@@ -587,6 +620,225 @@ impl Storage for SqliteStorage {
         let (account, device) = (*account, *device);
         self.run(move |connection| device_from(connection, &account, &device))
             .await
+    }
+
+    async fn device_key(
+        &self,
+        account: &SyncAccountId,
+        device: &DeviceId,
+    ) -> Result<Option<DeviceKey>, StorageError> {
+        let (account, device) = (*account, *device);
+        self.run(move |connection| device_key_from(connection, &account, &device))
+            .await
+    }
+
+    async fn device_list(
+        &self,
+        account: &SyncAccountId,
+    ) -> Result<Option<DeviceListChain>, StorageError> {
+        let account = *account;
+        self.run(move |connection| {
+            // One read transaction, so the head and the entries agree.
+            let transaction = connection.transaction().map_err(backend)?;
+            device_list_from(&transaction, &account)
+        })
+        .await
+    }
+
+    async fn device_list_page(
+        &self,
+        account: &SyncAccountId,
+        after: Sequence,
+        limit: u32,
+    ) -> Result<Option<DeviceListPage>, StorageError> {
+        let account = *account;
+        self.run(move |connection| {
+            let transaction = connection.transaction().map_err(backend)?;
+            let Some(head) = transaction
+                .query_row(
+                    "SELECT head FROM device_lists WHERE account_id = ?1",
+                    [account.as_bytes()],
+                    |row| row.get::<_, i64>(0),
+                )
+                .optional()
+                .map_err(backend)?
+            else {
+                return Ok(None);
+            };
+            let mut statement = transaction
+                .prepare(
+                    "SELECT v, idx, prev, record, sig FROM device_list_entries
+                     WHERE account_id = ?1 AND idx > ?2 ORDER BY idx LIMIT ?3",
+                )
+                .map_err(backend)?;
+            let entries = statement
+                .query_map(params![account.as_bytes(), to_db(after), limit], |row| {
+                    Ok(device_list_entry_from(row, account))
+                })
+                .map_err(backend)?
+                .map(|row| row.map_err(backend)?)
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Some(DeviceListPage {
+                head: from_db(head)?,
+                entries,
+            }))
+        })
+        .await
+    }
+
+    async fn device_list_entry(
+        &self,
+        account: &SyncAccountId,
+        index: Sequence,
+    ) -> Result<Option<DeviceListEntry>, StorageError> {
+        let account = *account;
+        self.run(move |connection| device_list_entry_at(connection, &account, index))
+            .await
+    }
+
+    async fn device_standing(
+        &self,
+        account: &SyncAccountId,
+        device: &DeviceId,
+    ) -> Result<ListStanding, StorageError> {
+        let (account, device) = (*account, *device);
+        self.run(move |connection| {
+            let (has_list, state): (bool, Option<String>) = connection
+                .query_row(
+                    "SELECT
+                        EXISTS (SELECT 1 FROM device_lists WHERE account_id = ?1),
+                        (SELECT state FROM device_list_devices
+                            WHERE account_id = ?1 AND device_id = ?2)",
+                    params![account.as_bytes(), device.as_bytes()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(backend)?;
+            standing_from(has_list, state.as_deref())
+        })
+        .await
+    }
+
+    async fn append_device_list(
+        &self,
+        entry: &DeviceListEntry,
+        quota: Quota,
+    ) -> Result<DeviceListEntry, StorageError> {
+        let entry = entry.clone();
+        let change = device_list_change(&entry)?;
+        let head_hash = entry.chain_hash().map_err(backend)?;
+        self.run(move |connection| {
+            // The write lock orders appends to the list, and the checks of
+            // device keys across accounts, across processes.
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(backend)?;
+            let account = entry.account;
+            if let Some(stored) = device_list_entry_at(&transaction, &account, entry.index)? {
+                return if stored == entry {
+                    Ok(stored)
+                } else {
+                    Err(StorageError::HeadChanged)
+                };
+            }
+            let head: i64 = transaction
+                .query_row(
+                    "SELECT head FROM device_lists WHERE account_id = ?1",
+                    [account.as_bytes()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(backend)?
+                .unwrap_or(0);
+            if from_db(head)?.next() != Some(entry.index) {
+                return Err(StorageError::HeadChanged);
+            }
+            let usage = usage_from(&transaction, &account)?;
+            let stored_bytes = charge_bytes(usage.bytes, device_list_entry_bytes(&entry), quota)?;
+            let device = match change.record {
+                DeviceListRecord::Add {
+                    device_id,
+                    device_key,
+                    ..
+                } => {
+                    enroll_listed_device(&transaction, &account, &device_id, &device_key)?;
+                    device_id
+                }
+                DeviceListRecord::Remove {
+                    device_id,
+                    count,
+                    manifest_hash,
+                    ..
+                } => {
+                    check_device_manifest(
+                        &transaction,
+                        &account,
+                        &device_id,
+                        count,
+                        &manifest_hash,
+                    )?;
+                    device_id
+                }
+                DeviceListRecord::Retire { device_id, .. } => device_id,
+                // Refused before storage on a relay without `rekey`; the
+                // transaction is dropped, so nothing is stored.
+                DeviceListRecord::Generation { .. } => {
+                    return Err(backend("the relay does not store keyring generations"));
+                }
+            };
+            transaction
+                .execute(
+                    "UPDATE accounts SET stored_bytes = ?2 WHERE account_id = ?1",
+                    params![account.as_bytes(), time_to_db(stored_bytes)],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "INSERT INTO device_lists (account_id, head, head_hash) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (account_id) DO UPDATE SET
+                        head = excluded.head,
+                        head_hash = excluded.head_hash",
+                    params![account.as_bytes(), to_db(entry.index), head_hash.as_bytes()],
+                )
+                .map_err(backend)?;
+            transaction
+                .execute(
+                    "INSERT INTO device_list_entries (account_id, idx, v, prev, record, sig)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        account.as_bytes(),
+                        to_db(entry.index),
+                        entry.v,
+                        entry.prev.as_bytes(),
+                        entry.record.as_bytes(),
+                        entry.sig.as_bytes(),
+                    ],
+                )
+                .map_err(backend)?;
+            let state = match change.record {
+                DeviceListRecord::Add { .. } => DeviceState::Live,
+                DeviceListRecord::Retire { .. } => DeviceState::Retired,
+                _ => DeviceState::Removed,
+            };
+            transaction
+                .execute(
+                    "INSERT INTO device_list_devices (account_id, device_id, state)
+                     VALUES (?1, ?2, ?3)
+                     ON CONFLICT (account_id, device_id) DO UPDATE SET state = excluded.state",
+                    params![account.as_bytes(), device.as_bytes(), state_name(state)],
+                )
+                .map_err(backend)?;
+            if state != DeviceState::Live {
+                transaction
+                    .execute(
+                        "DELETE FROM sessions WHERE account_id = ?1 AND device_id = ?2",
+                        params![account.as_bytes(), device.as_bytes()],
+                    )
+                    .map_err(backend)?;
+            }
+            transaction.commit().map_err(backend)?;
+            Ok(entry)
+        })
+        .await
     }
 
     async fn append_charged(
@@ -942,6 +1194,10 @@ impl Storage for SqliteStorage {
             if account_from(&transaction, &account)?.is_none() {
                 return Err(StorageError::NotFound);
             }
+            if certify_listed_device(&transaction, &account, &device)? {
+                transaction.commit().map_err(backend)?;
+                return Ok(Registered::Existing);
+            }
             if let Some(existing) = device_from(&transaction, &account, &device.device_id)? {
                 return if existing == device {
                     Ok(Registered::Existing)
@@ -964,7 +1220,10 @@ impl Storage for SqliteStorage {
             if count_from_db(count) >= u64::from(max_devices) {
                 return Err(StorageError::QuotaExceeded);
             }
-            insert_device(&transaction, &account, &device)?;
+            // A device that a device list enrolled with another key.
+            if !insert_device(&transaction, &account, &device)? {
+                return Err(StorageError::IdentityConflict);
+            }
             transaction.commit().map_err(backend)?;
             Ok(Registered::Created)
         })
@@ -1458,7 +1717,7 @@ impl Storage for SqliteStorage {
                     "SELECT d.account_id, d.device_key, d.certificate
                      FROM roster_members m JOIN devices d
                         ON d.account_id = m.account_id AND d.device_id = ?3
-                     WHERE m.owner_id = ?1 AND m.stream_id = ?2
+                     WHERE m.owner_id = ?1 AND m.stream_id = ?2 AND length(d.certificate) > 0
                      ORDER BY m.idx",
                 )
                 .map_err(backend)?;
@@ -2148,14 +2407,178 @@ fn device_from(
         )
         .optional()
         .map_err(backend)?
-        .map(|(key, certificate)| {
-            Ok(Device {
-                device_id: *device,
-                device_key: DeviceKey::from_bytes(fixed(key)?),
-                certificate: Certificate::from_bytes(fixed(certificate)?),
-            })
+        .map_or(Ok(None), |(key, certificate)| {
+            certified_device(*device, key, certificate)
         })
+}
+
+fn device_key_from(
+    connection: &Connection,
+    account: &SyncAccountId,
+    device: &DeviceId,
+) -> Result<Option<DeviceKey>, StorageError> {
+    connection
+        .query_row(
+            "SELECT device_key FROM devices WHERE account_id = ?1 AND device_id = ?2",
+            params![account.as_bytes(), device.as_bytes()],
+            |row| row.get::<_, Vec<u8>>(0),
+        )
+        .optional()
+        .map_err(backend)?
+        .map(|key| Ok(DeviceKey::from_bytes(fixed(key)?)))
         .transpose()
+}
+
+/// Gives a device that a device list enrolled, with no certificate, the
+/// certificate of `device` if its key is the same. Returns whether it did.
+fn certify_listed_device(
+    connection: &Connection,
+    account: &SyncAccountId,
+    device: &Device,
+) -> Result<bool, StorageError> {
+    let certified = connection
+        .execute(
+            "UPDATE devices SET certificate = ?4
+             WHERE account_id = ?1 AND device_id = ?2 AND device_key = ?3
+                AND length(certificate) = 0",
+            params![
+                account.as_bytes(),
+                device.device_id.as_bytes(),
+                device.device_key.as_bytes(),
+                device.certificate.as_bytes(),
+            ],
+        )
+        .map_err(backend)?;
+    Ok(certified == 1)
+}
+
+fn device_list_from(
+    connection: &Connection,
+    account: &SyncAccountId,
+) -> Result<Option<DeviceListChain>, StorageError> {
+    let Some((account_key, head, head_hash)) = connection
+        .query_row(
+            "SELECT a.account_key, l.head, l.head_hash
+             FROM device_lists l JOIN accounts a ON a.account_id = l.account_id
+             WHERE l.account_id = ?1",
+            [account.as_bytes()],
+            |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(backend)?
+    else {
+        return Ok(None);
+    };
+    let mut statement = connection
+        .prepare(
+            "SELECT v, idx, prev, record, sig FROM device_list_entries
+             WHERE account_id = ?1 AND idx <= ?2 ORDER BY idx",
+        )
+        .map_err(backend)?;
+    let entries = statement
+        .query_map(params![account.as_bytes(), head], |row| {
+            Ok(device_list_entry_from(row, *account))
+        })
+        .map_err(backend)?
+        .map(|row| row.map_err(backend)?)
+        .collect::<Result<Vec<_>, _>>()?;
+    resumed_device_list(
+        AccountKey::from_bytes(fixed(account_key)?),
+        head,
+        head_hash,
+        &entries,
+    )
+    .map(Some)
+}
+
+fn device_list_entry_at(
+    connection: &Connection,
+    account: &SyncAccountId,
+    index: Sequence,
+) -> Result<Option<DeviceListEntry>, StorageError> {
+    connection
+        .query_row(
+            "SELECT v, idx, prev, record, sig FROM device_list_entries
+             WHERE account_id = ?1 AND idx = ?2",
+            params![account.as_bytes(), to_db(index)],
+            |row| Ok(device_list_entry_from(row, *account)),
+        )
+        .optional()
+        .map_err(backend)?
+        .transpose()
+}
+
+fn device_list_entry_from(
+    row: &Row<'_>,
+    account: SyncAccountId,
+) -> Result<DeviceListEntry, StorageError> {
+    let get = |index| row.get::<_, Vec<u8>>(index).map_err(backend);
+    stored_device_list_entry(
+        account,
+        row.get(0).map_err(backend)?,
+        row.get(1).map_err(backend)?,
+        [get(2)?, get(3)?, get(4)?],
+    )
+}
+
+/// Enrolls the device that a device list entry adds, if the relay does not
+/// know it, with the key the entry gives and no certificate.
+fn enroll_listed_device(
+    connection: &Connection,
+    account: &SyncAccountId,
+    device: &DeviceId,
+    key: &DeviceKey,
+) -> Result<(), StorageError> {
+    if let Some(known) = device_key_from(connection, account, device)? {
+        return if known == *key {
+            Ok(())
+        } else {
+            Err(StorageError::IdentityConflict)
+        };
+    }
+    let elsewhere: bool = connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM devices WHERE device_key = ?2 AND account_id <> ?1)",
+            params![account.as_bytes(), key.as_bytes()],
+            |row| row.get(0),
+        )
+        .map_err(backend)?;
+    if elsewhere {
+        return Err(StorageError::IdentityConflict);
+    }
+    connection
+        .execute(
+            "INSERT INTO devices (account_id, device_id, device_key, certificate)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                account.as_bytes(),
+                device.as_bytes(),
+                key.as_bytes(),
+                NO_CERTIFICATE
+            ],
+        )
+        .map_err(backend)?;
+    Ok(())
+}
+
+/// The check that a device's removal has its device manifest stored, listing
+/// every envelope the device signed in the account's streams. Device
+/// manifests are not stored yet (TRK-308), so there is none, and the removal
+/// is refused as the specification refuses one whose manifest is missing.
+fn check_device_manifest(
+    _connection: &Connection,
+    _account: &SyncAccountId,
+    _device: &DeviceId,
+    _count: u64,
+    _hash: &ManifestHash,
+) -> Result<(), StorageError> {
+    Err(StorageError::HeadChanged)
 }
 
 fn key_bundle_from(
