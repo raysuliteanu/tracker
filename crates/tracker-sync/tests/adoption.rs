@@ -395,10 +395,21 @@ fn a_joining_store_names_the_person_as_actor_of_every_op_it_holds() {
     let ops = |stored: &[tracker_store::StoredOp]| -> Vec<tracker_core::Op> {
         stored.iter().map(|stored| stored.op.clone()).collect()
     };
+    let mut restamped_view = tracker_core::fold(&ops(&restamped)).expect("fold");
+    let mut earlier_view = tracker_core::fold(&ops(&before)).expect("fold");
+    assert!(!restamped_view.creators.is_empty(), "the store had tasks");
+    assert!(
+        restamped_view
+            .creators
+            .values()
+            .all(|creator| creator.into_uuid() == person.into_uuid()),
+        "the person created every task"
+    );
+    restamped_view.creators.clear();
+    earlier_view.creators.clear();
     assert_eq!(
-        tracker_core::fold(&ops(&restamped)).expect("fold"),
-        tracker_core::fold(&ops(&before)).expect("fold"),
-        "the restamp alone changes nothing in the view"
+        restamped_view, earlier_view,
+        "the restamp changes nothing else in the view"
     );
     assert_eq!(
         second.load_view().expect("view"),
