@@ -23,3 +23,4 @@
 | [0019](0019-signed-cut-with-a-manifest-of-envelope-digests.md) | Close a key epoch with a signed cut that lists its envelopes | accepted |
 | [0020](0020-account-signed-device-list-and-rekey.md) | Remove a device with an account-signed device list, then new keys for the remaining devices | accepted |
 | [0021](0021-the-stream-owner-cuts-a-removed-device.md) | The owner of a stream cuts a removed device's envelopes, and a retirement makes no cut | accepted |
+| [0022](0022-restamp-the-actor-when-a-store-joins-an-account.md) | Restamp a store's own ops with the account's person when it joins an account | proposed |

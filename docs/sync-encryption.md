@@ -280,9 +280,14 @@ record. See [ADR 0005](adr/0005-account-identity-and-inbox.md).
   values is a keyring error.
 
 After adoption, new ops use the person ID as `ActorId`, and new projects use it
-as owner. Existing ops are not rewritten. The joining device emits ordinary
-`project.set` ops to set the owner of its existing projects. Until sharing
-exists, every historical actor in the account's log is the same person.
+as owner. A joining device also replaces its former local ID with the person
+ID as the actor of every op it already holds, in the transaction that adopts
+the ID and before its first push; none of those ops has left the device.
+Nothing else in an op changes, and an op that has been pushed is never
+rewritten ([ADR 0022](adr/0022-restamp-the-actor-when-a-store-joins-an-account.md)).
+The joining device emits ordinary `project.set` ops to set the owner of its
+existing projects. So every actor in what an account's devices wrote is the
+account's person; a log import can still bring others.
 
 Joining then resolves each other local project named Inbox. One that has never
 held a task is archived. Otherwise it is renamed `Inbox (xxxx)`, where `xxxx`
@@ -561,8 +566,8 @@ roster's project stream is never a keyring stream.
 
 The owner's device refuses to add a key bundle whose person ID is the actor of any op
 in the project's log or outbox, after syncing the stream. The owner's history
-can hold actors from before its devices adopted one person ID and from imports,
-and a member must not be able to claim that history by presenting its ID.
+can hold actors from imports, and from devices that joined the account with a
+version that did not yet restamp their ops, and a member must not be able to claim that history by presenting its ID.
 
 A client accepts an entry only if all of these hold: the frame fields match the
 roster being read; the index is the next one; `prev` matches; `device` is a
