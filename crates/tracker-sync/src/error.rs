@@ -102,6 +102,37 @@ pub enum SyncError {
         "a device of this account was removed, and its removal cannot be read here yet; the stream waits until it can"
     )]
     DeviceRemovalUnreadable,
+    /// `Info.device_list` is absent or false, so no device can be removed or
+    /// retire. Nothing was sent.
+    #[error(
+        "the relay does not keep device lists; it must be upgraded before a device can be removed or retire"
+    )]
+    RelayWithoutDeviceList,
+    /// The account has no device list, so this device cannot retire. Nothing
+    /// was sent.
+    #[error(
+        "this account has no device list yet; creating one needs the recovery phrase once, which removing a device or joining a device does"
+    )]
+    NoDeviceList,
+    /// A device does not remove itself; it retires. Nothing was sent.
+    #[error("a device cannot remove itself; retire it instead")]
+    RemoveSelf,
+    /// The device to remove is not on the account's device list, nor, for an
+    /// account with no list, among the devices that the account certified.
+    #[error("the account has no device {device}")]
+    UnknownDevice { device: tracker_core::DeviceId },
+    /// The removed device's manifest would list more envelopes than the relay
+    /// takes. The removal changed nothing.
+    #[error(
+        "the device signed {count} changes, more than the {limit} that the relay takes in a device manifest; nothing was removed"
+    )]
+    DeviceManifestTooLarge { count: u64, limit: u64 },
+    /// The relay kept answering that the account's streams or device list
+    /// changed while the removal was being built. Nothing took effect.
+    #[error(
+        "the account's streams kept changing while the removal of device {device} was built; nothing was removed, run it again"
+    )]
+    DeviceRemovalRaced { device: tracker_core::DeviceId },
     /// A shared project's stream holds an envelope of a key epoch that a
     /// removal closed and whose cut this device has not verified, after one
     /// refresh of the roster. The stream waits there, keeping its cursor,

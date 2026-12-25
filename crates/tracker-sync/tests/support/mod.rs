@@ -88,6 +88,50 @@ impl InProcess {
         self
     }
 
+    /// The same relay, sharing its storage, keeping device lists, so that
+    /// `Info` reports `device_list`.
+    pub fn with_device_list(mut self) -> Self {
+        self.config.device_list = true;
+        self.router = router(self.storage.clone(), self.config.clone());
+        self
+    }
+
+    /// The account's device list as the relay verified and stores it.
+    pub fn device_list(
+        &self,
+        account: tracker_proto::SyncAccountId,
+    ) -> Option<tracker_proto::DeviceListChain> {
+        use tracker_server::Storage as _;
+        self.runtime
+            .block_on(self.storage.device_list(&account))
+            .expect("read")
+    }
+
+    /// Appends `envelopes` to a stream of `account` without any of the
+    /// relay's checks, as a dishonest relay or a copy of its data would.
+    pub fn inject(
+        &self,
+        account: [u8; 32],
+        stream: [u8; 32],
+        envelopes: &[tracker_proto::Envelope],
+    ) {
+        use tracker_server::Storage as _;
+        let head = self
+            .entries(account, stream)
+            .last()
+            .map_or(tracker_proto::Sequence::ZERO, |entry| entry.seq);
+        self.runtime
+            .block_on(self.storage.append(
+                &tracker_proto::SyncAccountId::from_bytes(account),
+                &tracker_proto::StreamId::from_bytes(stream),
+                envelopes,
+                Some(head),
+                self.config.quota,
+                1_800_000_000_000,
+            ))
+            .expect("append");
+    }
+
     /// The same relay, taking at most `limit` digests in one cut manifest.
     pub fn with_max_cut_digests(mut self, limit: u64) -> Self {
         self.config.sharing_limits.max_cut_digests = limit;

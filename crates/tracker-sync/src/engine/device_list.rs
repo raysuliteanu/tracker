@@ -561,7 +561,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// The devices the relay lists whose certificate verifies under the
     /// account key, in ascending order of device ID. One that does not
     /// verify is left out.
-    fn certified_devices(&self) -> Result<Vec<(DeviceId, DeviceKey)>, SyncError> {
+    pub(super) fn certified_devices(&self) -> Result<Vec<(DeviceId, DeviceKey)>, SyncError> {
         let mut devices = Vec::new();
         let mut after: Option<DeviceId> = None;
         loop {
@@ -666,7 +666,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
 }
 
 /// Signs an entry that follows `chain` with the account key.
-fn sign_entry(
+pub(super) fn sign_entry(
     chain: &DeviceListChain,
     account: &AccountSecrets,
     index: Sequence,

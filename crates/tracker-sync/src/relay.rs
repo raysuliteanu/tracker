@@ -30,7 +30,6 @@ impl<T: Transport + ?Sized> Relay<'_, T> {
         self.call(Method::Post, path, Some(body), token)
     }
 
-    #[cfg(feature = "sharing")]
     pub fn put<B: Serialize, R: DeserializeOwned>(
         &self,
         path: &str,

@@ -24,7 +24,9 @@ pub use engine::{
     SenderCheck, SharedRepair, SharedRepairOutcome, SharingError, SharingReport, UnrecoverableOp,
     VerifiedBundle, WaitingAccount,
 };
-pub use engine::{PullReport, PushReport, SyncEngine, TooLarge};
+pub use engine::{
+    DeviceChanges, DeviceRemoval, PullReport, PushReport, Retirement, SyncEngine, TooLarge,
+};
 pub use enroll::{Enroll, create_account, join_account};
 pub use error::SyncError;
 pub use http::HttpTransport;

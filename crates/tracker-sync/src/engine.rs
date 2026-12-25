@@ -43,6 +43,7 @@ mod membership;
 mod removal;
 #[cfg(feature = "sharing")]
 mod remove;
+mod remove_device;
 #[cfg(feature = "sharing")]
 mod repair;
 #[cfg(feature = "sharing")]
@@ -62,6 +63,7 @@ pub use membership::{
 pub use removal::KeyUpdateFault;
 #[cfg(feature = "sharing")]
 pub use remove::RemovalOutcome;
+pub use remove_device::{DeviceChanges, DeviceRemoval, Retirement};
 #[cfg(feature = "sharing")]
 pub use repair::{
     DisplacedOp, RegisteredDevice, RepairReport, SharedRepair, SharedRepairOutcome,

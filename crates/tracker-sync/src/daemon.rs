@@ -35,6 +35,9 @@ pub struct SyncOutcome {
     pub sharing: crate::SharingReport,
     pub push: PushReport,
     pub pull: PullReport,
+    /// This device's removals of other devices that the sync finished or
+    /// that wait for the phrase.
+    pub device_changes: crate::DeviceChanges,
 }
 
 /// Syncs a store once. `now` is local time in Unix milliseconds. `name` is
@@ -96,12 +99,15 @@ fn sync<T: Transport + ?Sized>(
         }
         #[cfg(not(feature = "sharing"))]
         let _ = name;
+        // Last, after the push: a retirement sends what is unsent first.
+        let device_changes = engine.finish_device_changes(now)?;
         Ok(SyncOutcome {
             adoption,
             #[cfg(feature = "sharing")]
             sharing,
             push,
             pull,
+            device_changes,
         })
     })();
     let result = result.map_err(|error| engine.after_refusal(error));
