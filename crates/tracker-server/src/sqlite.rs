@@ -1416,6 +1416,7 @@ impl Storage for SqliteStorage {
     async fn append_roster(
         &self,
         entry: &RosterEntry,
+        check: RemovalCheck,
         limits: RosterQuota,
     ) -> Result<RosterEntry, StorageError> {
         let entry = entry.clone();
@@ -1462,9 +1463,9 @@ impl Storage for SqliteStorage {
                 return Err(StorageError::QuotaExceeded);
             }
             match &change {
-                RosterChange::Cut(cut) => check_cut(&transaction, &owner, &stream, cut)?,
+                RosterChange::Cut(cut) => check_cut(&transaction, &owner, &stream, cut, check)?,
                 RosterChange::DeviceCut(cut) => {
-                    check_device_cut(&transaction, &owner, &stream, cut)?;
+                    check_device_cut(&transaction, &owner, &stream, cut, check)?;
                 }
                 RosterChange::Added(_) | RosterChange::Removed(_) => {}
             }
@@ -2379,14 +2380,19 @@ fn manifest_from(
 }
 
 /// Refuses `cut` unless the stored manifest of its epoch has its count and
-/// hash and lists every envelope of that epoch that the stream holds.
+/// hash and, unless the cut is returned, lists every envelope of that epoch
+/// that the stream holds.
 fn check_cut(
     connection: &Connection,
     owner: &SyncAccountId,
     stream: &StreamId,
     cut: &RosterCut,
+    check: RemovalCheck,
 ) -> Result<(), StorageError> {
     let digests = manifest_for_cut(manifest_from(connection, owner, stream, cut.epoch)?, cut)?;
+    if check == RemovalCheck::Returned {
+        return Ok(());
+    }
     let mut statement = connection
         .prepare(
             "SELECT seq, op_id, v, key_epoch, device, ciphertext, sig FROM entries
@@ -2935,13 +2941,15 @@ fn check_device_manifest(
 }
 
 /// Refuses a device cut unless its stored device cut manifest has the cut's
-/// count and hash and lists every envelope in the stream that the cut's
-/// device signed, with the key that its account gives it.
+/// count and hash and, unless the device cut is returned, lists every
+/// envelope in the stream that the cut's device signed, with the key that
+/// its account gives it.
 fn check_device_cut(
     connection: &Connection,
     owner: &SyncAccountId,
     stream: &StreamId,
     cut: &RosterDeviceCut,
+    check: RemovalCheck,
 ) -> Result<(), StorageError> {
     let (account, device) = (cut.account_id, cut.device_id);
     let digests = manifest_matching(
@@ -2949,6 +2957,9 @@ fn check_device_cut(
         cut.count,
         &cut.manifest_hash,
     )?;
+    if check == RemovalCheck::Returned {
+        return Ok(());
+    }
     let key: Option<Vec<u8>> = connection
         .query_row(
             &format!(

@@ -1604,7 +1604,29 @@ async fn append_roster_entry<S: Storage>(
     let refuse = IntoResponse::into_response;
     let owner: SyncAccountId = owner.parse().map_err(|_| refuse(invalid_request()))?;
     let stream: StreamId = stream.parse().map_err(|_| refuse(invalid_request()))?;
-    let RosterPush { entry, if_head } = parse(&bounded(body).map_err(refuse)?).map_err(refuse)?;
+    let RosterPush {
+        entry,
+        if_head,
+        returned,
+    } = parse(&bounded(body).map_err(refuse)?).map_err(refuse)?;
+    // A record that does not decode keeps its own answer below. Only the
+    // body is read here, so the answer says nothing about the roster.
+    if returned
+        && matches!(
+            entry.record(),
+            Ok(record) if !matches!(record, RosterRecord::Cut { .. } | RosterRecord::DeviceCut { .. })
+        )
+    {
+        crate::logging::record_reason(
+            "roster push is returned with a record that is not a cut or device cut",
+        );
+        return Err(refuse(invalid_request()));
+    }
+    let check = if returned {
+        RemovalCheck::Returned
+    } else {
+        RemovalCheck::EveryEnvelope
+    };
     let storage = &state.storage;
     let Some(account) = storage
         .account(&owner)
@@ -1697,7 +1719,7 @@ async fn append_roster_entry<S: Storage>(
         max_rosters: state.config.sharing_limits.max_rosters,
     };
     let appended = storage
-        .append_roster(&entry, limits)
+        .append_roster(&entry, check, limits)
         .await
         .map_err(|error| {
             refuse(refused(

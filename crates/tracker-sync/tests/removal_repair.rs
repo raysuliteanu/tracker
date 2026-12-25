@@ -27,7 +27,7 @@ use tracker_core::{OpId, OpKind};
 use tracker_proto::{CutPage, Envelope, RosterRecord, StreamId, SyncAccountId};
 use tracker_sync::{
     Method, RemovalStep, RepairReport, Request, Response, SharedRepair, SharedRepairOutcome,
-    SyncEngine, Transport, TransportError,
+    SyncEngine, Transport, TransportError, sync_once,
 };
 
 fn core(account: SyncAccountId) -> tracker_core::SyncAccountId {
@@ -731,5 +731,123 @@ fn an_unsent_change_sealed_at_the_closed_epoch_is_sealed_again_once_by_repair() 
             .alice
             .titles(PROJECT)
             .contains(&"Sealed too early".to_owned())
+    );
+}
+
+/// A removed member who pushes at the closed epoch to a relay restored to
+/// before the removal, before the owner repairs: repair still puts the cut
+/// back, and every remaining device rejects what the member pushed, also a
+/// device that took it from the restored relay.
+#[test]
+fn a_cut_goes_back_although_the_removed_member_pushed_to_the_restored_relay() {
+    let mut party = party(true);
+    party.back_up();
+    let bob = party.bob.account();
+    party.remove(bob);
+    let relay = party.relay.clone();
+    // Carol learns of the removal before the restore; Dave does not.
+    party.carol.sync(&relay);
+    party.carol.sync(&relay);
+    let titles = party.alice.titles(PROJECT);
+    party.restore();
+    let relay = party.relay.clone();
+    let bob_device = party.bob.engine(&relay).device_id();
+    let bobs = |party: &Party| {
+        party
+            .relay_envelopes(1)
+            .iter()
+            .filter(|envelope| envelope.device == bob_device)
+            .count()
+    };
+    let before = bobs(&party);
+    add_task(&mut party.bob.store, PROJECT, "after the removal");
+    party.bob.sync(&relay);
+    assert_eq!(
+        bobs(&party),
+        before + 1,
+        "the restored relay took the removed member's new envelope"
+    );
+    let dave = party.dave.as_mut().expect("Dave");
+    dave.sync(&relay);
+    assert!(
+        dave.titles(PROJECT)
+            .contains(&"after the removal".to_owned()),
+        "Dave took it from the restored relay"
+    );
+    let _ = sync_once(
+        &mut party.carol.store,
+        &relay,
+        &secrets(party.carol.home.path()),
+        &mut random(),
+        now(),
+        None,
+    );
+
+    repaired(&mut party.alice, &relay);
+
+    assert!(
+        party.roster().iter().any(|record| is_cut(record, 1)),
+        "the relay holds the cut of epoch 1"
+    );
+    party.assert_roster_restored();
+    add_task(&mut party.bob.store, PROJECT, "after the repair");
+    let outcome = party.bob.sync(&relay);
+    assert_eq!(
+        outcome.sharing.removed_from.len(),
+        1,
+        "Bob is removed again"
+    );
+    assert_eq!(bobs(&party), before + 1, "and the relay refuses his push");
+    // Carol knew more than the restored relay, so she repairs too.
+    repaired(&mut party.carol, &relay);
+    party.settle();
+    // What Bob left on the relay stalls no one's stream.
+    add_task(&mut party.carol.store, PROJECT, "Carol's after the repair");
+    party.settle();
+    let mut titles = titles;
+    titles.push("Carol's after the repair".to_owned());
+    titles.sort();
+    let mut laptop = second_device(&relay, 1);
+    let dave = party.dave.as_mut().expect("Dave");
+    for (who, device) in [
+        ("Alice", &mut party.alice),
+        ("Carol", &mut party.carol),
+        ("Dave", dave),
+        ("Alice's new device", &mut laptop),
+    ] {
+        let outcome = device.sync(&relay);
+        assert!(outcome.pull.faults.is_empty(), "{who}: {outcome:?}");
+        assert!(
+            outcome.push.refused.is_empty() && outcome.push.stopped.is_empty(),
+            "{who}: {outcome:?}"
+        );
+        assert_eq!(
+            device.titles(PROJECT),
+            titles,
+            "{who} rejects what Bob pushed after the restore"
+        );
+    }
+    // Those that read it keep it as rejected: Dave once he verified the
+    // cut, the new device as it pulled it.
+    let dave = party.dave.as_ref().expect("Dave");
+    let cut_rejected = dave
+        .store
+        .cut_rejected_envelopes(party.stream.as_bytes())
+        .expect("rejected");
+    assert!(
+        cut_rejected.iter().any(|(_, json)| {
+            serde_json::from_str::<Envelope>(json)
+                .expect("envelope")
+                .device
+                == bob_device
+        }),
+        "{cut_rejected:?}"
+    );
+    let rejected = laptop.store.rejected_records().expect("rejected");
+    assert!(
+        rejected
+            .iter()
+            .any(|record| record.reason.contains("does not list it")),
+        "{rejected:?}"
     );
 }

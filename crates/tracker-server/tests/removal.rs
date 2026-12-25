@@ -11,7 +11,7 @@ use axum::{Router, http::StatusCode};
 use serde_json::{Value, json};
 use support::client::{
     Client, ORIGIN, app_with, call, code, cut_of, cut_uri, key_updates_uri, post_invitation,
-    post_key_update, post_roster, put_manifest, roster_uri, share,
+    post_key_update, post_returned_roster, post_roster, put_manifest, roster_uri, share,
 };
 use tracker_proto::{
     AccountKey, CutManifest, DeviceId, Envelope, PersonId, RosterEntry, RosterHash, RosterRecord,
@@ -488,6 +488,111 @@ async fn a_cut_needs_a_manifest_that_lists_every_envelope_of_its_epoch() {
     );
     people.cut_with(&[&early]).await;
     assert_eq!(people.roster_head().await, "5");
+}
+
+/// As after a restore that lost the removal: the removed member pushed at
+/// the epoch again, and repair returns the cut with the manifest that lacks
+/// what they pushed.
+#[tokio::test]
+async fn a_returned_cut_is_stored_although_the_stream_holds_an_envelope_its_manifest_lacks() {
+    let mut people = people().await;
+    let early = people.envelope(&people.bob, 1, 1);
+    // Pushed to the restored relay, which had forgotten the removal.
+    let late = people.envelope(&people.bob, 2, 1);
+    assert_eq!(
+        people.push(&people.bobs, &[&early, &late]).await.0,
+        StatusCode::OK
+    );
+    let removal = people.removal(&people.bob, 2);
+    people.append(&removal).await;
+    let manifest = people.owner.manifest(PROJECT, 1, &[&early]);
+    let returned = people.next(&cut_of(&manifest));
+    assert_eq!(
+        refused(&post_returned_roster(&people.app, &people.owners, &returned, 4).await),
+        HEAD_CHANGED,
+        "no manifest is stored"
+    );
+    assert_eq!(
+        put_manifest(&people.app, &people.owners, &manifest).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        refused(&people.post(&cut_of(&manifest)).await),
+        HEAD_CHANGED,
+        "without returned, the stream holds an envelope that the manifest lacks"
+    );
+    let mut wrong_count = cut_of(&manifest);
+    if let RosterRecord::Cut { count, .. } = &mut wrong_count {
+        *count = 2;
+    }
+    let other = people.owner.manifest(PROJECT, 1, &[&early, &late]);
+    for (case, record) in [("count", wrong_count), ("hash", cut_of(&other))] {
+        assert_eq!(
+            refused(
+                &post_returned_roster(&people.app, &people.owners, &people.next(&record), 4).await
+            ),
+            HEAD_CHANGED,
+            "returned, with a stored manifest whose {case} differs from the cut's"
+        );
+    }
+    let owner = RosterRecord::Owner {
+        account_key: AccountKey::from_bytes(people.owner.account_key()),
+        person_id: PersonId::from_bytes([1; 16]),
+        epoch: 2,
+    };
+    let member = people.stranger.member_record(4, 2);
+    let another_removal = people.removal(&people.carol, 3);
+    for (case, record) in [
+        ("an owner record", owner),
+        ("an addition", member),
+        ("a removal", another_removal),
+    ] {
+        assert_eq!(
+            refused(
+                &post_returned_roster(&people.app, &people.owners, &people.next(&record), 4).await
+            ),
+            INVALID,
+            "returned with {case}"
+        );
+    }
+
+    assert_eq!(
+        post_returned_roster(&people.app, &people.owners, &returned, 4).await,
+        (StatusCode::OK, json!(returned))
+    );
+    people.entries.push(returned);
+    let stream = format!(
+        "/v1/accounts/{}/streams/{PROJECT}?after=0",
+        people.owner.account_id()
+    );
+    let (status, body) = call(&people.app, "GET", &stream, None, Some(&people.carols)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .any(|entry| entry["envelope"] == json!(late)),
+        "the relay keeps what the removed member pushed: {body}"
+    );
+    let unlisted = people.envelope(&people.carol, 3, 1);
+    for (case, envelope) in [("the kept one", &late), ("a new one", &unlisted)] {
+        for token in [&people.owners, &people.carols] {
+            assert_eq!(
+                refused(&people.push(token, &[envelope]).await),
+                INVALID_ENVELOPE,
+                "{case}: an envelope of the closed epoch that the manifest lacks"
+            );
+        }
+    }
+    let later = people.envelope(&people.bob, 3, 1);
+    assert_eq!(
+        refused(&people.push(&people.bobs, &[&later]).await),
+        NOT_FOUND,
+        "the removed member pushes nothing"
+    );
+    let response = people.push(&people.carols, &[&early]).await;
+    assert_eq!(response.0, StatusCode::OK, "a listed one: {}", response.1);
 }
 
 #[tokio::test]

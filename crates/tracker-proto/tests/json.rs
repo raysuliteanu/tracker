@@ -392,6 +392,27 @@ fn sharing_objects_and_requests_reject_unknown_fields() {
 }
 
 #[test]
+fn a_roster_push_is_returned_only_when_it_says_so() {
+    let push = json!({"entry": roster_entry(), "if_head": "0"});
+    let plain: RosterPush = decode(&push).expect("decode");
+    assert!(!plain.returned, "absent means false");
+
+    let returned = with_field(&push, "returned", json!(true));
+    let decoded: RosterPush = decode(&returned).expect("decode");
+    assert!(decoded.returned);
+    assert_eq!(serde_json::to_value(&decoded).expect("encode"), returned);
+
+    let not_returned: RosterPush =
+        decode(&with_field(&push, "returned", json!(false))).expect("decode");
+    assert_eq!(
+        serde_json::to_value(&not_returned).expect("encode"),
+        push,
+        "false is left out, so frames without the field do not change"
+    );
+    assert!(decode::<RosterPush>(&with_field(&push, "returned", json!(1))).is_err());
+}
+
+#[test]
 fn sharing_responses_ignore_unknown_fields() {
     let pull = json!({"head": "1", "entries": [roster_entry()], "new": 1});
     assert_eq!(decode::<RosterPull>(&pull).expect("pull").entries.len(), 1);

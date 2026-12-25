@@ -1423,6 +1423,7 @@ impl Storage for PostgresStorage {
     async fn append_roster(
         &self,
         entry: &RosterEntry,
+        check: RemovalCheck,
         limits: RosterQuota,
     ) -> Result<RosterEntry, StorageError> {
         let change = roster_change(entry.owner, entry)?;
@@ -1479,9 +1480,9 @@ impl Storage for PostgresStorage {
         // The owner's row lock orders a cut with the owner's manifest puts
         // and with every append to the stream that adds an entry.
         match &change {
-            RosterChange::Cut(cut) => check_cut(&transaction, owner, stream, cut).await?,
+            RosterChange::Cut(cut) => check_cut(&transaction, owner, stream, cut, check).await?,
             RosterChange::DeviceCut(cut) => {
-                check_device_cut(&transaction, owner, stream, cut).await?;
+                check_device_cut(&transaction, owner, stream, cut, check).await?;
             }
             RosterChange::Added(_) | RosterChange::Removed(_) => {}
         }
@@ -2474,14 +2475,19 @@ async fn manifest_from(
 const CUT_CHECK_PAGE: i64 = 1000;
 
 /// Refuses `cut` unless the stored manifest of its epoch has its count and
-/// hash and lists every envelope of that epoch that the stream holds.
+/// hash and, unless the cut is returned, lists every envelope of that epoch
+/// that the stream holds.
 async fn check_cut(
     client: &impl deadpool_postgres::GenericClient,
     owner: &SyncAccountId,
     stream: &StreamId,
     cut: &RosterCut,
+    check: RemovalCheck,
 ) -> Result<(), StorageError> {
     let digests = manifest_for_cut(manifest_from(client, owner, stream, cut.epoch).await?, cut)?;
+    if check == RemovalCheck::Returned {
+        return Ok(());
+    }
     // In pages, so that a large epoch is not held in memory at once.
     let mut after = 0_i64;
     loop {
@@ -3057,13 +3063,15 @@ async fn check_device_manifest(
 }
 
 /// Refuses a device cut unless its stored device cut manifest has the cut's
-/// count and hash and lists every envelope in the stream that the cut's
-/// device signed, with the key that its account gives it.
+/// count and hash and, unless the device cut is returned, lists every
+/// envelope in the stream that the cut's device signed, with the key that
+/// its account gives it.
 async fn check_device_cut(
     client: &impl deadpool_postgres::GenericClient,
     owner: &SyncAccountId,
     stream: &StreamId,
     cut: &RosterDeviceCut,
+    check: RemovalCheck,
 ) -> Result<(), StorageError> {
     let (account, device) = (cut.account_id, cut.device_id);
     let digests = manifest_matching(
@@ -3071,6 +3079,9 @@ async fn check_device_cut(
         cut.count,
         &cut.manifest_hash,
     )?;
+    if check == RemovalCheck::Returned {
+        return Ok(());
+    }
     let key: Option<Vec<u8>> = client
         .query_opt(
             &format!(

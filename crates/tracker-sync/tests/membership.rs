@@ -592,6 +592,7 @@ fn craft(relay: &InProcess, alice: &Device, bob: &Device, crafted: &Crafted) {
                 Some(serde_json::to_vec(&RosterPush {
                     entry,
                     if_head: Sequence::new(at as u64).expect("head"),
+                    returned: false,
                 })),
                 Some(&token),
             )

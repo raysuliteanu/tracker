@@ -489,6 +489,24 @@ pub async fn post_roster(
     .await
 }
 
+/// As [`post_roster`], with `returned`, as repair posts a cut or device cut.
+pub async fn post_returned_roster(
+    app: &Router,
+    token: &str,
+    entry: &RosterEntry,
+    if_head: u64,
+) -> (StatusCode, Value) {
+    let body = json!({ "entry": entry, "if_head": if_head.to_string(), "returned": true });
+    call(
+        app,
+        "POST",
+        &roster_uri(entry.owner, entry.stream),
+        Some(body),
+        Some(token),
+    )
+    .await
+}
+
 /// Shares `owner`'s project `stream`: creates its roster with `owner` as
 /// person 1 and adds each member as the next person, at epoch 1. Returns the
 /// entries.

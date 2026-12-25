@@ -225,7 +225,11 @@ async fn two_instances_append_one_roster_entry_at_each_index() {
         let (theirs, _) = support::roster_entry(1, stream, index, index as u8, 2);
         let append = |storage: PostgresStorage, entry| async move {
             storage
-                .append_roster(&entry, support::NO_ROSTER_LIMITS)
+                .append_roster(
+                    &entry,
+                    tracker_server::RemovalCheck::EveryEnvelope,
+                    support::NO_ROSTER_LIMITS,
+                )
                 .await
         };
         let (a, b) = tokio::join!(

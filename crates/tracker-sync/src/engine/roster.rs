@@ -718,9 +718,12 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 entry
             }
         };
+        // Never `returned`: for a cut, the relay's 409 is what makes this
+        // device build the manifest again when someone pushed meanwhile.
         let push = RosterPush {
             entry: entry.clone(),
             if_head: chain.head(),
+            returned: false,
         };
         let path = target.path();
         match self.authorized(|token| self.relay.post::<_, RosterEntry>(&path, &push, Some(token)))

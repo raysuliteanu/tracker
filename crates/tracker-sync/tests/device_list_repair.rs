@@ -891,3 +891,90 @@ fn a_members_device_removal_goes_back_when_the_member_repairs_first() {
         vec!["by Alice's second", "by Bob's second"]
     );
 }
+
+/// The removed device pushes to a relay restored to before its removal,
+/// before any device repairs: repair still puts the device cut back, and
+/// every remaining device rejects what it pushed, also one that took it from
+/// the restored relay.
+#[test]
+fn a_device_cut_goes_back_although_the_removed_device_pushed_to_the_restored_relay() {
+    let mut party = party();
+    party.alice_removes_her_second();
+    let alice2 = id(&party.alice2);
+    party.relay.restore();
+    add_task(&mut party.alice2.store, PROJECT, "after the removal");
+    party.alice2.sync(&party.relay);
+    // A device of Bob's that joins the restored relay knows nothing past
+    // it, so it takes what the removed device pushed.
+    let mut bob3 = second_device(&party.relay, 2);
+    bob3.sync(&party.relay);
+    assert!(
+        bob3.titles(PROJECT)
+            .contains(&"after the removal".to_owned()),
+        "{:?}",
+        bob3.titles(PROJECT)
+    );
+
+    let report = repaired(&mut party.alice, &party.relay);
+
+    assert_eq!(report.device_list.entries_restored, vec![3]);
+    assert!(
+        matches!(shared(&report).outcome, SharedRepairOutcome::Repaired),
+        "{:?}",
+        shared(&report).outcome
+    );
+    assert!(
+        party
+            .device_cuts()
+            .contains(&(party.alice.account(), alice2))
+    );
+    let removed = try_sync(&mut party.alice2, &party.relay);
+    assert!(
+        matches!(removed, Err(SyncError::DeviceRemoved { .. })),
+        "{removed:?}"
+    );
+    repaired(&mut party.bob, &party.relay);
+    // Bob's second device knew more than the restored relay, so it repairs
+    // too.
+    repaired(&mut party.bob2, &party.relay);
+    party.settle();
+    // What the removed device left on the relay stalls no one's stream.
+    add_task(&mut bob3.store, PROJECT, "by Bob's third");
+    bob3.sync(&party.relay);
+    party.settle();
+    let titles = vec!["by Alice's second", "by Bob's second", "by Bob's third"];
+    for (who, device) in [
+        ("Alice", &mut party.alice),
+        ("Bob", &mut party.bob),
+        ("Bob's second", &mut party.bob2),
+        ("Bob's third", &mut bob3),
+    ] {
+        let outcome = device.sync(&party.relay);
+        assert!(outcome.pull.faults.is_empty(), "{who}: {outcome:?}");
+        assert!(
+            outcome.push.refused.is_empty() && outcome.push.stopped.is_empty(),
+            "{who}: {outcome:?}"
+        );
+        assert_eq!(
+            device.titles(PROJECT),
+            titles,
+            "{who} rejects what the removed device pushed after the restore"
+        );
+    }
+    assert_eq!(party.newcomer_titles(), titles);
+    // The device that applied it before the repair keeps it as rejected.
+    let stream = party.alice.stream(&party.relay);
+    let cut_rejected = bob3
+        .store
+        .cut_rejected_envelopes(stream.as_bytes())
+        .expect("rejected");
+    assert!(
+        cut_rejected.iter().any(|(_, json)| {
+            serde_json::from_str::<tracker_proto::Envelope>(json)
+                .expect("envelope")
+                .device
+                == alice2
+        }),
+        "{cut_rejected:?}"
+    );
+}

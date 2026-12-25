@@ -1106,7 +1106,7 @@ pub async fn roster(storage: &impl Storage, owner: u8, stream: StreamId, members
     for (at, added) in accounts.enumerate() {
         let (entry, _) = roster_entry(owner, stream, at as u64 + 1, added, 1);
         storage
-            .append_roster(&entry, NO_ROSTER_LIMITS)
+            .append_roster(&entry, RemovalCheck::EveryEnvelope, NO_ROSTER_LIMITS)
             .await
             .expect("roster append");
     }
@@ -1126,11 +1126,15 @@ pub async fn a_roster_is_appended_in_order_and_read_back(storage: &impl Storage)
     let (second, member) = roster_entry(1, stream, 2, 2, 3);
 
     assert_eq!(
-        storage.append_roster(&first, NO_ROSTER_LIMITS).await,
+        storage
+            .append_roster(&first, RemovalCheck::EveryEnvelope, NO_ROSTER_LIMITS)
+            .await,
         Ok(first.clone())
     );
     assert_eq!(
-        storage.append_roster(&second, NO_ROSTER_LIMITS).await,
+        storage
+            .append_roster(&second, RemovalCheck::EveryEnvelope, NO_ROSTER_LIMITS)
+            .await,
         Ok(second.clone())
     );
 
@@ -1200,30 +1204,38 @@ pub async fn a_roster_append_checks_the_head(storage: &impl Storage) {
     let stream = project(1);
     let (second, _) = roster_entry(1, stream, 2, 2, 1);
     assert_eq!(
-        storage.append_roster(&second, NO_ROSTER_LIMITS).await,
+        storage
+            .append_roster(&second, RemovalCheck::EveryEnvelope, NO_ROSTER_LIMITS)
+            .await,
         Err(StorageError::HeadChanged),
         "entry 2 before entry 1"
     );
     let (first, _) = roster_entry(1, stream, 1, 1, 1);
     storage
-        .append_roster(&first, NO_ROSTER_LIMITS)
+        .append_roster(&first, RemovalCheck::EveryEnvelope, NO_ROSTER_LIMITS)
         .await
         .expect("entry 1");
 
     assert_eq!(
-        storage.append_roster(&first, NO_ROSTER_LIMITS).await,
+        storage
+            .append_roster(&first, RemovalCheck::EveryEnvelope, NO_ROSTER_LIMITS)
+            .await,
         Ok(first.clone()),
         "the same entry again"
     );
     let (other_first, _) = roster_entry(1, stream, 1, 1, 2);
     assert_eq!(
-        storage.append_roster(&other_first, NO_ROSTER_LIMITS).await,
+        storage
+            .append_roster(&other_first, RemovalCheck::EveryEnvelope, NO_ROSTER_LIMITS)
+            .await,
         Err(StorageError::HeadChanged),
         "another entry 1"
     );
     let (third, _) = roster_entry(1, stream, 3, 3, 1);
     assert_eq!(
-        storage.append_roster(&third, NO_ROSTER_LIMITS).await,
+        storage
+            .append_roster(&third, RemovalCheck::EveryEnvelope, NO_ROSTER_LIMITS)
+            .await,
         Err(StorageError::HeadChanged),
         "a gap"
     );
@@ -1235,7 +1247,9 @@ pub async fn a_roster_append_checks_the_head(storage: &impl Storage) {
     assert_eq!((page.head, page.entries), (seq(1), vec![first]));
     let (orphan, _) = roster_entry(9, stream, 1, 9, 1);
     assert_eq!(
-        storage.append_roster(&orphan, NO_ROSTER_LIMITS).await,
+        storage
+            .append_roster(&orphan, RemovalCheck::EveryEnvelope, NO_ROSTER_LIMITS)
+            .await,
         Err(StorageError::NotFound),
         "the owner must exist"
     );
@@ -1248,8 +1262,8 @@ pub async fn concurrent_roster_appends_keep_one(storage: &impl Storage) {
     let (theirs, _) = roster_entry(1, stream, 1, 1, 2);
 
     let (a, b) = tokio::join!(
-        storage.append_roster(&ours, NO_ROSTER_LIMITS),
-        storage.append_roster(&theirs, NO_ROSTER_LIMITS)
+        storage.append_roster(&ours, RemovalCheck::EveryEnvelope, NO_ROSTER_LIMITS),
+        storage.append_roster(&theirs, RemovalCheck::EveryEnvelope, NO_ROSTER_LIMITS)
     );
 
     let winner = match (a, b) {
@@ -1311,17 +1325,19 @@ pub async fn roster_entries_count_against_the_owner_and_rosters_are_capped(stora
     let (second, _) = roster_entry(1, project(1), 2, 2, 1);
     let (third, _) = roster_entry(1, project(1), 3, 3, 1);
     storage
-        .append_roster(&first, limits)
+        .append_roster(&first, RemovalCheck::EveryEnvelope, limits)
         .await
         .expect("entry 1");
     let (elsewhere, _) = roster_entry(1, project(2), 1, 1, 1);
     assert_eq!(
-        storage.append_roster(&elsewhere, limits).await,
+        storage
+            .append_roster(&elsewhere, RemovalCheck::EveryEnvelope, limits)
+            .await,
         Err(StorageError::QuotaExceeded),
         "a second roster"
     );
     storage
-        .append_roster(&second, limits)
+        .append_roster(&second, RemovalCheck::EveryEnvelope, limits)
         .await
         .expect("an existing roster grows past the cap on rosters");
     storage
@@ -1336,7 +1352,9 @@ pub async fn roster_entries_count_against_the_owner_and_rosters_are_capped(stora
         .await
         .expect("40 bytes fit beside the roster");
     assert_eq!(
-        storage.append_roster(&third, limits).await,
+        storage
+            .append_roster(&third, RemovalCheck::EveryEnvelope, limits)
+            .await,
         Err(StorageError::QuotaExceeded),
         "the owner's bytes are used"
     );
@@ -2169,38 +2187,43 @@ pub async fn a_device_cut_needs_a_manifest_that_lists_the_devices_signed_envelop
     storage: &impl Storage,
 ) {
     let (signed, _forged, _) = a_member_device_with_envelopes(storage).await;
-    let append_cut = |manifest: DeviceCutManifest| async move {
+    let append_cut = |manifest: DeviceCutManifest, check: RemovalCheck| async move {
         storage
             .append_roster(
                 &roster_record_entry(1, project(1), 3, &device_cut(&manifest)),
+                check,
                 NO_ROSTER_LIMITS,
             )
             .await
     };
     let listed = device_cut_manifest(1, project(1), 2, 5, &[&signed]);
-    assert_eq!(
-        append_cut(listed.clone()).await,
-        Err(StorageError::HeadChanged),
-        "no device cut manifest is stored"
-    );
+    for check in [RemovalCheck::EveryEnvelope, RemovalCheck::Returned] {
+        assert_eq!(
+            append_cut(listed.clone(), check).await,
+            Err(StorageError::HeadChanged),
+            "no device cut manifest is stored, {check:?}"
+        );
+    }
     let empty = device_cut_manifest(1, project(1), 2, 5, &[]);
     put_device_cut_manifest(storage, &empty, Quota::UNLIMITED)
         .await
         .expect("put");
     assert_eq!(
-        append_cut(empty).await,
+        append_cut(empty, RemovalCheck::EveryEnvelope).await,
         Err(StorageError::HeadChanged),
         "the stream holds an envelope that the device signed and the manifest lacks"
     );
-    assert_eq!(
-        append_cut(listed.clone()).await,
-        Err(StorageError::HeadChanged),
-        "the stored manifest is not the cut's"
-    );
+    for check in [RemovalCheck::EveryEnvelope, RemovalCheck::Returned] {
+        assert_eq!(
+            append_cut(listed.clone(), check).await,
+            Err(StorageError::HeadChanged),
+            "the stored manifest is not the cut's, {check:?}"
+        );
+    }
     put_device_cut_manifest(storage, &listed, Quota::UNLIMITED)
         .await
         .expect("replace");
-    append_cut(listed.clone())
+    append_cut(listed.clone(), RemovalCheck::EveryEnvelope)
         .await
         .expect("an envelope that names the device and is not its signature need not be listed");
     let roster = storage
@@ -2215,6 +2238,42 @@ pub async fn a_device_cut_needs_a_manifest_that_lists_the_devices_signed_envelop
         Some((1, seq(3)))
     );
     assert_eq!((roster.head(), roster.epoch()), (seq(3), 1));
+}
+
+pub async fn a_returned_device_cut_needs_only_its_manifest(storage: &impl Storage) {
+    let (signed, _forged, _) = a_member_device_with_envelopes(storage).await;
+    let empty = device_cut_manifest(1, project(1), 2, 5, &[]);
+    put_device_cut_manifest(storage, &empty, Quota::UNLIMITED)
+        .await
+        .expect("put");
+    let entry = roster_record_entry(1, project(1), 3, &device_cut(&empty));
+    assert_eq!(
+        storage
+            .append_roster(&entry, RemovalCheck::Returned, NO_ROSTER_LIMITS)
+            .await,
+        Ok(entry),
+        "the stream holds an envelope that the device signed and the manifest lacks"
+    );
+    let roster = storage
+        .roster(&sharing_id(1), &project(1))
+        .await
+        .expect("read")
+        .expect("roster");
+    assert_eq!(
+        roster
+            .device_cut(&sharing_id(2), DeviceId::from_bytes([5; 16]))
+            .map(|cut| (cut.count, cut.index)),
+        Some((0, seq(3)))
+    );
+    let page = storage
+        .read(&sharing_id(1), &project(1), Sequence::ZERO, 10)
+        .await
+        .expect("read")
+        .expect("stream");
+    assert!(
+        page.entries.iter().any(|entry| entry.envelope == signed),
+        "the relay keeps the envelope"
+    );
 }
 
 pub async fn a_device_cut_manifest_is_replaced_until_its_cut_and_then_immutable(
@@ -2259,6 +2318,7 @@ pub async fn a_device_cut_manifest_is_replaced_until_its_cut_and_then_immutable(
     storage
         .append_roster(
             &roster_record_entry(1, project(1), 3, &device_cut(&both)),
+            RemovalCheck::EveryEnvelope,
             NO_ROSTER_LIMITS,
         )
         .await
@@ -2362,7 +2422,9 @@ pub async fn a_removal_closes_a_membership_until_the_account_is_added_again(
     roster(storage, 1, stream, &[2, 3]).await;
     let append = |index: u64, record: RosterRecord| async move {
         let entry = roster_record_entry(1, stream, index, &record);
-        storage.append_roster(&entry, NO_ROSTER_LIMITS).await
+        storage
+            .append_roster(&entry, RemovalCheck::EveryEnvelope, NO_ROSTER_LIMITS)
+            .await
     };
     let chain = || async {
         storage
@@ -2559,6 +2621,7 @@ pub async fn a_removal_deletes_the_invitations_waiting_for_the_removed_account(
     storage
         .append_roster(
             &roster_record_entry(1, project(1), 4, &removal(2, 2)),
+            RemovalCheck::EveryEnvelope,
             NO_ROSTER_LIMITS,
         )
         .await
@@ -2783,6 +2846,7 @@ async fn a_closed_epoch(storage: &impl Storage) -> [Envelope; 2] {
     storage
         .append_roster(
             &roster_record_entry(1, project(1), 4, &removal(2, 2)),
+            RemovalCheck::EveryEnvelope,
             NO_ROSTER_LIMITS,
         )
         .await
@@ -2792,36 +2856,66 @@ async fn a_closed_epoch(storage: &impl Storage) -> [Envelope; 2] {
 
 pub async fn a_cut_needs_a_manifest_that_lists_its_epoch(storage: &impl Storage) {
     let [first, second] = a_closed_epoch(storage).await;
-    let append_cut = |manifest: CutManifest| async move {
+    let append_cut = |manifest: CutManifest, check: RemovalCheck| async move {
         storage
             .append_roster(
                 &roster_record_entry(1, project(1), 5, &cut(&manifest)),
+                check,
                 NO_ROSTER_LIMITS,
             )
             .await
     };
     let both = manifest(1, project(1), 1, &[&first, &second]);
-    assert_eq!(
-        append_cut(both.clone()).await,
-        Err(StorageError::HeadChanged),
-        "no manifest is stored"
-    );
+    for check in [RemovalCheck::EveryEnvelope, RemovalCheck::Returned] {
+        assert_eq!(
+            append_cut(both.clone(), check).await,
+            Err(StorageError::HeadChanged),
+            "no manifest is stored, {check:?}"
+        );
+    }
     let partial = manifest(1, project(1), 1, &[&first]);
     put_manifest(storage, &partial).await.expect("put");
     assert_eq!(
-        append_cut(partial).await,
+        append_cut(partial, RemovalCheck::EveryEnvelope).await,
         Err(StorageError::HeadChanged),
         "the stream holds an envelope that the manifest lacks"
     );
-    assert_eq!(
-        append_cut(both.clone()).await,
-        Err(StorageError::HeadChanged),
-        "the stored manifest is not the cut's"
-    );
+    for check in [RemovalCheck::EveryEnvelope, RemovalCheck::Returned] {
+        assert_eq!(
+            append_cut(both.clone(), check).await,
+            Err(StorageError::HeadChanged),
+            "the stored manifest is not the cut's, {check:?}"
+        );
+    }
     let lost = envelope(project(1), 3);
     let more = manifest(1, project(1), 1, &[&first, &second, &lost]);
     put_manifest(storage, &more).await.expect("replace");
-    append_cut(more).await.expect("a manifest may list more");
+    append_cut(more, RemovalCheck::EveryEnvelope)
+        .await
+        .expect("a manifest may list more");
+}
+
+pub async fn a_returned_cut_needs_only_its_manifest(storage: &impl Storage) {
+    let [first, second] = a_closed_epoch(storage).await;
+    let partial = manifest(1, project(1), 1, &[&first]);
+    put_manifest(storage, &partial).await.expect("put");
+    let entry = roster_record_entry(1, project(1), 5, &cut(&partial));
+    assert_eq!(
+        storage
+            .append_roster(&entry, RemovalCheck::Returned, NO_ROSTER_LIMITS)
+            .await,
+        Ok(entry),
+        "the stream holds an envelope that the manifest lacks"
+    );
+    let page = storage
+        .read(&sharing_id(1), &project(1), Sequence::ZERO, 10)
+        .await
+        .expect("read")
+        .expect("stream");
+    assert!(
+        page.entries.iter().any(|entry| entry.envelope == second),
+        "the relay keeps the envelope"
+    );
 }
 
 pub async fn a_manifest_is_replaced_until_its_cut_and_then_immutable(storage: &impl Storage) {
@@ -2866,6 +2960,7 @@ pub async fn a_manifest_is_replaced_until_its_cut_and_then_immutable(storage: &i
     storage
         .append_roster(
             &roster_record_entry(1, project(1), 5, &cut(&both)),
+            RemovalCheck::EveryEnvelope,
             NO_ROSTER_LIMITS,
         )
         .await
@@ -2986,6 +3081,7 @@ pub async fn a_migrated_roster_keeps_its_members(storage: &impl Storage) {
     storage
         .append_roster(
             &roster_record_entry(1, project(1), 4, &removal(2, 2)),
+            RemovalCheck::EveryEnvelope,
             NO_ROSTER_LIMITS,
         )
         .await
@@ -3008,6 +3104,7 @@ pub async fn a_migrated_roster_keeps_its_members(storage: &impl Storage) {
     storage
         .append_roster(
             &roster_record_entry(1, project(1), 5, &cut(&empty)),
+            RemovalCheck::EveryEnvelope,
             NO_ROSTER_LIMITS,
         )
         .await
@@ -3523,6 +3620,7 @@ macro_rules! storage_suite {
             key_updates_keep_one_per_sender_stream_recipient_and_epoch,
             key_updates_count_against_the_sender_and_are_capped,
             a_cut_needs_a_manifest_that_lists_its_epoch,
+            a_returned_cut_needs_only_its_manifest,
             a_manifest_is_replaced_until_its_cut_and_then_immutable,
             a_manifest_is_read_in_pages,
             a_push_checked_against_an_old_roster_stores_nothing,
@@ -3534,6 +3632,7 @@ macro_rules! storage_suite {
             a_removal_needs_a_device_manifest_that_lists_the_devices_envelopes,
             a_device_manifest_is_replaced_until_its_removal_and_then_immutable,
             a_device_cut_needs_a_manifest_that_lists_the_devices_signed_envelopes,
+            a_returned_device_cut_needs_only_its_manifest,
             a_device_cut_manifest_is_replaced_until_its_cut_and_then_immutable,
             a_push_checked_against_an_old_device_list_stores_nothing,
         );

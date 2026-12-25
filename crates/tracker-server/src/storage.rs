@@ -492,9 +492,13 @@ pub trait Storage: Send + Sync {
     /// in the stream whose `device` is the cut's device and whose signature
     /// verifies under the key that [`Storage::roster_devices`] gives that
     /// device of the cut's account; otherwise it is `HeadChanged`.
+    ///
+    /// With `check` [`RemovalCheck::Returned`], a cut or device cut needs
+    /// only the stored manifest with its count and hash.
     fn append_roster(
         &self,
         entry: &RosterEntry,
+        check: RemovalCheck,
         limits: RosterQuota,
     ) -> impl Future<Output = Result<RosterEntry, StorageError>> + Send;
 
@@ -1320,16 +1324,18 @@ pub struct Charge {
     pub device_list_head: Option<Sequence>,
 }
 
-/// How a device list entry that removes a device is checked against the
-/// envelopes of the account's streams (docs/sync-wire-protocol.md, "Device
-/// list checks"). Entries of other types ignore it.
+/// How an entry that ends what a manifest covers is checked against the
+/// envelopes the relay holds: a device list entry that removes a device
+/// (docs/sync-wire-protocol.md, "Device list checks"), and a roster's cut or
+/// device cut ("Roster checks for removal", "Roster checks for device
+/// removal"). Entries of other types ignore it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemovalCheck {
-    /// The manifest must list every envelope of the device.
+    /// The manifest must list every envelope that the entry covers.
     EveryEnvelope,
-    /// Repair returns the removal (`returned`): only the manifest's count
-    /// and hash are checked, since the removed device may have pushed to a
-    /// restored relay.
+    /// Repair returns the entry (`returned`): only the manifest's count and
+    /// hash are checked, since the removed member or device may have pushed
+    /// to a restored relay.
     Returned,
 }
 

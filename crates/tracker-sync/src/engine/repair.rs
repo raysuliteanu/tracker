@@ -1008,9 +1008,16 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 let if_head = Sequence::new(entry.index.get() - 1).ok_or_else(|| {
                     SyncError::InvalidResponse("a stored roster index is not valid".to_owned())
                 })?;
+                // A cut and a device cut go back `returned`: the removed
+                // member or device may have pushed to the restored relay,
+                // and the verified manifest rightly lacks what it pushed.
                 let push = RosterPush {
                     entry: entry.clone(),
                     if_head,
+                    returned: matches!(
+                        record,
+                        RosterRecord::Cut { .. } | RosterRecord::DeviceCut { .. }
+                    ),
                 };
                 match self.authorized(|token| {
                     self.relay.post::<_, RosterEntry>(&path, &push, Some(token))

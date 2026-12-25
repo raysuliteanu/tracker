@@ -47,6 +47,11 @@ pub struct RosterPush {
     pub entry: RosterEntry,
     /// The roster head that the entry follows.
     pub if_head: Sequence,
+    /// Set by repair on a cut (`04`) or device cut (`05`) it verified, so
+    /// that envelopes pushed to a restored relay after the cut do not block
+    /// it. Omitted when false, as older peers send it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub returned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

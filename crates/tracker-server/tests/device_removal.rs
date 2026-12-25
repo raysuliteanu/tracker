@@ -6,8 +6,9 @@
 //! and refused after it; every other route refused to a removed device; a
 //! push of a removed device's envelope into each kind of stream, listed and
 //! not listed, before and after the roster's device cut; and a device cut
-//! with each condition broken. The removal, the pushes, the device cuts and
-//! the refused routes run again on Postgres when `TRACKER_TEST_POSTGRES_URL`
+//! with each condition broken, and a removal and a device cut that repair
+//! returns. The removal, the pushes, the device cuts and the refused routes
+//! run again on Postgres when `TRACKER_TEST_POSTGRES_URL`
 //! is set, as by `just test-postgres`.
 
 #![allow(clippy::expect_used)]
@@ -20,7 +21,8 @@ use axum::{Router, http::StatusCode};
 use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{Value, json};
 use support::client::{
-    Client, ORIGIN, app_with, call, call_text, code, keyring_stream, post_roster, share,
+    Client, ORIGIN, app_with, call, call_text, code, keyring_stream, post_returned_roster,
+    post_roster, share,
 };
 use tracker_proto::{
     DeviceCutManifest, DeviceId, DeviceListEntry, DeviceListHash, DeviceListRecord,
@@ -316,6 +318,15 @@ impl World {
 
     /// Appends `record` to account 1's roster of `SHARED`, as its live device.
     async fn append_shared(&mut self, record: &RosterRecord) -> (StatusCode, Value) {
+        self.append_shared_as(record, false).await
+    }
+
+    /// As [`World::append_shared`], with `returned` as given.
+    async fn append_shared_as(
+        &mut self,
+        record: &RosterRecord,
+        returned: bool,
+    ) -> (StatusCode, Value) {
         let response = roster_append(
             &self.app,
             &self.lives,
@@ -323,6 +334,7 @@ impl World {
             SHARED,
             &self.shared_roster,
             record,
+            returned,
         )
         .await;
         if response.0 == OK {
@@ -341,6 +353,7 @@ impl World {
             THEIRS,
             &self.theirs_roster,
             record,
+            false,
         )
         .await;
         if response.0 == OK {
@@ -358,6 +371,7 @@ async fn roster_append(
     stream: StreamId,
     entries: &[RosterEntry],
     record: &RosterRecord,
+    returned: bool,
 ) -> (StatusCode, Value) {
     let prev = entries
         .last()
@@ -365,7 +379,11 @@ async fn roster_append(
             last.chain_hash().expect("version 1")
         });
     let entry = owner.roster_entry(stream, entries.len() as u64 + 1, prev, record);
-    post_roster(app, token, &entry, entries.len() as u64).await
+    if returned {
+        post_returned_roster(app, token, &entry, entries.len() as u64).await
+    } else {
+        post_roster(app, token, &entry, entries.len() as u64).await
+    }
 }
 
 async fn world_with(config: Config) -> World {
@@ -1224,6 +1242,153 @@ async fn device_cuts(mut world: World) {
 }
 
 #[tokio::test]
+async fn a_returned_device_cut_is_stored_although_the_stream_holds_an_envelope_its_manifest_lacks()
+{
+    a_returned_device_cut(world().await).await;
+}
+
+/// As after a restore that lost the removal and its device cut: the device
+/// pushed to the project again, and repair returns the removal and the
+/// device cut with manifests that lack what it pushed.
+async fn a_returned_device_cut(mut world: World) {
+    let late = world.removed.envelope(SHARED, 40, 1);
+    assert_eq!(
+        push(
+            &world.app,
+            &world.removeds,
+            &own_ops(SHARED),
+            &[&late],
+            None
+        )
+        .await
+        .0,
+        OK
+    );
+    let manifest = world.manifest(&[]);
+    assert_eq!(
+        world.put_manifest(&world.lives, &manifest).await,
+        (OK, json!({}))
+    );
+    let returned = world.next(&removal(&manifest));
+    assert_eq!(
+        post_returned(&world.app, &world.lives, &returned, world.head()).await,
+        (OK, json!(returned))
+    );
+    world.list.push(returned);
+    world.removeds = world.removed.session(&world.app).await;
+
+    let account = world.account();
+    let full = device_cut_manifest(
+        account,
+        SHARED,
+        &world.live,
+        &world.removed,
+        &[&world.sent.shared],
+    );
+    assert_eq!(
+        refused(&world.append_shared_as(&device_cut(&full), true).await),
+        HEAD_CHANGED,
+        "no manifest is stored"
+    );
+    let uri = device_cut_uri(account, SHARED, account, &world.removed);
+    assert_eq!(
+        call(
+            &world.app,
+            "PUT",
+            &uri,
+            Some(json!(full)),
+            Some(&world.lives)
+        )
+        .await,
+        (OK, json!({}))
+    );
+    assert_eq!(
+        refused(&world.append_shared(&device_cut(&full)).await),
+        HEAD_CHANGED,
+        "without returned, the stream holds an envelope of the device that the manifest lacks"
+    );
+    let wrong_count = RosterRecord::DeviceCut {
+        account_id: account,
+        device_id: device_id(&world.removed),
+        count: 2,
+        manifest_hash: full.hash().expect("version 1"),
+    };
+    let other = device_cut_manifest(
+        account,
+        SHARED,
+        &world.live,
+        &world.removed,
+        &[&world.sent.shared, &late],
+    );
+    for (case, record) in [("count", wrong_count), ("hash", device_cut(&other))] {
+        assert_eq!(
+            refused(&world.append_shared_as(&record, true).await),
+            HEAD_CHANGED,
+            "returned, with a stored manifest whose {case} differs from the device cut's"
+        );
+    }
+
+    assert_eq!(world.append_shared_as(&device_cut(&full), true).await.0, OK);
+    let app = &world.app;
+    let (status, body) = call(
+        app,
+        "GET",
+        &format!("/v1/streams/{SHARED}?after=0"),
+        None,
+        Some(&world.lives),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    assert!(
+        body["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .any(|entry| entry["envelope"] == json!(late)),
+        "the relay keeps what the device pushed: {body}"
+    );
+    let later = world.removed.envelope(SHARED, 41, 1);
+    assert_eq!(
+        refused(&push(app, &world.removeds, &own_ops(SHARED), &[&later], None).await),
+        REMOVED
+    );
+    for envelope in [&late, &later] {
+        assert_eq!(
+            refused(&push(app, &world.lives, &own_ops(SHARED), &[envelope], None).await),
+            INVALID_ENVELOPE,
+            "an envelope of the device that the device cut lacks"
+        );
+        assert_eq!(
+            refused(
+                &push(
+                    app,
+                    &world.members,
+                    &shared_ops(account, SHARED),
+                    &[envelope],
+                    None
+                )
+                .await
+            ),
+            INVALID_ENVELOPE,
+            "by the co-member too"
+        );
+    }
+    assert_eq!(
+        push(
+            app,
+            &world.members,
+            &shared_ops(account, SHARED),
+            &[&world.sent.shared],
+            None
+        )
+        .await
+        .0,
+        OK,
+        "listed"
+    );
+}
+
+#[tokio::test]
 async fn the_device_cut_routes_by_each_caller() {
     let mut world = world().await;
     let manifest = world.manifest(&[]);
@@ -1492,6 +1657,10 @@ async fn a_removal_end_to_end_on_postgres() {
         return;
     };
     device_cuts(world).await;
+    let Some(world) = postgres_world().await else {
+        return;
+    };
+    a_returned_device_cut(world).await;
     let Some(world) = postgres_world().await else {
         return;
     };
