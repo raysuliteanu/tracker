@@ -1,9 +1,9 @@
 # 0005. Give each account one person ID and one Inbox
 
-- Status: accepted
+- Status: superseded
 - Date: 2026-12-15
 - Deciders: Tracker owner
-- Amended by: [0022](0022-restamp-the-actor-when-a-store-joins-an-account.md), for the actor of the ops a joining device already holds
+- Superseded by: [0022](0022-restamp-the-actor-when-a-store-joins-an-account.md)
 
 ## Context
 

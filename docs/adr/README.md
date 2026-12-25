@@ -6,7 +6,7 @@
 | [0002](0002-cargo-install-packaging.md) | Use cargo install for M0 packaging | superseded by [0011](0011-prebuilt-release-binaries.md) |
 | [0003](0003-observed-add-set-removals.md) | Track observed add operations for label and dependency removals | accepted |
 | [0004](0004-sync-identities.md) | Keep relay identifiers separate from the local op log | accepted |
-| [0005](0005-account-identity-and-inbox.md) | Give each account one person ID and one Inbox | accepted |
+| [0005](0005-account-identity-and-inbox.md) | Give each account one person ID and one Inbox | superseded by [0022](0022-restamp-the-actor-when-a-store-joins-an-account.md) |
 | [0006](0006-move-tasks-by-copy.md) | Move tasks between projects by copy and close | accepted |
 | [0007](0007-task-names.md) | Name tasks with a project key and a stored number | accepted |
 | [0008](0008-macos-secret-file-default.md) | Keep device secrets in a file by default on macOS | accepted |
