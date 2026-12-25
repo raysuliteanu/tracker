@@ -137,7 +137,7 @@ There is no local HTTP API in v1 (PRD §12.4). The CLI and TUI link `tracker-app
 
 | Name | What it is |
 | --- | --- |
-| `AccountId` | Random 128-bit local account ID, generated at first run. A device that joins a sync account adopts that account's shared person ID ([ADR 0005](adr/0005-account-identity-and-inbox.md)). The M2 protocol separates this ID from the phrase-derived relay account ID ([ADR 0004](adr/0004-sync-identities.md)). |
+| `AccountId` | Random 128-bit local account ID, generated at first run. A device that joins a sync account adopts that account's shared person ID ([ADR 0022](adr/0022-restamp-the-actor-when-a-store-joins-an-account.md)). The M2 protocol separates this ID from the phrase-derived relay account ID ([ADR 0004](adr/0004-sync-identities.md)). |
 | `DeviceId` | Random 128-bit ID per device; a sync device registers a signing keypair for this ID. |
 | `ActorId` | The historical actor carried on every op. The local CLI uses its `AccountId` for new ops; sync does not rewrite existing actors (PRD §10.1). |
 | `ProjectId`, `TaskId` | Random 128-bit. **Not UUIDv7:** time-ordered IDs share their leading characters, so the short prefixes the CLI displays would be useless. Creation time is stored as a field. Newtypes in Rust. People see names such as `TRK-12`, which are stored fields and not identities ([ADR 0007](adr/0007-task-names.md)). |

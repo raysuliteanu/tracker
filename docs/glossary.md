@@ -129,7 +129,7 @@ code: `Envelope` in `tracker-proto`. See
 ops in any order give the same view. In code: `fold.rs` in `tracker-core`.
 
 **Inbox.** The project a task goes to when none is named. An account has
-exactly one. See [ADR 0005](adr/0005-account-identity-and-inbox.md).
+exactly one. See [ADR 0022](adr/0022-restamp-the-actor-when-a-store-joins-an-account.md).
 
 **Invitation** *(sharing)*. The sealed message in which an owner gives an
 invitee a project's keys. Not: invite code.

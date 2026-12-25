@@ -269,7 +269,8 @@ the next epoch's key this way ([Removing](#removing)).
 ## Account identity and Inbox
 
 Each account has one person ID and one Inbox, recorded in a single type `02`
-record. See [ADR 0005](adr/0005-account-identity-and-inbox.md).
+record. See [ADR 0022](adr/0022-restamp-the-actor-when-a-store-joins-an-account.md),
+which carries [ADR 0005](adr/0005-account-identity-and-inbox.md) forward.
 
 - The first device appends the record using its existing local account ID and its
   default Inbox. It must be confirmed in the keyring before any project upload.

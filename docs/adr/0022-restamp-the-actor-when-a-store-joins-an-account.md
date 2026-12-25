@@ -3,7 +3,7 @@
 - Status: accepted (owner, 2026-12-25)
 - Date: 2026-12-25
 - Deciders: Tracker owner and implementation agent
-- Supersedes: the sentence "Existing ops are never rewritten" of [0005](0005-account-identity-and-inbox.md), as far as it covers the actor of an op. The rest of 0005 stands.
+- Supersedes: [0005](0005-account-identity-and-inbox.md)
 
 ## Context
 
@@ -29,13 +29,23 @@ under the old rule need no migration.
 
 ## Decision
 
-When a store joins an account, it replaces its former local person ID with
+This record carries the decision of ADR 0005 forward and changes its last
+sentence, "Existing ops are never rewritten".
+
+Carried forward unchanged: each account has exactly one person ID and one
+Inbox, stored as an encrypted keyring record written by the first device. A
+joining device adopts both. If its own Inbox has never held a task, it is
+archived; otherwise it is renamed and kept as an ordinary project. The Inbox
+is then identified by ID, not by name, and cannot be archived while sync is
+enabled.
+
+Changed: when a store joins an account, it replaces its former local person ID with
 the account's person ID as the actor of every op it holds, before its first
 push. An op that has been pushed is never rewritten, and nothing else in an
 op changes: not its ID, clock, device or body. Where the body of an op names
 the former ID as a person, such as a project's owner or an assignee, the
-joining device goes on correcting that with ordinary ops, as ADR 0005
-decided.
+joining device goes on correcting that with ordinary ops, as it did under
+ADR 0005.
 
 A store that creates an account is not affected: its local ID becomes the
 person ID, so its ops already name it.
