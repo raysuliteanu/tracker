@@ -27,6 +27,9 @@ needs real machines, a reboot, or a person's judgement.
 | [2. One person, a second device](#part-2-one-person-a-second-device) | Done in M2: both devices sync, and `just sync-compare kidoni` passes. Dogfooding continues (TRK-56). A lost device, [2.6](#26-a-lost-device), to do |
 | [3. Two people sharing a project](#part-3-two-people-sharing-a-project) | To do (TRK-227); removal, [3.7](#37-removing-by-hand), to do too |
 
+[Part 4](#part-4-starting-the-data-again), starting the data again with a new
+account (TRK-349), is written and not run.
+
 Write down anything confusing, slow or wrong as you go.
 [Recording results](#recording-results) turns it into tasks.
 
@@ -481,6 +484,181 @@ Scratch in any order; a member who stays would need a third account, which
 the in-process tests cover (`removal_repair.rs`).
 
 When done, archive Scratch on the Mac: `tracker project archive scratch`.
+
+## Part 4: Starting the data again
+
+A reset of the owner's data (TRK-349): export the current state, put the old
+stores and the relay's data aside, create a new account, and import. Every
+change is then newly made under the current rules, by one person, on an
+account that has a device list from its first device. Tracker has no other
+user yet, so nothing is migrated.
+
+**What is kept:** every project and task as it is now, with its name
+(`TRK-347` stays `TRK-347`), notes, labels, status, dates, order,
+dependencies and recurrence.
+
+**What is lost:** the history of changes, and with it the activity log; the
+old account, its recovery phrase and its devices.
+
+**Every step that deletes or moves something is the owner's to run.** An
+agent may prepare and check, and runs none of 4.4 to 4.7 unless the owner
+asks for that step by name.
+
+### 4.1 Before
+
+1. Both machines and the relay run a build that has the state import that
+   keeps task names and the restamping of a joining store's changes (TRK-348,
+   TRK-347): [3.1](#31-upgrade-everything), steps 1 to 4.
+2. Nothing waits anywhere:
+
+   ```sh
+   tracker sync now && tracker sync status    # on both: a last success, pending: 0
+   just sync-compare kidoni                   # on the Mac: the two stores match
+   ```
+
+   If kidoni holds changes it cannot send, sort that out first. Only the Mac's
+   state is exported.
+3. No shared project is in use. If Part 3 was tried, its people and rosters do
+   not come back: a shared project is imported as the owner's own, and is
+   shared again afterwards.
+
+### 4.2 Back up
+
+On the Mac. Keep all of this until [4.9](#49-afterwards).
+
+```sh
+keep=~/tracker-reset-$(date +%F) && mkdir -p "$keep"
+tracker export > "$keep/state.json"                  # what will be imported
+tracker export --format log > "$keep/log.json"       # the full history, to go back
+cp -R "$HOME/Library/Application Support/tracker" "$keep/mac-data"
+docker run --rm -v tracker-relay_relay-data:/data -v "$keep":/backup alpine \
+  tar czf /backup/relay-data.tgz -C /data .
+```
+
+On kidoni:
+
+```sh
+cp -R ~/.local/share/tracker ~/tracker-reset-$(date +%F)-kidoni-data
+```
+
+The copies of the data directories hold the old account's device keys. They
+are worth as much as the recovery phrase was.
+
+### 4.3 A dry run
+
+On the Mac, into a temporary store. It touches nothing real.
+
+```sh
+dry="$(mktemp -d)"
+TRACKER_HOME="$dry" tracker import "$keep/state.json"
+TRACKER_HOME="$dry" tracker export > "$keep/dry-run.json"
+python3 scripts/compare-state.py "$keep/state.json" "$keep/dry-run.json" --labels before dry-run
+TRACKER_HOME="$dry" tracker view TRK-1         # and a few more, old and new, open and done
+TRACKER_HOME="$dry" tracker add "Probe" --project tracker   # gets the next free number
+```
+
+Stop here if the comparison shows a difference, a task has another name, or
+the probe gets a number that a task already had. Nothing has changed yet.
+
+### 4.4 Stop both machines
+
+On each:
+
+```sh
+tracker daemon stop
+tracker sync disable
+```
+
+### 4.5 Put the old stores and the relay's data aside
+
+On the Mac, then on kidoni with its own path (`~/.local/share/tracker`):
+
+```sh
+mv "$HOME/Library/Application Support/tracker" "$HOME/Library/Application Support/tracker.before-reset"
+```
+
+This moves the database, the configuration and the device's keys together.
+If `tracker doctor` named the system's credential store for the keys, and not
+a `secrets` directory, the old keys stay there; `sync enable` in 4.6 must then
+be given `--secret-store file`, as on kidoni.
+
+The relay, on the Mac, in `~/src/tracker`. The backup of 4.2 is the only copy
+after this:
+
+```sh
+docker compose down
+docker volume rm tracker-relay_relay-data      # not caddy-data: it holds the certificate
+docker compose up -d --build
+curl https://relay.internal/v1/info            # "device_list":true
+docker compose exec relay tracker-server add-invite   # a new code; keep it
+```
+
+### 4.6 The Mac: import, then a new account
+
+Import first, so that the import's changes are the first device's own and
+carry the account's person from the start.
+
+```sh
+tracker import "$keep/state.json"
+tracker export > "$keep/after-import.json"
+python3 scripts/compare-state.py "$keep/state.json" "$keep/after-import.json" --labels before after
+tracker sync enable --relay https://relay.internal --invite <code from 4.5>
+```
+
+Store the new recovery phrase in the password manager as a new entry, and
+keep the old entry, renamed, until 4.9. Then:
+
+```sh
+tracker sync status        # sync: enabled, a last success, pending: 0
+tracker sync devices       # one device, live, marked (this device)
+```
+
+### 4.7 kidoni: join with nothing of its own
+
+Do not import on kidoni. It starts empty and gets everything from the relay.
+
+```sh
+op read "op://Private/Tracker/recovery phrase" \
+  | tracker sync enable --relay https://relay.internal --join --phrase-stdin --secret-store file
+tracker sync devices       # two devices, both live, this one marked
+```
+
+Use the new entry's name in `op read`.
+
+### 4.8 Check
+
+```sh
+tracker daemon start                      # on both
+just sync-compare kidoni                  # on the Mac: the two stores match
+tracker export > "$keep/after-reset.json"
+python3 scripts/compare-state.py "$keep/state.json" "$keep/after-reset.json" --labels before after
+tracker view TRK-347                      # and a few more, on both machines
+tracker doctor                            # on both
+```
+
+Add a task on kidoni and see it on the Mac, with the next free number.
+
+### 4.9 Afterwards
+
+Use it for some days. Then the owner decides when to delete the old phrase's
+entry, `tracker.before-reset` on both machines, the copies of 4.2 and
+`relay-data.tgz`. `state.json` and `log.json` are worth keeping longer.
+
+**Going back**, at any point before those are deleted: stop the daemons; move
+the new data directory away and `tracker.before-reset` back on both machines;
+`docker compose down`, remove the `tracker-relay_relay-data` volume, and
+restore it:
+
+```sh
+docker volume create tracker-relay_relay-data
+docker run --rm -v tracker-relay_relay-data:/data -v "$keep":/backup alpine \
+  tar xzf /backup/relay-data.tgz -C /data
+docker compose up -d
+```
+
+Then, on both machines, `tracker sync enable --relay https://relay.internal`,
+which turns sync back on without the phrase after the `disable` of 4.4, and
+`tracker daemon start`. The old recovery phrase is the account's again.
 
 ## Recording results
 
