@@ -31,7 +31,8 @@ pub struct RankFilter {
 /// eligible tasks, so other people's tasks never move mine.
 ///
 /// A person is a set of IDs: a store that adopted an account keeps tasks
-/// assigned to its former local ID, and ops are never rewritten (ADR 0005), so
+/// assigned to its former local ID, since a join replaces the actor of ops
+/// but never their bodies (ADR 0022), so
 /// "mine" is every ID this store has written as.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Assignees {

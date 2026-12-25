@@ -1168,9 +1168,15 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         random: &mut impl SecureRandom,
     ) -> Result<Option<Adoption>, SyncError> {
         self.pull_keyring()?;
-        let adoption = self.adopt_identity()?;
+        let mut adoption = self.adopt_identity()?;
         for _ in 0..KEYRING_ATTEMPTS {
             self.drop_settled_proposals()?;
+            // An identity proposal that lost a race leaves another device's
+            // identity confirmed; adopt it before anything is pushed under
+            // the former ID.
+            if adoption.is_none() {
+                adoption = self.adopt_identity()?;
+            }
             self.propose_missing(random)?;
             let proposals: Vec<KeyringEntry> = self
                 .store
@@ -1237,7 +1243,8 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
     }
 
     /// Adopts the account's person ID and Inbox once the keyring confirms them,
-    /// if this device still uses its own (ADR 0005). Returns what changed.
+    /// if this device still uses its own, and names the person as the actor of
+    /// the ops it holds (ADR 0022). Returns what changed.
     pub fn adopt_identity(&mut self) -> Result<Option<Adoption>, SyncError> {
         let Some((person, inbox)) = self.keyring.identity() else {
             return Ok(None);
@@ -1252,6 +1259,9 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         former.remove(&person);
         let adopting = account != person;
         if adopting {
+            // Before anything is queued for upload, so no other device ever
+            // sees the former ID as an actor.
+            write.restamp_actor(person)?;
             write.adopt_account(person)?;
         }
         let now = now_ms();

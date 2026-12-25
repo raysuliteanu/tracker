@@ -1,5 +1,6 @@
 //! Adopting an account's person ID and Inbox when a device joins it
-//! (ADR 0005). Existing ops are never rewritten; the changes are new ops.
+//! (ADR 0022). The store replaces the actor of the ops it holds; what their
+//! bodies say about people, and the Inbox, are changed by new ops.
 
 use std::collections::BTreeSet;
 

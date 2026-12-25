@@ -173,6 +173,34 @@ fn a_device_joins_with_the_phrase_on_stdin_and_gets_the_history() {
     );
 }
 
+/// What a device did before it joined is the account's person's work on
+/// every device, not an unknown person's.
+#[test]
+fn the_activity_of_a_joining_device_names_the_person() {
+    let (_runtime, url) = relay();
+    let first = tempfile::tempdir().expect("home");
+    let phrase = new_account(first.path(), &url);
+    let second = tempfile::tempdir().expect("home");
+    success(second.path(), &url, &["project", "add", "Work"], None);
+    success(
+        second.path(),
+        &url,
+        &["add", "made before joining", "--project", "Work"],
+        None,
+    );
+    let join = [&ENABLE[..], &["--join", "--phrase-stdin"]].concat();
+    success(second.path(), &url, &join, Some(&format!("{phrase}\n")));
+
+    success(first.path(), &url, &["sync", "now"], None);
+    let activity = success(first.path(), &url, &["activity", "--project", "Work"], None);
+
+    assert!(!activity.contains("unknown person"), "{activity}");
+    assert!(
+        activity.contains("me  WOR-1: created the task \"made before joining\""),
+        "{activity}"
+    );
+}
+
 #[test]
 fn joining_without_a_terminal_needs_phrase_stdin() {
     let (_runtime, url) = relay();

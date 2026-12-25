@@ -139,7 +139,7 @@ There is no local HTTP API in v1 (PRD §12.4). The CLI and TUI link `tracker-app
 | --- | --- |
 | `AccountId` | Random 128-bit local account ID, generated at first run. A device that joins a sync account adopts that account's shared person ID ([ADR 0022](adr/0022-restamp-the-actor-when-a-store-joins-an-account.md)). The M2 protocol separates this ID from the phrase-derived relay account ID ([ADR 0004](adr/0004-sync-identities.md)). |
 | `DeviceId` | Random 128-bit ID per device; a sync device registers a signing keypair for this ID. |
-| `ActorId` | The historical actor carried on every op. The local CLI uses its `AccountId` for new ops; sync does not rewrite existing actors (PRD §10.1). |
+| `ActorId` | The person an op is attributed to, carried on every op. The local CLI uses its `AccountId` for new ops. A store that joins a sync account replaces its former local ID with the account's person ID as the actor of the ops it holds, once, before its first push; an op that has been pushed is never rewritten ([ADR 0022](adr/0022-restamp-the-actor-when-a-store-joins-an-account.md)). |
 | `ProjectId`, `TaskId` | Random 128-bit. **Not UUIDv7:** time-ordered IDs share their leading characters, so the short prefixes the CLI displays would be useless. Creation time is stored as a field. Newtypes in Rust. People see names such as `TRK-12`, which are stored fields and not identities ([ADR 0007](adr/0007-task-names.md)). |
 | `OpId` | UUIDv7 (never typed by users; time order helps storage locality). |
 
@@ -310,7 +310,7 @@ A device holds a keypair enrolled to the account. Requests are signed (or use a 
 ### 8.4 Enrollment
 
 - **New account:** generate the recovery phrase, derive account keys (§9.2), register the first device, create the keyring stream, upload history. The CLI shows the phrase once with the loss warning (S-7).
-- **Join:** enter the phrase on the new device; derive the same account keys; register the device; pull the keyring; adopt the account's person ID and Inbox; then pull each project stream.
+- **Join:** enter the phrase on the new device; derive the same account keys; register the device; pull the keyring; adopt the account's person ID and Inbox, and, in the same transaction and before the first push, replace the former local ID with the person ID as the actor of every op the store holds ([ADR 0022](adr/0022-restamp-the-actor-when-a-store-joins-an-account.md)); push; then pull each project stream. The join refuses to restamp an op that may already have been sent. A device that joins again as a new device already has the person ID and restamps nothing.
 - **Disable:** stop all network activity. Local data and pending outbox stay (AC-31).
 
 ### 8.5 Automatic sync: the daemon

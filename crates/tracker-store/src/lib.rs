@@ -61,6 +61,10 @@ pub enum Error {
     EnrollmentConflict,
     #[error("op {0} is already in the log with other contents")]
     OpConflict(tracker_core::OpId),
+    #[error(
+        "op {0} may have been sent to the relay under this store's former person ID, so joining cannot replace that ID as its actor"
+    )]
+    ActorAlreadySent(tracker_core::OpId),
     #[error("this store is not enrolled in sync")]
     NotEnrolled,
     #[error("roster entry {0} differs from the verified entry at that index")]

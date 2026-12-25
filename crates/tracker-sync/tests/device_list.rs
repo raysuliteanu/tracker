@@ -1549,6 +1549,49 @@ fn a_retired_device_joins_again_as_a_new_device() {
     assert_eq!(second.titles(), vec!["as a new device", "before"]);
 }
 
+/// A device that joins again already has the account's person ID, so none
+/// of its ops is restamped, and none it pushed is rewritten.
+#[test]
+fn a_device_that_joins_again_rewrites_no_op() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    first.synced(&relay);
+    let second = Device {
+        home: tempfile::tempdir().expect("home"),
+    };
+    add_project(&mut second.store(), OTHER, "Work");
+    add_task(&mut second.store(), OTHER, "made before joining");
+    second.join(&relay, &phrase).expect("join");
+    second.synced(&relay);
+    let (person, _) = first
+        .store()
+        .local_identity()
+        .expect("read")
+        .expect("identity");
+    let pushed = second.store().all_stored_ops().expect("ops");
+    assert!(
+        pushed
+            .iter()
+            .all(|stored| stored.op.actor.as_bytes() == person.as_bytes()),
+        "the first join restamped them"
+    );
+    assert!(second.store().outbox().expect("outbox").is_empty());
+    retire(&relay, &phrase, &second);
+    assert!(second.sync(&relay).is_err());
+
+    second.join(&relay, &phrase).expect("join again");
+    second.synced(&relay);
+
+    let after = second.store().all_stored_ops().expect("ops");
+    assert!(
+        pushed.iter().all(|stored| after.contains(stored)),
+        "every pushed op is as it was"
+    );
+    first.synced(&relay);
+    assert_eq!(first.titles(), vec!["made before joining"]);
+}
+
 #[test]
 fn the_former_id_stays_refused_after_the_device_joins_again() {
     let relay = relay();
