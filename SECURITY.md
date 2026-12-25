@@ -808,7 +808,10 @@ Stated in the specification, collected here:
   It verifies each signature, so the relay alone can make it record nothing
   false. But the relay, together with the holder of the removed device's key,
   can serve a copy of a change freshly signed with that key, whose digest the
-  manifest lacks, and the upgraded device then rejects the change.
+  manifest lacks. The read takes an envelope for a change only if it was
+  signed by the device the store recorded when it applied the change, so this
+  works only for a change that the removed device itself signed before its
+  removal; the upgraded device then rejects that change.
 - **Every device of the account must be upgraded before a removal.** An older
   client keeps accepting a removed device's envelopes if a relay serves them.
 

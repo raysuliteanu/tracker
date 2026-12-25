@@ -907,6 +907,180 @@ fn the_read_of_an_upgraded_store_records_nothing_from_a_forged_envelope() {
     assert!(first.store().digest_reads().expect("reads").is_empty());
 }
 
+/// Serves, in place of each envelope whose wire op ID is a key of
+/// `envelopes` in `stream`, the envelope it maps to.
+struct ReplacesEnvelopes<T> {
+    inner: T,
+    stream: StreamId,
+    envelopes: Vec<(serde_json::Value, serde_json::Value)>,
+}
+
+impl<T: Transport> Transport for ReplacesEnvelopes<T> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        let pull = request.method == tracker_sync::Method::Get
+            && request
+                .path
+                .starts_with(&format!("/v1/streams/{}?after=", self.stream));
+        let mut response = self.inner.send(request)?;
+        if pull && response.status == 200 {
+            let mut body: serde_json::Value = serde_json::from_slice(&response.body).expect("JSON");
+            for entry in body["entries"].as_array_mut().expect("entries") {
+                if let Some((_, replacement)) = self
+                    .envelopes
+                    .iter()
+                    .find(|(op, _)| entry["envelope"]["op_id"] == *op)
+                {
+                    entry["envelope"] = replacement.clone();
+                }
+            }
+            response.body = serde_json::to_vec(&body).expect("JSON");
+        }
+        Ok(response)
+    }
+}
+
+/// Whoever holds a removed device's key also holds the account's content
+/// and op ID keys, so with the relay they can serve, in place of a live
+/// device's envelope, the same op sealed again and signed with the removed
+/// device's key. Returns the first device, which applied the live device's
+/// "by the live device" before the removal and is upgraded, the Inbox
+/// stream, and a relay that serves those forgeries.
+fn live_ops_sealed_again_by_the_removed_device(
+    relay: &Relay,
+    phrase: &RecoveryPhrase,
+) -> (Device, StreamId, ReplacesEnvelopes<Relay>) {
+    use tracker_proto::{Ciphertext, EnvelopeHeader, EnvelopeSignature, WireOpId};
+
+    let first = create(relay, phrase);
+    let removed = join(relay, phrase);
+    let live = join(relay, phrase);
+    first.synced(relay);
+    removed.synced(relay);
+    live.synced(relay);
+    add_task(&mut live.store(), INBOX, "by the live device");
+    live.synced(relay);
+    first.synced(relay);
+    removed.synced(relay);
+    let stream = inbox_stream(&first, relay);
+    let mut manifest = signed_by(relay, phrase, stream, removed.id());
+    manifest.extend(signed_by(relay, phrase, keyring(phrase), removed.id()));
+    remove(relay, phrase, removed.id(), digests(phrase, &manifest));
+
+    // The live device's ops, sealed again by the removed device's holder.
+    let keys = secrets(removed.path()).load().expect("load").expect("keys");
+    let op_id_key = keys.op_id_key.for_stream(stream.as_bytes());
+    let live_ops: Vec<tracker_core::Op> = first
+        .store()
+        .all_ops()
+        .expect("ops")
+        .into_iter()
+        .filter(|op| *op.device.as_bytes() == *live.id().as_bytes())
+        .collect();
+    assert!(!live_ops.is_empty());
+    let envelopes = {
+        let mut store = removed.store();
+        let engine = removed.engine(&mut store, relay);
+        let (_, key) = engine.project_key(&INBOX, KeyEpoch::FIRST).expect("key");
+        live_ops
+            .iter()
+            .map(|op| {
+                let header = EnvelopeHeader {
+                    account: account_of(phrase),
+                    stream,
+                    op_id: WireOpId::from_bytes(op_id_key.wire_op_id(op.id.as_bytes())),
+                    key_epoch: 1,
+                    device: removed.id(),
+                };
+                let ciphertext = Ciphertext::try_from(
+                    key.seal(&header.aad(), &op.to_cbor().expect("cbor"), &mut random())
+                        .expect("seal"),
+                )
+                .expect("ciphertext");
+                let sig = EnvelopeSignature::from_bytes(
+                    keys.device.sign(&header.signature_frame(&ciphertext)),
+                );
+                let forged = Envelope {
+                    v: tracker_proto::VERSION,
+                    stream,
+                    op_id: header.op_id,
+                    key_epoch: 1,
+                    device: header.device,
+                    ciphertext,
+                    sig,
+                };
+                (
+                    serde_json::to_value(header.op_id).expect("JSON"),
+                    serde_json::to_value(&forged).expect("JSON"),
+                )
+            })
+            .collect()
+    };
+    as_if_upgraded_from_25(&first);
+    let forging = ReplacesEnvelopes {
+        inner: relay.clone(),
+        stream,
+        envelopes,
+    };
+    (first, stream, forging)
+}
+
+/// The upgraded store's read must not take a forgery for the envelope the
+/// op came in, or the op, missing from the removed device's manifest,
+/// would stop counting.
+#[test]
+fn the_read_of_an_upgraded_store_does_not_take_a_live_devices_op_for_the_removed_devices() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, stream, forging) = live_ops_sealed_again_by_the_removed_device(&relay, &phrase);
+
+    let outcome = first.sync(&forging).expect("sync");
+    assert!(
+        first.titles().contains(&"by the live device".to_owned()),
+        "{:?}",
+        first.titles()
+    );
+    assert_eq!(outcome.pull.rejected, 0, "{:?}", outcome.pull);
+    assert!(
+        matches!(
+            outcome.pull.faults.as_slice(),
+            [(faulty, SyncError::RelayFault(_))] if *faulty == stream
+        ),
+        "the relay changed the stream: {:?}",
+        outcome.pull.faults
+    );
+    assert_eq!(first.store().digest_reads().expect("reads").len(), 1);
+
+    // Judged again with an honest relay, the op still counts.
+    let outcome = first.synced(&relay);
+    assert_eq!(outcome.pull.rejected, 0, "{:?}", outcome.pull);
+    assert!(first.titles().contains(&"by the live device".to_owned()));
+    assert!(first.store().digest_reads().expect("reads").is_empty());
+    assert_eq!(first.store().sync_counts().expect("counts").2, 0);
+}
+
+/// An op with no recorded signer, as one applied before signers were
+/// recorded, is not tied to any envelope by the read, so it keeps counting.
+#[test]
+fn the_read_ties_no_envelope_to_an_op_with_no_recorded_signer() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, _stream, forging) = live_ops_sealed_again_by_the_removed_device(&relay, &phrase);
+    rusqlite::Connection::open(first.path().join("tracker.sqlite3"))
+        .expect("open")
+        .execute_batch("DELETE FROM sync_signers;")
+        .expect("as before signers were recorded");
+
+    let outcome = first.sync(&forging).expect("sync");
+
+    assert!(outcome.pull.faults.is_empty(), "{:?}", outcome.pull.faults);
+    assert!(first.store().digest_reads().expect("reads").is_empty());
+    assert_eq!(outcome.pull.rejected, 0, "{:?}", outcome.pull);
+    assert!(first.titles().contains(&"by the live device".to_owned()));
+    first.synced(&relay);
+    assert!(first.titles().contains(&"by the live device".to_owned()));
+    assert_eq!(first.store().sync_counts().expect("counts").2, 0);
+}
+
 #[test]
 fn nothing_is_judged_again_without_a_removed_device() {
     let relay = relay();

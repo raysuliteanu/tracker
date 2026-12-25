@@ -153,10 +153,18 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     ) -> Result<(), SyncError> {
         let stream = StreamId::from_bytes(read.stream);
         let keyring = route.project.is_none();
-        // In an own project stream, the ops it applied are found by their
-        // wire op IDs, then confirmed by opening the envelope. The store
-        // keeps their envelopes only if the stream is not shared.
-        let ops: HashMap<[u8; 32], OpId> = if !keyring && route.owner == self.account_id {
+        // In an own project stream that is not shared, the ops it applied
+        // are found by their wire op IDs, then confirmed by opening the
+        // envelope. The store keeps no such envelopes for a shared stream.
+        #[cfg(feature = "sharing")]
+        let shared = route
+            .project
+            .as_ref()
+            .is_some_and(|(project, _)| self.roster_target(project).is_some());
+        #[cfg(not(feature = "sharing"))]
+        let shared = false;
+        let ops: HashMap<[u8; 32], OpId> = if !keyring && !shared && route.owner == self.account_id
+        {
             let key = self.secrets.op_id_key.for_stream(stream.as_bytes());
             self.store
                 .op_ids()?
@@ -204,6 +212,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 let signed = signer(&entry.envelope, route.owner)?;
                 if let Some(op) = ops.get(entry.envelope.op_id.as_bytes())
                     && self.holds_op(route, &entry.envelope, &header, *op)?
+                    && self.applied_from(stream, *op, signed.device)?
                 {
                     own.push(OwnEnvelope {
                         op: *op,
@@ -245,6 +254,32 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             Some((project, project_route)) => {
                 self.verify_project_envelope(project, project_route, envelope)
             }
+        }
+    }
+
+    /// Whether an envelope that opens to `op` is the one this device applied
+    /// it from: its `device` is the signer the store recorded then. Whoever
+    /// holds a removed device's key could otherwise, with the relay, serve
+    /// another device's op signed again with that key, which the removed
+    /// device's manifest lacks, and the op would stop counting. The relay
+    /// holds one envelope for each op ID, and a pull records the signer of
+    /// the one it serves, so another signer up to where this device pulled
+    /// means the relay changed the stream. With no recorded signer, as for
+    /// an op applied before signers were recorded, nothing is recorded and
+    /// the op keeps counting.
+    fn applied_from(
+        &self,
+        stream: StreamId,
+        op: OpId,
+        device: tracker_core::DeviceId,
+    ) -> Result<bool, SyncError> {
+        match self.store.op_signer(op)? {
+            None => Ok(false),
+            Some(recorded) if recorded.device == device => Ok(true),
+            Some(recorded) => Err(SyncError::RelayFault(format!(
+                "stream {stream} holds change {op} in an envelope of device {device}, not in the envelope of device {} that this device applied it from",
+                recorded.device
+            ))),
         }
     }
 
