@@ -356,6 +356,8 @@ the relay's log has the reason.
 
 Store one bundle per account. A bundle only grows, as the encryption
 specification [defines](sync-encryption.md#account-encryption-key-and-key-bundle).
+([Key bundles, Stage 2](#key-bundles-stage-2), specified and not built, lets a
+bundle of a higher generation replace it.)
 A put, from any device of the account:
 
 | The bundle put | Result |
@@ -732,11 +734,11 @@ containing no task, project or display-name plaintext (AC-27).
 
 ## Removing a device
 
-Status: **proposed 2026-12-23. Not accepted, and not built.** It adds objects
+Status: **accepted 2026-12-24. Not built.** It adds objects
 and routes for the
 [encryption specification's section](sync-encryption.md#removing-a-device),
-which has the byte frames, the client's checks and the two stages. Nothing
-above changes until it is accepted. A relay that does not keep device lists
+which has the byte frames, the client's checks and the two stages. The
+sections above describe what is built. A relay that does not keep device lists
 answers these routes with `404 not_found`, and a client finds out first from
 `Info`.
 

@@ -3,6 +3,10 @@
 - Status: accepted
 - Date: 2026-12-21
 - Deciders: Tracker owner
+- See also: [ADR 0020](0020-account-signed-device-list-and-rekey.md) and the
+  encryption specification's
+  [key bundle after a key change](../sync-encryption.md#the-key-bundle-after-a-key-change),
+  which let an account replace this key when it removes a device
 
 ## Context
 

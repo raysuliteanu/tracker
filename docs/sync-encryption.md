@@ -33,7 +33,8 @@ with the recovery phrase, can read its historical data. M2 does not implement
 device removal. Rotating a project key alone would not remove a device that
 still has the keyring key or phrase. Removal needs a future design for excluding
 that device from new key distribution; it cannot make previously disclosed data
-secret again.
+secret again. [Removing a device](#removing-a-device) is that design; it is
+specified and not built.
 
 The relay sees the sync account and its devices, stream grouping, opaque op
 identifiers, epochs, envelope sizes, sequence numbers and arrival/access times.
@@ -170,6 +171,13 @@ local state. Missing keys require a keyring refresh, never a trial with another
 epoch. If the key is still missing, stall that stream only and report it.
 Duplicate project ops are no-ops only when their decoded immutable op matches
 the existing op.
+
+[Removing a device](#removing-a-device), specified and not built, changes three
+things here. For an account with a device list, a certificate alone no longer
+makes a device a signer ([Which devices sign](#which-devices-sign)). The
+keyring envelope's epoch becomes the
+[keyring generation](#keyring-generations). The keyring gains types `09` to
+`0D`.
 
 ### Byte frames
 
@@ -329,6 +337,12 @@ to start over:
 History is kept. Whoever holds the old phrase or device can still read everything
 that was synced to the old account.
 
+[Removing a device](#removing-a-device), specified and not built, is the answer for
+a lost or stolen device. For a leaked phrase, starting over stays the only
+answer. That section also adds a stored secret, `device_kem_seed`
+([Device encryption key](#device-encryption-key)), and a device list entry at
+enrollment ([Enrollment with a device list](#enrollment-with-a-device-list)).
+
 A fresh device with the phrase and relay address can re-enroll and decrypt the
 uploaded keyring and history. Before enabling project uploads, check the returned
 account and keyring identities against the phrase-derived values and verify the
@@ -463,6 +477,10 @@ account key and `person_id` are equal and every key of the other is in it, with 
 and the same bytes. Two bundles with the same keys are **the same bundle**; the
 device and signature may differ, because any device of the account may publish.
 No key is changed or removed in this version.
+[The key bundle after a key change](#the-key-bundle-after-a-key-change),
+specified and not built, lets an account replace its key: one seed per `alg` then
+holds for each keyring generation, and a bundle of a higher generation
+replaces the stored one.
 
 The relay answers a publication with the bundle it then holds. Accept it if it
 is the same as, or extends, the one sent. On a conflict, fetch the stored
@@ -507,6 +525,11 @@ prev  = SHA256(previous entry || previous sig), or 32 zero bytes at index 1
 | `04` | `epoch_be[4] \|\| count_be[8] \|\| manifest_hash[32]` | The cut of a closed epoch ([Roster records](#roster-records)). |
 
 Every record's epoch, a removal's `new_epoch` included, is at least 1.
+
+Device removal, specified and not built, adds two types: `05`, the
+[device cut](#device-cuts-in-shared-projects), and `06`, which
+[raises the epoch](#raising-the-epoch-of-a-shared-project) and closes the one
+below it as a `03` does.
 
 The **roster epoch** is the highest epoch named by a verified `01`, `02` or
 `03`. The roster is the public authority for it: a shared project uses a key
@@ -704,6 +727,10 @@ people to act together and the relay to withhold a certificate, and what it
 yields is an op that one of them could have written alone; it is a known limit
 of this version.
 
+[Device cuts in shared projects](#device-cuts-in-shared-projects), specified and not built,
+rewrites rule 1 and removes this limit: the tie-break by actor is
+withdrawn, and a device key on the lists of two accounts signs for neither.
+
 For an op of an unknown kind or version, rules 1 to 3 apply at once, and rule 4
 when a later version understands the kind. A known limit of this version: an
 op stored before the upgrade is not judged by rule 4 again, so a device that
@@ -745,7 +772,8 @@ Status: **accepted 2026-12-23, and built.**
 It specifies Phase 2a of sharing: the
 [removal design](2026-12-21-sharing-phase-2-design.md), approved 2026-12-22,
 with the cut of [ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md).
-Removing one of a person's own devices is a separate design, and not built.
+Removing one of a person's own devices is [specified](#removing-a-device)
+and not built.
 The earlier sections point here where removal changes them.
 
 The promise is forward-looking only: a removed member keeps every change they
@@ -812,7 +840,9 @@ is sent, as for an invitation, and an interrupted removal is finished by the
 next sync of any device of the owner, from the step the roster and keyring
 show it reached: an `08` whose epoch is the roster epoch + 1 is a removal that
 has not reached step 4, and is continued from step 2 for the account it names,
-if that account is still a current member.
+if that account is still a current member. With device removal, specified and not built,
+the first `08` or `0D` for an epoch decides what that epoch is for
+([Raising the epoch of a shared project](#raising-the-epoch-of-a-shared-project)).
 
 1. Sync the project stream, the roster and the keyring. Record the intent.
 2. Append keyring type `08` for the roster epoch + 1 and the account, with
@@ -901,7 +931,8 @@ key update only if, in this order:
    reported: the invitation may not be accepted yet.
 3. The sender's device is certified by that owner's key, and `sig` verifies.
 4. The roster it has verified holds a `03` whose `new_epoch` is `epoch`. Until
-   it does, the update stays in place.
+   it does, the update stays in place. (With device removal, specified and not built,
+   a [`06`](#raising-the-epoch-of-a-shared-project) counts as well.)
 5. `epoch` is the next epoch after those its keyring holds for the project. A
    higher one stays in place until the earlier ones are applied. For one it
    already holds, the key must be identical, and the update is deleted; a
@@ -1055,17 +1086,18 @@ Add to the tests above:
 
 ## Removing a device
 
-Status: **proposed 2026-12-23. Not accepted, and not built.** It specifies
+Status: **accepted 2026-12-24. Not built.** It specifies
 the [device removal design](2026-12-22-device-removal-design.md) under
 [ADR 0020](adr/0020-account-signed-device-list-and-rekey.md), with the
 manifest of [ADR 0019](adr/0019-signed-cut-with-a-manifest-of-envelope-digests.md)
 and [ADR 0021](adr/0021-the-stream-owner-cuts-a-removed-device.md), which
 the owner accepted on 2026-12-23. The [wire protocol](sync-wire-protocol.md#removing-a-device) has the
-objects and routes. Nothing above changes until this is accepted;
-[changes to earlier sections](#changes-to-earlier-sections) lists the rules it
-then replaces.
+objects and routes. The earlier sections describe what is built, and point
+here where this section changes them;
+[changes to earlier sections](#changes-to-earlier-sections) lists those
+places.
 
-It has two stages, which can be accepted, built and released apart:
+It has two stages, which can be built and released apart:
 
 - **Stage 1** removes a device: it can no longer sync, and every device agrees
   on which of its changes count. The device still holds the keys it had.
@@ -1574,8 +1606,8 @@ cannot be read past that point, and it reports that. It then forgets
 
 ### Changes to earlier sections
 
-When this is accepted, these earlier statements change, and each gets a
-pointer here:
+These earlier statements change when the stage that changes them is built.
+Each has a pointer here:
 
 - [Threat model](#threat-model): "M2 does not implement device removal".
 - [Envelope and record types](#envelope-and-record-types): the check of the
