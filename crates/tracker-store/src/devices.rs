@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, OptionalExtension, params};
 use tracker_core::{DeviceId, SyncAccountId};
 
-use crate::{Error, Store, sync::fixed};
+use crate::{Enrollment, EnrollmentState, Error, Store, sync::fixed};
 
 /// A record of a device list entry, as the caller decoded and verified it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -623,6 +623,69 @@ impl Store {
             };
         }
         Ok(Some(state))
+    }
+
+    /// Gives this store a new device ID and records `enrollment`, the
+    /// registration of the new device, as `begin_enrollment` does, in one
+    /// transaction. Only a store whose verified device list removed or
+    /// retired its device, with sync off, takes a new identity: the list
+    /// never adds a device ID or key again ("The removed device").
+    ///
+    /// What the former device had not sent stays in the log and in the
+    /// outbox, marked as never to be sent, as an op in conflict; the account
+    /// lost it. What it signed and saved to send again (keyring, roster and
+    /// device list proposals, sealed envelopes of other ops) is dropped, and
+    /// so is its own intent, since nothing signed with its key is sent from
+    /// now on. The new device signs again what it still needs.
+    pub fn begin_enrollment_as_new_device(
+        &self,
+        device: DeviceId,
+        enrollment: &Enrollment,
+    ) -> Result<(), Error> {
+        let transaction = self.connection().unchecked_transaction()?;
+        let existing = crate::sync::enrollment_from(&transaction)?.ok_or(Error::NotEnrolled)?;
+        let same_account = existing.relay == enrollment.relay
+            && existing.account_id == enrollment.account_id
+            && existing.account_key == enrollment.account_key
+            && existing.keyring_stream == enrollment.keyring_stream
+            && existing.secret_backend == enrollment.secret_backend;
+        if !same_account
+            || existing.state != EnrollmentState::Disabled
+            || enrollment.state != EnrollmentState::Registering
+        {
+            return Err(Error::EnrollmentConflict);
+        }
+        if !matches!(
+            self.own_device_state()?,
+            Some(OwnDeviceState::Removed { .. } | OwnDeviceState::Retired { .. })
+        ) {
+            return Err(Error::DeviceStillListed);
+        }
+        let (_, former) =
+            crate::identity::local_identity_from(&transaction)?.ok_or(Error::NotEnrolled)?;
+        transaction.execute(
+            "UPDATE outbox SET conflict = 1 WHERE op_id IN (SELECT id FROM ops WHERE device = ?1)",
+            [former.to_string()],
+        )?;
+        transaction.execute("UPDATE outbox SET envelope = NULL WHERE conflict = 0", [])?;
+        transaction.execute("DELETE FROM sync_keyring WHERE seq IS NULL", [])?;
+        transaction.execute("DELETE FROM sync_roster_proposals", [])?;
+        transaction.execute("DELETE FROM sync_device_list_proposals", [])?;
+        transaction.execute(
+            "DELETE FROM sync_device_change_intents WHERE device = ?1",
+            [former.as_bytes()],
+        )?;
+        transaction.execute("UPDATE device SET id = ?1", [device.to_string()])?;
+        transaction.execute(
+            "UPDATE sync_enrollment SET device_key = ?1, certificate = ?2, state = ?3",
+            params![
+                enrollment.device_key,
+                enrollment.certificate,
+                enrollment.state.as_str()
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Records that this device's removal was reported, so it is reported

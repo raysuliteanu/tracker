@@ -125,6 +125,12 @@ pub trait SecretStore {
 
     fn load(&self) -> Result<Option<DeviceSecrets>, SecretStoreError>;
 
+    /// Replaces the stored `old` secrets with `new` in one step, so that one
+    /// of the two is always stored, as when a removed device joins again
+    /// with a new device key. If `new` is stored already, nothing changes;
+    /// any other secrets are never replaced.
+    fn replace(&self, old: &DeviceSecrets, new: &DeviceSecrets) -> Result<(), SecretStoreError>;
+
     /// Removes the secrets. Removing missing secrets is not an error.
     fn delete(&self) -> Result<(), SecretStoreError>;
 }
@@ -246,6 +252,29 @@ impl SecretStore for FileSecretStore {
             .transpose()
     }
 
+    fn replace(&self, old: &DeviceSecrets, new: &DeviceSecrets) -> Result<(), SecretStoreError> {
+        let encoded = new.encode();
+        match self.read()? {
+            Some(stored) if *stored == *encoded => return Ok(()),
+            Some(stored) if *stored == *old.encode() => {}
+            _ => return Err(SecretStoreError::AlreadyExists),
+        }
+        let temporary =
+            self.directory
+                .join(format!(".{}.{}.replace.tmp", self.name, std::process::id()));
+        // One left by a replacement that stopped is never the stored file.
+        let _ = fs::remove_file(&temporary);
+        let written = write_new(&temporary, &encoded);
+        // A rename replaces the file in one step.
+        let renamed = written.and_then(|()| fs::rename(&temporary, self.path()));
+        if renamed.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        renamed?;
+        File::open(&self.directory)?.sync_all()?;
+        Ok(())
+    }
+
     fn delete(&self) -> Result<(), SecretStoreError> {
         if !self.check_directory(false)? {
             return Ok(());
@@ -318,6 +347,16 @@ impl SecretStore for OsSecretStore {
             .transpose()
     }
 
+    fn replace(&self, old: &DeviceSecrets, new: &DeviceSecrets) -> Result<(), SecretStoreError> {
+        let encoded = new.encode();
+        // As for `save`, callers hold the store's sync lock.
+        match os::get(&self.name)? {
+            Some(stored) if *stored == *encoded => Ok(()),
+            Some(stored) if *stored == *old.encode() => os::replace(&self.name, &encoded),
+            _ => Err(SecretStoreError::AlreadyExists),
+        }
+    }
+
     fn delete(&self) -> Result<(), SecretStoreError> {
         os::delete(&self.name)
     }
@@ -357,6 +396,11 @@ mod os {
 
     pub(super) fn set(name: &str, bytes: &[u8]) -> Result<(), SecretStoreError> {
         set_generic_password(SERVICE, name, bytes).map_err(unavailable)
+    }
+
+    /// Updates the item in place.
+    pub(super) fn replace(name: &str, bytes: &[u8]) -> Result<(), SecretStoreError> {
+        set(name, bytes)
     }
 
     pub(super) fn delete(name: &str) -> Result<(), SecretStoreError> {
@@ -411,13 +455,22 @@ mod os {
     }
 
     pub(super) fn set(name: &str, bytes: &[u8]) -> Result<(), SecretStoreError> {
+        create(name, bytes, false)
+    }
+
+    /// Replaces the item with the same attributes in place.
+    pub(super) fn replace(name: &str, bytes: &[u8]) -> Result<(), SecretStoreError> {
+        create(name, bytes, true)
+    }
+
+    fn create(name: &str, bytes: &[u8], replace: bool) -> Result<(), SecretStoreError> {
         with_collection(|collection| {
             collection
                 .create_item(
                     &format!("Tracker device keys ({name})"),
                     attributes(name),
                     bytes,
-                    false,
+                    replace,
                     "application/octet-stream",
                 )
                 .map(drop)
@@ -453,6 +506,10 @@ mod os {
     }
 
     pub(super) fn set(_: &str, _: &[u8]) -> Result<(), SecretStoreError> {
+        Err(missing())
+    }
+
+    pub(super) fn replace(_: &str, _: &[u8]) -> Result<(), SecretStoreError> {
         Err(missing())
     }
 

@@ -101,6 +101,8 @@ pub enum Error {
     DeviceListKey,
     #[error("the verified device list has not removed this device")]
     NoDeviceRemoval,
+    #[error("the verified device list has neither removed nor retired this device")]
+    DeviceStillListed,
     #[error("the manifest does not match the device list's removal of the device")]
     DeviceManifest,
     #[error("the verified roster holds no device cut for this account and device")]

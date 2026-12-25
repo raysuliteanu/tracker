@@ -10,8 +10,9 @@ use tracker_crypto::{AccountSecrets, verify_signature};
 use tracker_proto::{
     AccountKey, DeviceId, DeviceKey, DeviceList, DeviceListChain, DeviceListChange,
     DeviceListEntry, DeviceListKey, DeviceListPull, DeviceListPush, DeviceListRecord,
-    DeviceListSignature, DeviceListSigners, DigestPage, Envelope, EnvelopeDigest, ErrorCode, Info,
-    KeyCheck, ManifestHash, Sequence, SyncAccountId, device_certificate_frame, from_json,
+    DeviceListSignature, DeviceListSigners, DeviceState, DigestPage, Envelope, EnvelopeDigest,
+    ErrorCode, Info, KeyCheck, ManifestHash, Sequence, SyncAccountId, device_certificate_frame,
+    from_json,
 };
 use tracker_store::{DeviceListEntryRecord, DeviceListRecord as Stored, OwnDeviceState, Store};
 
@@ -364,11 +365,16 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// none stored, other than this device, which the relay serves none. A
     /// manifest the relay does not serve stays missing, and the removed
     /// device's envelopes wait. Once one is stored, the keyring is judged
-    /// again.
+    /// again. The relay serves manifests only to a live device, so a device
+    /// that is joining reads them once its own entry is stored, and one that
+    /// left the list reads none.
     fn fetch_device_manifests(&mut self) -> Result<(), SyncError> {
         let Some(chain) = self.device_list.clone() else {
             return Ok(());
         };
+        if chain.state(self.device_id) != Some(DeviceState::Live) {
+            return Ok(());
+        }
         let mut stored = false;
         for listed in chain.devices() {
             if listed.removed.is_none() || listed.device_id == self.device_id {

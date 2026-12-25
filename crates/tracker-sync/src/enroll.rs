@@ -10,7 +10,7 @@ use tracker_proto::{
     CreateAccount, DeviceKey, Info, InviteCode, JoinDevice, Origin, Proof, StreamId, SyncAccountId,
     device_certificate_frame,
 };
-use tracker_store::{Enrollment, EnrollmentState, Store};
+use tracker_store::{Enrollment, EnrollmentState, OwnDeviceState, Store};
 
 use crate::{
     DeviceSecrets, SecretBackend, SecretStore, SyncEngine, SyncError, Transport, relay::Relay,
@@ -69,9 +69,18 @@ fn enroll(
         Some(existing) if existing.state == EnrollmentState::Enrolled => {
             return finish_device_list(store, transport, request.secrets, &account);
         }
+        Some(existing)
+            if action == Action::Join
+                && existing.state == EnrollmentState::Disabled
+                && left_the_list(store)? =>
+        {
+            become_new_device(store, random, &request, &account, &existing)?;
+        }
         _ => {}
     }
 
+    // A new device resumes here, as a store that registers for the first
+    // time does.
     let device_id = local_device(store, random)?;
     let stored_keys = AccountSecrets::from_phrase(request.phrase).into_stored_keys();
     // Reuse saved keys, so a retried or resumed enrollment registers the same
@@ -179,6 +188,70 @@ fn finish_device_list(
     }
     let mut engine = SyncEngine::open(store, transport, secrets)?;
     engine.join_device_list(account, now_secs())
+}
+
+/// Whether the verified device list removed or retired this store's device.
+fn left_the_list(store: &Store) -> Result<bool, SyncError> {
+    Ok(matches!(
+        store.own_device_state()?,
+        Some(OwnDeviceState::Removed { .. } | OwnDeviceState::Retired { .. })
+    ))
+}
+
+/// Gives a store whose device the list removed or retired a new device ID
+/// and device key, and records the new device's registration as not yet
+/// sent ("The removed device"): a list never adds an ID or a key again. The
+/// former key is replaced only by a stored new one, in one step, so a join
+/// that stops after that finds the new key and goes on with it.
+fn become_new_device(
+    store: &mut Store,
+    random: &mut impl SecureRandom,
+    request: &Enroll<'_>,
+    account: &AccountSecrets,
+    existing: &Enrollment,
+) -> Result<(), SyncError> {
+    if existing.secret_backend != request.backend.as_str() {
+        return Err(SyncError::AlreadyEnrolled);
+    }
+    let stored_keys = AccountSecrets::from_phrase(request.phrase).into_stored_keys();
+    let device = match request.secrets.load()? {
+        Some(saved) if saved.keyring_key.expose() != stored_keys.keyring_key.expose() => {
+            return Err(SyncError::AlreadyEnrolled);
+        }
+        Some(saved) if saved.device.public() != existing.device_key => saved.device,
+        saved => {
+            let device = DeviceSigningKey::generate(random)?;
+            let new = DeviceSecrets {
+                device: DeviceSigningKey::from_seed(*device.seed()),
+                keyring_key: stored_keys.keyring_key,
+                op_id_key: stored_keys.op_id_key,
+            };
+            match saved {
+                Some(saved) => request.secrets.replace(&saved, &new)?,
+                None => request.secrets.save(&new)?,
+            }
+            device
+        }
+    };
+    let device_id =
+        DeviceId::from(uuid::Builder::from_random_bytes(random_bytes(random)?).into_uuid());
+    let account_id = SyncAccountId::from_bytes(existing.account_id);
+    let device_key = DeviceKey::from_bytes(device.public());
+    let certificate = account.sign_device_certificate(&device_certificate_frame(
+        account_id,
+        tracker_proto::DeviceId::from_bytes(*device_id.as_bytes()),
+        device_key,
+    ));
+    store.begin_enrollment_as_new_device(
+        device_id,
+        &Enrollment {
+            device_key: device.public(),
+            certificate,
+            state: EnrollmentState::Registering,
+            ..existing.clone()
+        },
+    )?;
+    Ok(())
 }
 
 fn now_secs() -> u64 {

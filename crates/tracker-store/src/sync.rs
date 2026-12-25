@@ -17,7 +17,7 @@ pub enum EnrollmentState {
 }
 
 impl EnrollmentState {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Registering => "registering",
             Self::Enrolled => "enrolled",
@@ -813,7 +813,7 @@ fn cursor_from((stream, kind, seq, op): CursorColumns) -> Result<StreamCursor, E
     })
 }
 
-fn enrollment_from(connection: &Connection) -> Result<Option<Enrollment>, Error> {
+pub(crate) fn enrollment_from(connection: &Connection) -> Result<Option<Enrollment>, Error> {
     connection
         .query_row(
             "SELECT relay, account_id, account_key, keyring_stream, device_key, certificate,

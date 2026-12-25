@@ -8,22 +8,25 @@
 
 mod support;
 
-use std::{path::Path, sync::atomic::Ordering};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use support::{
     BACKEND, InProcess, add_project, add_task,
     device_list::{DeviceLists, account_entry, account_of, add_record, device_entry},
     origin, phrase, random, secrets, store,
 };
-use tracker_crypto::{KeyEpoch, RecoveryPhrase};
+use tracker_crypto::{DeviceSigningKey, KeyEpoch, RecoveryPhrase};
 use tracker_proto::{
     DeviceId, DeviceKey, DeviceListRecord, DeviceListRecordBytes, DeviceState, Envelope,
     EnvelopeDigest, StreamId, device_manifest_hash,
 };
 use tracker_store::{EnrollmentState, OwnDeviceState, Store};
 use tracker_sync::{
-    Enroll, Request, Response, SecretStore, SyncEngine, SyncError, SyncOutcome, Transport,
-    TransportError, create_account, join_account, sync_once,
+    DeviceSecrets, Enroll, Request, Response, SecretStore, SyncEngine, SyncError, SyncOutcome,
+    Transport, TransportError, create_account, join_account, sync_once,
 };
 
 const INBOX: [u8; 16] = [1; 16];
@@ -933,6 +936,475 @@ fn an_entry_that_does_not_verify_stops_sync_as_a_relay_fault() {
             "{case}: {fault:?}"
         );
     }
+}
+
+/// Retires `device` with its own key, as the retirement command will.
+fn retire(relay: &Relay, phrase: &RecoveryPhrase, device: &Device) {
+    let chain = relay.chain(account_of(phrase)).expect("a list");
+    let own = secrets(device.path()).load().expect("load").expect("keys");
+    let record = DeviceListRecord::Retire {
+        device_id: device.id(),
+        time: 1_800_000_000,
+    };
+    relay
+        .append(device_entry(&own.device, &chain, record))
+        .expect("the relay takes the retirement");
+}
+
+/// The public key of the device key in `device`'s secret storage.
+fn stored_key(device: &Device) -> [u8; 32] {
+    secrets(device.path())
+        .load()
+        .expect("load")
+        .expect("keys")
+        .device
+        .public()
+}
+
+fn enrollment_state(device: &Device) -> EnrollmentState {
+    device
+        .store()
+        .enrollment()
+        .expect("read")
+        .expect("enrolled")
+        .state
+}
+
+/// Two devices that have synced, the second with a task in the Inbox that
+/// the relay holds.
+fn two_devices(relay: &Relay, phrase: &RecoveryPhrase) -> (Device, Device) {
+    let first = create(relay, phrase);
+    let second = join(relay, phrase);
+    first.synced(relay);
+    second.synced(relay);
+    add_task(&mut second.store(), INBOX, "before");
+    second.synced(relay);
+    first.synced(relay);
+    (first, second)
+}
+
+/// Removes `device` with a manifest of every envelope it signed in the
+/// Inbox and the keyring, as the relay holds them.
+fn remove_signed(relay: &Relay, phrase: &RecoveryPhrase, first: &Device, device: &Device) {
+    let stream = inbox_stream(first, relay);
+    let mut signed = signed_by(relay, phrase, stream, device.id());
+    signed.extend(signed_by(relay, phrase, keyring(phrase), device.id()));
+    remove(relay, phrase, device.id(), digests(phrase, &signed));
+}
+
+#[test]
+fn a_new_device_joins_an_account_that_removed_a_device() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, second) = two_devices(&relay, &phrase);
+    remove_signed(&relay, &phrase, &first, &second);
+
+    // The relay serves manifests only to live devices, so a device that is
+    // not on the list yet reads them once its entry is stored.
+    let third = join(&relay, &phrase);
+    third.synced(&relay);
+    assert_eq!(third.titles(), vec!["before"]);
+    assert!(listed(&relay, &phrase).contains(&(third.id(), DeviceState::Live)));
+}
+
+#[test]
+fn a_removed_device_joins_again_as_a_new_device_and_keeps_its_data() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, second) = two_devices(&relay, &phrase);
+    remove_signed(&relay, &phrase, &first, &second);
+    assert!(matches!(
+        second.sync(&relay),
+        Err(SyncError::DeviceRemoved { .. })
+    ));
+    let old = second.id();
+    let old_key = stored_key(&second);
+
+    second.join(&relay, &phrase).expect("join again");
+
+    let new = second.id();
+    assert_ne!(new, old, "a new device ID");
+    assert_ne!(stored_key(&second), old_key, "a new device key");
+    let enrollment = second
+        .store()
+        .enrollment()
+        .expect("read")
+        .expect("enrolled");
+    assert_eq!(enrollment.state, EnrollmentState::Enrolled);
+    assert_eq!(enrollment.device_key, stored_key(&second));
+    assert_eq!(
+        listed(&relay, &phrase),
+        vec![
+            (first.id(), DeviceState::Live),
+            (old, DeviceState::Removed),
+            (new, DeviceState::Live)
+        ]
+    );
+    second.synced(&relay);
+    assert_eq!(second.titles(), vec!["before"], "its data is kept");
+    assert_eq!(
+        second.store().own_device_state().expect("state"),
+        Some(OwnDeviceState::Live)
+    );
+    let account = tracker_core::SyncAccountId::from_bytes(*account_of(&phrase).as_bytes());
+    assert!(
+        second
+            .store()
+            .device_manifest(account, tracker_core::DeviceId::from_bytes(*old.as_bytes()))
+            .expect("read")
+            .is_some(),
+        "it reads its former ID's manifest as any device of the account does"
+    );
+
+    add_task(&mut second.store(), INBOX, "as a new device");
+    second.synced(&relay);
+    first.synced(&relay);
+    assert_eq!(first.titles(), vec!["as a new device", "before"]);
+    add_task(&mut first.store(), INBOX, "from the first");
+    first.synced(&relay);
+    second.synced(&relay);
+    assert_eq!(
+        second.titles(),
+        vec!["as a new device", "before", "from the first"]
+    );
+}
+
+#[test]
+fn a_retired_device_joins_again_as_a_new_device() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, second) = two_devices(&relay, &phrase);
+    retire(&relay, &phrase, &second);
+    assert!(matches!(
+        second.sync(&relay),
+        Err(SyncError::DeviceRetired { .. })
+    ));
+    let old = second.id();
+    let old_key = stored_key(&second);
+
+    second.join(&relay, &phrase).expect("join again");
+
+    let new = second.id();
+    assert_ne!(new, old);
+    assert_ne!(stored_key(&second), old_key);
+    assert_eq!(
+        listed(&relay, &phrase),
+        vec![
+            (first.id(), DeviceState::Live),
+            (old, DeviceState::Retired),
+            (new, DeviceState::Live)
+        ]
+    );
+    second.synced(&relay);
+    add_task(&mut second.store(), INBOX, "as a new device");
+    second.synced(&relay);
+    first.synced(&relay);
+    assert_eq!(first.titles(), vec!["as a new device", "before"]);
+    assert_eq!(second.titles(), vec!["as a new device", "before"]);
+}
+
+#[test]
+fn the_former_id_stays_refused_after_the_device_joins_again() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, second) = two_devices(&relay, &phrase);
+    remove_signed(&relay, &phrase, &first, &second);
+    assert!(second.sync(&relay).is_err());
+    // A copy of the removed device, as a backup or a stolen disk would hold.
+    let copy = Device {
+        home: tempfile::tempdir().expect("home"),
+    };
+    copy_dir(second.path(), copy.path());
+
+    second.join(&relay, &phrase).expect("join again");
+    second.synced(&relay);
+
+    copy.store()
+        .set_enrollment_state(EnrollmentState::Enrolled)
+        .expect("enable the copy");
+    let refused = copy.sync(&relay);
+    assert!(
+        matches!(refused, Err(SyncError::DeviceRemoved { .. })),
+        "{refused:?}"
+    );
+    assert_ne!(copy.id(), second.id());
+    first.synced(&relay);
+    assert!(
+        listed(&relay, &phrase).contains(&(second.id(), DeviceState::Live)),
+        "the other devices see the new device"
+    );
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    for entry in std::fs::read_dir(from).expect("read") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("type").is_dir() {
+            std::fs::create_dir(&target).expect("create");
+            std::fs::set_permissions(&target, entry.metadata().expect("metadata").permissions())
+                .expect("permissions");
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("copy");
+        }
+    }
+}
+
+/// Fails every push of envelopes after sealing them, as a connection lost
+/// before the request reached the relay.
+struct DropsPushes<T> {
+    inner: T,
+}
+
+impl<T: Transport> Transport for DropsPushes<T> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        if request.method == tracker_sync::Method::Post && request.path.ends_with("/ops") {
+            return Err(TransportError::Offline("connection dropped".to_owned()));
+        }
+        self.inner.send(request)
+    }
+}
+
+#[test]
+fn unsent_changes_of_the_former_device_stay_here_and_are_never_sent() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, second) = two_devices(&relay, &phrase);
+    add_task(&mut second.store(), INBOX, "sealed, not sent");
+    assert!(
+        second
+            .sync(&DropsPushes {
+                inner: relay.clone()
+            })
+            .is_err()
+    );
+    add_task(&mut second.store(), INBOX, "not sealed");
+    let unsent: Vec<tracker_core::OpId> = second
+        .store()
+        .outbox()
+        .expect("outbox")
+        .into_iter()
+        .map(|entry| entry.op.id)
+        .collect();
+    assert_eq!(unsent.len(), 2);
+    assert!(
+        second.store().outbox().expect("outbox")[0]
+            .envelope
+            .is_some(),
+        "one is sealed with the former key"
+    );
+    remove_signed(&relay, &phrase, &first, &second);
+    assert!(second.sync(&relay).is_err());
+    let old = second.id();
+    let stream = inbox_stream(&first, &relay);
+    let held = relay
+        .inner
+        .entries(*account_of(&phrase).as_bytes(), *stream.as_bytes())
+        .len();
+
+    second.join(&relay, &phrase).expect("join again");
+    let outcome = second.synced(&relay);
+    first.synced(&relay);
+
+    assert_eq!(
+        relay
+            .inner
+            .entries(*account_of(&phrase).as_bytes(), *stream.as_bytes())
+            .len(),
+        held,
+        "nothing of the former device is sent, under either key: {:?}",
+        outcome.push
+    );
+    assert_eq!(first.titles(), vec!["before"]);
+    assert_eq!(signed_by(&relay, &phrase, stream, old).len(), 1);
+    let store = second.store();
+    let logged: Vec<tracker_core::OpId> = store
+        .all_ops()
+        .expect("ops")
+        .iter()
+        .map(|op| op.id)
+        .collect();
+    for op in &unsent {
+        assert!(logged.contains(op), "kept in the log");
+    }
+    assert!(store.outbox().expect("outbox").is_empty(), "and never sent");
+    assert_eq!(store.sync_counts().expect("counts").0, 0);
+    drop(store);
+    // The open question of what this device shows: as for a removed
+    // member's unsent changes, they stay in its view.
+    assert_eq!(
+        second.titles(),
+        vec!["before", "not sealed", "sealed, not sent"]
+    );
+
+    add_task(&mut second.store(), INBOX, "as a new device");
+    second.synced(&relay);
+    first.synced(&relay);
+    assert_eq!(first.titles(), vec!["as a new device", "before"]);
+}
+
+#[test]
+fn a_join_again_stopped_before_registering_resumes_with_the_same_new_identity() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, second) = two_devices(&relay, &phrase);
+    remove_signed(&relay, &phrase, &first, &second);
+    assert!(second.sync(&relay).is_err());
+    let old = second.id();
+
+    let stopped = second.join(
+        &support::Failing {
+            inner: relay.clone(),
+            path: "/v1/challenges",
+            after_sending: false,
+            failures: AtomicUsize::new(1),
+        },
+        &phrase,
+    );
+    assert!(matches!(stopped, Err(SyncError::Offline(_))), "{stopped:?}");
+    let chosen = second.id();
+    let chosen_key = stored_key(&second);
+    assert_ne!(chosen, old);
+    assert_eq!(enrollment_state(&second), EnrollmentState::Registering);
+
+    second.join(&relay, &phrase).expect("join again");
+    assert_eq!(second.id(), chosen, "the same new device ID");
+    assert_eq!(stored_key(&second), chosen_key, "the same new device key");
+    assert!(listed(&relay, &phrase).contains(&(chosen, DeviceState::Live)));
+    second.synced(&relay);
+}
+
+#[test]
+fn a_join_again_whose_registration_answer_was_lost_resumes() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, second) = two_devices(&relay, &phrase);
+    remove_signed(&relay, &phrase, &first, &second);
+    assert!(second.sync(&relay).is_err());
+
+    let stopped = second.join(
+        &support::Failing {
+            inner: relay.clone(),
+            path: "/v1/devices",
+            after_sending: true,
+            failures: AtomicUsize::new(1),
+        },
+        &phrase,
+    );
+    assert!(matches!(stopped, Err(SyncError::Offline(_))), "{stopped:?}");
+    let chosen = second.id();
+
+    second.join(&relay, &phrase).expect("join again");
+    assert_eq!(second.id(), chosen);
+    assert!(listed(&relay, &phrase).contains(&(chosen, DeviceState::Live)));
+    second.synced(&relay);
+}
+
+#[test]
+fn a_join_again_stopped_after_its_new_key_was_stored_resumes_with_that_key() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, second) = two_devices(&relay, &phrase);
+    remove_signed(&relay, &phrase, &first, &second);
+    assert!(second.sync(&relay).is_err());
+    let old = second.id();
+    // The state a join leaves when it stops right after replacing the key:
+    // the new key is stored, and the store still holds the former identity.
+    let file = secrets(second.path());
+    let saved = file.load().expect("load").expect("keys");
+    let planted = DeviceSigningKey::generate(&mut random()).expect("key");
+    file.delete().expect("delete");
+    file.save(&DeviceSecrets {
+        device: DeviceSigningKey::from_seed(*planted.seed()),
+        keyring_key: tracker_crypto::KeyringKey::from_bytes(*saved.keyring_key.expose()),
+        op_id_key: tracker_crypto::OpIdKey::from_bytes(*saved.op_id_key.expose()),
+    })
+    .expect("save");
+
+    second.join(&relay, &phrase).expect("join again");
+
+    assert_ne!(second.id(), old);
+    assert_eq!(stored_key(&second), planted.public(), "the stored new key");
+    assert_eq!(
+        second
+            .store()
+            .enrollment()
+            .expect("read")
+            .expect("enrolled")
+            .device_key,
+        planted.public()
+    );
+    assert!(listed(&relay, &phrase).contains(&(second.id(), DeviceState::Live)));
+    second.synced(&relay);
+}
+
+#[test]
+fn a_join_again_stopped_before_its_entry_is_finished_under_the_new_id() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, second) = two_devices(&relay, &phrase);
+    retire(&relay, &phrase, &second);
+    assert!(second.sync(&relay).is_err());
+    let old = second.id();
+    relay.drop_appends.store(1, Ordering::SeqCst);
+
+    let stopped = second.join(&relay, &phrase);
+    assert!(matches!(stopped, Err(SyncError::Offline(_))), "{stopped:?}");
+    let chosen = second.id();
+    assert_ne!(chosen, old);
+    assert_eq!(enrollment_state(&second), EnrollmentState::Enrolled);
+    assert!(matches!(
+        second.sync(&relay),
+        Err(SyncError::DeviceNotListed)
+    ));
+
+    second.join(&relay, &phrase).expect("join again");
+    assert_eq!(second.id(), chosen);
+    assert_eq!(
+        listed(&relay, &phrase),
+        vec![
+            (first.id(), DeviceState::Live),
+            (old, DeviceState::Retired),
+            (chosen, DeviceState::Live)
+        ]
+    );
+    second.synced(&relay);
+}
+
+#[test]
+fn disabling_and_enabling_again_keeps_the_device_id_and_key() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, second) = two_devices(&relay, &phrase);
+    let id = second.id();
+    let key = stored_key(&second);
+
+    // As `tracker sync disable` and `tracker sync enable` do.
+    second
+        .store()
+        .set_enrollment_state(EnrollmentState::Disabled)
+        .expect("disable");
+    add_task(&mut second.store(), INBOX, "while disabled");
+    assert!(
+        second.join(&relay, &phrase).is_err(),
+        "joining a store that is only disabled is refused, as before"
+    );
+    assert_eq!(second.id(), id);
+    assert_eq!(stored_key(&second), key);
+    second
+        .store()
+        .set_enrollment_state(EnrollmentState::Enrolled)
+        .expect("enable");
+    second.synced(&relay);
+    first.synced(&relay);
+
+    assert_eq!(second.id(), id);
+    assert_eq!(stored_key(&second), key);
+    assert_eq!(first.titles(), vec!["before", "while disabled"]);
+    assert_eq!(
+        listed(&relay, &phrase),
+        vec![(first.id(), DeviceState::Live), (id, DeviceState::Live)]
+    );
 }
 
 #[test]

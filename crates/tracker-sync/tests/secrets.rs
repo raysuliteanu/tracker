@@ -67,6 +67,32 @@ fn the_file_store_is_owner_only_and_leaves_no_temporary_files() {
 }
 
 #[test]
+fn the_file_store_replaces_only_the_secrets_it_is_told_about() {
+    let home = tempfile::tempdir().expect("temp directory");
+    let store = file_store(home.path());
+    store.save(&secrets(1)).expect("save");
+
+    assert!(matches!(
+        store.replace(&secrets(7), &secrets(4)),
+        Err(SecretStoreError::AlreadyExists)
+    ));
+    assert_same(&store.load().expect("load").expect("kept"), &secrets(1));
+
+    store.replace(&secrets(1), &secrets(4)).expect("replace");
+    assert_same(&store.load().expect("load").expect("new"), &secrets(4));
+    store
+        .replace(&secrets(1), &secrets(4))
+        .expect("replacing again is fine");
+    let directory = home.path().join("secrets");
+    let names: Vec<_> = fs::read_dir(&directory)
+        .expect("directory")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(names, ["device-1.key"], "no temporary file is left");
+    assert_eq!(mode(&directory.join("device-1.key")), 0o600);
+}
+
+#[test]
 fn saving_never_replaces_other_secrets() {
     let home = tempfile::tempdir().expect("temp directory");
     let store = file_store(home.path());
