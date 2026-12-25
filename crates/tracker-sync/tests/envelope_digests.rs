@@ -436,10 +436,163 @@ fn the_read_of_an_upgraded_store_stops_at_its_cursor_then_and_pulls_record_the_r
     assert_recorded(&first, &relay, account(&first), inbox);
 }
 
+/// Serves every envelope pulled from `stream` with one character of its
+/// ciphertext changed and its header kept: forgeries that no device signed,
+/// which a dishonest relay makes with no key.
+struct ForgesStream<T> {
+    inner: T,
+    stream: StreamId,
+}
+
+impl<T: Transport> Transport for ForgesStream<T> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        let pull = request.method == tracker_sync::Method::Get
+            && request
+                .path
+                .contains(&format!("streams/{}?after=", self.stream));
+        let mut response = self.inner.send(request)?;
+        if pull && response.status == 200 {
+            let mut body: serde_json::Value = serde_json::from_slice(&response.body).expect("JSON");
+            for entry in body["entries"].as_array_mut().expect("entries") {
+                let envelope = &mut entry["envelope"];
+                let ciphertext = envelope["ciphertext"].as_str().expect("ciphertext");
+                let first = if ciphertext.starts_with('A') {
+                    'B'
+                } else {
+                    'A'
+                };
+                envelope["ciphertext"] =
+                    serde_json::Value::String(format!("{first}{}", &ciphertext[1..]));
+            }
+            response.body = serde_json::to_vec(&body).expect("JSON");
+        }
+        Ok(response)
+    }
+}
+
+/// The read reported `stream` alone as a relay fault and will read it again
+/// from the start.
+fn assert_forgery_refused(store: &Store, faults: &[(StreamId, SyncError)], stream: StreamId) {
+    assert!(
+        matches!(faults, [(faulty, SyncError::RelayFault(_))] if *faulty == stream),
+        "{faults:?}"
+    );
+    let reads = store.digest_reads().expect("reads");
+    assert!(
+        reads
+            .iter()
+            .any(|read| read.stream == *stream.as_bytes() && read.seq == 0),
+        "{reads:?}"
+    );
+}
+
+#[test]
+fn the_read_of_an_upgraded_store_records_nothing_from_a_forged_keyring_envelope() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let (home, mut first) = created(&relay, &phrase, 1);
+    sync(home.path(), &mut first, &relay);
+    let keyring = keyring_stream(&first);
+    let own = device(&first);
+    let mut first = as_if_upgraded(first);
+    let forging = ForgesStream {
+        inner: relay.clone(),
+        stream: keyring,
+    };
+
+    let faults = SyncEngine::open(&mut first, &forging, &secrets(home.path()))
+        .expect("engine")
+        .read_older_envelopes(10)
+        .expect("read");
+
+    assert_forgery_refused(&first, &faults, keyring);
+    assert!(
+        first
+            .signed_digests(keyring.as_bytes(), own)
+            .expect("read")
+            .is_empty(),
+        "nothing recorded under the device the forged header names"
+    );
+    let faults = SyncEngine::open(&mut first, &relay, &secrets(home.path()))
+        .expect("engine")
+        .read_older_envelopes(10)
+        .expect("read");
+    assert!(faults.is_empty(), "{faults:?}");
+    assert_recorded(&first, &relay, account(&first), keyring);
+}
+
+#[test]
+fn the_read_of_an_upgraded_store_records_nothing_from_a_forged_project_envelope() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let (home, mut first) = created(&relay, &phrase, 2);
+    sync(home.path(), &mut first, &relay);
+    let inbox = project_stream(home.path(), &mut first, &relay, INBOX);
+    let own = device(&first);
+    let mut first = as_if_upgraded(first);
+    let forging = ForgesStream {
+        inner: relay.clone(),
+        stream: inbox,
+    };
+
+    let faults = SyncEngine::open(&mut first, &forging, &secrets(home.path()))
+        .expect("engine")
+        .read_older_envelopes(10)
+        .expect("read");
+
+    assert_forgery_refused(&first, &faults, inbox);
+    assert!(
+        first
+            .signed_digests(inbox.as_bytes(), own)
+            .expect("read")
+            .is_empty()
+    );
+    let report = sync(home.path(), &mut first, &relay);
+    assert!(report.faults.is_empty(), "{:?}", report.faults);
+    assert_recorded(&first, &relay, account(&first), inbox);
+}
+
 #[cfg(feature = "sharing")]
 mod shared {
-    use super::{assert_recorded, device};
+    use super::{ForgesStream, as_if_upgraded, assert_forgery_refused, assert_recorded, device};
     use crate::support::sharing::{PROJECT, account, invitee, sharing_relay};
+
+    #[test]
+    fn the_read_of_an_upgraded_members_store_records_nothing_from_a_forged_shared_envelope() {
+        let relay = sharing_relay();
+        let mut alice = account(&relay, 1);
+        crate::support::add_task(&mut alice.store, PROJECT, "Write the script");
+        alice.sync(&relay);
+        let mut bob = invitee(&relay, 2);
+        alice.invite(&relay, &bob.code()).expect("invite");
+        bob.accept_from(&relay, &alice.code()).expect("accept");
+        crate::support::add_task(&mut bob.store, PROJECT, "Record the voice-over");
+        bob.sync(&relay);
+        let stream = alice.stream(&relay);
+        let owner = alice.account();
+        let placeholder = tempfile::tempdir().expect("home");
+        let upgraded = std::mem::replace(&mut bob.store, crate::support::store(placeholder.path()));
+        bob.store = as_if_upgraded(upgraded);
+        let forging = ForgesStream {
+            inner: relay.clone(),
+            stream,
+        };
+
+        let faults = bob.engine(&forging).read_older_envelopes(10).expect("read");
+
+        assert_forgery_refused(&bob.store, &faults, stream);
+        for signer in [device(&alice.store), device(&bob.store)] {
+            assert!(
+                bob.store
+                    .signed_digests(stream.as_bytes(), signer)
+                    .expect("read")
+                    .is_empty()
+            );
+        }
+        let faults = bob.engine(&relay).read_older_envelopes(10).expect("read");
+        assert!(faults.is_empty(), "{faults:?}");
+        assert_recorded(&bob.store, &relay, owner, stream);
+    }
 
     #[test]
     fn envelopes_of_a_shared_stream_are_recorded_by_the_owner_and_the_member() {

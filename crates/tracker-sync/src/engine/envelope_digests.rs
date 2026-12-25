@@ -11,19 +11,20 @@
 use std::collections::HashMap;
 
 use tracker_core::OpId;
-use tracker_proto::{Entry, Envelope, StreamId, SyncAccountId};
+use tracker_proto::{Entry, Envelope, EnvelopeHeader, StreamId, SyncAccountId};
 use tracker_store::{
     DigestRead, EnvelopeSigner, KeyringEntry, OwnEnvelope, StreamCursor, StreamKind,
 };
 
-use super::{SyncEngine, parse_envelope, place};
+use super::{Route, SyncEngine, parse_envelope};
 use crate::{SyncError, Transport};
 
 /// Where the one-time read of a stream reads it.
 struct ReadRoute {
     path: String,
     owner: SyncAccountId,
-    keyring: bool,
+    /// The project and its route, or `None` for the keyring.
+    project: Option<([u8; 16], Route)>,
 }
 
 impl<T: Transport + ?Sized> SyncEngine<'_, T> {
@@ -73,10 +74,12 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     }
 
     /// Reads up to `pages` pages of each stream whose one-time read is not
-    /// finished, recording signers and digests and applying nothing. A
-    /// stream that does not sync now, as a project left, is skipped. A
-    /// stream the relay does not serve as it should is returned with its
-    /// error, and its read resumes at the next call; the others go on.
+    /// finished, recording signers and digests and applying nothing. Each
+    /// envelope is verified as a pull verifies it before anything of its
+    /// page is recorded. A stream that does not sync now, as a project
+    /// left, is skipped. A stream the relay does not serve as it should, or
+    /// whose signer's key cannot be found yet, is returned with its error,
+    /// and its read resumes at the next call; the others go on.
     pub fn read_older_envelopes(
         &mut self,
         pages: usize,
@@ -89,12 +92,15 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             };
             match self.read_older_pages(&read, &route, pages) {
                 Ok(()) => {}
-                Err(
-                    error @ (SyncError::RelayFault(_)
-                    | SyncError::RelayBehind
-                    | SyncError::Rejected { .. }
-                    | SyncError::InvalidResponse(_)),
-                ) => faults.push((stream, error)),
+                Err(error)
+                    if error.stops_one_stream()
+                        || matches!(
+                            error,
+                            SyncError::Rejected { .. } | SyncError::InvalidResponse(_)
+                        ) =>
+                {
+                    faults.push((stream, error));
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -115,7 +121,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             return Ok(Some(ReadRoute {
                 path: format!("/v1/streams/{stream}"),
                 owner: self.account_id,
-                keyring: true,
+                project: None,
             }));
         }
         for project in self.synced_projects() {
@@ -133,23 +139,24 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             return Ok(Some(ReadRoute {
                 path: self.stream_path(&route),
                 owner: route.owner,
-                keyring: false,
+                project: Some((project, route)),
             }));
         }
         Ok(None)
     }
 
     fn read_older_pages(
-        &self,
+        &mut self,
         read: &DigestRead,
         route: &ReadRoute,
         pages: usize,
     ) -> Result<(), SyncError> {
         let stream = StreamId::from_bytes(read.stream);
+        let keyring = route.project.is_none();
         // In an own project stream, the ops it applied are found by their
-        // wire op IDs, which need no key from the keyring. The store keeps
-        // their envelopes only if the stream is not shared.
-        let ops: HashMap<[u8; 32], OpId> = if !route.keyring && route.owner == self.account_id {
+        // wire op IDs, then confirmed by opening the envelope. The store
+        // keeps their envelopes only if the stream is not shared.
+        let ops: HashMap<[u8; 32], OpId> = if !keyring && route.owner == self.account_id {
             let key = self.secrets.op_id_key.for_stream(stream.as_bytes());
             self.store
                 .op_ids()?
@@ -161,7 +168,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         };
         let mut cursor = StreamCursor {
             stream: read.stream,
-            kind: if route.keyring {
+            kind: if keyring {
                 StreamKind::Keyring
             } else {
                 StreamKind::Project
@@ -175,22 +182,29 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             let pull = self
                 .fetch_path_page(&route.path, &cursor)?
                 .ok_or(SyncError::RelayBehind)?;
-            let entries: Vec<&Entry> = pull
+            let entries: Vec<Entry> = pull
                 .entries
-                .iter()
+                .into_iter()
                 .take_while(|entry| entry.seq.get() <= read.until)
                 .collect();
             let Some(last) = entries.last() else {
                 return Err(SyncError::RelayBehind);
             };
-            // These were verified when an earlier version committed them;
-            // only their place is checked, as their digest depends on it.
+            if route.owner == self.account_id {
+                self.refresh_device_list_for(entries.iter().map(|entry| entry.envelope.device))?;
+            }
+            // Verified as a pull verifies them, even though an earlier
+            // version did: until its signature is checked, an envelope's
+            // device is whatever the relay says, and a device removal
+            // judges ops by it.
             let mut signers = Vec::with_capacity(entries.len());
             let mut own = Vec::new();
             for entry in &entries {
-                place(&entry.envelope, route.owner, stream, route.keyring)?;
+                let header = self.verify_read(route, stream, &entry.envelope)?;
                 let signed = signer(&entry.envelope, route.owner)?;
-                if let Some(op) = ops.get(entry.envelope.op_id.as_bytes()) {
+                if let Some(op) = ops.get(entry.envelope.op_id.as_bytes())
+                    && self.holds_op(route, &entry.envelope, &header, *op)?
+                {
                     own.push(OwnEnvelope {
                         op: *op,
                         device: signed.device,
@@ -215,6 +229,41 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             cursor.op = Some(*last.envelope.op_id.as_bytes());
         }
         Ok(())
+    }
+
+    /// Checks an envelope of the one-time read with the key a pull would
+    /// use: the device list's or the certified key in the account's own
+    /// streams, the roster's signers in a shared one.
+    fn verify_read(
+        &mut self,
+        route: &ReadRoute,
+        stream: StreamId,
+        envelope: &Envelope,
+    ) -> Result<EnvelopeHeader, SyncError> {
+        match &route.project {
+            None => self.verify_envelope(envelope, stream, true),
+            Some((project, project_route)) => {
+                self.verify_project_envelope(project, project_route, envelope)
+            }
+        }
+    }
+
+    /// Whether a verified envelope opens to the op `op`, so that it is the
+    /// envelope that op came in and not another under its wire op ID.
+    fn holds_op(
+        &mut self,
+        route: &ReadRoute,
+        envelope: &Envelope,
+        header: &EnvelopeHeader,
+        op: OpId,
+    ) -> Result<bool, SyncError> {
+        let Some((project, project_route)) = &route.project else {
+            return Ok(false);
+        };
+        Ok(
+            matches!(self.decode_verified(*project, project_route, envelope, header)?,
+                Ok(decoded) if decoded.id == op),
+        )
     }
 }
 

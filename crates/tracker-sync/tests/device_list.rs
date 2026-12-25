@@ -809,6 +809,86 @@ fn an_upgraded_store_judges_its_earlier_ops_once_it_has_read_their_streams() {
     assert_eq!(first.store().sync_counts().expect("counts").2, 1);
 }
 
+/// Serves, in place of the envelope with wire op ID `op` in `stream`, a
+/// forgery with the same header and other ciphertext, which no device
+/// signed: a dishonest relay needs no key for it.
+struct ForgesEnvelope<T> {
+    inner: T,
+    stream: StreamId,
+    op: serde_json::Value,
+}
+
+impl<T: Transport> Transport for ForgesEnvelope<T> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        let pull = request.method == tracker_sync::Method::Get
+            && request
+                .path
+                .starts_with(&format!("/v1/streams/{}?after=", self.stream));
+        let mut response = self.inner.send(request)?;
+        if pull && response.status == 200 {
+            let mut body: serde_json::Value = serde_json::from_slice(&response.body).expect("JSON");
+            for entry in body["entries"].as_array_mut().expect("entries") {
+                let envelope = &mut entry["envelope"];
+                if envelope["op_id"] != self.op {
+                    continue;
+                }
+                let ciphertext = envelope["ciphertext"].as_str().expect("ciphertext");
+                let first = if ciphertext.starts_with('A') {
+                    'B'
+                } else {
+                    'A'
+                };
+                envelope["ciphertext"] =
+                    serde_json::Value::String(format!("{first}{}", &ciphertext[1..]));
+            }
+            response.body = serde_json::to_vec(&body).expect("JSON");
+        }
+        Ok(response)
+    }
+}
+
+#[test]
+fn the_read_of_an_upgraded_store_records_nothing_from_a_forged_envelope() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, removed, _late) = removed_after_writing(&relay, &phrase);
+    let stream = inbox_stream(&first, &relay);
+    // The removed device's first envelope there holds "listed", which its
+    // manifest lists.
+    let listed = signed_by(&relay, &phrase, stream, removed.id())
+        .into_iter()
+        .next()
+        .expect("the removed device wrote in the Inbox");
+    as_if_upgraded_from_25(&first);
+    let forging = ForgesEnvelope {
+        inner: relay.clone(),
+        stream,
+        op: serde_json::to_value(listed.op_id).expect("JSON"),
+    };
+
+    let outcome = first.sync(&forging).expect("sync");
+    assert_eq!(
+        first.titles(),
+        vec!["listed", "not listed"],
+        "nothing is judged on what the relay forged"
+    );
+    assert_eq!(outcome.pull.rejected, 0, "{:?}", outcome.pull);
+    assert!(
+        matches!(
+            outcome.pull.faults.as_slice(),
+            [(faulty, SyncError::RelayFault(_))] if *faulty == stream
+        ),
+        "{:?}",
+        outcome.pull.faults
+    );
+    assert_eq!(first.store().digest_reads().expect("reads").len(), 1);
+
+    // An honest relay: the read resumes and the listed op still counts.
+    first.synced(&relay);
+    assert_eq!(first.titles(), vec!["listed"]);
+    assert!(first.store().digest_reads().expect("reads").is_empty());
+}
+
 #[test]
 fn nothing_is_judged_again_without_a_removed_device() {
     let relay = relay();
