@@ -66,6 +66,7 @@ fn sync<T: Transport + ?Sized>(
     let mut engine = SyncEngine::open(store, transport, secrets)?;
     engine.resume_session(*session);
     let result = (|| {
+        engine.sync_device_list()?;
         let adoption = engine.sync_keyring(random)?;
         #[cfg(feature = "sharing")]
         let mut sharing = engine.sync_sharing(random, now)?;
@@ -103,6 +104,7 @@ fn sync<T: Transport + ?Sized>(
             pull,
         })
     })();
+    let result = result.map_err(|error| engine.after_refusal(error));
     *session = engine.session();
     let identity = engine.keyring_identity();
     drop(engine);

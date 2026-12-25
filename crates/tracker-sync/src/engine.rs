@@ -17,9 +17,9 @@ use tracker_crypto::{
 };
 use tracker_proto::{
     Action, AuthProof, ChallengeRequest, ChallengeResponse, Ciphertext, Device, DeviceId,
-    DeviceKey, DeviceList, Envelope, EnvelopeHeader, EnvelopeSignature, ErrorCode, Info, Origin,
-    Proof, Pull, Push, PushResult, Sequence, Session, SessionRequest, SessionToken, StreamId,
-    SyncAccountId, WireOpId, device_certificate_frame, from_json,
+    DeviceKey, DeviceList, DeviceListChain, Envelope, EnvelopeHeader, EnvelopeSignature, ErrorCode,
+    Info, Origin, Proof, Pull, Push, PushResult, Sequence, Session, SessionRequest, SessionToken,
+    StreamId, SyncAccountId, WireOpId, device_certificate_frame, from_json,
 };
 use tracker_store::{
     Enrollment, EnrollmentState, KeyringEntry, Pulled, PulledRecord, Signer, Store, StreamCursor,
@@ -33,6 +33,7 @@ use crate::{
 
 #[cfg(feature = "sharing")]
 mod authorship;
+mod device_list;
 mod envelope_digests;
 #[cfg(feature = "sharing")]
 mod invite;
@@ -158,6 +159,9 @@ pub struct SyncEngine<'a, T: ?Sized> {
     device_id: DeviceId,
     secrets: DeviceSecrets,
     keyring: KeyringState,
+    /// The account's verified device list; `None` while it has none, so that
+    /// the rules from before device lists hold.
+    device_list: Option<DeviceListChain>,
     /// Device keys whose certificates were checked against the account key.
     devices: RefCell<HashMap<DeviceId, DeviceKey>>,
     /// Devices of roster accounts, by account and device ID, never by
@@ -198,15 +202,17 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         })?;
         let account_id = SyncAccountId::from_bytes(enrollment.account_id);
         let keyring_stream = StreamId::from_bytes(enrollment.keyring_stream);
-        let mut keyring = KeyringState::new(enrollment.keyring_stream);
-        for entry in store.keyring_entries()? {
-            if entry.seq.is_some() {
-                let record = open_keyring_entry(&secrets, account_id, &entry)?;
-                keyring
-                    .apply(record)
-                    .map_err(|conflict| SyncError::Keyring(conflict.to_string()))?;
-            }
-        }
+        let device_list = device_list::stored_device_list(
+            store,
+            tracker_proto::AccountKey::from_bytes(enrollment.account_key),
+        )?;
+        let keyring = keyring_state(
+            store,
+            &secrets,
+            account_id,
+            enrollment.keyring_stream,
+            device_list.as_ref(),
+        )?;
         let mut devices = HashMap::new();
         devices.insert(
             DeviceId::from_bytes(*device.as_bytes()),
@@ -222,6 +228,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             enrollment,
             secrets,
             keyring,
+            device_list,
             devices: RefCell::new(devices),
             #[cfg(feature = "sharing")]
             roster_devices: RefCell::new(HashMap::new()),
@@ -517,9 +524,16 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     entry.envelope.ciphertext.as_bytes(),
                 )
                 .map_err(|error| SyncError::Keyring(error.to_string()))?;
-                state
-                    .apply(copy_record(&record)?)
-                    .map_err(|conflict| SyncError::Keyring(conflict.to_string()))?;
+                if !device_list::rejected_by_manifest(
+                    self.store,
+                    self.device_list.as_ref(),
+                    self.account_id,
+                    &entry.envelope,
+                )? {
+                    state
+                        .apply(copy_record(&record)?)
+                        .map_err(|conflict| SyncError::Keyring(conflict.to_string()))?;
+                }
                 let json = serde_json::to_string(&entry.envelope)
                     .map_err(|error| SyncError::Keyring(error.to_string()))?;
                 entries.push((
@@ -851,6 +865,15 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             let Some(pull) = self.fetch_route_page(&route, &cursor)? else {
                 return Ok(());
             };
+            #[cfg(feature = "sharing")]
+            let own = self.roster_target(&project).is_none();
+            #[cfg(not(feature = "sharing"))]
+            let own = true;
+            if own {
+                self.refresh_device_list_for(
+                    pull.entries.iter().map(|entry| entry.envelope.device),
+                )?;
+            }
             let mut records = Vec::with_capacity(pull.entries.len());
             // The error that stops the stream at an envelope, after the
             // entries before it are applied.
@@ -861,6 +884,10 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     Ok(decoded) => decoded,
                     #[cfg(feature = "sharing")]
                     Err(error @ SyncError::RemovalInProgress) => {
+                        stalled = Some(error);
+                        break;
+                    }
+                    Err(error @ SyncError::DeviceRemovalUnreadable) => {
                         stalled = Some(error);
                         break;
                     }
@@ -964,6 +991,16 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             return self.decode_shared(project, route, &target, envelope);
         }
         let header = self.verify_envelope(envelope, route.stream, false)?;
+        match self.own_verdict(envelope)? {
+            device_list::OwnVerdict::Accept => {}
+            device_list::OwnVerdict::NotApplicable => {
+                return Ok((
+                    Err(device_list::NOT_IN_MANIFEST.to_owned()),
+                    Some(self.own_signer(envelope)),
+                ));
+            }
+            device_list::OwnVerdict::Wait => return Err(SyncError::DeviceRemovalUnreadable),
+        }
         let decoded = self.decode_verified(project, route, envelope, &header)?;
         Ok((decoded, Some(self.own_signer(envelope))))
     }
@@ -1240,6 +1277,26 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 });
             }
         }
+        // A device of an account with a device list names itself once, with
+        // the host name, unless the keyring already names it.
+        let own = *self.device_id.as_bytes();
+        let name_pending = pending.iter().any(|record| {
+            matches!(record, KeyringRecord::Unknown { record_type, body }
+                if tracker_crypto::DeviceNameRecord::decode(*record_type, body)
+                    .is_ok_and(|name| name.is_some_and(|name| name.device_id() == own)))
+        });
+        if self.device_list.is_some()
+            && !self.keyring.device_names().contains_key(&own)
+            && !name_pending
+            && let Some(name) =
+                host_name().and_then(|name| tracker_crypto::DeviceNameRecord::new(own, name))
+        {
+            let encoded = name.encode();
+            records.push(KeyringRecord::Unknown {
+                record_type: encoded[0],
+                body: zeroize::Zeroizing::new(encoded[1..].to_vec()),
+            });
+        }
         for project in view.projects.keys() {
             let project = *project.as_bytes();
             let mapped = self.mapped(&project).is_some();
@@ -1330,6 +1387,36 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         self.pull_keyring_pages()?;
         #[cfg(feature = "sharing")]
         self.replace_shared_projects()?;
+        self.store_device_names()
+    }
+
+    /// Rebuilds the keyring from the stored records after a removed device's
+    /// manifest is verified: a record it signed that the manifest lacks is
+    /// no longer applied. An honest relay never causes this.
+    fn judge_keyring_again(&mut self) -> Result<(), SyncError> {
+        self.keyring = keyring_state(
+            self.store,
+            &self.secrets,
+            self.account_id,
+            *self.keyring_stream.as_bytes(),
+            self.device_list.as_ref(),
+        )?;
+        #[cfg(feature = "sharing")]
+        self.replace_shared_projects()?;
+        self.store_device_names()
+    }
+
+    /// Keeps the store's device names as the keyring decides them.
+    fn store_device_names(&mut self) -> Result<(), SyncError> {
+        let names: BTreeMap<tracker_core::DeviceId, String> = self
+            .keyring
+            .device_names()
+            .iter()
+            .map(|(device, name)| (tracker_core::DeviceId::from_bytes(*device), name.clone()))
+            .collect();
+        if self.store.device_names()? != names {
+            self.store.replace_device_names(&names)?;
+        }
         Ok(())
     }
 
@@ -1340,6 +1427,10 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             let Some(pull) = self.fetch_page(&stream, &cursor)? else {
                 return Ok(());
             };
+            self.refresh_device_list_for(pull.entries.iter().map(|entry| entry.envelope.device))?;
+            // Set when a removed device's envelope waits for its manifest:
+            // the entries before it are stored and the keyring stops there.
+            let mut stalled = false;
             let proposals: HashMap<[u8; 32], KeyringEntry> = self
                 .store
                 .keyring_entries()?
@@ -1350,6 +1441,21 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             let mut page = Vec::with_capacity(pull.entries.len());
             for entry in &pull.entries {
                 let header = self.verify_envelope(&entry.envelope, stream, true)?;
+                let json = serde_json::to_string(&entry.envelope)
+                    .map_err(|error| SyncError::Keyring(error.to_string()))?;
+                match self.own_verdict(&entry.envelope)? {
+                    device_list::OwnVerdict::Accept => {}
+                    // Kept as a rejected record: stored and never applied,
+                    // and the cursor advances. It is not a keyring error.
+                    device_list::OwnVerdict::NotApplicable => {
+                        page.push((entry.seq, entry.envelope.op_id, json));
+                        continue;
+                    }
+                    device_list::OwnVerdict::Wait => {
+                        stalled = true;
+                        break;
+                    }
+                }
                 let sealed = entry.envelope.ciphertext.as_bytes();
                 let record = KeyringRecord::open(&self.secrets.keyring_key, &header.aad(), sealed)
                     .map_err(|error| SyncError::Keyring(error.to_string()))?;
@@ -1365,25 +1471,25 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 self.keyring
                     .apply(record)
                     .map_err(|conflict| SyncError::Keyring(conflict.to_string()))?;
-                page.push(KeyringEntry {
-                    record_id: *entry.envelope.op_id.as_bytes(),
-                    seq: Some(entry.seq.get()),
-                    envelope: serde_json::to_string(&entry.envelope)
-                        .map_err(|error| SyncError::Keyring(error.to_string()))?,
-                });
+                page.push((entry.seq, entry.envelope.op_id, json));
             }
-            let last = pull
-                .entries
-                .last()
-                .map(|entry| (entry.seq, entry.envelope.op_id));
+            let last = page.last().map(|(seq, op, _)| (*seq, *op));
             if let Some((seq, op)) = last {
                 self.record_signers(
                     self.account_id,
                     stream,
                     pull.entries.iter().map(|entry| &entry.envelope),
                 )?;
+                let entries: Vec<KeyringEntry> = page
+                    .into_iter()
+                    .map(|(seq, op, envelope)| KeyringEntry {
+                        record_id: *op.as_bytes(),
+                        seq: Some(seq.get()),
+                        envelope,
+                    })
+                    .collect();
                 self.store.commit_keyring_page(
-                    &page,
+                    &entries,
                     &StreamCursor {
                         stream: *stream.as_bytes(),
                         kind: StreamKind::Keyring,
@@ -1391,6 +1497,9 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                         op: Some(*op.as_bytes()),
                     },
                 )?;
+            }
+            if stalled {
+                return Err(SyncError::DeviceRemovalUnreadable);
             }
             if last.is_none_or(|(seq, _)| seq == pull.head) {
                 return Ok(());
@@ -1522,6 +1631,11 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
 
     /// The key of an enrolled device, checked against its account certificate.
     fn device_key(&self, device: DeviceId) -> Result<DeviceKey, SyncError> {
+        // For an account with a device list, a certificate alone no longer
+        // counts: the list gives the key.
+        if let Some(listed) = self.listed_key(device) {
+            return listed;
+        }
         if let Some(key) = self.devices.borrow().get(&device) {
             return Ok(*key);
         }
@@ -1745,6 +1859,39 @@ fn parse_envelope(json: &str) -> Result<Envelope, SyncError> {
         .map_err(|error| SyncError::Keyring(format!("a stored envelope is invalid: {error}")))
 }
 
+/// The confirmed keyring as stored, with the rules applied in order. A record
+/// whose removed signing device's verified manifest lacks it is kept and not
+/// applied.
+fn keyring_state(
+    store: &Store,
+    secrets: &DeviceSecrets,
+    account_id: SyncAccountId,
+    keyring_stream: [u8; 32],
+    device_list: Option<&DeviceListChain>,
+) -> Result<KeyringState, SyncError> {
+    let mut keyring = KeyringState::new(keyring_stream);
+    for entry in store.keyring_entries()? {
+        if entry.seq.is_none() {
+            continue;
+        }
+        if device_list.is_some()
+            && device_list::rejected_by_manifest(
+                store,
+                device_list,
+                account_id,
+                &parse_envelope(&entry.envelope)?,
+            )?
+        {
+            continue;
+        }
+        let record = open_keyring_entry(secrets, account_id, &entry)?;
+        keyring
+            .apply(record)
+            .map_err(|conflict| SyncError::Keyring(conflict.to_string()))?;
+    }
+    Ok(keyring)
+}
+
 /// Opens a stored keyring entry. Stored entries were verified when they
 /// arrived or were sealed here.
 fn open_keyring_entry(
@@ -1784,6 +1931,13 @@ fn batches<'b, X>(items: &'b [(X, Envelope)], info: &Info) -> Vec<&'b [(X, Envel
         batches.push(&items[start..]);
     }
     batches
+}
+
+/// This computer's host name, the default name of a device.
+fn host_name() -> Option<String> {
+    let uname = rustix::system::uname();
+    let name = uname.nodename().to_str().ok()?;
+    Some(name.to_owned())
 }
 
 fn now_ms() -> u64 {

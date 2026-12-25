@@ -7,11 +7,14 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use thiserror::Error;
+use tracker_crypto::{DeviceNameRecord, KeyEpoch, KeyringRecord, ProjectKey};
 #[cfg(feature = "sharing")]
 use tracker_crypto::{KemAlgorithm, KemSeed, MembershipState, ProjectOpIdKey, SharingRecord};
-use tracker_crypto::{KeyEpoch, KeyringRecord, ProjectKey};
 #[cfg(feature = "sharing")]
 use zeroize::Zeroizing;
+
+/// Keyring record type `09`, a device's name.
+const DEVICE_NAME: u8 = 0x09;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum KeyringConflict {
@@ -27,6 +30,9 @@ pub enum KeyringConflict {
     EpochGap,
     #[error("the account has two different identities")]
     IdentityChanged,
+    /// A type `09` record whose body is malformed or whose name is invalid.
+    #[error("a device name in the keyring is malformed")]
+    DeviceName,
     /// Two type `03` records with one `alg` and different seeds.
     #[cfg(feature = "sharing")]
     #[error("the account has two different encryption keys for one algorithm")]
@@ -107,6 +113,9 @@ pub(crate) struct KeyringState {
     projects: BTreeMap<[u8; 16], ProjectKeys>,
     streams: BTreeMap<[u8; 32], [u8; 16]>,
     identity: Option<([u8; 16], [u8; 16])>,
+    /// Type `09`: the person's name for each device, the latest in keyring
+    /// order deciding.
+    device_names: BTreeMap<[u8; 16], String>,
     /// Type `03`: the account's encryption key seeds, one per `alg`.
     #[cfg(feature = "sharing")]
     encryption_seeds: BTreeMap<KemAlgorithm, KemSeed>,
@@ -135,6 +144,7 @@ impl KeyringState {
             projects: BTreeMap::new(),
             streams: BTreeMap::new(),
             identity: None,
+            device_names: BTreeMap::new(),
             #[cfg(feature = "sharing")]
             encryption_seeds: BTreeMap::new(),
             #[cfg(feature = "sharing")]
@@ -172,6 +182,15 @@ impl KeyringState {
                     Ok(())
                 }
             },
+            KeyringRecord::Unknown { record_type, body } if record_type == DEVICE_NAME => {
+                let name = DeviceNameRecord::decode(record_type, &body)
+                    .ok()
+                    .flatten()
+                    .ok_or(KeyringConflict::DeviceName)?;
+                self.device_names
+                    .insert(name.device_id(), name.name().to_owned());
+                Ok(())
+            }
             #[cfg(feature = "sharing")]
             KeyringRecord::Unknown { record_type, body } => {
                 self.apply_sharing_record(record_type, &body)
@@ -352,6 +371,11 @@ impl KeyringState {
     /// `08` for its project and epoch is confirmed, whichever account it
     /// names; any other is dropped, as before.
     pub fn settles_unknown(&self, record_type: u8, body: &[u8]) -> bool {
+        // This version proposes a device's name only while the keyring names
+        // it not at all, so any name settles it.
+        if let Ok(Some(name)) = DeviceNameRecord::decode(record_type, body) {
+            return self.device_names.contains_key(&name.device_id());
+        }
         #[cfg(feature = "sharing")]
         match SharingRecord::decode(record_type, body) {
             Ok(Some(SharingRecord::EncryptionSeed(seed))) => {
@@ -536,6 +560,11 @@ impl KeyringState {
         }
     }
 
+    /// The name of each device that the keyring names.
+    pub fn device_names(&self) -> &BTreeMap<[u8; 16], String> {
+        &self.device_names
+    }
+
     pub fn identity(&self) -> Option<([u8; 16], [u8; 16])> {
         self.identity
     }
@@ -663,15 +692,47 @@ mod tests {
     fn unknown_records_are_skipped() {
         let mut state = state(vec![]);
 
+        // Type 09 is a device name since device removal; 0A is Stage 2's.
         assert_eq!(
             state.apply(KeyringRecord::Unknown {
-                record_type: 9,
+                record_type: 0x0A,
                 body: vec![1].into()
             }),
             Ok(())
         );
         assert!(state.latest(&[1; 16]).is_none());
         assert_eq!(state.identity(), None);
+    }
+
+    fn name(device: u8, name: &str) -> KeyringRecord {
+        let body = [&[device; 16][..], &[name.len() as u8], name.as_bytes()].concat();
+        KeyringRecord::Unknown {
+            record_type: 9,
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn the_latest_device_name_decides_and_a_malformed_one_is_refused() {
+        let mut state = state(vec![name(1, "laptop"), name(2, "phone"), name(1, "work")]);
+
+        assert_eq!(
+            state.device_names().get(&[1; 16]).map(String::as_str),
+            Some("work")
+        );
+        assert_eq!(
+            state.device_names().get(&[2; 16]).map(String::as_str),
+            Some("phone")
+        );
+        assert!(state.settles_unknown(9, &[&[2; 16][..], &[1], b"x"].concat()));
+        assert!(!state.settles_unknown(9, &[&[3; 16][..], &[1], b"x"].concat()));
+        assert_eq!(
+            state.apply(KeyringRecord::Unknown {
+                record_type: 9,
+                body: vec![1].into()
+            }),
+            Err(KeyringConflict::DeviceName)
+        );
     }
 
     #[cfg(feature = "sharing")]

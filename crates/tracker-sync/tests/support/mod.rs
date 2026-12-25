@@ -21,6 +21,7 @@ use tracker_sync::{
     FileSecretStore, Method, OsRandom, Request, Response, SecretBackend, Transport, TransportError,
 };
 
+pub mod device_list;
 #[cfg(feature = "sharing")]
 pub mod removal;
 #[cfg(feature = "sharing")]

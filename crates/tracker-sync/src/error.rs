@@ -66,6 +66,42 @@ pub enum SyncError {
     Keyring(String),
     #[error("another sync is running for this store")]
     Busy,
+    /// The account's device list holds what this version cannot read: a
+    /// record type it does not know, or a new keyring generation. Sync
+    /// stops.
+    #[error("{0}; an upgrade is needed")]
+    UpgradeNeeded(String),
+    /// The verified device list removed this device. Sync is now off and the
+    /// store is kept. It is returned once.
+    #[error(
+        "this device was removed from your account on {}; its tasks stay here and no longer sync",
+        date(*time)
+    )]
+    DeviceRemoved {
+        /// The removal's time, in seconds since 1970, from the list.
+        time: u64,
+    },
+    /// The verified device list says that this device retired. Sync is now
+    /// off and the store is kept.
+    #[error(
+        "this device retired from your account on {}; its tasks stay here and no longer sync",
+        date(*time)
+    )]
+    DeviceRetired { time: u64 },
+    /// The account has a device list that does not hold this device, as
+    /// after a join stopped before its entry. The relay serves it nothing
+    /// but the list.
+    #[error(
+        "this device is enrolled but not on the account's device list; join again with the recovery phrase to finish adding it"
+    )]
+    DeviceNotListed,
+    /// One of the account's own streams holds an envelope of a removed
+    /// device whose device manifest this device has not verified, after one
+    /// refresh of the list. The stream waits there, keeping its cursor.
+    #[error(
+        "a device of this account was removed, and its removal cannot be read here yet; the stream waits until it can"
+    )]
+    DeviceRemovalUnreadable,
     /// A shared project's stream holds an envelope of a key epoch that a
     /// removal closed and whose cut this device has not verified, after one
     /// refresh of the roster. The stream waits there, keeping its cursor,
@@ -113,12 +149,35 @@ impl SyncError {
     /// behind this device, a missing key, or a removal in progress.
     pub(crate) fn stops_one_stream(&self) -> bool {
         match self {
-            Self::RelayFault(_) | Self::RelayBehind | Self::Keyring(_) => true,
+            Self::RelayFault(_)
+            | Self::RelayBehind
+            | Self::Keyring(_)
+            | Self::DeviceRemovalUnreadable => true,
             #[cfg(feature = "sharing")]
             Self::RemovalInProgress => true,
             _ => false,
         }
     }
+}
+
+/// A time in seconds since 1970 as its UTC date, `YYYY-MM-DD`.
+fn date(time: u64) -> String {
+    // Days to a civil date, after Howard Hinnant's `civil_from_days`.
+    let days = time / 86_400 + 719_468;
+    let era = days / 146_097;
+    let day_of_era = days % 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 #[cfg(feature = "sharing")]
@@ -136,5 +195,15 @@ impl From<TransportError> for SyncError {
             TransportError::Offline(detail) => Self::Offline(detail),
             TransportError::Connection(detail) => Self::Connection(detail),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dates_are_utc_days() {
+        assert_eq!(super::date(0), "1970-01-01");
+        assert_eq!(super::date(951_782_400), "2000-02-29");
+        assert_eq!(super::date(1_798_761_599), "2026-12-31");
     }
 }

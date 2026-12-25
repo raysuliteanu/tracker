@@ -7,12 +7,14 @@ use tracker_crypto::{
 };
 use tracker_proto::{
     Account, AccountKey, Action, AuthProof, Certificate, ChallengeRequest, ChallengeResponse,
-    CreateAccount, DeviceKey, InviteCode, JoinDevice, Origin, Proof, StreamId, SyncAccountId,
+    CreateAccount, DeviceKey, Info, InviteCode, JoinDevice, Origin, Proof, StreamId, SyncAccountId,
     device_certificate_frame,
 };
 use tracker_store::{Enrollment, EnrollmentState, Store};
 
-use crate::{DeviceSecrets, SecretBackend, SecretStore, SyncError, Transport, relay::Relay};
+use crate::{
+    DeviceSecrets, SecretBackend, SecretStore, SyncEngine, SyncError, Transport, relay::Relay,
+};
 
 /// What an enrollment needs. The phrase is held only for the call.
 pub struct Enroll<'a> {
@@ -62,7 +64,11 @@ fn enroll(
         {
             return Err(SyncError::AlreadyEnrolled);
         }
-        Some(existing) if existing.state == EnrollmentState::Enrolled => return Ok(()),
+        // Joining again finishes a join that stopped before this device's
+        // device list entry, under the same device ID.
+        Some(existing) if existing.state == EnrollmentState::Enrolled => {
+            return finish_device_list(store, transport, request.secrets, &account);
+        }
         _ => {}
     }
 
@@ -90,8 +96,6 @@ fn enroll(
         account
             .sign_device_certificate(&device_certificate_frame(account_id, device_id, device_key)),
     );
-    // The account seed is wiped here; the device keeps only its stored keys.
-    drop(account);
 
     store.begin_enrollment(&Enrollment {
         relay: relay_origin,
@@ -154,7 +158,33 @@ fn enroll(
         return Err(SyncError::IdentityMismatch);
     }
     store.complete_enrollment()?;
-    Ok(())
+    finish_device_list(store, transport, request.secrets, &account)
+    // The account seed is wiped as `account` drops; the device keeps only
+    // its stored keys.
+}
+
+/// Adds the enrolled device to the account's device list while the account
+/// seed is in memory, on a relay that keeps device lists. If this stops
+/// before the entry is stored, the device is enrolled and not on the list,
+/// and joining again finishes it.
+fn finish_device_list(
+    store: &mut Store,
+    transport: &impl Transport,
+    secrets: &dyn SecretStore,
+    account: &AccountSecrets,
+) -> Result<(), SyncError> {
+    let info: Info = Relay { transport }.get("/v1/info", None)?;
+    if !info.device_list {
+        return Ok(());
+    }
+    let mut engine = SyncEngine::open(store, transport, secrets)?;
+    engine.join_device_list(account, now_secs())
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// The store's device ID, which the device signs as. A store that has never

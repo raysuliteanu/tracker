@@ -1,0 +1,962 @@
+//! The account's own device list (docs/sync-encryption.md, "Removing a
+//! device", Stage 1): creating it, joining with it, verifying it at each
+//! sync, the verdicts in the account's own streams, device names, and what a
+//! removed or retired device does. The relay's device list routes are a
+//! stand-in in front of the relay in process; see `support::device_list`.
+
+#![allow(clippy::expect_used)]
+
+mod support;
+
+use std::{path::Path, sync::atomic::Ordering};
+
+use support::{
+    BACKEND, InProcess, add_project, add_task,
+    device_list::{DeviceLists, account_entry, account_of, add_record, device_entry},
+    origin, phrase, random, secrets, store,
+};
+use tracker_crypto::{KeyEpoch, RecoveryPhrase};
+use tracker_proto::{
+    DeviceId, DeviceKey, DeviceListRecord, DeviceListRecordBytes, DeviceState, Envelope,
+    EnvelopeDigest, StreamId, device_manifest_hash,
+};
+use tracker_store::{EnrollmentState, OwnDeviceState, Store};
+use tracker_sync::{
+    Enroll, Request, Response, SecretStore, SyncEngine, SyncError, SyncOutcome, Transport,
+    TransportError, create_account, join_account, sync_once,
+};
+
+const INBOX: [u8; 16] = [1; 16];
+const OTHER: [u8; 16] = [2; 16];
+
+type Relay = DeviceLists<InProcess>;
+
+fn relay() -> Relay {
+    DeviceLists::new(InProcess::new())
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64
+}
+
+fn enroll<'a>(phrase: &'a RecoveryPhrase, secrets: &'a dyn SecretStore) -> Enroll<'a> {
+    Enroll {
+        relay: origin(),
+        phrase,
+        invite_code: None,
+        secrets,
+        backend: BACKEND,
+    }
+}
+
+struct Device {
+    home: tempfile::TempDir,
+}
+
+impl Device {
+    fn path(&self) -> &Path {
+        self.home.path()
+    }
+
+    fn store(&self) -> Store {
+        store(self.path())
+    }
+
+    fn sync(&self, relay: &impl Transport) -> Result<SyncOutcome, SyncError> {
+        sync_once(
+            &mut self.store(),
+            relay,
+            &secrets(self.path()),
+            &mut random(),
+            now(),
+            None,
+        )
+    }
+
+    fn synced(&self, relay: &impl Transport) -> SyncOutcome {
+        let outcome = self.sync(relay).expect("sync");
+        assert!(outcome.pull.faults.is_empty(), "{:?}", outcome.pull.faults);
+        outcome
+    }
+
+    fn id(&self) -> DeviceId {
+        let (_, device) = self
+            .store()
+            .local_identity()
+            .expect("read")
+            .expect("identity");
+        DeviceId::from_bytes(*device.as_bytes())
+    }
+
+    fn join(&self, relay: &impl Transport, phrase: &RecoveryPhrase) -> Result<(), SyncError> {
+        let file = secrets(self.path());
+        join_account(
+            &mut self.store(),
+            relay,
+            &mut random(),
+            enroll(phrase, &file),
+        )
+    }
+
+    fn titles(&self) -> Vec<String> {
+        let mut titles: Vec<String> = self
+            .store()
+            .load_summary()
+            .expect("view")
+            .tasks
+            .values()
+            .map(|task| task.title.clone())
+            .collect();
+        titles.sort();
+        titles
+    }
+
+    fn engine<'a, T: Transport>(&self, store: &'a mut Store, relay: &'a T) -> SyncEngine<'a, T> {
+        SyncEngine::open(store, relay, &secrets(self.path())).expect("engine")
+    }
+
+    fn maps(&self, relay: &impl Transport, project: [u8; 16]) -> bool {
+        let mut store = self.store();
+        self.engine(&mut store, relay)
+            .latest_epoch(&project)
+            .is_some()
+    }
+
+    /// The stream that the confirmed keyring maps for an own project.
+    fn stream(&self, project: [u8; 16]) -> Option<[u8; 32]> {
+        let relay = InProcess::new();
+        let mut store = self.store();
+        let engine = self.engine(&mut store, &relay);
+        engine
+            .project_key(&project, KeyEpoch::FIRST)
+            .map(|(stream, _)| stream)
+    }
+}
+
+/// The account's first device, with an Inbox.
+fn create(relay: &impl Transport, phrase: &RecoveryPhrase) -> Device {
+    let home = tempfile::tempdir().expect("home");
+    let mut store = store(home.path());
+    add_project(&mut store, INBOX, "Inbox");
+    let file = secrets(home.path());
+    create_account(&mut store, relay, &mut random(), enroll(phrase, &file)).expect("create");
+    Device { home }
+}
+
+fn join(relay: &impl Transport, phrase: &RecoveryPhrase) -> Device {
+    let device = Device {
+        home: tempfile::tempdir().expect("home"),
+    };
+    device.join(relay, phrase).expect("join");
+    device
+}
+
+fn listed(relay: &Relay, phrase: &RecoveryPhrase) -> Vec<(DeviceId, DeviceState)> {
+    relay
+        .chain(account_of(phrase))
+        .map(|chain| {
+            chain
+                .devices()
+                .iter()
+                .map(|device| (device.device_id, device.state()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn inbox_stream(device: &Device, relay: &impl Transport) -> StreamId {
+    let mut store = device.store();
+    let engine = device.engine(&mut store, relay);
+    let (stream, _) = engine.project_key(&INBOX, KeyEpoch::FIRST).expect("Inbox");
+    StreamId::from_bytes(stream)
+}
+
+/// The envelopes that `device` signed in a stream of the account, as the
+/// relay holds them.
+fn signed_by(
+    relay: &Relay,
+    phrase: &RecoveryPhrase,
+    stream: StreamId,
+    device: DeviceId,
+) -> Vec<Envelope> {
+    relay
+        .inner
+        .entries(*account_of(phrase).as_bytes(), *stream.as_bytes())
+        .into_iter()
+        .map(|entry| entry.envelope)
+        .filter(|envelope| envelope.device == device)
+        .collect()
+}
+
+fn keyring(phrase: &RecoveryPhrase) -> StreamId {
+    StreamId::from_bytes(tracker_crypto::keyring_stream(
+        account_of(phrase).as_bytes(),
+    ))
+}
+
+fn digests(phrase: &RecoveryPhrase, envelopes: &[Envelope]) -> Vec<EnvelopeDigest> {
+    envelopes
+        .iter()
+        .map(|envelope| envelope.digest(account_of(phrase)).expect("digest"))
+        .collect()
+}
+
+/// Removes `device` with a manifest of `digests`, as the removal command
+/// will.
+fn remove(
+    relay: &Relay,
+    phrase: &RecoveryPhrase,
+    device: DeviceId,
+    mut digests: Vec<EnvelopeDigest>,
+) {
+    let account = account_of(phrase);
+    digests.sort();
+    digests.dedup();
+    relay.put_manifest(account, device, digests.clone());
+    let chain = relay.chain(account).expect("a list");
+    let record = DeviceListRecord::Remove {
+        device_id: device,
+        time: 1_800_000_000,
+        count: digests.len() as u64,
+        manifest_hash: device_manifest_hash(account, device, &digests),
+    };
+    relay
+        .append(account_entry(phrase, &chain, record))
+        .expect("the relay takes the removal");
+}
+
+#[test]
+fn an_account_on_a_relay_without_device_lists_syncs_as_before() {
+    let relay = InProcess::new();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let second = join(&relay, &phrase);
+    first.synced(&relay);
+    second.synced(&relay);
+    add_task(&mut second.store(), INBOX, "from the second");
+    second.synced(&relay);
+    first.synced(&relay);
+
+    assert_eq!(first.titles(), vec!["from the second"]);
+    for device in [&first, &second] {
+        let store = device.store();
+        let account = tracker_core::SyncAccountId::from_bytes(*account_of(&phrase).as_bytes());
+        assert_eq!(store.device_list_head(account).expect("head"), 0);
+        assert_eq!(store.own_device_state().expect("state"), None);
+        assert!(
+            store.device_names().expect("names").is_empty(),
+            "no list, no name"
+        );
+    }
+}
+
+#[test]
+fn creating_an_account_appends_entry_1_and_a_join_its_own_entry() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    assert_eq!(
+        listed(&relay, &phrase),
+        vec![(first.id(), DeviceState::Live)]
+    );
+
+    let second = join(&relay, &phrase);
+    assert_eq!(
+        listed(&relay, &phrase),
+        vec![
+            (first.id(), DeviceState::Live),
+            (second.id(), DeviceState::Live)
+        ]
+    );
+    first.synced(&relay);
+    second.synced(&relay);
+    add_task(&mut second.store(), INBOX, "from the second");
+    second.synced(&relay);
+    first.synced(&relay);
+    assert_eq!(first.titles(), vec!["from the second"]);
+    assert_eq!(
+        first.store().own_device_state().expect("state"),
+        Some(OwnDeviceState::Live)
+    );
+}
+
+#[test]
+fn each_device_names_itself_in_the_keyring_and_every_device_reads_the_names() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let second = join(&relay, &phrase);
+    first.synced(&relay);
+    second.synced(&relay);
+    first.synced(&relay);
+
+    for device in [&first, &second] {
+        let names = device.store().device_names().expect("names");
+        let ids: Vec<[u8; 16]> = names.keys().map(|id| *id.as_bytes()).collect();
+        assert!(ids.contains(first.id().as_bytes()), "{names:?}");
+        assert!(ids.contains(second.id().as_bytes()), "{names:?}");
+    }
+    let named = signed_by(&relay, &phrase, keyring(&phrase), second.id()).len();
+    second.synced(&relay);
+    assert_eq!(
+        signed_by(&relay, &phrase, keyring(&phrase), second.id()).len(),
+        named,
+        "a device names itself once"
+    );
+}
+
+#[test]
+fn a_list_is_created_for_an_account_with_several_certified_devices() {
+    let plain = InProcess::new();
+    let phrase = phrase(1);
+    let first = create(&plain, &phrase);
+    let second = join(&plain, &phrase);
+    first.synced(&plain);
+    second.synced(&plain);
+
+    let relay = DeviceLists::new(plain);
+    relay.learn_account(&phrase);
+    let third = join(&relay, &phrase);
+
+    let mut expected = vec![first.id(), second.id(), third.id()];
+    expected.sort_by_key(|device| *device.as_bytes());
+    let devices: Vec<DeviceId> = listed(&relay, &phrase)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(
+        devices, expected,
+        "every certified device, in ascending order"
+    );
+    for device in [&first, &second, &third] {
+        device.synced(&relay);
+    }
+}
+
+/// Leaves one device out of the relay's table of enrolled devices.
+struct OmitDevice<T> {
+    inner: T,
+    device: DeviceId,
+}
+
+impl<T: Transport> Transport for OmitDevice<T> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        let devices = request.method == tracker_sync::Method::Get
+            && request.path.starts_with("/v1/devices")
+            && !request.path.starts_with("/v1/devices/");
+        let mut response = self.inner.send(request)?;
+        if devices && response.status == 200 {
+            let mut page: serde_json::Value = serde_json::from_slice(&response.body).expect("JSON");
+            let omitted = self.device.to_base64url();
+            page["devices"]
+                .as_array_mut()
+                .expect("devices")
+                .retain(|device| device["device_id"] != omitted.as_str());
+            response.body = serde_json::to_vec(&page).expect("JSON");
+        }
+        Ok(response)
+    }
+}
+
+#[test]
+fn a_device_the_relay_left_out_of_a_new_list_is_refused_and_joins_again() {
+    let plain = InProcess::new();
+    let phrase = phrase(1);
+    let first = create(&plain, &phrase);
+    let left_out = join(&plain, &phrase);
+    first.synced(&plain);
+    left_out.synced(&plain);
+
+    let relay = DeviceLists::new(plain);
+    relay.learn_account(&phrase);
+    let omitting = OmitDevice {
+        inner: relay.clone(),
+        device: left_out.id(),
+    };
+    let third = join(&omitting, &phrase);
+    let devices: Vec<DeviceId> = listed(&relay, &phrase)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(!devices.contains(&left_out.id()));
+    assert!(devices.contains(&third.id()));
+
+    let refused = left_out.sync(&relay);
+    assert!(
+        matches!(refused, Err(SyncError::DeviceNotListed)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        left_out
+            .store()
+            .enrollment()
+            .expect("read")
+            .expect("enrolled")
+            .state,
+        EnrollmentState::Enrolled,
+        "a device that is not listed stays enrolled, so that joining again finishes it"
+    );
+
+    left_out.join(&relay, &phrase).expect("join again");
+    assert!(listed(&relay, &phrase).contains(&(left_out.id(), DeviceState::Live)));
+    left_out.synced(&relay);
+}
+
+#[test]
+fn two_devices_joining_at_once_both_end_on_the_list() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let racer = tempfile::tempdir().expect("home");
+    let racer_path = racer.path().to_owned();
+    let racing_relay = relay.clone();
+    *relay.before_append.lock().expect("hook") = Some(Box::new(move || {
+        let file = secrets(&racer_path);
+        join_account(
+            &mut store(&racer_path),
+            &racing_relay,
+            &mut random(),
+            enroll(&support::phrase(1), &file),
+        )
+        .expect("the racer joins");
+    }));
+
+    let second = join(&relay, &phrase);
+    let racer = Device { home: racer };
+
+    let devices: Vec<DeviceId> = listed(&relay, &phrase)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(devices, vec![first.id(), racer.id(), second.id()]);
+    for device in [&first, &second, &racer] {
+        device.synced(&relay);
+    }
+}
+
+#[test]
+fn a_join_stopped_before_its_entry_is_finished_by_joining_again() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    relay.drop_appends.store(1, Ordering::SeqCst);
+    let second = Device {
+        home: tempfile::tempdir().expect("home"),
+    };
+
+    let stopped = second.join(&relay, &phrase);
+    assert!(matches!(stopped, Err(SyncError::Offline(_))), "{stopped:?}");
+    assert_eq!(
+        second
+            .store()
+            .enrollment()
+            .expect("read")
+            .expect("enrolled")
+            .state,
+        EnrollmentState::Enrolled
+    );
+    let device = second.id();
+    let refused = second.sync(&relay);
+    assert!(
+        matches!(refused, Err(SyncError::DeviceNotListed)),
+        "{refused:?}"
+    );
+
+    second.join(&relay, &phrase).expect("join again");
+    assert_eq!(second.id(), device, "the same device ID");
+    assert_eq!(
+        listed(&relay, &phrase),
+        vec![(first.id(), DeviceState::Live), (device, DeviceState::Live)]
+    );
+    second.synced(&relay);
+}
+
+#[test]
+fn a_removed_device_stops_syncing_keeps_its_store_and_says_so_once() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let second = join(&relay, &phrase);
+    first.synced(&relay);
+    second.synced(&relay);
+    add_task(&mut second.store(), INBOX, "before the removal");
+    second.synced(&relay);
+    first.synced(&relay);
+
+    let stream = inbox_stream(&first, &relay);
+    let mut signed = signed_by(&relay, &phrase, stream, second.id());
+    signed.extend(signed_by(&relay, &phrase, keyring(&phrase), second.id()));
+    remove(&relay, &phrase, second.id(), digests(&phrase, &signed));
+
+    let removed = second.sync(&relay);
+    let Err(error @ SyncError::DeviceRemoved { .. }) = removed else {
+        panic!("{removed:?}");
+    };
+    assert!(
+        error
+            .to_string()
+            .starts_with("this device was removed from your account on 2027-01-15;"),
+        "{error}"
+    );
+    let store = second.store();
+    assert_eq!(
+        store.enrollment().expect("read").expect("enrolled").state,
+        EnrollmentState::Disabled
+    );
+    assert!(matches!(
+        store.own_device_state().expect("state"),
+        Some(OwnDeviceState::Removed { reported: true, .. })
+    ));
+    drop(store);
+    assert_eq!(
+        second.titles(),
+        vec!["before the removal"],
+        "the store is kept"
+    );
+    assert!(matches!(second.sync(&relay), Err(SyncError::NotEnrolled)));
+
+    first.synced(&relay);
+    assert_eq!(
+        first.titles(),
+        vec!["before the removal"],
+        "its manifest lists it"
+    );
+    assert_eq!(
+        listed(&relay, &phrase)[1],
+        (second.id(), DeviceState::Removed)
+    );
+}
+
+#[test]
+fn a_retired_device_stops_and_others_go_on_accepting_what_it_signed() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let second = join(&relay, &phrase);
+    first.synced(&relay);
+    second.synced(&relay);
+    add_task(&mut second.store(), INBOX, "before retiring");
+    second.synced(&relay);
+
+    let account = account_of(&phrase);
+    let chain = relay.chain(account).expect("a list");
+    let own = secrets(second.path()).load().expect("load").expect("keys");
+    let retire = DeviceListRecord::Retire {
+        device_id: second.id(),
+        time: 1_800_000_000,
+    };
+    relay
+        .append(device_entry(&own.device, &chain, retire))
+        .expect("the relay takes the retirement");
+
+    let retired = second.sync(&relay);
+    assert!(
+        matches!(retired, Err(SyncError::DeviceRetired { .. })),
+        "{retired:?}"
+    );
+    assert_eq!(
+        second
+            .store()
+            .enrollment()
+            .expect("read")
+            .expect("enrolled")
+            .state,
+        EnrollmentState::Disabled
+    );
+    first.synced(&relay);
+    assert_eq!(first.titles(), vec!["before retiring"]);
+}
+
+/// Answers every stream route with `403 device_removed`.
+struct RefusesStreams<T> {
+    inner: T,
+}
+
+impl<T: Transport> Transport for RefusesStreams<T> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        if request.path.starts_with("/v1/streams/") {
+            return Ok(Response {
+                status: 403,
+                body: br#"{"code":"device_removed"}"#.to_vec(),
+                retry_after: None,
+                request_id: None,
+            });
+        }
+        self.inner.send(request)
+    }
+}
+
+#[test]
+fn a_refusal_is_never_acted_on_without_the_list() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    first.synced(&relay);
+
+    let refused = first.sync(&RefusesStreams {
+        inner: relay.clone(),
+    });
+    assert!(
+        matches!(refused, Err(SyncError::RelayFault(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        first
+            .store()
+            .enrollment()
+            .expect("read")
+            .expect("enrolled")
+            .state,
+        EnrollmentState::Enrolled
+    );
+    first.synced(&relay);
+}
+
+#[test]
+fn a_removed_devices_envelope_counts_only_if_its_manifest_lists_it() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let removed = join(&relay, &phrase);
+    let late = join(&relay, &phrase);
+    first.synced(&relay);
+    removed.synced(&relay);
+    add_task(&mut removed.store(), INBOX, "listed");
+    removed.synced(&relay);
+    let stream = inbox_stream(&first, &relay);
+    let mut manifest = signed_by(&relay, &phrase, stream, removed.id());
+    manifest.extend(signed_by(&relay, &phrase, keyring(&phrase), removed.id()));
+    // Written after the manifest was made: the relay helps the removed device.
+    add_task(&mut removed.store(), INBOX, "not listed");
+    add_project(&mut removed.store(), OTHER, "Other");
+    removed.synced(&relay);
+    remove(&relay, &phrase, removed.id(), digests(&phrase, &manifest));
+
+    let outcome = late.synced(&relay);
+    assert_eq!(late.titles(), vec!["listed"]);
+    assert!(outcome.pull.rejected >= 1, "{:?}", outcome.pull);
+    assert!(
+        !late.maps(&relay, OTHER),
+        "the keyring record is kept and not applied"
+    );
+    add_task(&mut late.store(), INBOX, "after");
+    late.synced(&relay);
+    first.synced(&relay);
+    assert_eq!(first.titles(), vec!["after", "listed"]);
+}
+
+#[test]
+fn a_keyring_record_applied_before_the_removal_is_judged_again() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let removed = join(&relay, &phrase);
+    first.synced(&relay);
+    removed.synced(&relay);
+    let mut manifest = signed_by(&relay, &phrase, keyring(&phrase), removed.id());
+    add_project(&mut removed.store(), OTHER, "Other");
+    removed.synced(&relay);
+    first.synced(&relay);
+    let before = first.stream(OTHER).expect("applied before the removal");
+
+    manifest.extend(signed_by(
+        &relay,
+        &phrase,
+        inbox_stream(&first, &relay),
+        removed.id(),
+    ));
+    remove(&relay, &phrase, removed.id(), digests(&phrase, &manifest));
+    let mut store = first.store();
+    let mut engine = first.engine(&mut store, &relay);
+    engine.sync_device_list().expect("the list");
+    assert_eq!(
+        engine.latest_epoch(&OTHER),
+        None,
+        "its manifest lacks the project's key"
+    );
+    drop(engine);
+    drop(store);
+    assert_eq!(
+        first.stream(OTHER),
+        None,
+        "and it stays so when the engine opens"
+    );
+
+    // The project is still in this device's view, as judging its ops again
+    // is not built, so the device proposes a key of its own for it.
+    first.synced(&relay);
+    assert_ne!(first.stream(OTHER), Some(before));
+}
+
+#[test]
+fn a_removed_devices_envelope_waits_until_its_manifest_is_verified() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let removed = join(&relay, &phrase);
+    first.synced(&relay);
+    removed.synced(&relay);
+    first.synced(&relay);
+    add_task(&mut removed.store(), INBOX, "waits");
+    removed.synced(&relay);
+    let stream = inbox_stream(&first, &relay);
+    let mut manifest = signed_by(&relay, &phrase, stream, removed.id());
+    manifest.extend(signed_by(&relay, &phrase, keyring(&phrase), removed.id()));
+    remove(&relay, &phrase, removed.id(), digests(&phrase, &manifest));
+    relay.state.lock().expect("state").hide_manifests = true;
+
+    let outcome = first.sync(&relay).expect("sync");
+    assert!(
+        matches!(
+            outcome.pull.faults.as_slice(),
+            [(waiting, SyncError::DeviceRemovalUnreadable)] if *waiting == stream
+        ),
+        "{:?}",
+        outcome.pull.faults
+    );
+    assert!(first.titles().is_empty());
+
+    relay.state.lock().expect("state").hide_manifests = false;
+    first.synced(&relay);
+    assert_eq!(first.titles(), vec!["waits"]);
+}
+
+#[test]
+fn an_envelope_of_a_device_the_list_does_not_hold_is_a_relay_fault() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    first.synced(&relay);
+    // Enrolled behind the list's back, as a dishonest relay allows.
+    let unlisted = join(&relay.inner, &phrase);
+    unlisted.synced(&relay.inner);
+    add_task(&mut unlisted.store(), INBOX, "unlisted");
+    unlisted.synced(&relay.inner);
+
+    let outcome = first.sync(&relay).expect("sync");
+    assert!(
+        matches!(
+            outcome.pull.faults.as_slice(),
+            [(_, SyncError::RelayFault(_))]
+        ),
+        "{:?}",
+        outcome.pull.faults
+    );
+    assert!(first.titles().is_empty());
+}
+
+#[test]
+fn a_device_manifest_that_does_not_match_its_removal_is_a_relay_fault() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let removed = join(&relay, &phrase);
+    first.synced(&relay);
+    removed.synced(&relay);
+    remove(&relay, &phrase, removed.id(), Vec::new());
+    relay.put_manifest(
+        account_of(&phrase),
+        removed.id(),
+        vec![EnvelopeDigest::from_bytes([7; 32])],
+    );
+
+    let fault = first.sync(&relay);
+    assert!(matches!(fault, Err(SyncError::RelayFault(_))), "{fault:?}");
+}
+
+#[test]
+fn an_unknown_record_type_on_the_own_list_needs_an_upgrade() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let account = account_of(&phrase);
+    let chain = relay.chain(account).expect("a list");
+    let mut entry = account_entry(
+        &phrase,
+        &chain,
+        add_record(
+            DeviceId::from_bytes([5; 16]),
+            DeviceKey::from_bytes([6; 32]),
+        ),
+    );
+    entry.record = DeviceListRecordBytes::try_from(vec![0x07, 1, 2, 3]).expect("record");
+    relay.inject(account, entry);
+
+    let stopped = first.sync(&relay);
+    assert!(
+        matches!(stopped, Err(SyncError::UpgradeNeeded(_))),
+        "{stopped:?}"
+    );
+    let head = first
+        .store()
+        .device_list_head(tracker_core::SyncAccountId::from_bytes(*account.as_bytes()))
+        .expect("head");
+    assert_eq!(head, 1, "the unknown entry is not stored");
+}
+
+#[test]
+fn a_keyring_generation_is_verified_and_stored_then_needs_an_upgrade() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let account = account_of(&phrase);
+    let chain = relay.chain(account).expect("a list");
+    let generation = DeviceListRecord::Generation {
+        generation: 1,
+        key_check: tracker_proto::KeyCheck::from_bytes([3; 32]),
+        time: 1_800_000_000,
+    };
+    relay.inject(account, account_entry(&phrase, &chain, generation));
+
+    let stopped = first.sync(&relay);
+    assert!(
+        matches!(stopped, Err(SyncError::UpgradeNeeded(_))),
+        "{stopped:?}"
+    );
+    let head = first
+        .store()
+        .device_list_head(tracker_core::SyncAccountId::from_bytes(*account.as_bytes()))
+        .expect("head");
+    assert_eq!(head, 2, "a generation is verified and read on");
+    assert!(matches!(
+        first.sync(&relay),
+        Err(SyncError::UpgradeNeeded(_))
+    ));
+}
+
+#[test]
+fn an_entry_that_does_not_verify_stops_sync_as_a_relay_fault() {
+    type Entry = Box<dyn Fn(&tracker_proto::DeviceListChain) -> tracker_proto::DeviceListEntry>;
+    let phrase = phrase(1);
+    let cases: Vec<(&str, Entry)> = vec![
+        (
+            "signed by another account",
+            Box::new(|chain| {
+                account_entry(
+                    &support::phrase(2),
+                    chain,
+                    add_record(
+                        DeviceId::from_bytes([5; 16]),
+                        DeviceKey::from_bytes([6; 32]),
+                    ),
+                )
+            }),
+        ),
+        (
+            "a wrong index",
+            Box::new(|chain| {
+                let mut entry = account_entry(
+                    &support::phrase(1),
+                    chain,
+                    add_record(
+                        DeviceId::from_bytes([5; 16]),
+                        DeviceKey::from_bytes([6; 32]),
+                    ),
+                );
+                entry.index = tracker_proto::Sequence::new(3).expect("index");
+                entry
+            }),
+        ),
+        (
+            "a wrong prev",
+            Box::new(|chain| {
+                let mut entry = account_entry(
+                    &support::phrase(1),
+                    chain,
+                    add_record(
+                        DeviceId::from_bytes([5; 16]),
+                        DeviceKey::from_bytes([6; 32]),
+                    ),
+                );
+                entry.prev = tracker_proto::DeviceListHash::from_bytes([9; 32]);
+                entry
+            }),
+        ),
+        (
+            "another account's frame",
+            Box::new(|chain| {
+                let mut entry = account_entry(
+                    &support::phrase(1),
+                    chain,
+                    add_record(
+                        DeviceId::from_bytes([5; 16]),
+                        DeviceKey::from_bytes([6; 32]),
+                    ),
+                );
+                entry.account = account_of(&support::phrase(2));
+                entry
+            }),
+        ),
+        (
+            "a device added twice",
+            Box::new(|chain| {
+                let listed = chain.devices()[0];
+                account_entry(
+                    &support::phrase(1),
+                    chain,
+                    add_record(listed.device_id, DeviceKey::from_bytes([6; 32])),
+                )
+            }),
+        ),
+        (
+            "the removal of a device never added",
+            Box::new(|chain| {
+                account_entry(
+                    &support::phrase(1),
+                    chain,
+                    DeviceListRecord::Remove {
+                        device_id: DeviceId::from_bytes([5; 16]),
+                        time: 1,
+                        count: 0,
+                        manifest_hash: device_manifest_hash(
+                            chain.account(),
+                            DeviceId::from_bytes([5; 16]),
+                            &[],
+                        ),
+                    },
+                )
+            }),
+        ),
+    ];
+    for (case, entry) in cases {
+        let relay = relay();
+        let first = create(&relay, &phrase);
+        let account = account_of(&phrase);
+        let chain = relay.chain(account).expect("a list");
+        relay.inject(account, entry(&chain));
+        let fault = first.sync(&relay);
+        assert!(
+            matches!(fault, Err(SyncError::RelayFault(_))),
+            "{case}: {fault:?}"
+        );
+    }
+}
+
+#[test]
+fn a_list_behind_the_verified_head_or_reported_missing_is_a_relay_fault() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let _second = join(&relay, &phrase);
+    first.synced(&relay);
+
+    relay.state.lock().expect("state").serve_at_most = Some(1);
+    let behind = first.sync(&relay);
+    assert!(
+        matches!(behind, Err(SyncError::RelayFault(_))),
+        "{behind:?}"
+    );
+
+    let mut state = relay.state.lock().expect("state");
+    state.serve_at_most = None;
+    state.hide_list = true;
+    drop(state);
+    let missing = first.sync(&relay);
+    assert!(
+        matches!(missing, Err(SyncError::RelayFault(_))),
+        "{missing:?}"
+    );
+}
