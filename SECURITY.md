@@ -800,7 +800,8 @@ Stated in the specification, collected here:
   what it signed as a relay fault until it joins again with the phrase.
 - **A relay restored from a backup that lacks the removal serves the removed
   device again** until a device of the account repairs; devices go on
-  refusing what it signs.
+  refusing what it signs. What the removed device pushed in that time stays
+  on the relay, and every device rejects it.
 - **The one-time read of an upgraded store can be misled by the relay acting
   with whoever holds a removed device's key.** A store upgraded from a version
   before device removal reads its older streams once, in the account's own

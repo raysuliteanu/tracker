@@ -761,7 +761,7 @@ device cut manifest is `max_cut_digests`, which a relay also sends whenever
 | Object | JSON fields |
 | --- | --- |
 | `DeviceListEntry` | `v`, `account` (32), `index` (positive sequence), `prev` (32), `record` (1 to 256), `sig` (64) |
-| `DeviceListPush` | `entry` (`DeviceListEntry`), `if_head` |
+| `DeviceListPush` | `entry` (`DeviceListEntry`), `if_head`, `returned` (optional boolean; absent means `false`) |
 | `DeviceListPull` | `head`, `entries` (array of `DeviceListEntry`) |
 | `DeviceManifest` | `v`, `account` (32), `device` (16), `digests` (array of 32-byte values, ascending, no repeats, at most `max_cut_digests`) |
 | `DeviceCutManifest` | `v`, `owner` (32), `stream` (32), `account` (32), `device` (16), `digests` (as above) |
@@ -829,6 +829,22 @@ stored bytes.
   the account owns, must be in it. Otherwise the answer is `409 head_changed`:
   the device puts the manifest, or pulls and builds it again. In the same
   transaction the relay ends the device's sessions.
+
+  With `returned` true, the relay does not require that every such envelope
+  is in the manifest; the manifest must still be stored and equal the record.
+  [Repair](#repair-with-device-lists) sets it, for a removal that a restored
+  relay lost: the removed device may have pushed since, and without this the
+  relay could never take the removal back. The relay keeps those envelopes,
+  as it keeps all history, and every device rejects them, because the
+  manifest lacks them. `returned` is `400 invalid_request` with any other
+  record type. A device sets it only for a `02` it has verified in the list
+  and never when it removes a device: there, the `409` is what makes it
+  build the manifest again, so that nothing the device sent is left out.
+  The field is not signed and needs no authority of its own. The `02` and
+  the manifest hash in it are signed by the account key, so a live device
+  that sets `returned` wrongly can only finish a removal the account made,
+  with the manifest the account made, at the cost of its own account's
+  changes that the manifest lacks.
 - **`03`** ends the device's sessions in the same transaction.
 - **`04`** raises the account's keyring generation.
 
@@ -905,8 +921,9 @@ device and the account are registered again:
 
 - **The account's own list** goes back in order, unchanged, with the
   compare-and-append condition. Before each `02`, the device puts the device
-  manifest it verified. A relay entry that differs from a verified one stops
-  the repair.
+  manifest it verified, and it posts the `02` with `returned`, so that
+  envelopes the removed device pushed after the restore do not block it. A
+  relay entry that differs from a verified one stops the repair.
 - **The keyring** follows. Each record is sealed again with the key of its
   own generation, in its first order.
 - **Other accounts' lists.** A device returns the entries it has verified of
@@ -939,7 +956,8 @@ retired and an unlisted device of the account, by a co-member, by a
 non-member and without a bearer; `Info` without `device_list` and without
 `rekey`; each list record with each condition broken, a replayed entry and a
 race; a `02` with no manifest, with one whose hash or count differs, and
-while a stream holds an envelope it lacks; a manifest replaced before the
+while a stream holds an envelope it lacks, with and without `returned`;
+`returned` with another record type; a manifest replaced before the
 `02` and refused after it; every other route refused to a removed, a retired
 and an unlisted device; a push of a removed device's envelope into each kind
 of stream, listed and not listed, before and after the `05`; a `05` and a
