@@ -34,21 +34,26 @@ alice-2) who owns the shared project and Bob (bob-1, bob-2), and Carol
 Dave. share-old-client and share-remove-old-client also use alice-old, a
 device with the released 0.2.0 client, which the run builds from the v0.2.0
 tag, so that tag must be fetched; alice-upgraded is that device after an
-upgrade.
+upgrade. In both, alice-old creates Alice's account, which then has no device
+list, and alice-1 creates the list when it joins, as the first device of an
+existing account to be upgraded would.
 
 The device-* scenarios remove a device or retire one: device-remove,
 device-retire and device-remove-repair use Alice's three devices,
 device-remove-shared has Bob remove bob-2 from a project Alice shares with
-him and Carol, and device-list-old-client has alice-old join an account that
-has a device list.
+him and Carol, device-list-old-client has alice-old join an account that
+has a device list, and device-list-upgrade has alice-old create an account,
+which has none, then upgrade and sync before alice-1 joins and creates it.
 """
 
 import argparse
+import base64
 import json
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -528,6 +533,43 @@ def remove_device(device, target, phrase):
     return removed
 
 
+def old_device_is_listed(stack, old, upgraded):
+    """An account that the 0.2.0 client `old` creates, so it has no device
+    list, until `upgraded`, the current client, joins with the phrase and
+    creates it with an entry for each certified device, `old` among them.
+    `old` keeps syncing beside the list it ignores. Returns the phrase."""
+    phrase = stack.enroll(old)
+    old.add("before the device list")
+    old.sync_now()
+    # 0.2.0 shows a device ID in unpadded base64url, the current client as a UUID.
+    old_id = str(uuid.UUID(bytes=base64.urlsafe_b64decode(own_device(old) + "==")))
+    stack.join(upgraded, phrase)
+    step(f"{upgraded.name} created the device list, which holds {old.name}")
+    # One `sync devices` and no `sync now` after `add`, which sends the task
+    # itself: each command takes a challenge, and the relay allows an address
+    # 20 a minute.
+    listed = upgraded.json("sync", "devices")["devices"]
+    states = {device["id"]: device["state"] for device in listed}
+    expected = {old_id: "live", **{device["id"]: "live" for device in listed if device["current"]}}
+    check(len(expected) == 2 and states == expected, f"{upgraded.name} lists {listed}, expected {expected}")
+    check("before the device list" in task_titles(upgraded), f"{upgraded.name} has {task_titles(upgraded)}")
+    step(f"{old.name} keeps syncing both ways once the list exists")
+    upgraded.add("after the device list")
+    old.sync_now()
+    check("after the device list" in task_titles(old), f"{old.name} has {task_titles(old)}")
+    old.add(f"written on {old.name} beside the list")
+    old.sync_now()
+    upgraded.sync_now()
+    check(f"written on {old.name} beside the list" in task_titles(upgraded),
+          f"{upgraded.name} has {task_titles(upgraded)}")
+    # The relay refills an address's challenges at one every 3 seconds. This
+    # setup takes about six from `upgraded`'s; wait for them to return, so
+    # the scenario that follows has the room it had when `upgraded` only
+    # created the account.
+    time.sleep(18)
+    return phrase
+
+
 def told_off_the_list(device, words):
     """The device's sync is refused with exit 5 and says why: `words` is
     "was removed" or "retired"."""
@@ -926,11 +968,7 @@ def share_old_client(stack):
     step("alice-old runs the released client")
     version = old.tracker("--version").stdout.strip()
     check(version.startswith("tracker 0.2."), f"alice-old runs {version!r}")
-    phrase = stack.enroll(a1)
-    a1.add("before sharing")
-    a1.sync_now()
-    stack.join(old, phrase)
-    check("before sharing" in task_titles(old), "alice-old did not get Alice's history")
+    old_device_is_listed(stack, old, a1)
     stack.enroll(b1)
     for device, name in ((a1, "Alice"), (b1, "Bob")):
         device.tracker("config", "set", "name", name)
@@ -1234,9 +1272,8 @@ def share_remove_old_client(stack):
         stack.device(name) for name in ("alice-1", "alice-old", "alice-upgraded", "bob-1", "carol-1"))
     version = old.tracker("--version").stdout.strip()
     check(version.startswith("tracker 0.2."), f"alice-old runs {version!r}")
-    phrase = stack.enroll(a1)
+    old_device_is_listed(stack, old, a1)
     a1.tracker("config", "set", "name", "Alice")
-    stack.join(old, phrase)
     for device, name in ((b1, "Bob"), (c1, "Carol")):
         person(stack, device, name)
     # A withdrawn invitation is a removal whose every change is signed by
@@ -1408,6 +1445,8 @@ def device_remove_shared(stack):
     project = share(a1, b1, "Garden", "water the roses")
     invite(a1, "Garden", c1)
     accept(c1, a1)
+    step("bob-2 gets Garden from Bob's account and writes to it")
+    b2.sync_now()
     b2.add("sent by bob-2", "--project", "Garden")
     everyone = (a1, a2, b1, b2, c1)
     sync_round(*everyone)
@@ -1525,6 +1564,35 @@ def device_list_old_client(stack):
     check(device_states(a1).get(own_device(upgraded)) == "live", f"alice-1 lists {device_states(a1)}")
     check("before alice-old joins" in task_titles(upgraded), f"alice-upgraded has {task_titles(upgraded)}")
     check("written on alice-old" in task_titles(a1), f"alice-1 has {task_titles(a1)}")
+    assert_same_state(a1, upgraded)
+
+
+@scenario("device-list-upgrade")
+def device_list_upgrade(stack):
+    """A 0.2.0 account on the current relay has no device list; its upgraded device syncs without one, until a join creates it."""
+    a1, old, upgraded = (stack.device(name) for name in ("alice-1", "alice-old", "alice-upgraded"))
+    version = old.tracker("--version").stdout.strip()
+    check(version.startswith("tracker 0.2."), f"alice-old runs {version!r}")
+    phrase = stack.enroll(old)
+    step("alice-old syncs with the relay, which keeps device lists, and its account has none")
+    old.add("written on alice-old")
+    old.sync_now()
+    step("the same device, upgraded, syncs without the phrase and creates no list")
+    upgraded.sync_now()
+    upgraded.add("written after the upgrade")
+    upgraded.sync_now()
+    status = upgraded.status()
+    check(status["last_error"] is None and status["pending"] == 0, f"alice-upgraded status: {status}")
+    # No device state: the device has read no list, since the account has none.
+    check(status.get("device_state") is None, f"alice-upgraded status: {status}")
+    stack.join(a1, phrase)
+    step("alice-1's join creates the list with both devices, and both sync both ways")
+    check(device_states(a1) == {own_device(upgraded): "live", own_device(a1): "live"}, f"alice-1 lists {device_states(a1)}")
+    check({"written on alice-old", "written after the upgrade"} <= task_titles(a1), f"alice-1 has {task_titles(a1)}")
+    a1.add("written on alice-1")
+    upgraded.sync_now()
+    check(device_states(upgraded).get(own_device(upgraded)) == "live", f"alice-upgraded lists {device_states(upgraded)}")
+    a1.sync_now()
     assert_same_state(a1, upgraded)
 
 

@@ -352,6 +352,38 @@ fn a_list_is_created_for_an_account_with_several_certified_devices() {
     }
 }
 
+/// An account from before device lists, when the relay is upgraded first and
+/// then devices that do not hold the seed: neither writes a list, and both go
+/// on syncing.
+#[test]
+fn an_account_from_before_device_lists_syncs_on_an_upgraded_relay_without_a_list() {
+    let plain = InProcess::new();
+    let phrase = phrase(1);
+    let first = create(&plain, &phrase);
+    let second = join(&plain, &phrase);
+    first.synced(&plain);
+    second.synced(&plain);
+
+    let relay = DeviceLists::new(plain);
+    relay.learn_account(&phrase);
+    add_task(&mut first.store(), INBOX, "after the relay's upgrade");
+    first.synced(&relay);
+    second.synced(&relay);
+    add_task(&mut second.store(), INBOX, "from the second");
+    second.synced(&relay);
+    first.synced(&relay);
+
+    assert_eq!(
+        first.titles(),
+        vec!["after the relay's upgrade", "from the second"]
+    );
+    assert_eq!(second.titles(), first.titles());
+    assert!(listed(&relay, &phrase).is_empty(), "no device wrote a list");
+    for device in [&first, &second] {
+        assert_eq!(device.store().own_device_state().expect("state"), None);
+    }
+}
+
 /// Leaves one device out of the relay's table of enrolled devices.
 struct OmitDevice<T> {
     inner: T,
