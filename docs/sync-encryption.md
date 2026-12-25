@@ -1153,7 +1153,9 @@ fault.
 
 An unknown record type is never skipped. On the account's own list it stops
 sync with a report that an upgrade is needed. On another account's list it
-stops the reading of that list, with the same report. A Stage 1 client
+stops the reading of that list, with the same report. The type names the
+key that signs, so an unknown type is reported without checking its
+signature. A Stage 1 client
 verifies a `04` and reads on; on its own account's list it then stops with
 that report, since it cannot read the next generation.
 

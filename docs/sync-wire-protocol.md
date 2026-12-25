@@ -752,7 +752,8 @@ no content key.
 Stage 2. A client treats an absent field as `false`. It refuses to remove a
 device on a relay without `device_list`, and to change the keys on one
 without `rekey`, before any request. The limit on a device manifest and on a
-device cut manifest is `max_cut_digests`.
+device cut manifest is `max_cut_digests`, which a relay also sends whenever
+`device_list` is true.
 
 | Object | JSON fields |
 | --- | --- |
