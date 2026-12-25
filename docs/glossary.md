@@ -12,7 +12,11 @@ task titles.
 - "Not" lists words to avoid for that meaning.
 - Entries marked *(sharing)* came with sharing, milestone M4. Sharing and
   removing a member (`tracker share remove`) are built.
-- Entries marked *(device removal)* are specified and not built.
+- Entries marked *(device removal)* came with removing a device. Its Stage 1
+  is built: the device list, device names, the device manifest and the device
+  cut, with removing a device (`tracker sync devices remove`) and retiring
+  one (`tracker sync devices retire`). Its Stage 2, which changes the keys,
+  is specified and not built: the keyring generation.
 
 The [bibliography](#bibliography) collects the sources.
 
@@ -74,23 +78,37 @@ public key. It proves that the device belongs to the account. See
 
 **Device cut** *(device removal)*. The roster record (type `05`) in which a
 project's owner lists the envelopes that one removed device signed in that
-project, so that every device rejects any other envelope it signed. See
+project, so that every device rejects any other envelope it signed. An
+owner's device writes it at its next sync after it reads the removal; no
+phrase is needed. In code: `RosterDeviceCut` and `DeviceCutManifest` in
+`tracker-proto`; tables `sync_roster_device_cuts` and
+`sync_device_cut_digests`. See
 [encryption specification](sync-encryption.md#device-cuts-in-shared-projects)
 and [ADR 0021](adr/0021-the-stream-owner-cuts-a-removed-device.md).
 
 **Device list** *(device removal)*. An account's signed, chained list of its
 devices on the relay. A device is **live** from the record that adds it
-until it is retired or removed. The account **removes** a device, which
-needs the recovery phrase; a device **retires** itself, which does not. Not
-the relay's table of enrolled devices, which a relay can shorten. Not:
-revoke. See
+until it is retired or removed; a device that is enrolled and has no record
+is **not on the device list**. The account **removes** a device, which
+needs the recovery phrase; a device **retires** itself, which does not.
+`tracker sync devices` shows each device's state. Not the relay's table of
+enrolled devices, which a relay can shorten. Not: revoke. In code:
+`DeviceListEntry` and `DeviceListChain` in `tracker-proto`; table
+`sync_device_list_entries`. See
 [encryption specification](sync-encryption.md#the-device-list) and
 [ADR 0020](adr/0020-account-signed-device-list-and-rekey.md).
 
 **Device manifest** *(device removal)*. The sorted digests of every envelope
 that a removed device signed in the streams its account owns, whose hash the
-removal record signs. See
+removal record signs. In code: `DeviceManifest` in `tracker-proto`; table
+`sync_device_manifest_digests`. See
 [encryption specification](sync-encryption.md#the-device-manifest).
+
+**Device name** *(device removal)*. The person's name for a device, the host
+name by default, kept in the keyring (record type `09`) so that the relay
+never learns it. `tracker sync devices` shows it. In code:
+`DeviceNameRecord` in `tracker-crypto`; table `sync_device_names`. See
+[encryption specification](sync-encryption.md#device-names).
 
 **Display name** *(sharing)*. The name the people of a shared project see for
 a person: the `name` setting, said in each shared project with a `member.set`
@@ -149,8 +167,8 @@ code: `KeyringRecord` and `SharingRecord` in `tracker-crypto`; table
 `sync_keyring`.
 
 **Keyring generation** *(device removal)*. A number that names one keyring
-key. Generation 0 is the key from the recovery phrase. After a lost device
-is removed, the account starts the next generation with a random key, which
+key. Generation 0 is the key from the recovery phrase. With Stage 2 of
+device removal, after a lost device is removed, the account starts the next generation with a random key, which
 reaches each live device in a **key delivery** and a later device with the
 phrase through a **recovery copy**. See
 [encryption specification](sync-encryption.md#keyring-generations).
@@ -249,6 +267,13 @@ epoch under the same opaque op ID. The command is `tracker share remove`. In
 code: `SyncEngine::remove_member`, op kind `member.remove`, tables
 `sync_outgoing_removals` and `sync_roster_removals`. Not: leave, revoke, kick.
 See [encryption specification](sync-encryption.md#removing-a-member).
+*(device removal)* An account also removes one of its own devices, with the
+recovery phrase and the device list's record of type `02`: the relay then
+refuses the device, and the account's devices accept only the envelopes its
+device manifest lists. The command is `tracker sync devices remove`. In
+code: `SyncEngine::remove_device`. See
+[encryption specification](sync-encryption.md#the-removal-command). Not:
+retire (by the device itself).
 
 **Removal begun** *(sharing)*. The owner's keyring record (type `08`) that
 says whom the content key of a project's next key epoch is withheld from,
@@ -261,6 +286,15 @@ epoch, since the key may already have reached every other member. In code:
 **Repair.** `tracker sync repair`: restore a relay's data from a device's local
 history, or move to another relay. See
 [wire protocol](sync-wire-protocol.md#relay-restore-and-repair).
+
+**Retire** *(device removal)*. A device takes itself out of its account with
+the device list's record of type `03`, signed with its own key, so no phrase
+is needed. It first sends what it had not sent; the relay then refuses it, it
+turns sync off and keeps its store. Unlike a removal it makes no cut, so the
+other devices go on accepting what it signed. The command is
+`tracker sync devices retire`. In code: `SyncEngine::retire_device`. See
+[encryption specification](sync-encryption.md#retiring-a-device). Not:
+remove (by the account), leave.
 
 **Roster** *(sharing)*. The owner-signed list of a project's member accounts,
 held by the relay in clear. The authority on membership. In code: tables

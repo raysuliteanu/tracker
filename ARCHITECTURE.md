@@ -244,7 +244,12 @@ flowchart TD
 
 - **Joining a device** means entering the phrase: the device derives the same
   account keys, enrolls its own signing key with a certificate, then pulls the
-  keyring and every project.
+  keyring and every project. It also adds itself to the account's device
+  list on the relay, signed with the account key.
+- **Removing a device** appends an entry to that list, signed with the account
+  key, so it needs the phrase; a device can also retire itself. The relay
+  then refuses the device, and the other devices accept only the changes it
+  had sent. Its keys are not changed: it keeps what it had.
 - **A device keeps** its signing key, the keyring key and the op-ID key, in the
   operating system's credential store or an owner-only file. It does not keep
   the phrase or the account signing key.

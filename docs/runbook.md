@@ -24,7 +24,7 @@ needs real machines, a reboot, or a person's judgement.
 | Part | Status |
 | --- | --- |
 | [1. One person, one device](#part-1-one-person-one-device) | Done. Repeat the upgrade steps for each new build |
-| [2. One person, a second device](#part-2-one-person-a-second-device) | Done in M2: both devices sync, and `just sync-compare kidoni` passes. Dogfooding continues (TRK-56) |
+| [2. One person, a second device](#part-2-one-person-a-second-device) | Done in M2: both devices sync, and `just sync-compare kidoni` passes. Dogfooding continues (TRK-56). A lost device, [2.6](#26-a-lost-device), to do |
 | [3. Two people sharing a project](#part-3-two-people-sharing-a-project) | To do (TRK-227); removal, [3.7](#37-removing-by-hand), to do too |
 
 Write down anything confusing, slow or wrong as you go.
@@ -191,6 +191,83 @@ Watch for:
 - the two machines showing different values after both have synced;
 - `warning: sync` lines that do not go away after `tracker sync now`;
 - anything slow, especially a command that waits on the network.
+
+### 2.6 A lost device
+
+Removing a device is built (Stage 1 of device removal: TRK-306 to TRK-312,
+TRK-314, TRK-318 to TRK-320 and TRK-322); it does not change keys. The commands are in the user guide's
+[Removing or retiring a device](../USER_GUIDE.md#removing-or-retiring-a-device).
+Try it first with a throwaway third device, so that neither real store is
+removed.
+
+**Before anything:** upgrade the relay, the Mac and `ray@kidoni`
+([3.1](#31-upgrade-everything), steps 1 to 4).
+`curl https://relay.internal/v1/info` must show `"device_list":true`. Every
+device of the account must run a build with device removal: an older one
+keeps accepting a removed device's changes.
+
+**A throwaway device**, on kidoni as `ray`, in a store of its own. The daemon
+stays off, so its changes wait for `tracker sync now`:
+
+```sh
+export TRACKER_HOME="$(mktemp -d)" TRACKER_DAEMON=off
+op read "op://Private/Tracker/recovery phrase" \
+  | tracker sync enable --relay https://relay.internal --join --phrase-stdin --secret-store file
+tracker add "Sent from the throwaway device"
+tracker sync now
+tracker add "Never sent from the throwaway device"
+tracker sync devices       # three devices, this one marked; note the start of its ID
+```
+
+It has the host name `kidoni`, as the real store there does, so name it by the
+start of its ID below, not by its name. If the account had no device list
+yet, this join created it: `sync devices` on the Mac now shows states.
+
+**Remove it**, on the Mac, as for a lost device:
+
+```sh
+op read "op://Private/Tracker/recovery phrase" \
+  | tracker sync devices remove <the start of its ID> --phrase-stdin
+tracker sync devices       # the throwaway device: removed
+```
+
+Check:
+
+- On the Mac and on `ray@kidoni` (the real store, without `TRACKER_HOME`):
+  `tracker sync now`, then `tracker sync devices` shows it removed on both,
+  and `tracker doctor` reports no problem. "Sent from the throwaway device"
+  is there; "Never sent from the throwaway device" is not. From the Mac,
+  `just sync-compare kidoni` passes.
+- On the throwaway device, `tracker sync now`: it stops with `this device was
+  removed from your account on <date>; its tasks stay here and no longer
+  sync`. `tracker list` still shows both tasks.
+- Join it again, still with the throwaway `TRACKER_HOME`, using the same
+  `op read ... | tracker sync enable ... --join --phrase-stdin` line as above.
+  `tracker sync devices` then shows it as a new device, with a new ID, and the
+  old ID still removed. "Never sent from the throwaway device" stays on it and
+  is never sent.
+- Then retire it there: `tracker sync devices retire --yes`. On the Mac,
+  `tracker sync devices` shows it retired after a `tracker sync now`.
+
+When done, on kidoni: `unset TRACKER_HOME TRACKER_DAEMON`, and delete the
+temporary directory that `mktemp` made. On the Mac, cancel "Sent from the
+throwaway device" with `tracker cancel <task>`.
+
+**A real lost device.** If another device of the account still works, run
+`tracker sync devices remove <device>` there; it asks for the phrase with a
+hidden prompt. If no device is left, first join a new one with the phrase, as
+in [2.3](#23-enable-sync), then remove the lost one from it. Afterwards, on
+each remaining device: `tracker sync now`, `tracker sync devices` (the lost
+one removed) and `tracker doctor`. The lost device keeps the keys it had:
+whoever holds it can still read what is synced later if they obtain it from
+the relay. To protect what you write from now on, start over with a new
+account ([user guide](../USER_GUIDE.md#starting-over)).
+
+**After a relay restore**, run `tracker sync repair` on an existing device
+before joining a new one. A device that joins a restored relay first can take
+the place of a device list entry the relay lost, and the existing devices then
+stop at the entry that differs
+([wire protocol](sync-wire-protocol.md#repair-with-device-lists)).
 
 ## Part 3: Two people sharing a project
 
@@ -468,7 +545,11 @@ person who is not a member, and a released 0.2.0 client:
 No scenario removes a member yet (TRK-285); until one does, removal is tested
 in process (`crates/tracker-sync/tests/removal.rs`, `removal_repair.rs`,
 `crates/tracker-server/tests/removal.rs`) and by hand in
-[3.7](#37-removing-by-hand).
+[3.7](#37-removing-by-hand). No scenario removes or retires a device either;
+that is tested in process (`crates/tracker-sync/tests/device_list.rs`,
+`device_removal.rs`, `device_cuts.rs`, `crates/tracker-server/tests/device_lists.rs`,
+`device_removal.rs`, `crates/tracker-cli/tests/sync_devices.rs`) and by hand
+in [2.6](#26-a-lost-device).
 
 The finer cases stay in process against the relay's own code
 (`crates/tracker-sync/tests/`, `crates/tracker-server/tests/`), and the

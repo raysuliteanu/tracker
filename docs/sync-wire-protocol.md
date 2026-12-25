@@ -72,7 +72,9 @@ behavior.
 The device list lets a user notice a device they did not enroll. The client
 verifies every certificate and reports an invalid one as a relay fault. A relay
 can omit a device, so a clean list is not proof. It cannot invent one, because it
-cannot sign a certificate. V1 has no way to remove a device.
+cannot sign a certificate. This table cannot remove a device: a device is
+removed with the account's signed device list of
+[Removing a device](#removing-a-device), which is a separate object.
 
 The server generates a fresh 32-byte CSPRNG challenge, persists the original
 request and expiry (60 seconds), and returns the same response shape even if
@@ -356,7 +358,8 @@ the relay's log has the reason.
 
 Store one bundle per account. A bundle only grows, as the encryption
 specification [defines](sync-encryption.md#account-encryption-key-and-key-bundle).
-([Key bundles, Stage 2](#key-bundles-stage-2), specified and not built, lets a
+([Key bundles, Stage 2](#key-bundles-stage-2), part of Stage 2 of device
+removal and specified and not built, lets a
 bundle of a higher generation replace it.)
 A put, from any device of the account:
 
@@ -734,11 +737,11 @@ containing no task, project or display-name plaintext (AC-27).
 
 ## Removing a device
 
-Status: **accepted 2026-12-24. Not built.** It adds objects
+Status: **accepted 2026-12-24. Stage 1 is built; Stage 2 is not.** It adds objects
 and routes for the
 [encryption specification's section](sync-encryption.md#removing-a-device),
 which has the byte frames, the client's checks and the two stages. The
-sections above describe what is built. A relay that does not keep device lists
+sections above describe the protocol as it was before device removal. A relay that does not keep device lists
 answers these routes with `404 not_found`, and a client finds out first from
 `Info`.
 
@@ -928,8 +931,8 @@ existing device before joining a new one.
 ### Limits and tests for device removal
 
 Bound a device list entry and both manifests before parsing. Limit device
-list appends and manifest puts per account. The defaults go in
-[self-hosting](self-hosting.md#settings) when this is built.
+list appends and manifest puts per account. The defaults are in
+[self-hosting](self-hosting.md#settings).
 
 Add to the acceptance tests: every new route called by a live, a removed, a
 retired and an unlisted device of the account, by a co-member, by a

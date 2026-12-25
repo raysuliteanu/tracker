@@ -75,7 +75,15 @@ The relay stores, for each account:
   change of the closed key epoch, which tells the relay nothing it does not
   already hold. The roster stays readable by every account it has ever
   listed, removed ones included, so a removed person's devices can confirm
-  the removal and can see later additions and removals.
+  the removal and can see later additions and removals;
+- once the account keeps a **device list**, the signed list of its devices:
+  the ID and public key of each device, and when each was added, retired or
+  removed, by the clock of the device that wrote the entry. When a device is
+  removed, the relay also stores its **device manifest**, one 32-byte digest
+  for each change it had signed in your account's streams, and so learns how
+  many changes it made; in each shared project where its changes are cut, a
+  **device cut** in the roster with a similar list for that project. None of
+  these tells the relay anything about the changes it does not already hold.
 
 The relay's database holds no network addresses. Its log has one line for each
 request, with the account and device IDs shortened and the client's address cut
@@ -83,7 +91,8 @@ to its network, unless the operator turns on full detail for an investigation.
 How long logs are kept is the operator's choice.
 
 The relay never receives your recovery phrase, a key that decrypts anything, a
-display name, or an email address. An account is a key pair, and nothing ties
+display name, a device's name, or an email address. Device names travel
+encrypted in your keyring, which only your own devices read. An account is a key pair, and nothing ties
 it to who you are except what the operator can infer from network addresses
 and timing.
 
@@ -99,6 +108,9 @@ Every member of a shared project can read:
   else, such as "Dana, uploaded by Ray";
 - which of your devices made each change, as an opaque device ID, and so
   roughly how many devices you use;
+- your device list, as the relay holds it: your devices' IDs and public keys,
+  when each was added, retired or removed, and, for a removed device, how many
+  changes it had signed. They never see your devices' names;
 - who was invited, when, and by whom, who accepted, who left, and who was
   removed and when;
 - each person's share code;
@@ -155,6 +167,7 @@ your name.
 | --- | --- | --- |
 | A task or project from view | `tracker cancel`, `tracker project archive` | It stays in the history on every device and, encrypted, on the relay |
 | Everything on a device | Delete Tracker's data directory | Other devices and the relay keep their copies |
+| A device from your account | `tracker sync devices remove` from another device, or `tracker sync devices retire` on the device itself | The device keeps everything it had, and the keys to read it. The relay keeps its entries in the device list, and the changes it sent |
 | Your account from a relay | Not possible from Tracker yet. Ask the relay's operator, or delete the relay's database if it is yours | Ciphertext that nobody holds a key for is unreadable, but its metadata remains until deleted |
 | What you wrote in a shared project | Not possible | Other members hold copies |
 | Yourself from a shared project | Not possible in this version. `tracker share leave` stops syncing it on your devices | You stay among its people, and they keep everything you wrote |

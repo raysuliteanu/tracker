@@ -80,14 +80,55 @@ a device.
   recover it, including whoever runs the relay.
 - A device keeps the keys it needs, but not the phrase.
 
+### Removing a lost or stolen device
+
+You can remove a device from another device of the account, with the phrase
+([user guide](USER_GUIDE.md#removing-or-retiring-a-device)). A device you
+still have can instead **retire** itself, without the phrase.
+
+What a removal does:
+
+- The relay refuses the removed device from then on: it can no longer sync.
+- Every device of the account agrees on which of its changes count: those it
+  had sent before the removal. A device that has seen the removal rejects
+  anything else it signs, even if a relay passes it on, and one that accepted
+  such a change before seeing the removal drops it once it does. In a project you share with other people, every
+  member's device agrees on the same once the project owner's device has
+  synced after the removal.
+- Changes it had not sent are lost.
+- A stolen device cannot remove your other devices, since removing needs the
+  phrase. It can only retire itself, and that does not drop what it wrote.
+
+What it does not do:
+
+- **It does not change the keys.** The removed device keeps everything it
+  already had, and the keys to read it. Whoever holds it can still read
+  changes written after the removal, if they also obtain them from the relay,
+  with the relay's help or from a copy of its data. A later version will
+  change the keys when a device is removed. Until then, to protect what you
+  write from now on, [start over](USER_GUIDE.md#starting-over) with a new
+  account.
+- **Nothing protects against someone who has the phrase.** The phrase is the
+  account; start over.
+- **A retired device that was not wiped still holds the keys.** If you are not
+  sure it was wiped, remove it as well.
+
+Every device of the account must run a version with device removal before
+you remove one: an older version keeps accepting the removed device's changes
+if a relay serves them.
+
 ### What Tracker does not protect against
 
 - **A compromised device.** Malware or a person with access to an unlocked
   device reads what you can read.
-- **A lost phrase or stolen device, after the fact.** Tracker cannot yet remove
-  a device or change the account's keys. The remedy is to
-  [start over](USER_GUIDE.md#starting-over) with a new account; what was already
-  synced stays readable to whoever has the old phrase or device.
+- **A leaked phrase or stolen device, after the fact.** Tracker does not yet
+  change the account's keys. Removing a stolen device stops it syncing, but
+  what it holds stays readable to whoever has it, and so do later changes
+  they obtain from the relay
+  ([above](#removing-a-lost-or-stolen-device)). After a leaked phrase, the
+  remedy is to [start over](USER_GUIDE.md#starting-over) with a new account;
+  what was already synced stays readable to whoever has the old phrase or
+  device.
 - **Traffic analysis.** The relay and the network see when you sync and how
   much.
 - **A relay that withholds data.** Your devices notice a relay that lost data
@@ -167,8 +208,13 @@ What it does not promise:
   the new key, or for the owner's device to finish, says so in
   `tracker doctor`.
 
-Removing one of your own devices is still not possible; see
-[What Tracker does not protect against](#what-tracker-does-not-protect-against).
+Removing one of your own devices is a different command, for a different
+purpose; see [Removing a lost or stolen device](#removing-a-lost-or-stolen-device).
+When you remove a device, a device of the owner of each project you share in
+records it in that project at its next sync, so that every member's device
+agrees on which of its changes count there. Until then, members' devices
+still accept changes that the removed device signs there, in your name, if
+the relay or a current member passes them on. An honest relay does not.
 
 **Upgrade every device first,** yours and the other person's, and the relay
 before them. An older version of Tracker stops syncing a shared project until
@@ -364,12 +410,13 @@ workspace crates.
 Stated in the specifications, collected here:
 
 - **No independent review yet.**
-- **No device removal, and no key rotation in personal sync.** A leaked
-  phrase or stolen device keeps its access to what was synced. Removing a
-  device has an accepted design
-  ([device removal design](docs/2026-12-22-device-removal-design.md),
-  [ADR 0020](docs/adr/0020-account-signed-device-list-and-rekey.md)) and is not
+- **No key rotation in personal sync.** A leaked phrase or a removed device
+  keeps its access to what was synced, and a removed device can still read
+  later changes that it obtains from the relay. Removing a device stops it
+  syncing without changing keys; changing them is specified as Stage 2 of
+  [removing a device](docs/sync-encryption.md#removing-a-device) and is not
   built. Only removing a member from a shared project starts a new key epoch.
+  See [Removing a device](#removing-a-device) below.
 - **No forward secrecy.** The keyring key is long-lived.
 - **No freshness or completeness proof.** A relay can withhold records, show
   devices different views, or replay valid data to a device from before its
@@ -445,7 +492,7 @@ list each threat and its result.
 | Only the invitee can open an invitation, and it cannot be moved to another recipient, sender or stream | [Invitation](docs/sync-encryption.md#invitation); [key encapsulation](docs/sync-encryption.md#key-encapsulation) | `crates/tracker-crypto/src/invitation.rs` and `kem.rs` | `crates/tracker-crypto/tests/invitation.rs` (`each_header_field_is_bound`, `another_recipients_seed_does_not_open`, `an_altered_kem_ciphertext_nonce_ciphertext_or_tag_does_not_open`, `the_invitation_matches_the_known_answer_vectors`); `crates/tracker-crypto/tests/kem.rs` (`x_wing_matches_the_draft_06_vectors`, `a_public_key_that_fails_the_modulus_check_is_refused`); `crates/tracker-crypto/tests/ml_kem.rs` (NIST vectors) |
 | An invitation is accepted only from the sender the invitee named, and only if the roster lists the invitee | [Invitation](docs/sync-encryption.md#invitation), steps 1 to 6 | `crates/tracker-sync/src/engine/membership.rs` | `crates/tracker-sync/tests/membership.rs` (`step_1_…` to `step_6_…`, `another_share_code_than_the_senders_is_refused`, `accepting_an_unverified_sender_needs_the_explicit_choice`); `crates/tracker-cli/tests/share.rs` (`accepting_needs_the_senders_code_or_an_explicit_unverified_sender`) |
 | No invitation can cause a keyring error | [Invitation](docs/sync-encryption.md#invitation); [keyring types](docs/sync-encryption.md#keyring-record-types-for-sharing) | `crates/tracker-sync/src/engine/membership.rs`; records in `crates/tracker-crypto/src/sharing_records.rs` | `crates/tracker-sync/tests/membership.rs` (`step_6_refuses_the_keyring_stream_and_a_project_or_stream_already_held`, `a_second_invitation_for_a_joined_project_with_other_keys_is_refused_without_a_keyring_error`, `two_devices_of_a_person_accepting_at_once_write_one_record`) |
-| Every device decides alike who signed an op of a shared project and whether that account may write it | [Authorship](docs/sync-encryption.md#authorship) | `crates/tracker-sync/src/engine/authorship.rs`, with the signer search in `roster_signer` in `crates/tracker-sync/src/engine/roster.rs`; a device refuses to upload what others would reject: `may_upload` | `crates/tracker-sync/tests/authorship.rs` (a test for each rule, `honest_devices_given_the_same_hostile_stream_end_alike`, `one_device_key_under_two_accounts_is_decided_by_the_actor`, `the_owners_op_with_a_members_actor_applies_and_is_shown_as_uploaded_by_the_owner`, `a_member_device_refuses_to_upload_what_it_may_not_write`); `crates/tracker-app/tests/sharing.rs` |
+| Every device decides alike who signed an op of a shared project and whether that account may write it | [Authorship](docs/sync-encryption.md#authorship) | `crates/tracker-sync/src/engine/authorship.rs`, with the signer search in `roster_signer` in `crates/tracker-sync/src/engine/roster.rs`; a device refuses to upload what others would reject: `may_upload` | `crates/tracker-sync/tests/authorship.rs` (a test for each rule, `honest_devices_given_the_same_hostile_stream_end_alike`, `one_device_key_under_two_accounts_signs_for_neither`, `the_owners_op_with_a_members_actor_applies_and_is_shown_as_uploaded_by_the_owner`, `a_member_device_refuses_to_upload_what_it_may_not_write`); `crates/tracker-app/tests/sharing.rs` |
 | A member cannot read the owner's other projects | [Threat model additions](docs/sync-encryption.md#threat-model-additions) | An invitation carries one project's content keys and op-ID key: `crates/tracker-crypto/src/invitation.rs` | `crates/tracker-sync/tests/authorship.rs` (`a_member_cannot_read_another_project_of_the_owner`) |
 | A non-member cannot fetch a shared project, or tell that it exists | [Access](docs/sync-wire-protocol.md#access) | `crates/tracker-server/src/api.rs` | `crates/tracker-server/tests/shared_push.rs` (`to_a_non_member_a_shared_stream_looks_like_one_that_does_not_exist`); `rosters.rs` (`to_a_non_member_a_roster_looks_like_one_that_does_not_exist`); `sharing.rs` (`a_co_member_reads_and_registers_devices_and_a_stranger_cannot`) |
 | Nobody can upload to a shared stream an envelope that no member's device signed, or one outside the signer's epochs | [Shared project streams](docs/sync-wire-protocol.md#shared-project-streams) | `crates/tracker-server/src/api.rs` | `crates/tracker-server/tests/shared_push.rs` (`an_envelope_that_no_member_device_signed_is_refused`, `key_epochs_must_lie_in_the_signers_membership`) |
@@ -546,13 +593,14 @@ still apply.
 
 ```mermaid
 flowchart TD
-  start["An entry of a shared stream"] --> signers{"Roster accounts with a certified device<br/>of this ID whose key verifies the signature?"}
+  start["An entry of a shared stream"] --> signers{"Roster accounts with a device of this ID<br/>(on its device list, or certified if it has none)<br/>whose key verifies the signature?"}
   signers -- "none, after one roster refresh" --> fault["Not authentic:<br/>stop the stream, keep the cursor, report"]
   signers -- "one or more" --> top{"Key epoch at most<br/>the roster epoch, after a refresh?"}
   top -- no --> rej["Authentic, not applicable:<br/>store as rejected, advance the cursor, report"]
   top -- yes --> open["Decrypt and decode"]
-  open --> pick{"One signer? Or else the member<br/>whose person is the actor, else the owner?"}
-  pick -- "none selected" --> rej
+  open --> pick{"Exactly one of them qualifies?<br/>A device cut that lacks the envelope<br/>disqualifies its account"}
+  pick -- "a device cut not yet verified" --> stall
+  pick -- "none, or several" --> rej
   pick -- selected --> first{"Epoch in one of the signer's ranges?<br/>A closed epoch: listed by its verified cut?"}
   first -- "closed, no verified cut yet" --> stall["Wait for the cut:<br/>stall the stream, report a removal in progress"]
   first -- no --> rej
@@ -563,10 +611,12 @@ flowchart TD
   kind -- "yes, or a kind not known yet" --> apply["Store the signer and the exact envelope,<br/>then continue as for any op"]
 ```
 
-Each verdict depends only on the envelope, the confirmed keys and the roster,
-so every device reaches the same one. The relay checks only that some member's
-device signed the envelope within that account's epochs, and that a closed
-epoch's cut lists it; it cannot read the op, so the actor and kind rules are
+Each verdict depends only on the envelope, the confirmed keys, the roster with
+its manifests, and the records of the device lists that add devices, so every
+device reaches the same one. The relay checks only that some member's device
+signed the envelope within that account's epochs, that a closed epoch's cut
+lists it, and that a device cut for that device, if there is one, lists it; it
+cannot read the op, so the actor and kind rules are
 the clients' alone.
 
 #### Repairing a shared project
@@ -627,8 +677,11 @@ Stated in the specifications, collected here:
   version does not know that op kind, and that device applies it after
   upgrading. It changes how the person is shown and whether they can be
   assigned there; membership comes from the roster and is unaffected.
-- **No device removal.** A device of a member or owner cannot be removed; see
-  [Known limits](#known-limits).
+- **A removed device of a member signs in a project until its owner's device
+  syncs.** Until the owner's device writes the device cut, members' devices
+  accept what the removed device signs there, if the relay or a current
+  member passes it on. A removal does not change the project's key: see
+  [Removing a device](#removing-a-device).
 - **A member reads all history,** from epoch 1, including values later changed.
 - **A relay can show different members different rosters** built from the
   owner's own conflicting proposals, and can withhold the newest roster
@@ -636,12 +689,11 @@ Stated in the specifications, collected here:
   more than withholding: delay or denial, not disclosure.
 - **The owner can upload an op that names a member as its actor.** It is
   applied, and shown as uploaded by the owner on every device.
-- **Two people who certify one device key can make devices disagree.** If a
-  member certifies another member's device key as their own, and the key holder
-  signs an op whose actor is the first member, a device that has seen that
-  certificate applies it and a device from which the relay withheld the
-  certificate rejects it. It needs both people and the relay to act together,
-  and yields an op one of them could have written alone.
+- **A device key that two people list signs for neither.** If a member
+  certifies another person's device key as their own, with the relay's help,
+  every device finds that envelopes signed with that key have no signer, and
+  rejects them. It needs both people and the relay to act together, and lets
+  neither of them write anything with that key.
 - **A declined invitation can come back.** The owner's `sync repair` posts
   every invitation not yet accepted again, because the owner cannot read the
   invitee's mailbox. The device that declined it deletes it again; the
@@ -666,6 +718,100 @@ Stated in the specifications, collected here:
 - **One relay.** Both people must use the same relay, and a store with a
   shared project cannot move to another.
 
+### Removing a device
+
+The normative text is the "Removing a device" section of each specification
+([encryption](docs/sync-encryption.md#removing-a-device),
+[wire protocol](docs/sync-wire-protocol.md#removing-a-device)); the
+[device removal design](docs/2026-12-22-device-removal-design.md) explains the
+choices, and ADRs [0020](docs/adr/0020-account-signed-device-list-and-rekey.md)
+and [0021](docs/adr/0021-the-stream-owner-cuts-a-removed-device.md) record
+them. It has two stages. Stage 1, which is built, removes a device: it can no
+longer sync, and every device agrees on which of its changes count. Stage 2,
+which changes the keys so that a removed device cannot read what is written
+later, is specified and not built.
+
+In short: an account has a **device list** on the relay, public and
+hash-chained like a roster. The account key signs the entries that add a
+device and remove one, so removing needs the recovery phrase; a device signs
+the entry that retires itself. For an account with a list, the list, not a
+device certificate, says which devices sign, and the signer check of
+[Verifying on pull](#verifying-on-pull) takes the device's key from it. Before
+it removes a device, the removing device uploads a **device manifest**, the
+digests of every envelope the removed device signed in the streams the account
+owns, and the removal entry signs its hash. The account's devices then accept
+an envelope of the removed device only if the manifest lists it, and judge
+again what they applied earlier. In a shared project, a device of the
+project's owner appends a **device cut** to the roster, with its own manifest,
+for that project's envelopes. A retirement makes no cut. Device names are in
+the encrypted keyring, not on the list. An account that has no list yet keeps
+every earlier rule, until a device that holds the phrase creates one.
+
+| Threat | Stage 1, built |
+| --- | --- |
+| The removed device syncs | Prevented: the relay refuses it |
+| Its holder reads changes written after the removal, with the relay's help or a copy of its data | **Not prevented:** it holds the keys |
+| Its holder writes as the device in the account's own streams, with the relay's help | Rejected on every device of the account that has seen the removal |
+| The same, in a shared project | Accepted until the owner's device writes the device cut, then rejected on every device |
+| A stolen device removes or retires the person's other devices | Prevented: removing needs the account key, and a device retires only itself |
+| A stolen device retires itself to drop what it wrote | Prevented: a retirement makes no cut |
+| Someone has the recovery phrase | Not covered: start a new account |
+
+The specification's
+[threat model additions for device removal](docs/sync-encryption.md#threat-model-additions-for-device-removal)
+list every threat, for both stages.
+
+| Property | Specified | Enforced in | Tested in |
+| --- | --- | --- | --- |
+| Only the account key adds or removes a device, a device retires only itself, and the relay cannot add, alter or reorder list entries | [The device list](docs/sync-encryption.md#the-device-list); [device list checks](docs/sync-wire-protocol.md#device-list-checks) | One verifier for client and relay, `crates/tracker-proto/src/device_list_chain.rs`; the client's use in `crates/tracker-sync/src/engine/device_list.rs`; the relay's in `crates/tracker-server/src/api.rs` | `crates/tracker-proto/tests/device_list_chain.rs` (`each_record_is_signed_by_the_key_its_type_names`, `a_wrong_prev_is_refused`, `a_retirement_names_a_live_device`); `crates/tracker-sync/tests/device_list.rs` (`an_entry_that_does_not_verify_stops_sync_as_a_relay_fault`, `a_list_behind_the_verified_head_or_reported_missing_is_a_relay_fault`); `crates/tracker-sync/tests/device_removal.rs` (`a_stolen_device_cannot_remove_another_device_and_can_only_retire_itself`); `crates/tracker-server/tests/device_lists.rs` (`each_broken_rule_is_refused_and_nothing_is_stored`, `who_may_append_to_the_list`) |
+| The relay refuses a removed, retired or unlisted device, and a removal needs a manifest of every envelope the device signed | [What the relay refuses a device](docs/sync-wire-protocol.md#what-the-relay-refuses-a-device); [device list checks](docs/sync-wire-protocol.md#device-list-checks) | `crates/tracker-server/src/api.rs` and its storage | `crates/tracker-server/tests/device_lists.rs` (`every_other_route_serves_only_a_live_device`); `crates/tracker-server/tests/device_removal.rs` (`every_other_route_refuses_a_removed_device`, `a_removal_needs_a_device_manifest_that_lists_every_envelope_of_the_device`, `pushes_of_a_removed_devices_envelopes_into_each_kind_of_stream`) |
+| The account's devices accept a removed device's envelope only if its manifest lists it, including what they applied before they saw the removal | [What the account's own devices accept](docs/sync-encryption.md#what-the-accounts-own-devices-accept) | `crates/tracker-sync/src/engine/device_list.rs`; the store's rejection in `crates/tracker-store/src/envelope_digests.rs` | `crates/tracker-sync/tests/device_list.rs` (`a_removed_devices_envelope_counts_only_if_its_manifest_lists_it`, `a_removed_devices_envelope_waits_until_its_manifest_is_verified`, `an_op_applied_before_the_removal_and_missing_from_the_manifest_stops_counting`, `a_keyring_record_applied_before_the_removal_is_judged_again`, `a_device_manifest_that_does_not_match_its_removal_is_a_relay_fault`) |
+| In a shared project, every device agrees on a removed device's envelopes once the owner's device has written the device cut | [Device cuts in shared projects](docs/sync-encryption.md#device-cuts-in-shared-projects) | The rules for record `05` in `crates/tracker-proto/src/roster_chain.rs`; `crates/tracker-sync/src/engine/device_cuts.rs` and `authorship.rs` | `crates/tracker-proto/tests/roster_chain.rs` (`a_device_cut_for_an_account_never_listed_is_refused`, `a_device_cut_manifest_is_verified_against_its_cut`); `crates/tracker-sync/tests/device_cuts.rs` (`the_owner_writes_a_device_cut_for_a_members_removed_device`, `an_envelope_the_device_cut_lacks_is_rejected_whichever_is_learnt_first`, `a_member_learning_the_device_cut_before_the_removal_judges_alike`, `a_device_key_on_two_lists_signs_for_neither_and_is_judged_again`); `crates/tracker-server/tests/device_removal.rs` (`a_device_cut_in_the_owners_project_and_in_another_accounts`) |
+| A retirement drops nothing, and a retired device's changes stay accepted | [Retiring a device](docs/sync-encryption.md#retiring-a-device) | `crates/tracker-sync/src/engine/remove_device.rs` | `crates/tracker-sync/tests/device_list.rs` (`a_retired_device_stops_and_others_go_on_accepting_what_it_signed`); `crates/tracker-sync/tests/device_cuts.rs` (`a_retired_device_needs_no_device_cut_and_still_signs`) |
+| An interrupted removal or retirement is finished or started again, and nothing takes effect before the removal entry | [The removal command](docs/sync-encryption.md#the-removal-command) | `crates/tracker-sync/src/engine/remove_device.rs` | `crates/tracker-sync/tests/device_removal.rs` (`a_removal_stopped_before_its_manifest_is_put_waits_for_the_phrase`, `a_removal_stopped_before_its_entry_is_sent_is_finished_by_a_sync`, `a_removal_stopped_on_one_device_is_finished_on_another`, `a_retirement_stopped_before_its_entry_is_finished_by_the_next_sync`); `crates/tracker-cli/tests/sync_devices.rs` (`an_interrupted_removal_is_listed_and_the_next_sync_finishes_it`) |
+| A store upgraded from a version before device removal verifies every envelope it reads again to learn which envelope each change came in | [The device manifest](docs/sync-encryption.md#the-device-manifest) | `crates/tracker-sync/src/engine/envelope_digests.rs` | `crates/tracker-sync/tests/envelope_digests.rs` (`the_read_of_an_upgraded_store_records_nothing_from_a_forged_keyring_envelope`, `the_read_of_an_upgraded_store_records_nothing_from_a_forged_project_envelope`); `crates/tracker-sync/tests/device_list.rs` (`the_read_of_an_upgraded_store_records_nothing_from_a_forged_envelope`) |
+| The relay stores no device name and no plaintext of a removal | [Device names](docs/sync-encryption.md#device-names) | Names in the encrypted keyring: `crates/tracker-crypto/src/device_records.rs`, read in `crates/tracker-sync/src/keyring.rs` | `crates/tracker-server/tests/relay_blindness.rs` (the scenario includes a device list with a removal, its device manifest and a device cut, with an allowlist of every table's columns) |
+
+Device list entries and manifests are checked against known-answer vectors
+in `crates/tracker-proto/tests/device_frames.rs`. No container system test
+removes a device yet; the tests above run the client against an in-process
+relay.
+
+#### Known limits of device removal
+
+Stated in the specification, collected here:
+
+- **Stage 1 does not change keys.** A removed device keeps every key and
+  change it had. With the relay's help or a copy of the relay's data, whoever
+  holds it can read changes written after the removal, and open invitations
+  and key updates sent to the account later.
+- **Nothing protects against someone who has the recovery phrase.**
+- **A retired device that was not wiped** still holds the keys, and with the
+  relay's help still signs changes that other devices accept. Remove it as
+  well.
+- **In a shared project, a removed device still signs until the owner's
+  device writes the device cut,** if the relay or a current member passes its
+  envelopes on.
+- **The relay can hide a removal from one of the person's devices.** That
+  device keeps accepting the removed device until it sees the list, then
+  judges again.
+- **The relay can leave a device out when an account's list is first
+  created.** That device is then not on the list, and the other devices treat
+  what it signed as a relay fault until it joins again with the phrase.
+- **A relay restored from a backup that lacks the removal serves the removed
+  device again** until a device of the account repairs; devices go on
+  refusing what it signs.
+- **The one-time read of an upgraded store can be misled by the relay acting
+  with whoever holds a removed device's key.** A store upgraded from a version
+  before device removal reads its older streams once, in the account's own
+  projects that are not shared, to learn which envelope each change came in.
+  It verifies each signature, so the relay alone can make it record nothing
+  false. But the relay, together with the holder of the removed device's key,
+  can serve a copy of a change freshly signed with that key, whose digest the
+  manifest lacks, and the upgraded device then rejects the change.
+- **Every device of the account must be upgraded before a removal.** An older
+  client keeps accepting a removed device's envelopes if a relay serves them.
+
 ### How to review
 
 - Start with the two specifications, then `crates/tracker-crypto` (small, no
@@ -681,6 +827,13 @@ Stated in the specifications, collected here:
   rules in `roster_chain.rs`, `crates/tracker-crypto/src/key_update.rs`, then
   `crates/tracker-sync/src/engine/remove.rs` (the owner's steps) and
   `removal.rs` (what every device does).
+- For removing a device, read `crates/tracker-proto/src/device_list_chain.rs`
+  (the device list verifier that the client and the relay share), the device
+  cut rules in `roster_chain.rs`, then the modules of
+  `crates/tracker-sync/src/engine/`: `device_list.rs` (the list and what the
+  account's devices accept), `remove_device.rs` (removing and retiring),
+  `device_cuts.rs` (shared projects) and `envelope_digests.rs` (what a device
+  records to build a manifest).
 - `just ci` runs every test, the dependency rules and the WebAssembly build;
   `just system-test` runs the container scenarios.
 - The in-house [architecture review](docs/m2-architecture-review.md) lists what
