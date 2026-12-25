@@ -575,6 +575,7 @@ pub(crate) async fn info<S: Storage>(State(state): State<AppState<S>>) -> Json<I
         sharing: config.sharing,
         removal,
         max_cut_digests: removal.then_some(config.sharing_limits.max_cut_digests),
+        device_list: false,
     })
 }
 
@@ -1352,6 +1353,10 @@ impl RosterSigners for EnrolledSigner {
     }
 }
 
+/// Device removal is not built in the relay yet: until it checks a device
+/// cut's manifest, it refuses a `05` as a record type it does not know.
+const DEVICE_CUT_REFUSED: &str = "roster device cut, which this relay does not enforce yet";
+
 /// The answer to an entry that cannot follow the roster, with the reason for
 /// the log.
 fn invalid_roster_entry(error: InvalidRosterEntry) -> ApiError {
@@ -1393,9 +1398,19 @@ fn invalid_roster_entry(error: InvalidRosterEntry) -> ApiError {
         InvalidRosterEntry::CutMissing => "roster entry is not the cut that a closed epoch needs",
         InvalidRosterEntry::NotClosed => "roster cut names an epoch that no removal closed",
         InvalidRosterEntry::CutRepeated => "roster cut names an epoch that already has one",
+        InvalidRosterEntry::DeviceCutAccount | InvalidRosterEntry::DeviceCutRepeated => {
+            DEVICE_CUT_REFUSED
+        }
     };
     crate::logging::record_reason(reason);
-    if error.is_unknown_type() || matches!(error, InvalidRosterEntry::Version(_)) {
+    if error.is_unknown_type()
+        || matches!(
+            error,
+            InvalidRosterEntry::Version(_)
+                | InvalidRosterEntry::DeviceCutAccount
+                | InvalidRosterEntry::DeviceCutRepeated
+        )
+    {
         ApiError(StatusCode::BAD_REQUEST, ErrorCode::UnsupportedVersion, None)
     } else {
         invalid_request()
@@ -1500,6 +1515,10 @@ async fn append_roster_entry<S: Storage>(
     // manifest is checked by storage, in the append's transaction, so that
     // no push or manifest put falls between the check and the cut.
     let change = verdict.map_err(|error| refuse(invalid_roster_entry(error)))?;
+    if matches!(change, RosterChange::DeviceCut(_)) {
+        crate::logging::record_reason(DEVICE_CUT_REFUSED);
+        return Err(refuse(unsupported_version()));
+    }
     let head_changed = if matches!(change, RosterChange::Cut(_)) {
         "roster head changed, or the cut's manifest is missing, differs from the cut, \
          or lacks an envelope of its epoch"

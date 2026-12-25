@@ -200,6 +200,10 @@ pub struct Info {
         deserialize_with = "present"
     )]
     pub max_cut_digests: Option<u64>,
+    /// Whether the relay keeps device lists, so that a device can be removed.
+    /// Absent means `false`, so it is written only when `true`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub device_list: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -377,4 +381,8 @@ pub enum ErrorCode {
     TooLarge,
     RateLimited,
     Unavailable,
+    /// The account's device list removed or retired the bearer's device.
+    DeviceRemoved,
+    /// The account has a device list that does not hold the bearer's device.
+    DeviceNotListed,
 }

@@ -11,7 +11,7 @@ use thiserror::Error;
 use crate::{
     AccountKey, DeviceId, DeviceKey, EnvelopeDigest, InvalidManifest, InvalidRosterRecord,
     ManifestHash, PersonId, RosterEntry, RosterHash, RosterRecord, RosterSignature, Sequence,
-    StreamId, SyncAccountId, VERSION, cut::check_order, manifest_hash,
+    StreamId, SyncAccountId, VERSION, cut::check_order, device_cut_manifest_hash, manifest_hash,
 };
 
 /// Why an entry cannot follow a roster. Each rule has its own error.
@@ -53,6 +53,10 @@ pub enum InvalidRosterEntry {
     NotClosed,
     #[error("the cut names an epoch that already has one")]
     CutRepeated,
+    #[error("the device cut names an account that the roster has never listed")]
+    DeviceCutAccount,
+    #[error("the device cut names an account and device that already have one")]
+    DeviceCutRepeated,
 }
 
 impl InvalidRosterEntry {
@@ -115,6 +119,18 @@ pub struct RosterCut {
     pub index: Sequence,
 }
 
+/// The device cut of one removed device, from a type `05` entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RosterDeviceCut {
+    pub account_id: SyncAccountId,
+    pub device_id: DeviceId,
+    /// The number of digests in its manifest.
+    pub count: u64,
+    pub manifest_hash: ManifestHash,
+    /// The entry that made the cut.
+    pub index: Sequence,
+}
+
 /// What one verified entry changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RosterChange {
@@ -124,6 +140,8 @@ pub enum RosterChange {
     Removed(RosterRemoval),
     /// Type `04`.
     Cut(RosterCut),
+    /// Type `05`.
+    DeviceCut(RosterDeviceCut),
 }
 
 impl RosterChange {
@@ -133,6 +151,7 @@ impl RosterChange {
             Self::Added(account) => account.index,
             Self::Removed(removal) => removal.index,
             Self::Cut(cut) => cut.index,
+            Self::DeviceCut(cut) => cut.index,
         }
     }
 }
@@ -165,6 +184,8 @@ pub struct RosterChain {
     removals: Vec<RosterRemoval>,
     /// In index order.
     cuts: Vec<RosterCut>,
+    /// In index order.
+    device_cuts: Vec<RosterDeviceCut>,
 }
 
 impl RosterChain {
@@ -178,6 +199,7 @@ impl RosterChain {
             accounts: Vec::new(),
             removals: Vec::new(),
             cuts: Vec::new(),
+            device_cuts: Vec::new(),
         }
     }
 
@@ -306,6 +328,22 @@ impl RosterChain {
         self.cuts.iter().find(|cut| cut.epoch == epoch)
     }
 
+    /// The device cuts, in index order.
+    pub fn device_cuts(&self) -> &[RosterDeviceCut] {
+        &self.device_cuts
+    }
+
+    /// The device cut of `account`'s device `device`, if the roster holds one.
+    pub fn device_cut(
+        &self,
+        account: &SyncAccountId,
+        device: DeviceId,
+    ) -> Option<&RosterDeviceCut> {
+        self.device_cuts
+            .iter()
+            .find(|cut| cut.account_id == *account && cut.device_id == device)
+    }
+
     /// The closed epoch that has no cut yet, if any: while there is one, the
     /// only entry that can follow is its cut.
     pub fn uncut_epoch(&self) -> Option<u32> {
@@ -370,6 +408,29 @@ impl RosterChain {
         }
         check_order(digests)?;
         if manifest_hash(self.owner, self.stream, epoch, digests) != cut.manifest_hash {
+            return Err(InvalidManifest::Hash);
+        }
+        Ok(())
+    }
+
+    /// Checks a fetched device cut manifest against the roster's device cut
+    /// of `account`'s device `device`: its length, order, absence of repeats
+    /// and hash.
+    pub fn verify_device_cut_manifest(
+        &self,
+        account: &SyncAccountId,
+        device: DeviceId,
+        digests: &[EnvelopeDigest],
+    ) -> Result<(), InvalidManifest> {
+        let cut = self
+            .device_cut(account, device)
+            .ok_or(InvalidManifest::NoDeviceCut)?;
+        if digests.len() as u64 != cut.count {
+            return Err(InvalidManifest::Count);
+        }
+        check_order(digests)?;
+        let hash = device_cut_manifest_hash(self.owner, self.stream, *account, device, digests);
+        if hash != cut.manifest_hash {
             return Err(InvalidManifest::Hash);
         }
         Ok(())
@@ -517,6 +578,29 @@ impl RosterChain {
                     index,
                 }))
             }
+            RosterRecord::DeviceCut {
+                account_id,
+                device_id,
+                count,
+                manifest_hash,
+            } => {
+                // The owner is in `accounts`, from entry 1. A removed member
+                // stays listed: its device's envelopes of earlier epochs stay
+                // in the stream.
+                if self.account(&account_id).is_none() {
+                    return Err(InvalidRosterEntry::DeviceCutAccount);
+                }
+                if self.device_cut(&account_id, device_id).is_some() {
+                    return Err(InvalidRosterEntry::DeviceCutRepeated);
+                }
+                Ok(RosterChange::DeviceCut(RosterDeviceCut {
+                    account_id,
+                    device_id,
+                    count,
+                    manifest_hash,
+                    index,
+                }))
+            }
         }
     }
 
@@ -541,6 +625,7 @@ impl RosterChain {
             RosterChange::Added(account) => self.accounts.push(account),
             RosterChange::Removed(removal) => self.removals.push(removal),
             RosterChange::Cut(cut) => self.cuts.push(cut),
+            RosterChange::DeviceCut(cut) => self.device_cuts.push(cut),
         }
     }
 }

@@ -35,7 +35,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 let decoded = self.decode_verified(project, route, envelope, &header)?;
                 return Ok((decoded, Some(self.own_signer(envelope))));
             }
-            Signers::Roster { accounts, chain } => (accounts, chain),
+            Signers::Roster { accounts, chain } => (accounts, *chain),
         };
         let sole = match accounts.as_slice() {
             [account] => Some(signer(account, envelope)),

@@ -106,12 +106,21 @@ pub enum RosterRecord {
         count: u64,
         manifest_hash: ManifestHash,
     },
+    /// Type `05`: the device cut, which lists the envelopes that one removed
+    /// device of `account_id` signed in the project.
+    DeviceCut {
+        account_id: SyncAccountId,
+        device_id: DeviceId,
+        count: u64,
+        manifest_hash: ManifestHash,
+    },
 }
 
 const OWNER: u8 = 1;
 const MEMBER: u8 = 2;
 const REMOVE: u8 = 3;
 const CUT: u8 = 4;
+const DEVICE_CUT: u8 = 5;
 
 impl RosterRecord {
     pub fn encode(&self) -> RosterRecordBytes {
@@ -160,8 +169,21 @@ impl RosterRecord {
                 manifest_hash.as_bytes(),
             ]
             .concat(),
+            Self::DeviceCut {
+                account_id,
+                device_id,
+                count,
+                manifest_hash,
+            } => [
+                &[DEVICE_CUT][..],
+                account_id.as_bytes(),
+                device_id.as_bytes(),
+                &count.to_be_bytes(),
+                manifest_hash.as_bytes(),
+            ]
+            .concat(),
         };
-        // A known record has 37 to 85 bytes, within the bounds.
+        // A known record has 37 to 89 bytes, within the bounds.
         RosterRecordBytes(bytes)
     }
 
@@ -207,6 +229,19 @@ impl RosterRecord {
                     split_body::<4, 8, 32>(body).ok_or(InvalidRosterRecord::Length)?;
                 Ok(Self::Cut {
                     epoch: u32::from_be_bytes(epoch),
+                    count: u64::from_be_bytes(count),
+                    manifest_hash: ManifestHash::from_bytes(manifest_hash),
+                })
+            }
+            DEVICE_CUT => {
+                let (&account_id, body) = body
+                    .split_first_chunk::<32>()
+                    .ok_or(InvalidRosterRecord::Length)?;
+                let (device_id, count, manifest_hash) =
+                    split_body::<16, 8, 32>(body).ok_or(InvalidRosterRecord::Length)?;
+                Ok(Self::DeviceCut {
+                    account_id: SyncAccountId::from_bytes(account_id),
+                    device_id: DeviceId::from_bytes(device_id),
                     count: u64::from_be_bytes(count),
                     manifest_hash: ManifestHash::from_bytes(manifest_hash),
                 })
@@ -259,8 +294,8 @@ impl RosterEntry {
 
     /// Decodes the record and checks the conditions that this entry alone
     /// decides: its length for its type, that the owner record is exactly at
-    /// index 1, that each account key hashes to its account, and that the epoch
-    /// is at least 1. The conditions that need the earlier entries (the next
+    /// index 1, that each account key hashes to its account, and that the epoch,
+    /// for a record that has one, is at least 1. The conditions that need the earlier entries (the next
     /// index, `prev`, the membership and epoch rules) and the signature are
     /// the caller's; see [`RosterChain`](crate::RosterChain).
     pub fn record(&self) -> Result<RosterRecord, InvalidRosterRecord> {
@@ -269,15 +304,16 @@ impl RosterEntry {
         let (keyed, epoch) = match &record {
             RosterRecord::Owner {
                 account_key, epoch, ..
-            } => (Some((self.owner, account_key)), epoch),
+            } => (Some((self.owner, account_key)), Some(epoch)),
             RosterRecord::Member {
                 account_id,
                 account_key,
                 epoch,
                 ..
-            } => (Some((*account_id, account_key)), epoch),
-            RosterRecord::Remove { new_epoch, .. } => (None, new_epoch),
-            RosterRecord::Cut { epoch, .. } => (None, epoch),
+            } => (Some((*account_id, account_key)), Some(epoch)),
+            RosterRecord::Remove { new_epoch, .. } => (None, Some(new_epoch)),
+            RosterRecord::Cut { epoch, .. } => (None, Some(epoch)),
+            RosterRecord::DeviceCut { .. } => (None, None),
         };
         if at_first != matches!(record, RosterRecord::Owner { .. }) {
             return Err(InvalidRosterRecord::Position);
@@ -285,7 +321,7 @@ impl RosterEntry {
         if keyed.is_some_and(|(account, account_key)| account_key.sync_account_id() != account) {
             return Err(InvalidRosterRecord::AccountKey);
         }
-        if *epoch == 0 {
+        if epoch == Some(&0) {
             return Err(InvalidRosterRecord::Epoch);
         }
         Ok(record)

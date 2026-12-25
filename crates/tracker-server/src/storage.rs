@@ -757,6 +757,10 @@ pub(crate) fn roster_change(
             manifest_hash,
             index,
         }),
+        // The relay refuses a device cut until it enforces device removal.
+        RosterRecord::DeviceCut { .. } => {
+            return Err(backend("a stored roster entry is a device cut"));
+        }
     })
 }
 
@@ -766,7 +770,7 @@ pub(crate) fn roster_epoch(change: &RosterChange) -> u32 {
     match change {
         RosterChange::Added(added) => added.epoch,
         RosterChange::Removed(removal) => removal.new_epoch,
-        RosterChange::Cut(_) => 0,
+        RosterChange::Cut(_) | RosterChange::DeviceCut(_) => 0,
     }
 }
 

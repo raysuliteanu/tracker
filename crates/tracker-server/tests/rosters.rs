@@ -13,7 +13,8 @@ use support::client::{
     share,
 };
 use tracker_proto::{
-    RosterEntry, RosterHash, RosterRecordBytes, Sequence, StreamId, SyncAccountId,
+    DeviceId, ManifestHash, RosterEntry, RosterHash, RosterRecord, RosterRecordBytes, Sequence,
+    StreamId, SyncAccountId,
 };
 use tracker_server::{Config, Quota, SharingLimits};
 
@@ -424,9 +425,22 @@ async fn each_broken_rule_is_refused_and_nothing_is_stored() {
     owner.sign_roster(&mut short);
     cases.push(("a record of the wrong length", short, INVALID));
     let mut unknown = valid.clone();
-    unknown.record = RosterRecordBytes::try_from(vec![5, 1, 2, 3]).expect("record");
+    unknown.record = RosterRecordBytes::try_from(vec![6, 1, 2, 3]).expect("record");
     owner.sign_roster(&mut unknown);
     cases.push(("an unknown record type", unknown, UNSUPPORTED));
+    // The relay does not enforce device cuts yet, so it refuses one as it
+    // refused the type before it was specified.
+    let device_cut = RosterRecord::DeviceCut {
+        account_id: owner.account_id(),
+        device_id: DeviceId::from_bytes([7; 16]),
+        count: 0,
+        manifest_hash: ManifestHash::from_bytes([0; 32]),
+    };
+    cases.push((
+        "a device cut",
+        next(&owner, &entries, &device_cut),
+        UNSUPPORTED,
+    ));
     let mut other_version = valid.clone();
     other_version.v = 2;
     cases.push(("another version", other_version, UNSUPPORTED));

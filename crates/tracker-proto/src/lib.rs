@@ -7,6 +7,8 @@
 mod bundle;
 mod bytes;
 mod cut;
+mod device_list;
+mod device_list_chain;
 mod frame;
 mod invitation;
 mod json;
@@ -21,12 +23,24 @@ mod share_code;
 pub use bundle::{BundleKey, BundleKeys, InvalidAlg, InvalidKeyBundle, KemAlg, KeyBundle};
 pub use bytes::{
     AccountKey, BundleSignature, Certificate, Challenge, Ciphertext, DeviceId, DeviceKey,
-    EnvelopeDigest, EnvelopeSignature, InvalidBytes, InvitationId, InvitationSignature, InviteCode,
-    KemCiphertext, KemKeyHash, KemPublicKey, KeyUpdateId, KeyUpdateSignature, ManifestHash,
-    PersonId, Proof, RosterHash, RosterRecordBytes, RosterSignature, SessionToken, StreamId,
-    SyncAccountId, WireOpId,
+    DeviceListHash, DeviceListRecordBytes, DeviceListSignature, EnvelopeDigest, EnvelopeSignature,
+    InvalidBytes, InvitationId, InvitationSignature, InviteCode, KemCiphertext, KemKeyHash,
+    KemPublicKey, KeyCheck, KeyUpdateId, KeyUpdateSignature, ManifestHash, PersonId, Proof,
+    RosterHash, RosterRecordBytes, RosterSignature, SessionToken, StreamId, SyncAccountId,
+    WireOpId,
 };
-pub use cut::{CutManifest, CutPage, InvalidManifest, manifest_hash};
+pub use cut::{
+    CutManifest, CutPage, DeviceCutManifest, DeviceManifest, DigestPage, InvalidManifest,
+    device_cut_manifest_hash, device_manifest_hash, manifest_hash,
+};
+pub use device_list::{
+    DeviceListEntry, DeviceListPull, DeviceListPush, DeviceListRecord, DeviceListSigner,
+    InvalidDeviceListRecord,
+};
+pub use device_list_chain::{
+    DeviceListChain, DeviceListChange, DeviceListKey, DeviceListSigners, DeviceRemoval,
+    DeviceState, InvalidDeviceListEntry, ListedDevice,
+};
 pub use frame::{AuthProof, EnvelopeHeader, UnsupportedVersion, device_certificate_frame};
 pub use invitation::{Invitation, InvitationHeader, Mailbox};
 pub use json::{JsonError, from_json};
@@ -40,7 +54,7 @@ pub use origin::{InvalidOrigin, Origin};
 pub use roster::{InvalidRosterRecord, RosterEntry, RosterPull, RosterPush, RosterRecord};
 pub use roster_chain::{
     InvalidRosterEntry, MembershipRange, RosterAccount, RosterChain, RosterChange, RosterCut,
-    RosterRemoval, RosterSigners,
+    RosterDeviceCut, RosterRemoval, RosterSigners,
 };
 pub use sequence::{InvalidSequence, Sequence};
 pub use share_code::{InvalidShareCode, ShareCode};

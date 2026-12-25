@@ -6,7 +6,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tracker_proto::{
     Account, BundleKey, ChallengeRequest, ChallengeResponse, Ciphertext, CreateAccount,
-    CutManifest, CutPage, Device, DeviceList, DeviceRecord, Entry, Envelope, Error, ErrorCode,
+    CutManifest, CutPage, Device, DeviceCutManifest, DeviceList, DeviceListEntry, DeviceListPull,
+    DeviceListPush, DeviceManifest, DeviceRecord, DigestPage, Entry, Envelope, Error, ErrorCode,
     Info, Invitation, JoinDevice, KeyBundle, KeyUpdate, KeyUpdates, Mailbox, Proof, Pull, Push,
     PushResult, RosterEntry, RosterPull, RosterPush, Sequence, Session, SessionRequest,
     SessionToken, Stream, StreamId, StreamList, from_json,
@@ -120,6 +121,8 @@ fn error_codes_round_trip() {
         "too_large",
         "rate_limited",
         "unavailable",
+        "device_removed",
+        "device_not_listed",
     ] {
         assert_object::<Error>(&json!({ "code": code }));
     }
@@ -573,4 +576,114 @@ fn cut_manifests_have_their_form() {
     assert!(decode::<CutManifest>(&with("digests", json!([digest(2), digest(1)]))).is_err());
     assert!(decode::<CutManifest>(&with("digests", json!([digest(1), digest(1)]))).is_err());
     assert!(decode::<CutManifest>(&with("digests", json!([B16]))).is_err());
+}
+
+#[test]
+fn info_without_device_list_means_no_device_list() {
+    let info = json!({
+        "versions": [1], "invite_required": false, "max_ciphertext_bytes": 65536,
+        "max_batch_envelopes": 256, "max_batch_bytes": 1048576, "sharing": true,
+        "removal": true, "max_cut_digests": 100000,
+    });
+    let decoded: Info = decode(&info).expect("info");
+    assert!(!decoded.device_list);
+    assert_eq!(serde_json::to_value(&decoded).expect("encode"), info);
+    let explicit: Info = decode(&with_field(&info, "device_list", json!(false))).expect("info");
+    assert_eq!(explicit, decoded);
+
+    let device_list = with_field(&info, "device_list", json!(true));
+    let decoded: Info = decode(&device_list).expect("info");
+    assert!(decoded.device_list);
+    assert_eq!(serde_json::to_value(&decoded).expect("encode"), device_list);
+
+    assert!(decode::<Info>(&with_field(&info, "device_list", Value::Null)).is_err());
+    assert!(decode::<Info>(&with_field(&info, "device_list", json!(1))).is_err());
+}
+
+fn device_list_entry() -> Value {
+    json!({
+        "v": 1, "account": B32, "index": "1", "prev": zeros(32), "record": zeros(57),
+        "sig": B64,
+    })
+}
+
+fn device_manifest() -> Value {
+    json!({"v": 1, "account": B32, "device": B16, "digests": [digest(1), digest(2)]})
+}
+
+fn device_cut_manifest() -> Value {
+    json!({
+        "v": 1, "owner": B32, "stream": B32, "account": B32, "device": B16,
+        "digests": [digest(1), digest(2)],
+    })
+}
+
+fn digest_page() -> Value {
+    json!({"count": 2, "digests": [digest(1)], "next_after": 1})
+}
+
+#[test]
+fn device_removal_objects_round_trip() {
+    let entry = device_list_entry();
+    assert_object::<DeviceListEntry>(&entry);
+    assert_object::<DeviceListPush>(&json!({"entry": entry, "if_head": "0"}));
+    assert_object::<DeviceListPull>(&json!({"head": "1", "entries": [entry]}));
+    assert_object::<DeviceListPull>(&json!({"head": "0", "entries": []}));
+    assert_object::<DeviceManifest>(&device_manifest());
+    assert_object::<DeviceManifest>(&with_field(&device_manifest(), "digests", json!([])));
+    assert_object::<DeviceCutManifest>(&device_cut_manifest());
+    assert_object::<DeviceCutManifest>(&with_field(&device_cut_manifest(), "digests", json!([])));
+    assert_object::<DigestPage>(&digest_page());
+    assert_object::<DigestPage>(&with_field(&digest_page(), "next_after", Value::Null));
+}
+
+#[test]
+fn device_removal_requests_reject_and_responses_ignore_unknown_fields() {
+    let extra = |value: &Value| with_field(value, "extra", json!(1));
+    let entry = device_list_entry();
+    assert!(decode::<DeviceListEntry>(&extra(&entry)).is_err());
+    assert!(decode::<DeviceListPush>(&extra(&json!({"entry": entry, "if_head": "0"}))).is_err());
+    assert!(decode::<DeviceListPush>(&json!({"entry": extra(&entry), "if_head": "0"})).is_err());
+    assert!(decode::<DeviceManifest>(&extra(&device_manifest())).is_err());
+    assert!(decode::<DeviceCutManifest>(&extra(&device_cut_manifest())).is_err());
+    // The entries of a pull still reject unknown fields, as both sides do.
+    assert!(decode::<DeviceListPull>(&json!({"head": "1", "entries": [extra(&entry)]})).is_err());
+
+    assert!(decode::<DeviceListPull>(&json!({"head": "0", "entries": [], "new": 1})).is_ok());
+    assert!(decode::<DigestPage>(&extra(&digest_page())).is_ok());
+}
+
+#[test]
+fn device_list_entries_have_their_form() {
+    let entry = device_list_entry();
+    let with = |name: &str, value: Value| with_field(&entry, name, value);
+    assert!(decode::<DeviceListEntry>(&with("index", json!("0"))).is_err());
+    assert!(decode::<DeviceListEntry>(&with("index", json!(1))).is_err());
+    assert!(decode::<DeviceListEntry>(&with("record", json!(""))).is_err());
+    assert!(decode::<DeviceListEntry>(&with("record", json!(zeros(256)))).is_ok());
+    assert!(decode::<DeviceListEntry>(&with("record", json!(zeros(257)))).is_err());
+    assert!(decode::<DeviceListEntry>(&with("prev", json!(B16))).is_err());
+    assert!(decode::<DeviceListEntry>(&with("account", json!(B16))).is_err());
+    assert!(decode::<DeviceListEntry>(&with("sig", json!(B32))).is_err());
+    // An unknown record type decodes, so that each side can report it as the
+    // specification says.
+    let unknown = json!(base64_of(&[5, 1, 2, 3]));
+    assert!(decode::<DeviceListEntry>(&with("record", unknown)).is_ok());
+}
+
+#[test]
+fn device_manifests_have_their_form() {
+    let manifest = device_manifest();
+    let with = |name: &str, value: Value| with_field(&manifest, name, value);
+    assert!(decode::<DeviceManifest>(&with("digests", json!([digest(2), digest(1)]))).is_err());
+    assert!(decode::<DeviceManifest>(&with("digests", json!([digest(1), digest(1)]))).is_err());
+    assert!(decode::<DeviceManifest>(&with("digests", json!([B16]))).is_err());
+    assert!(decode::<DeviceManifest>(&with("device", json!(B32))).is_err());
+
+    let manifest = device_cut_manifest();
+    let with = |name: &str, value: Value| with_field(&manifest, name, value);
+    assert!(decode::<DeviceCutManifest>(&with("digests", json!([digest(2), digest(1)]))).is_err());
+    assert!(decode::<DeviceCutManifest>(&with("digests", json!([digest(1), digest(1)]))).is_err());
+    assert!(decode::<DeviceCutManifest>(&with("digests", json!([B16]))).is_err());
+    assert!(decode::<DeviceCutManifest>(&with("device", json!(B32))).is_err());
 }

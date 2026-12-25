@@ -140,8 +140,20 @@ public_bytes! {
     KemKeyHash: 32;
     /// The digest of one envelope, as a cut manifest lists it.
     EnvelopeDigest: 32;
-    /// The hash of a cut manifest, which a roster cut record signs.
+    /// The hash of a manifest of envelope digests: of a cut manifest, which a
+    /// roster cut record signs, of a device manifest, which a device list
+    /// removal record signs, or of a device cut manifest, which a roster
+    /// device cut record signs.
     ManifestHash: 32;
+    /// The SHA-256 of a device list entry frame and its signature: the next
+    /// entry's `prev`.
+    DeviceListHash: 32;
+    /// The signature of a device list entry frame, by the account key or by
+    /// the device that the record names.
+    DeviceListSignature: 64;
+    /// A keyring generation's `key_check`, which a device list generation
+    /// record carries.
+    KeyCheck: 32;
 }
 
 credential_bytes! {
@@ -250,6 +262,8 @@ bounded_bytes! {
     /// A roster entry's `record`: a type byte and a body, kept undecoded so
     /// that an unknown type can be reported as the specification says.
     RosterRecordBytes: 1..=256;
+    /// A device list entry's `record`, kept undecoded for the same reason.
+    DeviceListRecordBytes: 1..=256;
 }
 
 impl AccountKey {

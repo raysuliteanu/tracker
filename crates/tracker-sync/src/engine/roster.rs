@@ -73,7 +73,7 @@ pub(super) enum Signers {
     /// verifies it, at least one, in roster order, and the roster read.
     Roster {
         accounts: Vec<RosterAccount>,
-        chain: RosterChain,
+        chain: Box<RosterChain>,
     },
 }
 
@@ -259,7 +259,10 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 }
             }
             if !accounts.is_empty() {
-                return Ok(Signers::Roster { accounts, chain });
+                return Ok(Signers::Roster {
+                    accounts,
+                    chain: Box::new(chain),
+                });
             }
         }
         Err(SyncError::RelayFault(
@@ -509,6 +512,14 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                         fault = Some(RosterFault::OwnerKey);
                         break;
                     }
+                    // Device cuts are not applied yet: stop as at a record
+                    // type that this version does not know.
+                    Ok(RosterChange::DeviceCut(_)) => {
+                        fault = Some(RosterFault::UpgradeNeeded {
+                            index: entry.index.get(),
+                        });
+                        break;
+                    }
                     Ok(change) => records.push((entry, change)),
                     Err(error) => {
                         fault = Some(if error.is_unknown_type() {
@@ -638,6 +649,12 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                     count: cut.count,
                     manifest_hash: *cut.manifest_hash.as_bytes(),
                 },
+                // Never collected: `pull_roster_entries` stops before one.
+                RosterChange::DeviceCut(cut) => {
+                    return Err(RosterError::Fault(RosterFault::UpgradeNeeded {
+                        index: cut.index.get(),
+                    }));
+                }
             };
             records.push(RosterEntryRecord {
                 index: change.index().get(),

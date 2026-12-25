@@ -348,7 +348,8 @@ fn removal_records_are_never_at_index_1_and_name_an_epoch() {
 
 #[test]
 fn an_unknown_roster_record_type_is_reported_as_such() {
-    for record_type in [0, 5, 0xff] {
+    // 06 is the raise of a key change, which this version does not know.
+    for record_type in [0, 6, 0xff] {
         assert_eq!(
             entry(2, vec![record_type, 1, 2, 3]).record(),
             Err(InvalidRosterRecord::UnknownType(record_type))

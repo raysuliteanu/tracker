@@ -8,7 +8,7 @@ use tracker_proto::{
     AccountKey, DeviceId, DeviceKey, EnvelopeDigest, InvalidManifest, InvalidRosterEntry,
     InvalidRosterRecord, MembershipRange, PersonId, RosterAccount, RosterChain, RosterChange,
     RosterEntry, RosterHash, RosterRecord, RosterRecordBytes, RosterRemoval, RosterSignature,
-    RosterSigners, Sequence, StreamId, SyncAccountId, manifest_hash,
+    RosterSigners, Sequence, StreamId, SyncAccountId, device_cut_manifest_hash, manifest_hash,
 };
 
 /// A stand-in signature: `SHA256(key || message)` twice over. Only the
@@ -452,10 +452,12 @@ fn a_member_is_added_at_the_roster_epoch() {
 #[test]
 fn an_unknown_record_type_is_reported_as_such_when_the_owner_signed_it() {
     let chain = two_entries();
+    // Type 06 raises the epoch for a key change, which this version does not
+    // implement: a reader stops at it and reports that an upgrade is needed.
     let unknown = entry(
         3,
         chain.head_hash(),
-        RosterRecordBytes::try_from(vec![5, 0, 0]).expect("record"),
+        RosterRecordBytes::try_from(vec![6, 0, 0]).expect("record"),
         OWNER_DEVICE,
         OWNER_DEVICE_KEY,
     );
@@ -464,7 +466,7 @@ fn an_unknown_record_type_is_reported_as_such_when_the_owner_signed_it() {
         .expect_err("unknown type");
     assert_eq!(
         error,
-        InvalidRosterEntry::Record(InvalidRosterRecord::UnknownType(5))
+        InvalidRosterEntry::Record(InvalidRosterRecord::UnknownType(6))
     );
     assert!(error.is_unknown_type());
     assert!(!InvalidRosterEntry::Signature.is_unknown_type());
@@ -833,5 +835,218 @@ fn a_roster_with_removals_resumes_where_it_was() {
     assert_eq!(
         RosterChain::resume_changes(owner(), stream(), chain.head(), chain.head_hash(), swapped),
         None
+    );
+}
+
+fn device_cut_record(
+    account: SyncAccountId,
+    device: DeviceId,
+    digests: &[EnvelopeDigest],
+) -> RosterRecord {
+    RosterRecord::DeviceCut {
+        account_id: account,
+        device_id: device,
+        count: digests.len() as u64,
+        manifest_hash: device_cut_manifest_hash(owner(), stream(), account, device, digests),
+    }
+}
+
+const REMOVED_DEVICE: DeviceId = DeviceId::from_bytes([7; 16]);
+
+#[test]
+fn a_device_cut_names_the_owner_or_a_listed_account_and_keeps_the_epoch() {
+    let chain = two_entries();
+    for account in [owner(), member_key(1).sync_account_id()] {
+        let record = device_cut_record(account, REMOVED_DEVICE, &[]);
+        let after = appended(chain.clone(), &record);
+        assert_eq!(after.epoch(), chain.epoch());
+        let cut = after
+            .device_cut(&account, REMOVED_DEVICE)
+            .expect("the device cut");
+        assert_eq!(
+            (cut.account_id, cut.device_id, cut.count, cut.index.get()),
+            (account, REMOVED_DEVICE, 0, 3)
+        );
+        assert_eq!(after.device_cuts(), &[*cut]);
+        assert_eq!(after.device_cut(&account, OWNER_DEVICE), None);
+    }
+    // A removed member is still listed: its device signed in earlier epochs.
+    let removed = appended(
+        removed_and_cut(),
+        &device_cut_record(member_key(1).sync_account_id(), REMOVED_DEVICE, &[]),
+    );
+    assert_eq!(removed.device_cuts().len(), 1);
+}
+
+#[test]
+fn a_device_cut_for_an_account_never_listed_is_refused() {
+    let chain = two_entries();
+    let entry = next(
+        &chain,
+        &device_cut_record(member_key(2).sync_account_id(), REMOVED_DEVICE, &[]),
+    );
+    assert_eq!(
+        chain.verify_next(&entry, &signers()),
+        Err(InvalidRosterEntry::DeviceCutAccount)
+    );
+}
+
+#[test]
+fn a_device_cut_is_made_once_for_each_account_and_device() {
+    let member = member_key(1).sync_account_id();
+    let chain = appended(
+        two_entries(),
+        &device_cut_record(member, REMOVED_DEVICE, &[]),
+    );
+    let twice = next(
+        &chain,
+        &device_cut_record(
+            member,
+            REMOVED_DEVICE,
+            &[EnvelopeDigest::from_bytes([1; 32])],
+        ),
+    );
+    assert_eq!(
+        chain.verify_next(&twice, &signers()),
+        Err(InvalidRosterEntry::DeviceCutRepeated)
+    );
+    // The same device ID under another account, and another device of the
+    // same account, are other cuts.
+    for (account, device) in [
+        (owner(), REMOVED_DEVICE),
+        (member, DeviceId::from_bytes([8; 16])),
+    ] {
+        let entry = next(&chain, &device_cut_record(account, device, &[]));
+        assert!(chain.verify_next(&entry, &signers()).is_ok());
+    }
+}
+
+#[test]
+fn a_device_cut_is_refused_while_a_closed_epoch_has_no_cut() {
+    let chain = removed();
+    let entry = next(&chain, &device_cut_record(owner(), REMOVED_DEVICE, &[]));
+    assert_eq!(
+        chain.verify_next(&entry, &signers()),
+        Err(InvalidRosterEntry::CutMissing)
+    );
+}
+
+#[test]
+fn a_device_cut_is_checked_for_its_signature_first() {
+    let chain = two_entries();
+    let mut entry = next(
+        &chain,
+        &device_cut_record(member_key(2).sync_account_id(), REMOVED_DEVICE, &[]),
+    );
+    entry.sig = RosterSignature::from_bytes([1; 64]);
+    assert_eq!(
+        chain.verify_next(&entry, &signers()),
+        Err(InvalidRosterEntry::Signature)
+    );
+}
+
+#[test]
+fn a_device_cut_record_has_its_length() {
+    let chain = two_entries();
+    let record = device_cut_record(owner(), REMOVED_DEVICE, &[]).encode();
+    assert_eq!(record.as_bytes().len(), 89);
+    let mut short = record.as_bytes().to_vec();
+    short.pop();
+    let mut long = record.as_bytes().to_vec();
+    long.push(0);
+    for bytes in [short, long, vec![5]] {
+        let entry = entry(
+            3,
+            chain.head_hash(),
+            RosterRecordBytes::try_from(bytes).expect("record"),
+            OWNER_DEVICE,
+            OWNER_DEVICE_KEY,
+        );
+        assert_eq!(
+            entry.record(),
+            Err(InvalidRosterRecord::Length),
+            "{:?}",
+            entry.record
+        );
+    }
+}
+
+#[test]
+fn a_device_cut_manifest_is_verified_against_its_cut() {
+    let low = EnvelopeDigest::from_bytes([1; 32]);
+    let high = EnvelopeDigest::from_bytes([2; 32]);
+    let member = member_key(1).sync_account_id();
+    let chain = appended(
+        two_entries(),
+        &device_cut_record(member, REMOVED_DEVICE, &[low, high]),
+    );
+    let verify = |account: &SyncAccountId, device, digests: &[EnvelopeDigest]| {
+        chain.verify_device_cut_manifest(account, device, digests)
+    };
+    assert_eq!(verify(&member, REMOVED_DEVICE, &[low, high]), Ok(()));
+    assert_eq!(
+        verify(&owner(), REMOVED_DEVICE, &[low, high]),
+        Err(InvalidManifest::NoDeviceCut)
+    );
+    assert_eq!(
+        verify(&member, OWNER_DEVICE, &[low, high]),
+        Err(InvalidManifest::NoDeviceCut)
+    );
+    assert_eq!(
+        verify(&member, REMOVED_DEVICE, &[low]),
+        Err(InvalidManifest::Count)
+    );
+    assert_eq!(
+        verify(&member, REMOVED_DEVICE, &[high, low]),
+        Err(InvalidManifest::Order)
+    );
+    assert_eq!(
+        verify(&member, REMOVED_DEVICE, &[low, low]),
+        Err(InvalidManifest::Repeat)
+    );
+    let other = EnvelopeDigest::from_bytes([3; 32]);
+    assert_eq!(
+        verify(&member, REMOVED_DEVICE, &[low, other]),
+        Err(InvalidManifest::Hash)
+    );
+    // The hash binds the project, the account and the device.
+    let elsewhere = manifest_hash(owner(), stream(), 2, &[low, high]);
+    assert_ne!(
+        Some(elsewhere),
+        chain
+            .device_cut(&member, REMOVED_DEVICE)
+            .map(|cut| cut.manifest_hash)
+    );
+}
+
+#[test]
+fn a_roster_with_device_cuts_resumes_where_it_was() {
+    let chain = appended(
+        appended(
+            removed_and_cut(),
+            &device_cut_record(owner(), REMOVED_DEVICE, &[]),
+        ),
+        &member_record(1, 2, 3),
+    );
+    let mut changes: Vec<RosterChange> = chain
+        .accounts()
+        .iter()
+        .copied()
+        .map(RosterChange::Added)
+        .chain(chain.removals().iter().copied().map(RosterChange::Removed))
+        .chain(chain.cuts().iter().copied().map(RosterChange::Cut))
+        .chain(
+            chain
+                .device_cuts()
+                .iter()
+                .copied()
+                .map(RosterChange::DeviceCut),
+        )
+        .collect();
+    changes.sort_by_key(RosterChange::index);
+    assert_eq!(
+        RosterChain::resume_changes(owner(), stream(), chain.head(), chain.head_hash(), changes)
+            .as_ref(),
+        Some(&chain)
     );
 }

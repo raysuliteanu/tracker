@@ -1297,6 +1297,11 @@ impl Storage for SqliteStorage {
                     }
                 }
                 RosterChange::Cut(_) => {}
+                // Refused before storage, until the relay enforces device
+                // removal; the transaction is dropped, so nothing is stored.
+                RosterChange::DeviceCut(_) => {
+                    return Err(backend("the relay does not store device cuts yet"));
+                }
             }
             transaction.commit().map_err(backend)?;
             Ok(entry)
