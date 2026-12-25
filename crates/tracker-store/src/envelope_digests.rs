@@ -4,11 +4,15 @@
 //! device cut is built without reading every stream again. A stream that an
 //! earlier version pulled is read once from sequence 0 for the envelopes it
 //! committed then; a read in progress is kept here so that it resumes.
+//!
+//! In the account's own streams that are not shared, the envelope that each
+//! applied op came in is kept as well, so that a device removal can judge
+//! the op again ("What the account's own devices accept").
 
 use std::collections::BTreeSet;
 
 use rusqlite::{OptionalExtension, params};
-use tracker_core::DeviceId;
+use tracker_core::{DeviceId, OpId, SyncAccountId};
 
 use crate::{Error, Store, log::to_i64, sync::fixed};
 
@@ -18,6 +22,16 @@ use crate::{Error, Store, log::to_i64, sync::fixed};
 pub struct EnvelopeSigner {
     pub device: DeviceId,
     pub digest: [u8; 32],
+}
+
+/// The envelope that an applied op came in, in an own stream that is not
+/// shared: its signing device, its `envelope_digest` and its JSON.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnEnvelope {
+    pub op: OpId,
+    pub device: DeviceId,
+    pub digest: [u8; 32],
+    pub envelope: String,
 }
 
 /// The one-time read of a stream that an earlier version pulled up to
@@ -101,17 +115,22 @@ impl Store {
     }
 
     /// Records a page of the one-time read of `stream`, which ends at
-    /// sequence `seq` with wire op ID `op`, in one transaction. The read is
-    /// finished, and forgotten, once it reaches the sequence it reads to.
+    /// sequence `seq` with wire op ID `op`, in one transaction, with the
+    /// envelopes of the applied ops that it found. The read is finished, and
+    /// forgotten, once it reaches the sequence it reads to.
     pub fn record_digest_read_page(
         &self,
         stream: &[u8; 32],
         signers: &[EnvelopeSigner],
+        own: &[OwnEnvelope],
         seq: u64,
         op: &[u8; 32],
     ) -> Result<(), Error> {
         let transaction = self.connection().unchecked_transaction()?;
         insert_signers(&transaction, stream, signers)?;
+        for envelope in own {
+            insert_own_envelope(&transaction, stream, envelope)?;
+        }
         let seq = to_i64(seq, "seq")?;
         transaction.execute(
             "UPDATE sync_envelope_digest_reads SET seq = ?2, seq_op = ?3
@@ -124,6 +143,15 @@ impl Store {
         )?;
         transaction.commit()?;
         Ok(())
+    }
+
+    /// The ID of every op in the log, so that the one-time read can find
+    /// which op an envelope carries from its wire op ID.
+    pub fn op_ids(&self) -> Result<Vec<OpId>, Error> {
+        let mut statement = self.connection().prepare("SELECT id FROM ops")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.map(|row| Ok(OpId::from(uuid::Uuid::parse_str(&row?)?)))
+            .collect()
     }
 
     /// Whether every envelope of `streams` that this device committed or
@@ -145,6 +173,94 @@ impl Store {
         }
         Ok(true)
     }
+
+    /// Rejects applied ops of the own streams that are not shared, and
+    /// rebuilds the view without them, in one transaction, as a cut rejects
+    /// ops: each becomes a rejected record with `reason`, and its op leaves
+    /// the log that is read and folded and the outbox. An op is rejected
+    /// once every envelope it came in was signed by a device that
+    /// `account`'s list removed and whose verified manifest lacks it. A
+    /// stream whose one-time read is not finished waits, as does an envelope
+    /// whose removed device has no verified manifest. Returns how many were
+    /// rejected.
+    pub fn reject_unlisted_own_ops(
+        &mut self,
+        account: SyncAccountId,
+        reason: &str,
+    ) -> Result<usize, Error> {
+        let transaction = self
+            .connection_mut()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let unlisted: Vec<(String, Vec<u8>, String)> = {
+            let mut statement = transaction.prepare(
+                "WITH unlisted AS (
+                     SELECT o.op_id, o.digest FROM sync_own_envelopes o
+                     JOIN sync_device_list_entries e
+                       ON e.account = ?1 AND e.device = o.device
+                      AND e.record_type = 2 AND e.has_manifest = 1
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM sync_device_manifest_digests d
+                         WHERE d.account = e.account AND d.idx = e.idx AND d.digest = o.digest)
+                 )
+                 SELECT o.op_id, o.stream, o.envelope FROM sync_own_envelopes o
+                 JOIN unlisted u ON u.op_id = o.op_id AND u.digest = o.digest
+                 WHERE o.op_id NOT IN (SELECT op_id FROM sync_cut_rejected)
+                   AND o.stream NOT IN (SELECT stream FROM sync_shared_projects)
+                   AND o.stream NOT IN (SELECT stream FROM sync_envelope_digest_reads)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM sync_own_envelopes p
+                       WHERE p.op_id = o.op_id
+                         AND NOT EXISTS (SELECT 1 FROM unlisted v
+                                         WHERE v.op_id = p.op_id AND v.digest = p.digest))
+                 ORDER BY o.op_id, o.digest",
+            )?;
+            let rows = statement.query_map([account.as_bytes()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let mut rejected = 0;
+        for (op, stream, envelope) in unlisted {
+            // An op that came in two unlisted envelopes is rejected once.
+            let moved = transaction.execute(
+                "INSERT OR IGNORE INTO sync_cut_rejected (op_id, stream, envelope, reason)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![op, stream, envelope, reason],
+            )?;
+            if moved == 0 {
+                continue;
+            }
+            transaction.execute("DELETE FROM outbox WHERE op_id = ?1", [&op])?;
+            rejected += 1;
+        }
+        if rejected > 0 {
+            crate::view::reindex_and_refold_all(&transaction)?;
+        }
+        transaction.commit()?;
+        Ok(rejected)
+    }
+}
+
+/// Keeps the envelope that an applied op came in, unless `stream` is
+/// shared. One already kept is left alone.
+pub(crate) fn insert_own_envelope(
+    connection: &rusqlite::Connection,
+    stream: &[u8; 32],
+    envelope: &OwnEnvelope,
+) -> Result<(), Error> {
+    connection.execute(
+        "INSERT OR IGNORE INTO sync_own_envelopes (op_id, digest, stream, device, envelope)
+         SELECT ?1, ?2, ?3, ?4, ?5
+         WHERE NOT EXISTS (SELECT 1 FROM sync_shared_projects WHERE stream = ?3)",
+        params![
+            envelope.op.to_string(),
+            envelope.digest,
+            stream,
+            envelope.device.as_bytes(),
+            envelope.envelope
+        ],
+    )?;
+    Ok(())
 }
 
 fn insert_signers(
@@ -186,4 +302,24 @@ CREATE TABLE sync_envelope_digest_reads (
 ) WITHOUT ROWID;
 INSERT INTO sync_envelope_digest_reads (stream, until)
     SELECT stream, cursor FROM sync_streams WHERE cursor > 0 AND length(stream) = 32;
+"#;
+
+/// An op keeps one row per distinct envelope it came in. A store upgraded
+/// from an earlier version reads again, from sequence 0 up to its cursor
+/// now, each own project stream that is not shared, to find the envelopes of
+/// the ops it had applied; a read that version 25 began starts again.
+pub(super) const OWN_ENVELOPE_SCHEMA: &str = r#"
+CREATE TABLE sync_own_envelopes (
+    op_id TEXT NOT NULL CHECK (length(op_id) = 36),
+    digest BLOB NOT NULL CHECK (length(digest) = 32),
+    stream BLOB NOT NULL CHECK (length(stream) = 32),
+    device BLOB NOT NULL CHECK (length(device) = 16),
+    envelope TEXT NOT NULL,
+    PRIMARY KEY (op_id, digest)
+) WITHOUT ROWID;
+CREATE INDEX sync_own_envelopes_device ON sync_own_envelopes (device);
+INSERT OR REPLACE INTO sync_envelope_digest_reads (stream, until)
+    SELECT stream, cursor FROM sync_streams
+    WHERE kind = 'project' AND cursor > 0 AND length(stream) = 32
+      AND stream NOT IN (SELECT stream FROM sync_shared_projects);
 "#;

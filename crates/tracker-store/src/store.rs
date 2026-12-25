@@ -17,6 +17,8 @@ use crate::{
     },
 };
 
+// Version 26 keeps the envelope of each op applied in an own stream that is
+// not shared, and reads those streams once again to find them.
 // Version 25 records the signing device and digest of each envelope, and
 // reads once the streams that an earlier version pulled.
 // Version 24 adds removing a device: device lists, their proposals and
@@ -43,7 +45,7 @@ use crate::{
 // Opening an older store refolds its whole log. Nothing else does, so increase
 // this whenever the fold changes its result for ops that a store may already
 // hold, including when it starts to support a kind or version that it skipped.
-const SCHEMA_VERSION: u32 = 25;
+const SCHEMA_VERSION: u32 = 26;
 
 /// The DDL that brings a store to each version, in order. A store below a
 /// version runs its steps. Versions with no step only refold. Never edit a
@@ -70,6 +72,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (23, PEOPLE_REMOVED_SCHEMA),
     (24, crate::devices::DEVICE_REMOVAL_SCHEMA),
     (25, crate::envelope_digests::ENVELOPE_DIGEST_SCHEMA),
+    (26, crate::envelope_digests::OWN_ENVELOPE_SCHEMA),
 ];
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -366,7 +369,9 @@ mod tests {
              VALUES (1, 'https://relay.example', zeroblob(32), zeroblob(32), zeroblob(32),
                 zeroblob(32), zeroblob(64), 'file', 'enrolled');
              INSERT INTO sync_streams (stream, kind, cursor, cursor_op)
-             VALUES (zeroblob(32), 'keyring', 1, zeroblob(32));",
+             VALUES (zeroblob(32), 'keyring', 1, zeroblob(32)),
+                    (x'5151515151515151515151515151515151515151515151515151515151515151',
+                     'project', 4, zeroblob(32));",
         );
         at_least(
             14,
@@ -412,6 +417,13 @@ mod tests {
              INSERT INTO sync_roster_cuts (owner, stream, idx, epoch, count, manifest_hash)
              VALUES (zeroblob(32), x'3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c',
                      2, 1, 0, zeroblob(32));",
+        );
+        // A read that version 25 began, before the stream was pulled on.
+        at_least(
+            25,
+            "INSERT INTO sync_envelope_digest_reads (stream, until, seq, seq_op)
+             VALUES (x'5151515151515151515151515151515151515151515151515151515151515151',
+                     2, 1, zeroblob(32));",
         );
         connection
             .pragma_update(None, "user_version", version)
@@ -463,6 +475,7 @@ mod tests {
                 "sync_roster_device_cuts",
                 "sync_device_cut_digests",
                 "sync_envelope_digests",
+                "sync_own_envelopes",
             ] {
                 assert_eq!(count(&store, table), 0, "{table} starts empty");
             }
@@ -524,14 +537,11 @@ mod tests {
             assert_eq!(count(&store, "outbox"), 1, "version {version}");
             let expected_rows = [
                 (13, "sync_enrollment"),
-                (13, "sync_streams"),
                 (14, "sync_keyring"),
                 (16, "sync_rejected"),
                 (18, "sync_quarantine"),
                 (18, "accepted_future"),
                 (19, "sync_status"),
-                // The stream that version 13 pulled is read once again.
-                (13, "sync_envelope_digest_reads"),
             ];
             for (since, table) in expected_rows {
                 assert_eq!(
@@ -540,6 +550,26 @@ mod tests {
                     "{table} after version {version}"
                 );
             }
+            assert_eq!(count(&store, "sync_streams"), 2 * i64::from(version >= 13));
+            // The streams that version 13 pulled are read once again; from
+            // version 25, only the project stream.
+            let reads = store.digest_reads().expect("reads");
+            let expected_reads: &[[u8; 32]] = match version {
+                0..13 => &[],
+                13..25 => &[[0; 32], [0x51; 32]],
+                _ => &[[0x51; 32]],
+            };
+            assert_eq!(
+                reads.iter().map(|read| read.stream).collect::<Vec<_>>(),
+                expected_reads,
+                "version {version}"
+            );
+            assert!(
+                reads.iter().all(|read| read.seq == 0
+                    && read.op.is_none()
+                    && read.until == if read.stream == [0; 32] { 1 } else { 4 }),
+                "version {version} reads each stream from the start to its cursor: {reads:?}"
+            );
             if version >= 15 {
                 assert_eq!(
                     store.outbox().expect("outbox")[0].envelope.as_deref(),
@@ -624,7 +654,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 25);
+        assert_eq!(version, 26);
     }
 
     #[test]

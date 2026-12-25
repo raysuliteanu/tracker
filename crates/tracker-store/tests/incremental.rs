@@ -351,6 +351,7 @@ fn a_store_from_before_the_entity_index_is_indexed_when_it_opens() {
              DROP TABLE sync_device_lists;
              DROP TABLE sync_envelope_digests;
              DROP TABLE sync_envelope_digest_reads;
+             DROP TABLE sync_own_envelopes;
              CREATE TABLE sync_state (stream TEXT PRIMARY KEY);
              CREATE TABLE outbox_old AS SELECT op_id, created_at FROM outbox;
              DROP TABLE outbox;

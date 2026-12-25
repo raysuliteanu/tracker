@@ -100,6 +100,7 @@ fn upgraded() -> (tempfile::TempDir, Store) {
         .execute_batch(
             "DROP TABLE sync_envelope_digests;
              DROP TABLE sync_envelope_digest_reads;
+             DROP TABLE sync_own_envelopes;
              PRAGMA user_version = 24;",
         )
         .expect("store should look like version 24");
@@ -142,7 +143,7 @@ fn an_upgraded_store_reads_each_pulled_stream_once_up_to_its_cursor() {
 fn a_read_resumes_where_it_stopped_and_is_forgotten_when_done() {
     let (home, store) = upgraded();
     store
-        .record_digest_read_page(&WORK, &[signer(LAPTOP, 7)], 256, &[1; 32])
+        .record_digest_read_page(&WORK, &[signer(LAPTOP, 7)], &[], 256, &[1; 32])
         .expect("page");
     drop(store);
 
@@ -159,10 +160,10 @@ fn a_read_resumes_where_it_stopped_and_is_forgotten_when_done() {
 
     // A page read again before the one recorded does not move it back.
     store
-        .record_digest_read_page(&WORK, &[signer(LAPTOP, 7)], 128, &[2; 32])
+        .record_digest_read_page(&WORK, &[signer(LAPTOP, 7)], &[], 128, &[2; 32])
         .expect("page");
     store
-        .record_digest_read_page(&WORK, &[signer(PHONE, 8)], 512, &[3; 32])
+        .record_digest_read_page(&WORK, &[signer(PHONE, 8)], &[], 512, &[3; 32])
         .expect("page");
     let work = store
         .digest_reads()
@@ -173,7 +174,7 @@ fn a_read_resumes_where_it_stopped_and_is_forgotten_when_done() {
     assert_eq!((work.seq, work.op), (512, Some([3; 32])));
 
     store
-        .record_digest_read_page(&WORK, &[signer(LAPTOP, 2)], 700, &[4; 32])
+        .record_digest_read_page(&WORK, &[signer(LAPTOP, 2)], &[], 700, &[4; 32])
         .expect("last page");
     assert!(store.envelope_signers_complete(&[WORK]).expect("read"));
     assert_eq!(store.digest_reads().expect("reads").len(), 1, "the keyring");

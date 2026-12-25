@@ -8,8 +8,13 @@
 //! is still in the stream. Rejected records count, since the stream holds
 //! them, as the cut manifest of a member removal counts them.
 
+use std::collections::HashMap;
+
+use tracker_core::OpId;
 use tracker_proto::{Entry, Envelope, StreamId, SyncAccountId};
-use tracker_store::{DigestRead, EnvelopeSigner, KeyringEntry, StreamCursor, StreamKind};
+use tracker_store::{
+    DigestRead, EnvelopeSigner, KeyringEntry, OwnEnvelope, StreamCursor, StreamKind,
+};
 
 use super::{SyncEngine, parse_envelope, place};
 use crate::{SyncError, Transport};
@@ -141,6 +146,19 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         pages: usize,
     ) -> Result<(), SyncError> {
         let stream = StreamId::from_bytes(read.stream);
+        // In an own project stream, the ops it applied are found by their
+        // wire op IDs, which need no key from the keyring. The store keeps
+        // their envelopes only if the stream is not shared.
+        let ops: HashMap<[u8; 32], OpId> = if !route.keyring && route.owner == self.account_id {
+            let key = self.secrets.op_id_key.for_stream(stream.as_bytes());
+            self.store
+                .op_ids()?
+                .into_iter()
+                .map(|op| (key.wire_op_id(op.as_bytes()), op))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let mut cursor = StreamCursor {
             stream: read.stream,
             kind: if route.keyring {
@@ -167,16 +185,26 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             };
             // These were verified when an earlier version committed them;
             // only their place is checked, as their digest depends on it.
-            let signers = entries
-                .iter()
-                .map(|entry| {
-                    place(&entry.envelope, route.owner, stream, route.keyring)?;
-                    signer(&entry.envelope, route.owner)
-                })
-                .collect::<Result<Vec<_>, SyncError>>()?;
+            let mut signers = Vec::with_capacity(entries.len());
+            let mut own = Vec::new();
+            for entry in &entries {
+                place(&entry.envelope, route.owner, stream, route.keyring)?;
+                let signed = signer(&entry.envelope, route.owner)?;
+                if let Some(op) = ops.get(entry.envelope.op_id.as_bytes()) {
+                    own.push(OwnEnvelope {
+                        op: *op,
+                        device: signed.device,
+                        digest: signed.digest,
+                        envelope: serde_json::to_string(&entry.envelope)
+                            .map_err(|error| SyncError::InvalidResponse(error.to_string()))?,
+                    });
+                }
+                signers.push(signed);
+            }
             self.store.record_digest_read_page(
                 &read.stream,
                 &signers,
+                &own,
                 last.seq.get(),
                 last.envelope.op_id.as_bytes(),
             )?;

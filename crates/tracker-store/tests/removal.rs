@@ -12,9 +12,10 @@ use tracker_core::{
     TaskCreate, TaskId, TaskStatus, encode_body, fold,
 };
 use tracker_store::{
-    Enrollment, EnrollmentState, Error, MembershipRange, OutgoingKeyUpdate, OutgoingRemoval,
-    Pulled, PulledRecord, RemovalStep, RemovedProject, RosterEntryRecord, RosterRecord,
-    SharedProject, SharedRole, Signer, Store, StreamCursor, StreamKind,
+    DeviceListEntryRecord, DeviceListRecord, Enrollment, EnrollmentState, Error, MembershipRange,
+    OutgoingKeyUpdate, OutgoingRemoval, Pulled, PulledRecord, RemovalStep, RemovedProject,
+    RosterEntryRecord, RosterRecord, SharedProject, SharedRole, Signer, Store, StreamCursor,
+    StreamKind,
 };
 
 const OWNER: SyncAccountId = SyncAccountId::from_bytes([40; 32]);
@@ -612,6 +613,7 @@ fn pulled(seq: u64, op: Op, key_epoch: u32) -> PulledRecord {
             account: DANA_ACCOUNT,
             device: DeviceId::from_bytes([2; 16]),
         }),
+        digest: None,
     }
 }
 
@@ -692,6 +694,202 @@ fn an_applied_op_that_a_cut_rejects_leaves_the_view() {
         reopen(&home)
     };
     assert_eq!(store.load_view().expect("reopened"), expected);
+}
+
+/// An op of an own stream that is not shared, as the engine pulls it, with
+/// its envelope's signing device and digest.
+fn own_pulled(seq: u64, op: Op, device: DeviceId, digest: u8) -> PulledRecord {
+    PulledRecord {
+        seq,
+        envelope: format!(r#"{{"v":1,"seq":{seq},"digest":{digest}}}"#),
+        content: Pulled::Op(op),
+        signer: Some(Signer {
+            account: OWNER,
+            device,
+        }),
+        digest: Some([digest; 32]),
+    }
+}
+
+fn apply_own(store: &mut Store, records: &[PulledRecord]) {
+    let last = records.last().expect("a record");
+    store
+        .apply_pulled(
+            records,
+            1,
+            &StreamCursor {
+                stream: STREAM,
+                kind: StreamKind::Project,
+                seq: last.seq,
+                op: Some([last.seq as u8; 32]),
+            },
+        )
+        .expect("pull");
+}
+
+#[test]
+fn an_own_op_whose_every_envelope_a_device_manifest_lacks_is_rejected_once() {
+    let laptop = DeviceId::from_bytes([1; 16]);
+    let phone = DeviceId::from_bytes([2; 16]);
+    let tablet = DeviceId::from_bytes([3; 16]);
+    let (home, mut store) = store();
+    let ops = [
+        project_create(),
+        task_create(2),
+        task_create(3),
+        task_create(4),
+        task_create(5),
+    ];
+    apply_own(
+        &mut store,
+        &[
+            own_pulled(1, ops[0].clone(), laptop, 10),
+            own_pulled(2, ops[1].clone(), phone, 1),
+            own_pulled(3, ops[2].clone(), phone, 2),
+            own_pulled(4, ops[3].clone(), phone, 3),
+            own_pulled(5, ops[4].clone(), tablet, 4),
+        ],
+    );
+    // Task 4 is also in the stream in an envelope that a live device signed.
+    apply_own(&mut store, &[own_pulled(6, ops[3].clone(), laptop, 11)]);
+    let rejected = store
+        .reject_unlisted_own_ops(OWNER, "not in the manifest")
+        .expect("judge");
+    assert_eq!(rejected, 0, "an account with no list rejects nothing");
+
+    let device_entry = |index: u64, record: DeviceListRecord| DeviceListEntryRecord {
+        index,
+        record,
+        entry: format!(r#"{{"index":{index}}}"#),
+    };
+    let add = |device: DeviceId| DeviceListRecord::Add {
+        device,
+        device_key: [device.as_bytes()[0] + 10; 32],
+        time: 1,
+    };
+    let remove = |device: DeviceId, count: u64| DeviceListRecord::Remove {
+        device,
+        time: 2,
+        count,
+        manifest_hash: [70; 32],
+    };
+    store
+        .commit_device_list_entries(
+            OWNER,
+            &[41; 32],
+            &[
+                device_entry(1, add(laptop)),
+                device_entry(2, add(phone)),
+                device_entry(3, add(tablet)),
+                device_entry(4, remove(phone, 1)),
+                device_entry(5, remove(tablet, 0)),
+            ],
+        )
+        .expect("list");
+    assert_eq!(
+        store
+            .reject_unlisted_own_ops(OWNER, "not in the manifest")
+            .expect("judge"),
+        0,
+        "without a verified manifest, the verdict waits"
+    );
+
+    store
+        .store_device_manifest(OWNER, phone, &[[1; 32]])
+        .expect("manifest");
+    let rejected = store
+        .reject_unlisted_own_ops(OWNER, "not in the manifest")
+        .expect("judge");
+    assert_eq!(rejected, 1, "task 3 only; the tablet's manifest waits");
+    let expected = fold(&[
+        ops[0].clone(),
+        ops[1].clone(),
+        ops[3].clone(),
+        ops[4].clone(),
+    ])
+    .expect("fold");
+    assert_eq!(store.load_view().expect("view"), expected);
+    assert_eq!(store.sync_counts().expect("counts").2, 1, "reported");
+
+    store
+        .store_device_manifest(OWNER, tablet, &[])
+        .expect("manifest");
+    assert_eq!(
+        store
+            .reject_unlisted_own_ops(OWNER, "not in the manifest")
+            .expect("judge"),
+        1,
+        "task 5, once the tablet's manifest is verified"
+    );
+    assert_eq!(
+        store
+            .reject_unlisted_own_ops(OWNER, "not in the manifest")
+            .expect("again"),
+        0,
+        "judged once"
+    );
+    let expected = fold(&[ops[0].clone(), ops[1].clone(), ops[3].clone()]).expect("fold");
+    let store = {
+        drop(store);
+        reopen(&home)
+    };
+    assert_eq!(store.load_view().expect("reopened"), expected);
+    assert_eq!(store.sync_counts().expect("counts").2, 2);
+}
+
+#[test]
+fn an_op_of_a_shared_stream_keeps_no_own_envelope() {
+    let phone = DeviceId::from_bytes([2; 16]);
+    let (_home, mut store) = store();
+    enroll_as(&store, OWNER);
+    store.replace_shared_projects(&[joined()]).expect("shared");
+    let ops = [project_create(), task_create(2)];
+    apply_own(
+        &mut store,
+        &[
+            own_pulled(1, ops[0].clone(), phone, 1),
+            own_pulled(2, ops[1].clone(), phone, 2),
+        ],
+    );
+    store
+        .commit_device_list_entries(
+            OWNER,
+            &[41; 32],
+            &[
+                DeviceListEntryRecord {
+                    index: 1,
+                    record: DeviceListRecord::Add {
+                        device: phone,
+                        device_key: [12; 32],
+                        time: 1,
+                    },
+                    entry: "{}".to_owned(),
+                },
+                DeviceListEntryRecord {
+                    index: 2,
+                    record: DeviceListRecord::Remove {
+                        device: phone,
+                        time: 2,
+                        count: 0,
+                        manifest_hash: [70; 32],
+                    },
+                    entry: "{}".to_owned(),
+                },
+            ],
+        )
+        .expect("list");
+    store
+        .store_device_manifest(OWNER, phone, &[])
+        .expect("manifest");
+
+    assert_eq!(
+        store
+            .reject_unlisted_own_ops(OWNER, "not in the manifest")
+            .expect("judge"),
+        0,
+        "a shared project is judged by its roster"
+    );
+    assert_eq!(store.load_view().expect("view").tasks.len(), 1);
 }
 
 /// The envelope as the sync engine keeps it: `tracker_proto::Envelope`

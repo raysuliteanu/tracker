@@ -117,6 +117,14 @@ impl Device {
         titles
     }
 
+    fn has_project(&self, project: [u8; 16]) -> bool {
+        self.store()
+            .load_summary()
+            .expect("view")
+            .projects
+            .contains_key(&tracker_core::ProjectId::from_bytes(project))
+    }
+
     fn engine<'a, T: Transport>(&self, store: &'a mut Store, relay: &'a T) -> SyncEngine<'a, T> {
         SyncEngine::open(store, relay, &secrets(self.path())).expect("engine")
     }
@@ -249,6 +257,11 @@ fn an_account_on_a_relay_without_device_lists_syncs_as_before() {
         let account = tracker_core::SyncAccountId::from_bytes(*account_of(&phrase).as_bytes());
         assert_eq!(store.device_list_head(account).expect("head"), 0);
         assert_eq!(store.own_device_state().expect("state"), None);
+        assert_eq!(
+            store.sync_counts().expect("counts").2,
+            0,
+            "nothing rejected"
+        );
         assert!(
             store.device_names().expect("names").is_empty(),
             "no list, no name"
@@ -663,7 +676,8 @@ fn a_keyring_record_applied_before_the_removal_is_judged_again() {
     add_project(&mut removed.store(), OTHER, "Other");
     removed.synced(&relay);
     first.synced(&relay);
-    let before = first.stream(OTHER).expect("applied before the removal");
+    assert!(first.stream(OTHER).is_some(), "applied before the removal");
+    assert!(first.has_project(OTHER));
 
     manifest.extend(signed_by(
         &relay,
@@ -688,10 +702,138 @@ fn a_keyring_record_applied_before_the_removal_is_judged_again() {
         "and it stays so when the engine opens"
     );
 
-    // The project is still in this device's view, as judging its ops again
-    // is not built, so the device proposes a key of its own for it.
+    assert!(
+        !first.has_project(OTHER),
+        "the ops that made the project are judged again too"
+    );
+
+    // So the device proposes no key of its own for it.
     first.synced(&relay);
-    assert_ne!(first.stream(OTHER), Some(before));
+    assert_eq!(first.stream(OTHER), None);
+    assert!(!first.has_project(OTHER));
+}
+
+/// Makes the device's store look as version 25 left it, then opens it
+/// again, which upgrades it.
+fn as_if_upgraded_from_25(device: &Device) {
+    let path = device.path().join("tracker.sqlite3");
+    let connection = rusqlite::Connection::open(&path).expect("open");
+    connection
+        .execute_batch(
+            "DROP TABLE sync_own_envelopes;
+             PRAGMA user_version = 25;",
+        )
+        .expect("store should look like version 25");
+    drop(connection);
+    drop(device.store());
+}
+
+/// The account's first device, a device that is removed later, and one
+/// that joins and syncs before the removal is made; the removed device
+/// wrote "listed" before its manifest was made and "not listed" after it.
+/// The first device applied both before the removal.
+fn removed_after_writing(relay: &Relay, phrase: &RecoveryPhrase) -> (Device, Device, Device) {
+    let first = create(relay, phrase);
+    let removed = join(relay, phrase);
+    let late = join(relay, phrase);
+    first.synced(relay);
+    removed.synced(relay);
+    add_task(&mut removed.store(), INBOX, "listed");
+    removed.synced(relay);
+    let stream = inbox_stream(&first, relay);
+    let mut manifest = signed_by(relay, phrase, stream, removed.id());
+    manifest.extend(signed_by(relay, phrase, keyring(phrase), removed.id()));
+    add_task(&mut removed.store(), INBOX, "not listed");
+    removed.synced(relay);
+    first.synced(relay);
+    assert_eq!(first.titles(), vec!["listed", "not listed"]);
+    remove(relay, phrase, removed.id(), digests(phrase, &manifest));
+    (first, removed, late)
+}
+
+#[test]
+fn an_op_applied_before_the_removal_and_missing_from_the_manifest_stops_counting() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, _removed, late) = removed_after_writing(&relay, &phrase);
+
+    let outcome = first.synced(&relay);
+    assert_eq!(first.titles(), vec!["listed"], "the listed op stays");
+    assert_eq!(outcome.pull.rejected, 1, "{:?}", outcome.pull);
+    assert_eq!(first.store().sync_counts().expect("counts").2, 1);
+
+    // A device that learned of the removal before it pulled the op ends
+    // alike.
+    late.synced(&relay);
+    assert_eq!(late.titles(), first.titles());
+    assert_eq!(
+        late.store().sync_counts().expect("counts").2,
+        first.store().sync_counts().expect("counts").2
+    );
+
+    // Judged once: syncing again and reopening change nothing.
+    let again = first.synced(&relay);
+    assert_eq!(again.pull.rejected, 0, "{:?}", again.pull);
+    let reopened = first.store();
+    assert_eq!(reopened.sync_counts().expect("counts").2, 1);
+    drop(reopened);
+    assert_eq!(first.titles(), vec!["listed"]);
+
+    add_task(&mut first.store(), INBOX, "after");
+    first.synced(&relay);
+    late.synced(&relay);
+    assert_eq!(late.titles(), vec!["after", "listed"]);
+}
+
+#[test]
+fn an_upgraded_store_judges_its_earlier_ops_once_it_has_read_their_streams() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let (first, _removed, _late) = removed_after_writing(&relay, &phrase);
+    as_if_upgraded_from_25(&first);
+
+    let mut store = first.store();
+    let mut engine = first.engine(&mut store, &relay);
+    engine.sync_device_list().expect("the list");
+    drop(engine);
+    drop(store);
+    assert_eq!(
+        first.titles(),
+        vec!["listed", "not listed"],
+        "the verdict waits until the stream is read again"
+    );
+
+    first.synced(&relay);
+    assert_eq!(first.titles(), vec!["listed"]);
+    assert!(first.store().digest_reads().expect("reads").is_empty());
+    assert_eq!(first.store().sync_counts().expect("counts").2, 1);
+}
+
+#[test]
+fn nothing_is_judged_again_without_a_removed_device() {
+    let relay = relay();
+    let phrase = phrase(1);
+    let first = create(&relay, &phrase);
+    let second = join(&relay, &phrase);
+    first.synced(&relay);
+    second.synced(&relay);
+    add_task(&mut second.store(), INBOX, "kept");
+    second.synced(&relay);
+    first.synced(&relay);
+    let retire = DeviceListRecord::Retire {
+        device_id: second.id(),
+        time: 1_800_000_000,
+    };
+    let own = secrets(second.path()).load().expect("load").expect("keys");
+    let chain = relay.chain(account_of(&phrase)).expect("a list");
+    relay
+        .append(device_entry(&own.device, &chain, retire))
+        .expect("the relay takes the retirement");
+
+    let outcome = first.synced(&relay);
+    assert_eq!(outcome.pull.rejected, 0, "{:?}", outcome.pull);
+    assert_eq!(first.titles(), vec!["kept"]);
+    assert_eq!(first.store().sync_counts().expect("counts").2, 0);
 }
 
 #[test]

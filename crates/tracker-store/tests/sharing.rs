@@ -173,6 +173,7 @@ fn pulled(seq: u64, op: Op, signer: Option<Signer>) -> PulledRecord {
         envelope: format!(r#"{{"seq":{seq}}}"#),
         content: Pulled::Op(op),
         signer,
+        digest: None,
     }
 }
 
@@ -529,12 +530,14 @@ fn pulled_ops_keep_their_signer_and_in_a_shared_project_their_envelope() {
                     envelope: r#"{"seq":3}"#.to_owned(),
                     content: Pulled::Future(future.clone()),
                     signer: Some(signer),
+                    digest: None,
                 },
                 PulledRecord {
                     seq: 4,
                     envelope: r#"{"seq":4}"#.to_owned(),
                     content: Pulled::Rejected("not applicable".to_owned()),
                     signer: Some(signer),
+                    digest: None,
                 },
             ],
             1,
@@ -571,6 +574,7 @@ fn a_pulled_op_without_a_signer_cannot_reach_a_shared_stream() {
             envelope: r#"{"seq":1}"#.to_owned(),
             content,
             signer: None,
+            digest: None,
         };
         let error = store
             .apply_pulled(&[record], 1, &cursor(1))
@@ -588,6 +592,7 @@ fn a_pulled_op_without_a_signer_cannot_reach_a_shared_stream() {
         envelope: r#"{"seq":1}"#.to_owned(),
         content: Pulled::Rejected("not applicable".to_owned()),
         signer: None,
+        digest: None,
     };
     store
         .apply_pulled(&[rejected], 1, &cursor(1))
@@ -698,6 +703,7 @@ fn record(seq: u64, envelope: &str, content: Pulled, signer: Signer) -> PulledRe
         envelope: envelope.to_owned(),
         content,
         signer: Some(signer),
+        digest: None,
     }
 }
 

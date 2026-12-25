@@ -172,9 +172,8 @@ pub struct SyncEngine<'a, T: ?Sized> {
     /// verified, else its fault, which stops the project's stream.
     #[cfg(feature = "sharing")]
     roster_checks: HashMap<[u8; 16], Option<RosterFault>>,
-    /// Applied ops that a newly verified cut rejected since the last pull
-    /// report, which counts them.
-    #[cfg(feature = "sharing")]
+    /// Applied ops that a newly verified cut or device manifest rejected
+    /// since the last pull report, which counts them.
     cut_rejected: usize,
     session: RefCell<Option<SessionToken>>,
     _lock: SyncLock,
@@ -234,7 +233,6 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             roster_devices: RefCell::new(HashMap::new()),
             #[cfg(feature = "sharing")]
             roster_checks: HashMap::new(),
-            #[cfg(feature = "sharing")]
             cut_rejected: 0,
             session: RefCell::new(None),
             _lock: lock,
@@ -832,10 +830,9 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 report.faults.push((stream, error));
             }
         }
-        #[cfg(feature = "sharing")]
-        {
-            report.rejected += std::mem::take(&mut self.cut_rejected);
-        }
+        // A stream whose one-time read just finished can be judged now.
+        self.judge_own_streams_again()?;
+        report.rejected += std::mem::take(&mut self.cut_rejected);
         Ok(report)
     }
 
@@ -900,12 +897,22 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     Ok(op) => Pulled::Op(op),
                     Err(reason) => Pulled::Rejected(reason),
                 };
+                let digest = if own {
+                    let digest = entry
+                        .envelope
+                        .digest(route.owner)
+                        .map_err(|error| SyncError::RelayFault(error.to_string()))?;
+                    Some(*digest.as_bytes())
+                } else {
+                    None
+                };
                 records.push(PulledRecord {
                     seq: entry.seq.get(),
                     envelope: serde_json::to_string(&entry.envelope)
                         .map_err(|error| SyncError::InvalidResponse(error.to_string()))?,
                     content,
                     signer,
+                    digest,
                 });
             }
             let Some(last) = pull.entries[..records.len()].last() else {

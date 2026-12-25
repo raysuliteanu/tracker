@@ -365,10 +365,30 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// none stored, other than this device, which the relay serves none. A
     /// manifest the relay does not serve stays missing, and the removed
     /// device's envelopes wait. Once one is stored, the keyring is judged
-    /// again. The relay serves manifests only to a live device, so a device
-    /// that is joining reads them once its own entry is stored, and one that
-    /// left the list reads none.
+    /// again; the own streams are judged again each time, before the
+    /// keyring's proposals look at the view. The relay serves manifests only
+    /// to a live device, so a device that is joining reads them once its own
+    /// entry is stored, and one that left the list reads none.
     fn fetch_device_manifests(&mut self) -> Result<(), SyncError> {
+        self.fetch_missing_manifests()?;
+        self.judge_own_streams_again()
+    }
+
+    /// Rejects the ops applied earlier in the own streams that are not
+    /// shared whose envelopes the verified manifests of removed devices
+    /// lack, and counts them for the pull report. Ops in a stream that this
+    /// device has not yet read once again wait.
+    pub(super) fn judge_own_streams_again(&mut self) -> Result<(), SyncError> {
+        if self.device_list.is_none() {
+            return Ok(());
+        }
+        self.cut_rejected += self
+            .store
+            .reject_unlisted_own_ops(core_account(self.account_id), NOT_IN_MANIFEST)?;
+        Ok(())
+    }
+
+    fn fetch_missing_manifests(&mut self) -> Result<(), SyncError> {
         let Some(chain) = self.device_list.clone() else {
             return Ok(());
         };

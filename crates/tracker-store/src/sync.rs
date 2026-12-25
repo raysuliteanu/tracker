@@ -441,6 +441,10 @@ pub struct PulledRecord {
     /// so a shared project can show who uploaded it. Required for an op of a
     /// shared stream; elsewhere `None` stores nothing.
     pub signer: Option<crate::Signer>,
+    /// The envelope's `envelope_digest`. In a stream that is not shared, an
+    /// applied op keeps it with its envelope and signer, so that a device
+    /// removal can judge the op again; `None` keeps nothing.
+    pub digest: Option<[u8; 32]>,
 }
 
 /// What one pulled page did to the store.
@@ -563,6 +567,20 @@ impl Store {
                             page.conflicts.push(op.id);
                             reason.to_owned()
                         } else {
+                            if let (false, Some(digest), Some(signer)) =
+                                (shared, record.digest, record.signer)
+                            {
+                                crate::envelope_digests::insert_own_envelope(
+                                    &transaction,
+                                    &cursor.stream,
+                                    &crate::OwnEnvelope {
+                                        op: op.id,
+                                        device: signer.device,
+                                        digest,
+                                        envelope: record.envelope.clone(),
+                                    },
+                                )?;
+                            }
                             if matches!(record.content, Pulled::Future(_)) {
                                 page.quarantined += transaction.execute(
                                     "INSERT OR IGNORE INTO sync_quarantine

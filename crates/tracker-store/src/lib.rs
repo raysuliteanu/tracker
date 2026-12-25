@@ -18,7 +18,7 @@ pub use activity::{ActivityChange, ActivityEntity, ActivityRecord};
 pub use devices::{
     DeviceChange, DeviceChangeIntent, DeviceListEntryRecord, DeviceListRecord, OwnDeviceState,
 };
-pub use envelope_digests::{DigestRead, EnvelopeSigner};
+pub use envelope_digests::{DigestRead, EnvelopeSigner, OwnEnvelope};
 pub use log::{Origin, StoredOp};
 pub use path::StorePaths;
 pub use query::ListFilter;
