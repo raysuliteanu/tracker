@@ -551,8 +551,7 @@ On the Mac, into a temporary store. It touches nothing real.
 ```sh
 dry="$(mktemp -d)"
 TRACKER_HOME="$dry" tracker import "$keep/state.json"
-TRACKER_HOME="$dry" tracker export > "$keep/dry-run.json"
-python3 scripts/compare-state.py "$keep/state.json" "$keep/dry-run.json" --labels before dry-run
+just compare-stores "$HOME/Library/Application Support/tracker" "$dry"   # "... match: N projects, M tasks, K dependencies"
 TRACKER_HOME="$dry" tracker view TRK-1         # and a few more, old and new, open and done
 TRACKER_HOME="$dry" tracker add "Probe" --project tracker   # gets the next free number
 ```
@@ -596,12 +595,15 @@ docker compose exec relay tracker-server add-invite   # a new code; keep it
 ### 4.6 The Mac: import, then a new account
 
 Import first, so that the import's changes are the first device's own and
-carry the account's person from the start.
+carry the account's person from the start. A store with no person yet takes
+the person ID that the export names, so the new account's person has the same
+ID as the old one; only the account, its keys and its phrase are new.
+`import` prints a warning for an owner or assignee it does not know, and for
+an Inbox it would not find: there should be none.
 
 ```sh
 tracker import "$keep/state.json"
-tracker export > "$keep/after-import.json"
-python3 scripts/compare-state.py "$keep/state.json" "$keep/after-import.json" --labels before after
+just compare-stores "$HOME/Library/Application Support/tracker.before-reset" "$HOME/Library/Application Support/tracker"
 tracker sync enable --relay https://relay.internal --invite <code from 4.5>
 ```
 
@@ -630,8 +632,7 @@ Use the new entry's name in `op read`.
 ```sh
 tracker daemon start                      # on both
 just sync-compare kidoni                  # on the Mac: the two stores match
-tracker export > "$keep/after-reset.json"
-python3 scripts/compare-state.py "$keep/state.json" "$keep/after-reset.json" --labels before after
+just compare-stores "$HOME/Library/Application Support/tracker.before-reset" "$HOME/Library/Application Support/tracker"
 tracker view TRK-347                      # and a few more, on both machines
 tracker doctor                            # on both
 ```
