@@ -123,6 +123,10 @@ pub enum SharingError {
         "the project holds {count} changes since the last removal, more than the {limit} the relay accepts in one cut"
     )]
     ManifestTooLarge { count: u64, limit: u64 },
+    #[error(
+        "a removed device signed {count} changes in the project, more than the {limit} the relay accepts in one device cut"
+    )]
+    DeviceCutTooLarge { count: u64, limit: u64 },
     #[error(transparent)]
     Roster(#[from] crate::RosterFault),
     #[error("the invitation cannot be sealed: {0}")]

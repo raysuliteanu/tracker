@@ -514,116 +514,140 @@ impl Store {
         {
             return Err(Error::UnsignedSharedOp);
         }
-        {
-            let mut existing = transaction.prepare(
-                "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body,
-                        received_at, origin
-                 FROM ops WHERE id = ?1",
-            )?;
-            let mut reject = transaction.prepare(
-                "INSERT OR IGNORE INTO sync_rejected (stream, seq, envelope, reason, received_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?;
-            let mut held =
-                transaction.prepare("SELECT op FROM sync_quarantine WHERE op_id = ?1")?;
-            for record in records {
-                let reason = match &record.content {
-                    Pulled::Rejected(reason) => reason.clone(),
-                    Pulled::Op(op) | Pulled::Future(op) => {
-                        // Compare before keeping anything: a different op
-                        // under a held ID must not touch its signer or
-                        // kept envelope.
-                        let logged = crate::log::read_ops(&mut existing, [op.id.to_string()])?
-                            .into_iter()
-                            .next()
-                            .map(|stored| stored.op);
-                        let differs = match &logged {
-                            Some(stored) => stored != op,
-                            None => held
-                                .query_map([op.id.to_string()], |row| row.get::<_, Vec<u8>>(0))?
-                                .map(|cbor| Ok(tracker_core::Op::from_cbor(&cbor?)? != *op))
-                                .collect::<Result<Vec<bool>, Error>>()?
-                                .contains(&true),
-                        };
-                        let conflict = if differs {
-                            Some("it differs from the local op with its ID")
-                        } else if crate::sharing::keep_pulled(
-                            &transaction,
-                            op.id,
-                            record,
-                            shared,
-                            &cursor.stream,
-                        )? == crate::sharing::Kept::OtherAccount
-                        {
-                            Some("another account signed the op kept with its ID")
-                        } else {
-                            None
-                        };
-                        if let Some(reason) = conflict {
-                            transaction.execute(
-                                "UPDATE outbox SET conflict = 1 WHERE op_id = ?1",
-                                [op.id.to_string()],
-                            )?;
-                            page.conflicts.push(op.id);
-                            reason.to_owned()
-                        } else {
-                            if let (false, Some(digest), Some(signer)) =
-                                (shared, record.digest, record.signer)
-                            {
-                                crate::envelope_digests::insert_own_envelope(
-                                    &transaction,
-                                    &cursor.stream,
-                                    &crate::OwnEnvelope {
-                                        op: op.id,
-                                        device: signer.device,
-                                        digest,
-                                        envelope: record.envelope.clone(),
-                                    },
-                                )?;
-                            }
-                            if matches!(record.content, Pulled::Future(_)) {
-                                page.quarantined += transaction.execute(
-                                    "INSERT OR IGNORE INTO sync_quarantine
-                                        (stream, seq, op_id, wall_ms, op)
-                                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                                    params![
-                                        cursor.stream,
-                                        crate::log::to_i64(record.seq, "seq")?,
-                                        op.id.to_string(),
-                                        crate::log::to_i64(op.hlc.wall_ms(), "wall_ms")?,
-                                        op.to_cbor()?,
-                                    ],
-                                )?;
-                            } else if logged.is_none() {
-                                crate::log::append_op_to(
-                                    &transaction,
-                                    op,
-                                    crate::Origin::Remote,
-                                    received_at,
-                                )?;
-                                changed.extend(tracker_core::affected_entities(op));
-                                page.appended += 1;
-                            }
-                            continue;
-                        }
-                    }
-                };
-                reject.execute(params![
-                    cursor.stream,
-                    crate::log::to_i64(record.seq, "seq")?,
-                    record.envelope,
-                    reason,
-                    crate::log::to_i64(received_at, "received_at")?,
-                ])?;
-                page.rejected += 1;
-            }
-        }
+        apply_records(
+            &transaction,
+            records,
+            received_at,
+            &cursor.stream,
+            shared,
+            &mut page,
+            &mut changed,
+        )?;
         crate::view::refold_affected(&transaction, changed)?;
         set_stream_cursor_to(&transaction, cursor)?;
         transaction.commit()?;
         Ok(page)
     }
+}
 
+/// What `apply_pulled` does with each record of a page of `stream`, in the
+/// caller's transaction; the caller refolds `changed`.
+pub(crate) fn apply_records(
+    transaction: &Connection,
+    records: &[PulledRecord],
+    received_at: u64,
+    stream: &[u8; 32],
+    shared: bool,
+    page: &mut PulledPage,
+    changed: &mut std::collections::BTreeSet<tracker_core::Entity>,
+) -> Result<(), Error> {
+    {
+        let mut existing = transaction.prepare(
+            "SELECT id, device, actor, wall_ms, counter, project, kind, kind_ver, body,
+                        received_at, origin
+                 FROM ops WHERE id = ?1",
+        )?;
+        let mut reject = transaction.prepare(
+            "INSERT OR IGNORE INTO sync_rejected (stream, seq, envelope, reason, received_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        let mut held = transaction.prepare("SELECT op FROM sync_quarantine WHERE op_id = ?1")?;
+        for record in records {
+            let reason = match &record.content {
+                Pulled::Rejected(reason) => reason.clone(),
+                Pulled::Op(op) | Pulled::Future(op) => {
+                    // Compare before keeping anything: a different op
+                    // under a held ID must not touch its signer or
+                    // kept envelope.
+                    let logged = crate::log::read_ops(&mut existing, [op.id.to_string()])?
+                        .into_iter()
+                        .next()
+                        .map(|stored| stored.op);
+                    let differs = match &logged {
+                        Some(stored) => stored != op,
+                        None => held
+                            .query_map([op.id.to_string()], |row| row.get::<_, Vec<u8>>(0))?
+                            .map(|cbor| Ok(tracker_core::Op::from_cbor(&cbor?)? != *op))
+                            .collect::<Result<Vec<bool>, Error>>()?
+                            .contains(&true),
+                    };
+                    let conflict = if differs {
+                        Some("it differs from the local op with its ID")
+                    } else if crate::sharing::keep_pulled(
+                        transaction,
+                        op.id,
+                        record,
+                        shared,
+                        stream,
+                    )? == crate::sharing::Kept::OtherAccount
+                    {
+                        Some("another account signed the op kept with its ID")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = conflict {
+                        transaction.execute(
+                            "UPDATE outbox SET conflict = 1 WHERE op_id = ?1",
+                            [op.id.to_string()],
+                        )?;
+                        page.conflicts.push(op.id);
+                        reason.to_owned()
+                    } else {
+                        if let (false, Some(digest), Some(signer)) =
+                            (shared, record.digest, record.signer)
+                        {
+                            crate::envelope_digests::insert_own_envelope(
+                                transaction,
+                                stream,
+                                &crate::OwnEnvelope {
+                                    op: op.id,
+                                    device: signer.device,
+                                    digest,
+                                    envelope: record.envelope.clone(),
+                                },
+                            )?;
+                        }
+                        if matches!(record.content, Pulled::Future(_)) {
+                            page.quarantined += transaction.execute(
+                                "INSERT OR IGNORE INTO sync_quarantine
+                                        (stream, seq, op_id, wall_ms, op)
+                                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                                params![
+                                    stream,
+                                    crate::log::to_i64(record.seq, "seq")?,
+                                    op.id.to_string(),
+                                    crate::log::to_i64(op.hlc.wall_ms(), "wall_ms")?,
+                                    op.to_cbor()?,
+                                ],
+                            )?;
+                        } else if logged.is_none() {
+                            crate::log::append_op_to(
+                                transaction,
+                                op,
+                                crate::Origin::Remote,
+                                received_at,
+                            )?;
+                            changed.extend(tracker_core::affected_entities(op));
+                            page.appended += 1;
+                        }
+                        continue;
+                    }
+                }
+            };
+            reject.execute(params![
+                stream,
+                crate::log::to_i64(record.seq, "seq")?,
+                record.envelope,
+                reason,
+                crate::log::to_i64(received_at, "received_at")?,
+            ])?;
+            page.rejected += 1;
+        }
+    }
+    Ok(())
+}
+
+impl Store {
     /// Ops held because their clock was too far ahead, oldest first.
     pub fn quarantined(&self) -> Result<Vec<tracker_core::Op>, Error> {
         quarantined_from(self.connection(), None)

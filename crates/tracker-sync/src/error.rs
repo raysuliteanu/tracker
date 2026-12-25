@@ -142,6 +142,15 @@ pub enum SyncError {
         "a member's removal from the shared project is in progress; its stream waits until the owner's device finishes it"
     )]
     RemovalInProgress,
+    /// A shared project's stream holds an envelope of a device for which the
+    /// roster holds a device cut whose manifest this device has not
+    /// verified, after one refresh of the roster. The stream waits there,
+    /// keeping its cursor.
+    #[cfg(feature = "sharing")]
+    #[error(
+        "a device was removed from a person's account, and its device cut in the shared project cannot be read here yet; the stream waits until it can"
+    )]
+    DeviceCutUnreadable,
     /// `tracker sync repair` restored what it could and skipped these shared
     /// projects: each waits for its owner's repair or stopped on a relay
     /// fault. Its report says which.
@@ -185,7 +194,7 @@ impl SyncError {
             | Self::Keyring(_)
             | Self::DeviceRemovalUnreadable => true,
             #[cfg(feature = "sharing")]
-            Self::RemovalInProgress => true,
+            Self::RemovalInProgress | Self::DeviceCutUnreadable => true,
             _ => false,
         }
     }

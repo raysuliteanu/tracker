@@ -139,6 +139,19 @@ pub struct SharingReport {
     /// never will be. The caller shows each once, then marks it with
     /// `Store::mark_removal_reported`.
     pub removed_from: Vec<(tracker_store::RemovedProject, usize)>,
+    /// Device cuts that this sync wrote in own projects, one for each
+    /// removed device of the owner or of a current member.
+    pub device_cuts_written: usize,
+    /// Own projects whose device cuts could not be written, by project.
+    /// The next sync tries again.
+    pub unfinished_device_cuts: Vec<(ProjectId, SharingError)>,
+    /// Joined projects whose roster holds no device cut yet for a device
+    /// that this account removed: they wait for their owner's device.
+    pub waiting_for_device_cuts: Vec<ProjectId>,
+    /// Other accounts' device lists whose reading stopped, by account: a
+    /// relay fault, or a record that needs an upgrade. Verdicts use the
+    /// entries verified before.
+    pub device_list_faults: Vec<(tracker_core::SyncAccountId, SyncError)>,
 }
 
 impl<T: Transport + ?Sized> SyncEngine<'_, T> {
@@ -257,6 +270,10 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             invitation: None,
         })?;
         let step = self.finish_invitation(invite_id, random, now)?;
+        // Right after a roster is created or a member added, so that the
+        // devices they removed before stop counting here. The invitation
+        // is made either way, and the next sync tries again.
+        self.write_project_device_cuts(&target).ok();
         self.push(random)?;
         Ok(InvitationOutcome {
             invite_id,
@@ -313,6 +330,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 Err(RosterError::Sync(error)) => return Err(error),
             }
         }
+        self.read_roster_lists(&targets)?;
         for invitation in unfinished {
             if report
                 .faults
@@ -330,12 +348,18 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         let faulted: Vec<ProjectId> = report.faults.iter().map(|(project, _)| *project).collect();
         report.removals_continued =
             self.continue_removals(&faulted, random, &mut report.unfinished_removals)?;
+        // After the removals: a roster takes no `05` while an epoch has no
+        // cut.
+        report.device_cuts_written =
+            self.write_device_cuts(&faulted, &mut report.unfinished_device_cuts)?;
         if mailbox {
             self.sync_mailbox(&mut report, now)?;
             self.apply_key_updates(&mut report, random)?;
         }
         report.removed_from = self.removals_to_report()?;
         report.waiting_for_keys = self.waiting_for_keys()?;
+        report.waiting_for_device_cuts = self.waiting_for_device_cuts()?;
+        report.device_list_faults = self.take_list_faults();
         report.names_unsaid = self.names_unsaid()?;
         Ok(report)
     }

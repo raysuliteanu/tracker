@@ -24,9 +24,9 @@ pub use path::StorePaths;
 pub use query::ListFilter;
 pub use sharing::{
     DeviceRecord, IncomingInvitation, IncomingState, InvitationStep, KeyBundleRecord,
-    MembershipRange, OutgoingInvitation, OutgoingKeyUpdate, OutgoingRemoval, RemovalStep,
-    RemovedProject, RosterEntryRecord, RosterMember, RosterRecord, SharedPerson, SharedProject,
-    SharedRole, Signer, Uploader,
+    MembershipRange, OutgoingInvitation, OutgoingKeyUpdate, OutgoingRemoval, Reapplied, RejectedAs,
+    Rejudged, RemovalStep, RemovedProject, RosterEntryRecord, RosterMember, RosterRecord,
+    SharedPerson, SharedProject, SharedRole, Signer, Uploader,
 };
 pub use store::Store;
 pub use sync::{

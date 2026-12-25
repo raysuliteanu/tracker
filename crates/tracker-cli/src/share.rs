@@ -1048,7 +1048,8 @@ fn sharing_error(error: SharingError) -> anyhow::Error {
         | SharingError::NotAMember
         | SharingError::AlreadyRemoved
         | SharingError::RemovalSuperseded
-        | SharingError::ManifestTooLarge { .. } => AppError::conflict(error.to_string()).into(),
+        | SharingError::ManifestTooLarge { .. }
+        | SharingError::DeviceCutTooLarge { .. } => AppError::conflict(error.to_string()).into(),
         SharingError::RemovalInProgress => AppError::conflict(
             "removing someone from this project is not finished yet; run tracker sync now to finish it, then try again",
         )

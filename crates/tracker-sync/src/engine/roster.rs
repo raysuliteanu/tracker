@@ -62,6 +62,15 @@ pub enum RosterFault {
         "the relay's pages of the manifest of the cut of key epoch {epoch} do not fit together"
     )]
     ManifestPage { epoch: u32 },
+    /// The manifest of the device cut in roster entry `index` fails its
+    /// checks.
+    #[error("the manifest of the device cut in roster entry {index} is not authentic: {error}")]
+    DeviceCutManifest { index: u64, error: InvalidManifest },
+    /// The pages of a device cut's manifest do not fit together.
+    #[error(
+        "the relay's pages of the manifest of the device cut in roster entry {index} do not fit together"
+    )]
+    DeviceCutManifestPage { index: u64 },
 }
 
 /// Who may have signed an envelope of a shared stream (rule 1).
@@ -69,8 +78,9 @@ pub(super) enum Signers {
     /// An own project with no verified roster entry yet: one of this
     /// account's devices, verified as for a project that is not shared.
     Own,
-    /// The roster accounts whose device with the envelope's device ID
-    /// verifies it, at least one, in roster order, and the roster read.
+    /// The roster accounts that have a device with the envelope's device ID
+    /// that verifies it, and qualify, in roster order, and the roster read.
+    /// None or several: the envelope has no signer.
     Roster {
         accounts: Vec<RosterAccount>,
         chain: Box<RosterChain>,
@@ -204,13 +214,14 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     }
 
     /// Finds who may have signed an envelope of a shared stream (rule 1 of
-    /// "Authorship"): the roster accounts with a certified device of the
-    /// envelope's device ID whose key verifies its signature. If none
-    /// qualifies, the roster is refreshed once and the devices that were
-    /// missing are asked for again; if still none does, the envelope is not
-    /// authentic, which also covers an envelope whose roster entry this
-    /// device has not verified yet: its stream waits. Several accounts are
-    /// decided after decrypting, by the op's actor.
+    /// "Authorship", as "Device cuts in shared projects" rewrites it): the
+    /// roster accounts that have a device of the envelope's device ID whose
+    /// key verifies its signature, by the account's device list or, for an
+    /// account with none, by its certificate. If none has, the roster and
+    /// those lists are refreshed once; if still none has, the envelope is
+    /// not authentic, which also covers an envelope whose roster entry this
+    /// device has not verified yet: its stream waits. Of those, the accounts
+    /// that qualify are returned: the signer if exactly one.
     /// A roster with no verified entry is an own project not shared yet,
     /// whose envelopes are this account's.
     pub(super) fn roster_signer(
@@ -225,7 +236,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 self.roster_devices
                     .borrow_mut()
                     .retain(|_, known| known.is_some());
-                self.refresh_roster(target)?
+                let chain = self.refresh_roster(target)?;
+                self.refresh_account_lists(&chain)?;
+                chain
             } else {
                 self.stored_chain(target)?
             };
@@ -236,29 +249,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 self.verify_envelope(envelope, target.stream, false)?;
                 return Ok(Signers::Own);
             }
-            let mut accounts: Vec<RosterAccount> = Vec::new();
-            for account in chain.accounts() {
-                // An account added again is listed once per entry that added
-                // it, and is one candidate.
-                if accounts
-                    .iter()
-                    .any(|found| found.account_id == account.account_id)
-                {
-                    continue;
-                }
-                let Some(key) = self.roster_device_key(
-                    account.account_id,
-                    &account.account_key,
-                    envelope.device,
-                )?
-                else {
-                    continue;
-                };
-                if verify_signature(key.as_bytes(), &frame, envelope.sig.as_bytes()).is_ok() {
-                    accounts.push(*account);
-                }
-            }
+            let accounts = self.signing_accounts(&chain, envelope, &frame)?;
             if !accounts.is_empty() {
+                let (accounts, chain) = self.qualifying(target, accounts, envelope)?;
                 return Ok(Signers::Roster {
                     accounts,
                     chain: Box::new(chain),
@@ -459,6 +452,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         let chain = self.pull_roster_entries(target, owner_key, commit)?;
         if commit {
             self.fetch_manifests(target, &chain)?;
+            self.fetch_device_cut_manifests(target, &chain)?;
         }
         Ok(chain)
     }
@@ -510,14 +504,6 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                             && owner_key.is_some_and(|key| account.account_key != *key) =>
                     {
                         fault = Some(RosterFault::OwnerKey);
-                        break;
-                    }
-                    // Device cuts are not applied yet: stop as at a record
-                    // type that this version does not know.
-                    Ok(RosterChange::DeviceCut(_)) => {
-                        fault = Some(RosterFault::UpgradeNeeded {
-                            index: entry.index.get(),
-                        });
                         break;
                     }
                     Ok(change) => records.push((entry, change)),
@@ -649,12 +635,12 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                     count: cut.count,
                     manifest_hash: *cut.manifest_hash.as_bytes(),
                 },
-                // Never collected: `pull_roster_entries` stops before one.
-                RosterChange::DeviceCut(cut) => {
-                    return Err(RosterError::Fault(RosterFault::UpgradeNeeded {
-                        index: cut.index.get(),
-                    }));
-                }
+                RosterChange::DeviceCut(cut) => tracker_store::RosterRecord::DeviceCut {
+                    account: tracker_core::SyncAccountId::from_bytes(*cut.account_id.as_bytes()),
+                    device: tracker_core::DeviceId::from_bytes(*cut.device_id.as_bytes()),
+                    count: cut.count,
+                    manifest_hash: *cut.manifest_hash.as_bytes(),
+                },
             };
             records.push(RosterEntryRecord {
                 index: change.index().get(),

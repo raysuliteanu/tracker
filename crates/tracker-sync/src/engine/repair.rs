@@ -1052,7 +1052,11 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 [account] => Some(Account::from_bytes(*account.account_id.as_bytes())),
                 _ => None,
             }),
-            Err(SyncError::RelayFault(_)) => Ok(None),
+            Err(
+                SyncError::RelayFault(_)
+                | SyncError::DeviceCutUnreadable
+                | SyncError::DeviceRemovalUnreadable,
+            ) => Ok(None),
             Err(error) => Err(error),
         }
     }

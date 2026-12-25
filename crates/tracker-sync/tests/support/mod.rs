@@ -88,9 +88,11 @@ impl InProcess {
         self
     }
 
-    /// The same relay, sharing its storage, keeping device lists, so that
-    /// `Info` reports `device_list`.
+    /// The same relay with sharing, the removal of members and device lists
+    /// turned on, so that `Info` reports `device_list`.
     pub fn with_device_list(mut self) -> Self {
+        self.config.sharing = true;
+        self.config.removal = true;
         self.config.device_list = true;
         self.router = router(self.storage.clone(), self.config.clone());
         self

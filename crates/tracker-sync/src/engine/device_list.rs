@@ -417,6 +417,11 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                     ))
                 })?;
             let digests: Vec<[u8; 32]> = digests.iter().map(|digest| *digest.as_bytes()).collect();
+            // The owner's own devices apply the manifest to the account's
+            // shared projects too, judged before it is stored so that an
+            // interrupted judgement runs again with the next fetch.
+            #[cfg(feature = "sharing")]
+            self.judge_own_shared_again(listed.device_id, &digests)?;
             self.store
                 .store_device_manifest(account, device, &digests)?;
             stored = true;
@@ -687,7 +692,7 @@ pub(super) fn sign_entry(
     entry
 }
 
-fn stored_entry(
+pub(super) fn stored_entry(
     entry: &DeviceListEntry,
     change: DeviceListChange,
 ) -> Result<DeviceListEntryRecord, SyncError> {

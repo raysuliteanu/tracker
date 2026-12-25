@@ -8,7 +8,9 @@ use tracker_proto::{Envelope, RosterAccount};
 use tracker_store::Signer;
 
 use super::{
-    Route, SyncEngine, place,
+    Route, SyncEngine,
+    device_cuts::NOT_IN_DEVICE_CUT,
+    place,
     removal::{is_closed, not_listed},
     roster::{RosterTarget, Signers},
 };
@@ -16,12 +18,14 @@ use crate::{SyncError, Transport};
 
 impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// Opens an envelope of a shared stream and applies the rules of
-    /// "Authorship" in order. An error stops the stream: the envelope is
-    /// not authentic (rule 1 finds no signer after a roster refresh, or a
-    /// device certificate is invalid), the roster has a fault, or a key is
-    /// missing. `Ok(Err(reason))` is authentic and not applicable: several
-    /// accounts qualify and none is selected, or rule 2, 3 or 4 fails. The
-    /// signer is returned whenever one account is known.
+    /// "Authorship" in order, with rule 1 as "Device cuts in shared
+    /// projects" rewrites it. An error stops the stream: the envelope is not
+    /// authentic (rule 1 finds no account with its device after a refresh,
+    /// or a device certificate is invalid), the roster or a device list has
+    /// a fault, a key is missing, or a device cut's manifest is not
+    /// verified yet. `Ok(Err(reason))` is authentic and not applicable: no
+    /// account qualifies, or several do, or rule 2, 3 or 4 fails. The signer
+    /// is returned whenever there is one.
     pub(super) fn decode_shared(
         &mut self,
         project: [u8; 16],
@@ -37,10 +41,19 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             }
             Signers::Roster { accounts, chain } => (accounts, *chain),
         };
-        let sole = match accounts.as_slice() {
-            [account] => Some(signer(account, envelope)),
-            _ => None,
+        // The tie-break by the op's actor is withdrawn: one qualifying
+        // account is the signer, and none or several leave no signer.
+        let chosen = match accounts.as_slice() {
+            [account] => *account,
+            [] => return Ok((Err(NOT_IN_DEVICE_CUT.to_owned()), None)),
+            _ => {
+                return Ok((
+                    Err("several roster accounts list its device key".to_owned()),
+                    None,
+                ));
+            }
         };
+        let sole = Some(signer(&chosen, envelope));
         let mut chain = chain;
         // Rule 2's upper bound comes before the key, which no one holds for
         // an epoch that no roster entry names.
@@ -76,30 +89,8 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             Ok(op) => op,
             Err(reason) => return Ok((Err(reason), sole)),
         };
-        let owner = chain.owner();
-        // Rule 1's tie-break: the member whose person is the actor, else the
-        // owner.
-        let chosen = match accounts.as_slice() {
-            [account] => Some(account),
-            _ => accounts
-                .iter()
-                .find(|account| {
-                    account.account_id != owner
-                        && account.person_id.as_bytes() == op.actor.as_bytes()
-                })
-                .or_else(|| accounts.iter().find(|account| account.account_id == owner)),
-        };
-        let Some(chosen) = chosen else {
-            return Ok((
-                Err(
-                    "several roster accounts certify its device key and none is selected"
-                        .to_owned(),
-                ),
-                None,
-            ));
-        };
-        let signer_record = Some(signer(chosen, envelope));
-        let is_owner = chosen.account_id == owner;
+        let signer_record = sole;
+        let is_owner = chosen.account_id == chain.owner();
         // Rule 2: the epoch lies in one of the signer's ranges; the owner's
         // starts at epoch 1 and never closes.
         if !chain

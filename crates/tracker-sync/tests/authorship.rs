@@ -806,7 +806,7 @@ fn a_replayed_envelope_from_another_stream_stops_the_stream() {
 }
 
 #[test]
-fn one_device_key_under_two_accounts_is_decided_by_the_actor() {
+fn one_device_key_under_two_accounts_signs_for_neither() {
     let mut party = party();
     let stream = party.stream();
     let hostile = party.hostile();
@@ -824,7 +824,8 @@ fn one_device_key_under_two_accounts_is_decided_by_the_actor() {
     let bob_signing = signing_key(&party.bob);
     let alice_signing = signing_key(&party.alice);
 
-    // Bob and Carol qualify: the member whose person is the actor is chosen.
+    // Bob and Carol qualify, whoever the actor is: the tie-break by the
+    // actor is withdrawn ("Device cuts in shared projects").
     let as_bob = retitle(&party.alice, actor(&party.bob), &party.bob, "Bob's title");
     let as_carol = retitle(
         &party.alice,
@@ -832,14 +833,13 @@ fn one_device_key_under_two_accounts_is_decided_by_the_actor() {
         &party.bob,
         "Carol's title",
     );
-    // Neither is the actor, and the owner does not qualify: none is chosen.
     let as_alice = retitle(
         &party.alice,
         actor(&party.alice),
         &party.bob,
         "Nobody's title",
     );
-    // Alice and Carol qualify, and no member is the actor: the owner is chosen.
+    // Alice and Carol qualify: the owner is not chosen either.
     let old_actor = ActorId::from_bytes(new_id());
     let as_history = retitle(&party.alice, old_actor, &party.alice, "History");
     let envelopes = [
@@ -855,18 +855,18 @@ fn one_device_key_under_two_accounts_is_decided_by_the_actor() {
     party.bob.sync(&hostile);
 
     let bob = &party.bob;
-    assert_eq!(signer_of(bob, &as_bob), Some(signer(&party.bob)));
-    assert_eq!(
-        signer_of(bob, &as_carol).map(|signer| signer.account),
-        Some(tracker_core::SyncAccountId::from_bytes(
-            *party.carol.account().as_bytes()
-        ))
-    );
-    assert!(!has_op(bob, &as_alice));
+    for op in [&as_bob, &as_carol, &as_alice, &as_history] {
+        assert!(!has_op(bob, op), "{op:?}");
+        assert_eq!(signer_of(bob, op), None);
+    }
     let rejected = rejected(bob, stream);
-    assert_eq!(rejected.len(), 1, "{rejected:?}");
-    assert!(rejected[0].1.contains("none"), "{rejected:?}");
-    assert_eq!(signer_of(bob, &as_history), Some(signer(&party.alice)));
+    assert_eq!(rejected.len(), 4, "{rejected:?}");
+    assert!(
+        rejected
+            .iter()
+            .all(|(_, reason)| reason.contains("several")),
+        "{rejected:?}"
+    );
 }
 
 #[test]

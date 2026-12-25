@@ -33,6 +33,8 @@ use crate::{
 
 #[cfg(feature = "sharing")]
 mod authorship;
+#[cfg(feature = "sharing")]
+mod device_cuts;
 mod device_list;
 mod envelope_digests;
 #[cfg(feature = "sharing")]
@@ -174,6 +176,9 @@ pub struct SyncEngine<'a, T: ?Sized> {
     /// verified, else its fault, which stops the project's stream.
     #[cfg(feature = "sharing")]
     roster_checks: HashMap<[u8; 16], Option<RosterFault>>,
+    /// Other accounts' device lists and device cuts in shared projects.
+    #[cfg(feature = "sharing")]
+    device_cuts: device_cuts::DeviceCuts,
     /// Applied ops that a newly verified cut or device manifest rejected
     /// since the last pull report, which counts them.
     cut_rejected: usize,
@@ -235,6 +240,8 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
             roster_devices: RefCell::new(HashMap::new()),
             #[cfg(feature = "sharing")]
             roster_checks: HashMap::new(),
+            #[cfg(feature = "sharing")]
+            device_cuts: device_cuts::DeviceCuts::default(),
             cut_rejected: 0,
             session: RefCell::new(None),
             _lock: lock,
@@ -835,6 +842,10 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         // A stream whose one-time read just finished can be judged now.
         self.judge_own_streams_again()?;
         report.rejected += std::mem::take(&mut self.cut_rejected);
+        #[cfg(feature = "sharing")]
+        {
+            report.applied += std::mem::take(&mut self.device_cuts.reapplied);
+        }
         Ok(report)
     }
 
@@ -882,7 +893,9 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 let (content, signer) = match self.decode_entry(project, &route, &entry.envelope) {
                     Ok(decoded) => decoded,
                     #[cfg(feature = "sharing")]
-                    Err(error @ SyncError::RemovalInProgress) => {
+                    Err(
+                        error @ (SyncError::RemovalInProgress | SyncError::DeviceCutUnreadable),
+                    ) => {
                         stalled = Some(error);
                         break;
                     }

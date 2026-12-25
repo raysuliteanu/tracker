@@ -15,7 +15,31 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tracker_core::{AccountId, DeviceId, OpId, ProjectId, SyncAccountId};
 use uuid::Uuid;
 
-use crate::{Error, PulledRecord, Store, sync::fixed};
+use crate::{Error, Pulled, PulledRecord, Store, sync::fixed};
+
+/// Where a record that judging again applies was kept as rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RejectedAs {
+    /// A rejected record, at the record's sequence.
+    Record,
+    /// An applied op that a cut or a device removal rejected later.
+    Cut,
+}
+
+/// A record rejected before that judging again applies: its op, envelope
+/// and signer, as a pull would have kept them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reapplied {
+    pub from: RejectedAs,
+    pub record: PulledRecord,
+}
+
+/// What `Store::rejudge_shared` changed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rejudged {
+    pub rejected: usize,
+    pub applied: usize,
+}
 
 /// The account and device whose signature an op's envelope carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1071,6 +1095,140 @@ impl Store {
         }
         transaction.commit()?;
         Ok(rejected)
+    }
+
+    /// The rejected records of `stream`, by sequence, with their envelopes:
+    /// those that judging again after a device cut reads.
+    pub fn rejected_envelopes(&self, stream: &[u8; 32]) -> Result<Vec<(u64, String)>, Error> {
+        let mut statement = self
+            .connection()
+            .prepare("SELECT seq, envelope FROM sync_rejected WHERE stream = ?1 ORDER BY seq")?;
+        let rows = statement.query_map([stream], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (seq, envelope) = row?;
+            Ok((to_u64(seq, "seq")?, envelope))
+        })
+        .collect()
+    }
+
+    /// The envelopes of `stream` whose applied ops a cut or a device
+    /// removal rejected, by op ID.
+    pub fn cut_rejected_envelopes(&self, stream: &[u8; 32]) -> Result<Vec<(OpId, String)>, Error> {
+        let mut statement = self.connection().prepare(
+            "SELECT op_id, envelope FROM sync_cut_rejected WHERE stream = ?1 ORDER BY op_id",
+        )?;
+        let rows = statement.query_map([stream], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (op, envelope) = row?;
+            Ok((OpId::from(Uuid::parse_str(&op)?), envelope))
+        })
+        .collect()
+    }
+
+    /// Applies, in one transaction, what judging the envelopes of a shared
+    /// `stream` again decided (encryption specification, "Device cuts in
+    /// shared projects"): each of `rejected` leaves the view as
+    /// `reject_cut_envelopes` does, and each of `applied`, an op of a record
+    /// rejected before, is applied as a pulled one with its signer. An op
+    /// that a cut or device removal rejected comes back with its kept
+    /// envelope; one already rejected or applied is left alone. The view is
+    /// rebuilt.
+    pub fn rejudge_shared(
+        &mut self,
+        stream: &[u8; 32],
+        rejected: &[(OpId, String)],
+        applied: &[Reapplied],
+        received_at: u64,
+    ) -> Result<Rejudged, Error> {
+        let transaction = self
+            .connection_mut()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut outcome = Rejudged::default();
+        for (op, reason) in rejected {
+            let moved = transaction.execute(
+                "INSERT INTO sync_cut_rejected (op_id, stream, envelope, reason)
+                 SELECT op_id, stream, envelope, ?3 FROM sync_kept_envelopes
+                 WHERE op_id = ?1 AND stream = ?2",
+                params![op.to_string(), stream, reason],
+            )?;
+            if moved == 0 {
+                continue;
+            }
+            transaction.execute(
+                "DELETE FROM sync_kept_envelopes WHERE op_id = ?1",
+                [op.to_string()],
+            )?;
+            transaction.execute("DELETE FROM outbox WHERE op_id = ?1", [op.to_string()])?;
+            outcome.rejected += 1;
+        }
+        let mut records = Vec::new();
+        for reapplied in applied {
+            let (Pulled::Op(op) | Pulled::Future(op)) = &reapplied.record.content else {
+                continue;
+            };
+            let Some(signer) = reapplied.record.signer else {
+                continue;
+            };
+            match reapplied.from {
+                RejectedAs::Record => {
+                    let deleted = transaction.execute(
+                        "DELETE FROM sync_rejected WHERE stream = ?1 AND seq = ?2",
+                        params![stream, crate::log::to_i64(reapplied.record.seq, "seq")?],
+                    )?;
+                    if deleted > 0 {
+                        records.push(reapplied.record.clone());
+                    }
+                }
+                // The op is in the log already; it comes back into the view
+                // with the envelope and the signer judged now.
+                RejectedAs::Cut => {
+                    let deleted = transaction.execute(
+                        "DELETE FROM sync_cut_rejected WHERE op_id = ?1 AND stream = ?2",
+                        params![op.id.to_string(), stream],
+                    )?;
+                    if deleted == 0 {
+                        continue;
+                    }
+                    transaction.execute(
+                        "INSERT INTO sync_signers (op_id, account, device) VALUES (?1, ?2, ?3)
+                         ON CONFLICT (op_id) DO UPDATE
+                         SET account = excluded.account, device = excluded.device",
+                        params![
+                            op.id.to_string(),
+                            signer.account.as_bytes(),
+                            signer.device.as_bytes()
+                        ],
+                    )?;
+                    transaction.execute(
+                        "INSERT INTO sync_kept_envelopes (op_id, stream, envelope)
+                         VALUES (?1, ?2, ?3) ON CONFLICT (op_id) DO NOTHING",
+                        params![op.id.to_string(), stream, reapplied.record.envelope],
+                    )?;
+                    outcome.applied += 1;
+                }
+            }
+        }
+        let mut page = crate::PulledPage::default();
+        let mut changed = std::collections::BTreeSet::new();
+        crate::sync::apply_records(
+            &transaction,
+            &records,
+            received_at,
+            stream,
+            true,
+            &mut page,
+            &mut changed,
+        )?;
+        outcome.applied += page.appended + page.quarantined;
+        if outcome.rejected > 0 || outcome.applied > 0 {
+            crate::view::reindex_and_refold_all(&transaction)?;
+        }
+        transaction.commit()?;
+        Ok(outcome)
     }
 
     /// Who signed an op's envelope. `None` for an op that no sync stored a
