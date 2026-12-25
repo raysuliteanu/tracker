@@ -92,6 +92,30 @@ continues after its milestone tasks: the owner closed M0-7.6 and M1-2.4 on
 2026-12-20. Close other dogfood tasks only when the owner says so, not because
 time has passed.
 
+## Editing files
+
+Change files with the file tools (Edit, Write), never by passing their content
+or a script through the shell. Do not use heredocs, `sed -i` or `perl -i`, a
+script piped into an interpreter or given on its standard input
+(`python3 -`, `bash -s`), or an inline script of several lines
+(`python3 -c`, `bash -c`). This holds for every agent and subagent, and for
+short and "safe" text too: judging a text safe is the mistake the rule exists
+to prevent.
+
+The reason is an incident, not style. A heredoc that held runbook text
+contained its own end marker, so the shell ran the rest of the text as
+commands against the owner's real relay. Text that passes through the shell is
+parsed by the shell.
+
+For a bulk edit or a longer script, write the script to a file with the Write
+tool, then run that file. One-line expressions (`python3 -c 'print(1)'`) and
+commands that only read (`sed -n`, `rg`, pipes into `head`) are fine.
+
+A hook enforces this: `.claude/hooks/no-shell-edits.py`, set in
+`.claude/settings.json`, refuses such a Bash command before it runs and says
+what to do instead. It does not catch everything, such as `echo` or `printf`
+redirected into a file, so the rule still applies where the hook is silent.
+
 ## Releasing
 
 Never run `scripts/release --release` unless the user asks for a release. Without
