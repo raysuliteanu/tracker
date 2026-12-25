@@ -27,7 +27,10 @@ as "added INBOX-7", or its error. Each warning line appears as a warning,
 also when the command fails or lists tasks: a task already being active,
 and the line `tracker` prints when sync or sharing needs attention, such
 as "warning: an invitation to a shared project waits for an answer; run
-tracker share invites". Answer invitations with `tracker share`.
+tracker share invites". Answer invitations with `tracker share`. A warning
+that `tracker` says once, such as that this device was removed from your
+account, appears whichever of an action's runs of `tracker` gets it; a
+line that every run repeats appears once per action.
 
 ==============================================================================
 2. REQUIREMENTS                                         *tracker-requirements*

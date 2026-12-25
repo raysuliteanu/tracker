@@ -316,6 +316,48 @@ return {
     h.eq(table.concat(r.warnings, "|"), "warning: sync is failing: offline; run tracker sync status")
   end,
 
+  -- tracker says some warnings once, such as that this device was removed:
+  -- whichever run of an action gets one, it is shown.
+  a_warning_said_once_to_a_lookup_is_shown = function(h)
+    h.home()
+    cli().run_sync({ "add", "plain" }, {})
+    local once = "warning: this device was removed from your account on 2026-12-24; its tasks stay here and no longer sync"
+    h.fake({ { args = "activity", stderr = once .. "\nerror: nothing\n", code = 3 } })
+    local shown = {}
+    require("tracker.float").show = function(title, lines)
+      table.insert(shown, title)
+    end
+    tracker().view("INBOX-1")
+    h.wait(function()
+      return #shown == 1
+    end)
+    package.loaded["tracker.float"] = nil
+    h.eq(#h.notifications, 1, vim.inspect(h.notifications))
+    h.eq(h.notifications[1].msg, once)
+    h.eq(h.notifications[1].level, vim.log.levels.WARN)
+  end,
+
+  a_warning_every_run_of_an_action_repeats_is_shown_once = function(h)
+    h.home()
+    cli().run_sync({ "add", "plain" }, {})
+    local failing = "warning: sync is failing: offline; run tracker sync status"
+    h.fake({
+      { args = "activity", stderr = failing .. "\nerror: nothing\n", code = 3 },
+      { args = "view", stdout = "INBOX-1 plain\n", stderr = failing .. "\n" },
+    })
+    local shown = {}
+    require("tracker.float").show = function(title, lines)
+      table.insert(shown, title)
+    end
+    tracker().view("INBOX-1")
+    h.wait(function()
+      return #shown == 1
+    end)
+    package.loaded["tracker.float"] = nil
+    h.eq(#h.notifications, 1, vim.inspect(h.notifications))
+    h.eq(h.notifications[1].msg, failing)
+  end,
+
   warnings_of_json_commands_are_shown = function(h)
     h.home()
     cli().run_sync({ "add", "listed" }, {})

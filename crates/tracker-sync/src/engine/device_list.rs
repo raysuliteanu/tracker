@@ -478,16 +478,15 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
 
     /// Stops sync if the verified list says this device was removed or
     /// retired, which also turns sync off and keeps the store, or does not
-    /// hold it; then if the list names a keyring generation.
+    /// hold it; then if the list names a keyring generation. A removal is
+    /// marked reported by the front end that shows it, not here: the daemon
+    /// may be the one that finds it.
     fn check_own_device(&mut self) -> Result<(), SyncError> {
         match self.store.own_device_state()? {
             None | Some(OwnDeviceState::Live) => {}
-            Some(OwnDeviceState::Removed { time, reported, .. }) => {
+            Some(OwnDeviceState::Removed { time, .. }) => {
                 self.store
                     .set_enrollment_state(tracker_store::EnrollmentState::Disabled)?;
-                if !reported {
-                    self.store.mark_own_removal_reported()?;
-                }
                 return Err(SyncError::DeviceRemoved { time });
             }
             Some(OwnDeviceState::Retired { time, .. }) => {

@@ -13,7 +13,14 @@ fn main() {
         .about("Open Tracker's terminal UI, the same as `tracker tui`")
         .version(&*version.leak())
         .get_matches();
-    if let Err(error) = tracker_cli::run_tui() {
+    let result = tracker_cli::run_tui();
+    // As `tracker` does after every command, so a warning said once, such as
+    // that this device was removed, is not lost.
+    #[cfg(feature = "sync")]
+    if let Some(warning) = tracker_cli::sync_warning() {
+        eprintln!("{}", tracker_cli::terminal_line(&warning));
+    }
+    if let Err(error) = result {
         eprintln!(
             "error: {}",
             tracker_cli::terminal_line(&format!("{error:#}"))

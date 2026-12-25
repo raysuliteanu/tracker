@@ -213,6 +213,7 @@ fn rejoin(
     match device_list::own_state(&context.store)? {
         Some(own @ (OwnState::Removed { .. } | OwnState::Retired { .. })) => {
             if !args.join {
+                said_own_state();
                 return Err(
                     AppError::conflict(format!("{}; {}", own.message(), own.fix(relay))).into(),
                 );
@@ -335,6 +336,9 @@ pub fn status(json: bool) -> anyhow::Result<()> {
         None => Vec::new(),
     };
     let relay = enrollment.map(|enrollment| enrollment.relay);
+    if own.is_some() {
+        said_own_state();
+    }
     if json {
         return print_json(ResultData::SyncStatus {
             state: state.to_owned(),
@@ -435,6 +439,10 @@ pub fn warning() -> Option<String> {
     // ones such as help that do not otherwise touch the store.
     let store = tracker_store::Store::peek(paths.database()).ok()??;
     let enrollment = store.enrollment().ok()??;
+    // Before the state check: the removal turned sync off.
+    if let Some(removed) = own_removal_warning(&store, &paths, &enrollment.relay) {
+        return Some(removed);
+    }
     if enrollment.state != EnrollmentState::Enrolled {
         return None;
     }
@@ -490,6 +498,42 @@ pub fn warning() -> Option<String> {
             "warning: sync has not succeeded for {days} days and {pending} {changes} are waiting; check the network, then run tracker sync now"
         )
     })
+}
+
+/// Set when this command said that the device list removed this device, as
+/// `sync now`'s error or `sync status` does, so the warning line does not
+/// say it again.
+static OWN_REMOVAL_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records that this command said this device's state on the device list.
+pub(crate) fn said_own_state() {
+    OWN_REMOVAL_SAID.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// That another device removed this one, said once, as the removed-project
+/// warning is: by the first command after a sync, the daemon's included,
+/// found it. A command that said it itself only marks it.
+fn own_removal_warning(
+    store: &tracker_store::Store,
+    paths: &StorePaths,
+    relay: &str,
+) -> Option<String> {
+    let Ok(Some(OwnDeviceState::Removed {
+        time,
+        reported: false,
+        ..
+    })) = store.own_device_state()
+    else {
+        return None;
+    };
+    tracker_store::Store::open(paths.database())
+        .and_then(|store| store.mark_own_removal_reported())
+        .ok()?;
+    if OWN_REMOVAL_SAID.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let own = OwnState::Removed { time };
+    Some(format!("warning: {}; {}", own.message(), own.fix(relay)))
 }
 
 /// That the owner of a project shared with me removed me, said once: the
@@ -613,6 +657,7 @@ pub(crate) fn enrolled(context: &Context) -> anyhow::Result<tracker_store::Enrol
             if let Some(own @ (OwnState::Removed { .. } | OwnState::Retired { .. })) =
                 device_list::own_state(&context.store)?
             {
+                said_own_state();
                 return Err(AppError::Sync(format!(
                     "{}; {}",
                     own.message(),

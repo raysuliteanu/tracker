@@ -150,6 +150,62 @@ impl Device {
         self.run_with(args, None)
     }
 
+    /// Runs tracker with the local time zone `zone`; returns its stdout and
+    /// stderr, whether or not it succeeded.
+    fn run_in(&self, zone: &str, args: &[&str]) -> (String, String) {
+        let output = Command::new(env!("CARGO_BIN_EXE_tracker"))
+            .args(args)
+            .env("TRACKER_HOME", self.home())
+            .env("TRACKER_RELAY_URL", &self.url)
+            .env("HOME", self.home())
+            .env("TRACKER_DAEMON", "off")
+            .env("TZ", zone)
+            .output()
+            .expect("tracker should run");
+        (
+            String::from_utf8(output.stdout).expect("UTF-8"),
+            String::from_utf8(output.stderr).expect("UTF-8"),
+        )
+    }
+
+    /// Runs the daemon until it has synced and found this device removed,
+    /// as a daemon that runs in the background does, then stops it.
+    fn daemon_finds_removal(&self) {
+        let mut daemon = Command::new(env!("CARGO_BIN_EXE_tracker"))
+            .args(["daemon", "run"])
+            .env("TRACKER_HOME", self.home())
+            .env("TRACKER_RELAY_URL", &self.url)
+            .env("HOME", self.home())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the daemon should run");
+        let database = self.home().join("tracker.sqlite3");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        // Read directly: any tracker command would show the warning.
+        let found = || {
+            let Some(store) = tracker_store::Store::peek(&database).ok().flatten() else {
+                return false;
+            };
+            let off = store.enrollment().ok().flatten().is_some_and(|enrollment| {
+                enrollment.state == tracker_store::EnrollmentState::Disabled
+            });
+            off && matches!(
+                store.own_device_state(),
+                Ok(Some(tracker_store::OwnDeviceState::Removed { .. }))
+            )
+        };
+        while !found() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the daemon did not find the removal"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        daemon.kill().ok();
+        daemon.wait().expect("the daemon should stop");
+    }
+
     /// Runs a command that must succeed; returns its stdout and stderr.
     fn ok_with(&self, args: &[&str], stdin: Option<&str>) -> (String, String) {
         let output = self.run_with(args, stdin);
@@ -409,6 +465,147 @@ fn removing_a_device_says_what_it_does_and_the_removed_device_is_told() {
     assert_eq!(state_of(&devices, &target), "removed");
     assert_eq!(state_of(&devices, &new_id), "live");
     assert!(first.ok(&["list"]).contains("Written on the lost laptop"));
+}
+
+#[test]
+fn a_removal_the_daemon_finds_is_said_once_by_the_next_command_in_local_time() {
+    let relay = relay();
+    let (phrase, first, _second, third) = account(&relay.url);
+    let target = third.id();
+    first.ok_with(
+        &[
+            "sync",
+            "devices",
+            "remove",
+            &short(&target),
+            "--phrase-stdin",
+        ],
+        Some(&format!("{phrase}\n")),
+    );
+    let removed_at: jiff::Timestamp = first
+        .devices()
+        .iter()
+        .find(|device| device["id"] == target.as_str())
+        .expect("listed")["state_since"]
+        .as_str()
+        .expect("removal time")
+        .parse()
+        .expect("RFC 3339");
+    // A zone 12 hours behind or 14 ahead, whichever puts the removal on
+    // another day than in UTC, as near midnight UTC.
+    let utc = removed_at.to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    let zone = if utc.hour() < 12 {
+        "Etc/GMT+12"
+    } else {
+        "Pacific/Kiritimati"
+    };
+    let local = removed_at
+        .to_zoned_datetime(jiff::tz::TimeZone::get(zone).expect("zone"))
+        .date()
+        .to_string();
+    let utc_date = utc.date().to_string();
+    assert_ne!(local, utc_date);
+
+    third.daemon_finds_removal();
+
+    let (_, said) = third.run_in(zone, &["list"]);
+    assert!(
+        said.contains(&format!(
+            "warning: this device was removed from your account on {local}; its tasks stay here and no longer sync"
+        )),
+        "{said}"
+    );
+    assert!(said.contains("--join"), "it says how to sync again: {said}");
+    assert!(!said.contains(&utc_date), "{said}");
+    let (_, again) = third.run_in(zone, &["list"]);
+    assert!(!again.contains("removed"), "once: {again}");
+    // The commands that report state go on saying it.
+    let (status, status_err) = third.run_in(zone, &["sync", "status"]);
+    assert!(
+        status.contains(&format!(
+            "this device: removed from your account on {local}"
+        )),
+        "{status}"
+    );
+    assert!(!status_err.contains("warning"), "{status_err}");
+    let (_, devices) = third.run_in(zone, &["sync", "devices"]);
+    assert_eq!(
+        devices
+            .matches(&format!(
+                "this device was removed from your account on {local}"
+            ))
+            .count(),
+        1,
+        "{devices}"
+    );
+    let (doctor, _) = third.run_in(zone, &["doctor", "--offline"]);
+    assert!(
+        doctor.contains(&format!("was removed from your account on {local}")),
+        "{doctor}"
+    );
+    let (_, now) = third.run_in(zone, &["sync", "now"]);
+    assert_eq!(
+        now.matches("was removed from your account").count(),
+        1,
+        "said by the error alone: {now}"
+    );
+}
+
+/// Both ways of opening the terminal UI say it once, as `tracker` does
+/// after every command: here they refuse, with no terminal, and say it then.
+#[cfg(feature = "tui")]
+#[test]
+fn the_terminal_ui_says_a_removal_once_too() {
+    let relay = relay();
+    let (phrase, first, _second, third) = account(&relay.url);
+    let target = third.id();
+    first.ok_with(
+        &["sync", "devices", "remove", &target, "--phrase-stdin"],
+        Some(&format!("{phrase}\n")),
+    );
+    third.daemon_finds_removal();
+    let tui = |binary: &str, args: &[&str]| {
+        let output = Command::new(binary)
+            .args(args)
+            .env("TRACKER_HOME", third.home())
+            .env("HOME", third.home())
+            .env("TRACKER_DAEMON", "off")
+            .stdin(Stdio::null())
+            .output()
+            .expect("the TUI should run");
+        String::from_utf8(output.stderr).expect("UTF-8")
+    };
+
+    let said = tui(env!("CARGO_BIN_EXE_tracker-tui"), &[]);
+    assert_eq!(
+        said.matches("warning: this device was removed from your account on")
+            .count(),
+        1,
+        "{said}"
+    );
+    let again = tui(env!("CARGO_BIN_EXE_tracker"), &["tui"]);
+    assert!(!again.contains("removed"), "once: {again}");
+}
+
+#[test]
+fn a_removal_a_command_finds_is_not_said_twice() {
+    let relay = relay();
+    let (phrase, first, _second, third) = account(&relay.url);
+    let target = third.id();
+    first.ok_with(
+        &["sync", "devices", "remove", &target, "--phrase-stdin"],
+        Some(&format!("{phrase}\n")),
+    );
+
+    let told = third.fails(&["sync", "now"], 5);
+
+    assert_eq!(
+        told.matches("was removed from your account").count(),
+        1,
+        "the error says it, and the warning line does not repeat it: {told}"
+    );
+    let (_, later) = third.run_in("UTC", &["list"]);
+    assert!(!later.contains("removed"), "said already: {later}");
 }
 
 #[test]

@@ -491,7 +491,7 @@ fn a_join_stopped_before_its_entry_is_finished_by_joining_again() {
 }
 
 #[test]
-fn a_removed_device_stops_syncing_keeps_its_store_and_says_so_once() {
+fn a_removed_device_stops_syncing_keeps_its_store_and_leaves_the_warning_to_front_ends() {
     let relay = relay();
     let phrase = phrase(1);
     let first = create(&relay, &phrase);
@@ -511,21 +511,39 @@ fn a_removed_device_stops_syncing_keeps_its_store_and_says_so_once() {
     let Err(error @ SyncError::DeviceRemoved { .. }) = removed else {
         panic!("{removed:?}");
     };
-    assert!(
-        error
-            .to_string()
-            .starts_with("this device was removed from your account on 2027-01-15;"),
-        "{error}"
+    // Front ends word the date in the local time zone; this message, for
+    // logs, carries none, so the two cannot disagree.
+    assert_eq!(
+        error.to_string(),
+        "this device was removed from your account; its tasks stay here and no longer sync"
     );
     let store = second.store();
     assert_eq!(
         store.enrollment().expect("read").expect("enrolled").state,
         EnrollmentState::Disabled
     );
+    // The front end that shows the warning marks it, whoever synced: a
+    // daemon that finds the removal shows nothing.
     assert!(matches!(
         store.own_device_state().expect("state"),
-        Some(OwnDeviceState::Removed { reported: true, .. })
+        Some(OwnDeviceState::Removed {
+            reported: false,
+            ..
+        })
     ));
+    drop(store);
+    assert!(matches!(second.sync(&relay), Err(SyncError::NotEnrolled)));
+    let store = second.store();
+    assert!(
+        matches!(
+            store.own_device_state().expect("state"),
+            Some(OwnDeviceState::Removed {
+                reported: false,
+                ..
+            })
+        ),
+        "a later sync does not mark it either"
+    );
     drop(store);
     assert_eq!(
         second.titles(),

@@ -27,19 +27,45 @@ local function notify_error(message)
   notify(message, vim.log.levels.ERROR)
 end
 
+--- When each warning line was last notified, by its text.
+local notified_at = {}
+
+--- How long a warning line that a lookup repeats stays unsaid: tracker prints
+--- the line about sync or sharing after every command, and an action runs it
+--- more than once.
+local REPEAT_MS = 2000
+
 --- Notifies the CLI's warnings, such as "INBOX-1 is already active ..." or
 --- the line that says sync or sharing needs attention.
 local function notify_warnings(r)
   for _, warning in ipairs(r.warnings) do
     notify(warning, vim.log.levels.WARN)
+    notified_at[warning] = vim.uv.now()
   end
 end
 
---- cli.run, notifying the warnings first. tracker prints the line about sync
---- or sharing after every command, so an action that runs it more than once
---- uses this for the first run only.
+--- The warnings of lookups, which no caller shows: a line that tracker says
+--- once, such as that this device was removed, is notified; one that a run
+--- of the same action notified just now is not.
+cli.on_warnings = function(warnings)
+  local now = vim.uv.now()
+  for _, warning in ipairs(warnings) do
+    local last = notified_at[warning]
+    if not last or now - last > REPEAT_MS then
+      notify(warning, vim.log.levels.WARN)
+    end
+    notified_at[warning] = now
+  end
+end
+
+--- `opts` for cli.run with a callback that shows the warnings itself.
+local function showing_warnings(opts)
+  return vim.tbl_extend("force", opts or {}, { shows_warnings = true })
+end
+
+--- cli.run, notifying the warnings first.
 local function run(args, opts, callback)
-  cli.run(args, opts, function(r)
+  cli.run(args, showing_warnings(opts), function(r)
     notify_warnings(r)
     callback(r)
   end)
@@ -48,7 +74,7 @@ end
 --- Runs tracker and notifies its first line and any warnings, or its error.
 --- `opts` goes to cli.run.
 local function run_and_notify(args, then_, opts)
-  cli.run(args, opts or {}, function(r)
+  cli.run(args, showing_warnings(opts), function(r)
     if r.ok then
       notify(r.message or "")
       notify_warnings(r)

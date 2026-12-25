@@ -282,14 +282,16 @@ pub fn own_state(store: &Store) -> anyhow::Result<Option<OwnState>> {
 /// A list time, in seconds since 1970, as a local date in the `date_format`
 /// setting.
 pub fn date(time: u64) -> String {
+    date_in(time, jiff::tz::TimeZone::system())
+}
+
+fn date_in(time: u64, zone: jiff::tz::TimeZone) -> String {
     i64::try_from(time)
         .ok()
         .and_then(|time| jiff::Timestamp::from_second(time).ok())
         .map_or_else(
             || time.to_string(),
-            |stamp| {
-                crate::format_date(stamp.to_zoned_datetime(jiff::tz::TimeZone::system()).date())
-            },
+            |stamp| crate::format_date(stamp.to_zoned_datetime(zone).date()),
         )
 }
 
@@ -326,6 +328,27 @@ mod tests {
                 short_id,
             })
             .collect()
+    }
+
+    /// Near midnight UTC the local date is another day, and that is the one
+    /// every message gives.
+    #[test]
+    fn a_list_time_is_worded_as_a_local_date() {
+        // 2026-12-24T23:30:00Z and 2026-12-25T00:30:00Z.
+        let late = 1_798_155_000;
+        let early = late + 3_600;
+        let zone = |hours| jiff::tz::TimeZone::fixed(jiff::tz::offset(hours));
+        assert_eq!(date_in(late, zone(0)), "2026-12-24");
+        assert_eq!(date_in(late, zone(1)), "2026-12-25");
+        assert_eq!(date_in(early, zone(0)), "2026-12-25");
+        assert_eq!(date_in(early, zone(-5)), "2026-12-24");
+        assert_eq!(
+            OwnState::Removed { time: late }.message(),
+            format!(
+                "this device was removed from your account on {}; its tasks stay here and no longer sync",
+                date(late)
+            )
+        );
     }
 
     #[test]

@@ -119,17 +119,28 @@ local function result(completed, opts)
   return r
 end
 
+--- Called with the warnings of a run whose caller does not show them, such as
+--- a lookup that an action makes: tracker says some warnings once, and the
+--- run that gets one may be any of them.
+---@type fun(warnings: string[])|nil
+M.on_warnings = nil
+
 --- Runs tracker with `args` and calls `callback` with the result on the main
 --- loop. `opts.json` adds --json and decodes the output; `opts.cwd` runs it
---- in that directory, so its .tracker.toml applies.
+--- in that directory, so its .tracker.toml applies; `opts.shows_warnings`
+--- says that the callback shows the warnings, so `on_warnings` does not.
 ---@param args string[]
----@param opts { json?: boolean, cwd?: string }|nil
+---@param opts { json?: boolean, cwd?: string, shows_warnings?: boolean }|nil
 ---@param callback fun(result: tracker.Result)
 function M.run(args, opts, callback)
   opts = opts or {}
   local started = pcall(vim.system, command(args, opts), { text = true, env = M.config.env, cwd = opts.cwd }, function(completed)
     vim.schedule(function()
-      callback(result(completed, opts))
+      local r = result(completed, opts)
+      if not opts.shows_warnings and M.on_warnings then
+        M.on_warnings(r.warnings)
+      end
+      callback(r)
     end)
   end)
   if not started then

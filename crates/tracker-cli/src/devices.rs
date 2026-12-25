@@ -167,6 +167,7 @@ pub(crate) fn failure(error: SyncError, relay: &str) -> anyhow::Error {
         SyncError::DeviceNotListed => OwnState::NotListed,
         error => return AppError::Sync(format!("sync failed: {error}")).into(),
     };
+    crate::sync::said_own_state();
     AppError::Sync(format!("{}; {}", own.message(), own.fix(relay))).into()
 }
 
@@ -174,6 +175,7 @@ fn list(json: bool) -> anyhow::Result<()> {
     let mut session = Session::open(true)?;
     let (device_list, rows) = session.rows(true)?;
     if let Some(own) = session.own_state()? {
+        crate::sync::said_own_state();
         errln!("warning: {}; {}", own.message(), own.fix(&session.relay));
     }
     if json {

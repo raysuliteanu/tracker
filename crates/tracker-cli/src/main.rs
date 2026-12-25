@@ -9,12 +9,20 @@ fn main() {
     init_tracing();
     tracing::debug!("tracker logging initialized");
     let cli = Cli::parse();
-    // Doctor reports what the warning would say, among its checks.
+    // Doctor reports what the warning would say, among its checks. The
+    // daemon's stderr is its log, which nobody reads as it ends, so it leaves
+    // a warning said once to the next command.
     #[cfg(feature = "sync")]
-    let doctor = matches!(cli.command, Some(tracker_cli::cli::Command::Doctor(_)));
+    let quiet = matches!(
+        cli.command,
+        Some(
+            tracker_cli::cli::Command::Doctor(_)
+                | tracker_cli::cli::Command::Daemon(tracker_cli::cli::DaemonCommand::Run)
+        )
+    );
     let result = tracker_cli::run(cli);
     #[cfg(feature = "sync")]
-    if !doctor && let Some(warning) = tracker_cli::sync_warning() {
+    if !quiet && let Some(warning) = tracker_cli::sync_warning() {
         eprintln!("{}", terminal_line(&warning));
     }
     if let Err(error) = result {
