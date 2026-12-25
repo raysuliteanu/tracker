@@ -105,6 +105,12 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         Ok(())
     }
 
+    /// Drops what this engine read of `account`'s list, so that the next
+    /// verdict reads it again, as after repair returned entries of it.
+    pub(super) fn forget_account_list(&mut self, account: SyncAccountId) {
+        self.device_cuts.lists.remove(&account);
+    }
+
     /// The faults met while reading other accounts' lists since the last
     /// call, by account.
     pub(super) fn take_list_faults(&mut self) -> Vec<(tracker_core::SyncAccountId, SyncError)> {
@@ -358,27 +364,22 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                     code: ErrorCode::NotFound,
                     ..
                 }) => {
-                    stop = Some(fault(
-                        "the relay reports it missing, and this device has verified entries of it"
-                            .to_owned(),
-                    ));
+                    stop = Some(fault(format!(
+                        "the relay reports it missing, and this device has verified entries of it; {RETURNED_BY_REPAIR}"
+                    )));
                     break;
                 }
                 Err(SyncError::Rejected {
                     code: ErrorCode::InvalidCursor,
                     ..
                 }) => {
-                    stop = Some(fault(
-                        "the relay's list is behind the entries this device verified".to_owned(),
-                    ));
+                    stop = Some(fault(behind()));
                     break;
                 }
                 Err(error) => return Err(error),
             };
             if pull.head.get() < verified || pull.head < head {
-                stop = Some(fault(
-                    "the relay's list is behind the entries this device verified".to_owned(),
-                ));
+                stop = Some(fault(behind()));
                 break;
             }
             if pull.entries.is_empty() {
@@ -996,6 +997,14 @@ fn signed_digest(
         .digest(target.owner)
         .map(Some)
         .map_err(|error| SyncError::RelayFault(error.to_string()))
+}
+
+/// What `tracker sync repair` does for another account's list that the
+/// relay has lost entries of.
+const RETURNED_BY_REPAIR: &str = "tracker sync repair returns the entries up to a removal, which waits for that person's own repair, and until then verdicts use the entries verified here";
+
+fn behind() -> String {
+    format!("the relay's list is behind the entries this device verified; {RETURNED_BY_REPAIR}")
 }
 
 fn reapplied(

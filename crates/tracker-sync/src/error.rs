@@ -114,6 +114,16 @@ pub enum SyncError {
         "this account has no device list yet; creating one needs the recovery phrase once, which removing a device or joining a device does"
     )]
     NoDeviceList,
+    /// `tracker sync repair` found that the relay does not keep device lists,
+    /// and this account has one. Repair cannot return the list, so it stops.
+    #[error(
+        "the relay does not keep device lists, and this account has one; repair cannot return it until the relay is upgraded"
+    )]
+    DeviceListNotKept,
+    /// `tracker sync repair` could not return the account's device list to
+    /// the relay, and stopped before the keyring and the streams.
+    #[error("repair stopped at the account's device list: {0}")]
+    DeviceListRepair(DeviceListRepairStop),
     /// A device does not remove itself; it retires. Nothing was sent.
     #[error("a device cannot remove itself; retire it instead")]
     RemoveSelf,
@@ -181,6 +191,50 @@ pub enum SyncError {
     Entropy(#[from] EntropyError),
     #[error("could not use the sync lock: {0}")]
     Lock(#[from] std::io::Error),
+}
+
+/// Why `tracker sync repair` stopped while returning the account's device
+/// list (docs/sync-wire-protocol.md, "Repair with device lists").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum DeviceListRepairStop {
+    /// The relay holds another entry at `index` than the one this device
+    /// verified.
+    #[error(
+        "the relay holds another entry {index} of the list than the one this device verified, as when a device joins a restored relay before an existing device has repaired"
+    )]
+    Conflict { index: u64 },
+    /// This device holds no verified manifest for the removal in entry
+    /// `index`, so it cannot put the manifest that the relay needs first.
+    #[error(
+        "this device holds no verified manifest for the removal of device {device} in entry {index}; run tracker sync repair on another device of the account"
+    )]
+    NoManifest {
+        index: u64,
+        device: tracker_core::DeviceId,
+    },
+    /// The relay's list does not hold this device, which may then put no
+    /// manifest, and a removal comes before this device's own entry.
+    #[error(
+        "the relay's list does not hold this device yet, and the removal of device {device} in entry {index}, which comes first, needs a manifest that only a device on the list may put; run tracker sync repair on another device of the account first"
+    )]
+    NotListed {
+        index: u64,
+        device: tracker_core::DeviceId,
+    },
+    /// The relay refuses the removal in entry `index` with its manifest put:
+    /// one of the account's streams holds an envelope of the removed device
+    /// that the manifest lacks.
+    #[error(
+        "the relay refuses the removal of device {device} in entry {index}: it holds changes that the device signed and the removal's manifest lacks, as when the removed device synced with the restored relay before repair"
+    )]
+    RemovalRefused {
+        index: u64,
+        device: tracker_core::DeviceId,
+    },
+    /// The relay refuses entry `index`, which this device verified, for
+    /// another reason: a device ID or key that it holds otherwise.
+    #[error("the relay refuses entry {index} of the list, which this device verified")]
+    Refused { index: u64 },
 }
 
 impl SyncError {

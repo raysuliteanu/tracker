@@ -25,20 +25,29 @@
 //! back a manifest the relay lost, before envelopes are pushed, so that the
 //! relay takes the envelopes of closed epochs that the manifest lists. A
 //! removed member's repair restores nothing of the project.
+//!
+//! With device lists (docs/sync-wire-protocol.md, "Repair with device
+//! lists"), the account's own list goes back before the keyring, and the
+//! lists of the other accounts on the rosters before the rosters, again once
+//! a roster is back; see `repair_device_list`. A device cut goes back as a
+//! cut does: the owner's device puts its manifest just before it, and any
+//! current member puts back a device cut manifest the relay lost.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tracker_core::{Op, OpId, ProjectId};
 use tracker_crypto::{KemAlgorithm, SecureRandom};
 use tracker_proto::{
-    CutManifest, CutPage, Device, DeviceId, Envelope, EnvelopeDigest, ErrorCode, Info, Push,
-    PushResult, RosterEntry, RosterPull, RosterPush, RosterRecord, Sequence, VERSION, from_json,
+    CutManifest, CutPage, Device, DeviceCutManifest, DeviceId, DigestPage, Envelope,
+    EnvelopeDigest, ErrorCode, Info, Push, PushResult, RosterEntry, RosterPull, RosterPush,
+    RosterRecord, Sequence, VERSION, from_json,
 };
 use tracker_store::InvitationStep;
 
 use super::{
     KEYRING_ATTEMPTS, PAGE, PullReport, SKEW_LIMIT_MS, Seen, SyncEngine, batches, parse_envelope,
     place,
+    repair_device_list::{AccountListOutcome, AccountListRepair, DeviceListRepair},
     roster::{RosterError, RosterTarget, Signers, roster_fault},
 };
 use crate::{SharingError, SyncError, Transport};
@@ -48,6 +57,12 @@ type Account = tracker_core::SyncAccountId;
 /// What `repair_with_report` did, for the CLI to print.
 #[derive(Debug, Default)]
 pub struct RepairReport {
+    /// What went back of the account's own device list.
+    pub device_list: DeviceListRepair,
+    /// The device lists of the other accounts on this account's rosters
+    /// that this device has verified entries of. One that waits for its
+    /// account's own repair does not make the repair fail.
+    pub account_lists: Vec<AccountListRepair>,
     /// The relay held no key bundle for this account, so it was published
     /// again.
     pub bundle_published: bool,
@@ -88,6 +103,8 @@ pub struct SharedRepair {
     pub roster_entries_restored: Vec<u64>,
     /// Epochs whose verified cut manifest was put back on the relay.
     pub manifests_restored: Vec<u32>,
+    /// Device cuts whose verified manifest was put back on the relay.
+    pub device_cut_manifests_restored: Vec<DeviceCutRef>,
     /// Whether this owner's device finished a removal that had its removal
     /// record and no cut: it made the cut, after returning the envelopes of
     /// the closed epoch.
@@ -132,6 +149,13 @@ pub enum SharedRepairOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegisteredDevice {
+    pub account: Account,
+    pub device: tracker_core::DeviceId,
+}
+
+/// The device cut of an account's device in a shared project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceCutRef {
     pub account: Account,
     pub device: tracker_core::DeviceId,
 }
@@ -245,13 +269,23 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             }
         }
         self.ensure_registered(invite)?;
+        let device_list = self.repair_device_list()?;
         self.repair_keyring(random)?;
         let mut report = RepairReport {
+            device_list,
+            account_lists: Vec::new(),
             bundle_published: self.republish_bundle(random)?,
             projects: Vec::new(),
         };
-        self.repair_personal(now)?;
         let targets = self.synced_roster_targets();
+        // Before the rosters; a list the relay does not let this device
+        // return yet goes again once that project's roster is back.
+        let mut accounts = Vec::new();
+        for target in &targets {
+            accounts.extend(self.roster_accounts(target)?);
+        }
+        self.return_account_lists(&accounts, &mut report.account_lists)?;
+        self.repair_personal(now)?;
         if !targets.is_empty() {
             let info: Info = self.relay.get("/v1/info", None)?;
             // A member's key of a later epoch, which the owner's repair may
@@ -260,7 +294,8 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 self.apply_key_updates(&mut crate::SharingReport::default(), random)?;
             }
             for target in targets {
-                let repaired = self.repair_shared(&target, &info, random, now)?;
+                let repaired =
+                    self.repair_shared(&target, &info, random, now, &mut report.account_lists)?;
                 report.projects.push(repaired);
             }
         }
@@ -284,6 +319,53 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             self.store.record_sync_success(now)?;
         }
         Ok(report)
+    }
+
+    /// The accounts other than this one on the target's verified roster;
+    /// none if the roster removed this account.
+    fn roster_accounts(
+        &mut self,
+        target: &RosterTarget,
+    ) -> Result<Vec<tracker_proto::SyncAccountId>, SyncError> {
+        if self.is_removed(&target.project)? {
+            return Ok(Vec::new());
+        }
+        let mut accounts = Vec::new();
+        for account in self.stored_chain(target)?.accounts() {
+            if account.account_id != self.account_id && !accounts.contains(&account.account_id) {
+                accounts.push(account.account_id);
+            }
+        }
+        Ok(accounts)
+    }
+
+    /// Returns the lists of `accounts` that `lists` has no outcome for yet,
+    /// or one the relay refused, which a restored roster may now allow.
+    fn return_account_lists(
+        &mut self,
+        accounts: &[tracker_proto::SyncAccountId],
+        lists: &mut Vec<AccountListRepair>,
+    ) -> Result<(), SyncError> {
+        for account in accounts {
+            let core = Account::from_bytes(*account.as_bytes());
+            let earlier = lists.iter().position(|list| list.account == core);
+            if let Some(position) = earlier
+                && !matches!(lists[position].outcome, AccountListOutcome::Refused { .. })
+            {
+                continue;
+            }
+            let mut repaired = self.return_account_list(*account)?;
+            match earlier {
+                Some(position) => {
+                    let mut entries = std::mem::take(&mut lists[position].entries_restored);
+                    entries.append(&mut repaired.entries_restored);
+                    repaired.entries_restored = entries;
+                    lists[position] = repaired;
+                }
+                None => lists.push(repaired),
+            }
+        }
+        Ok(())
     }
 
     /// Publishes the key bundle if the relay holds none for this account,
@@ -347,6 +429,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         info: &Info,
         random: &mut impl SecureRandom,
         now: u64,
+        lists: &mut Vec<AccountListRepair>,
     ) -> Result<SharedRepair, SyncError> {
         let mut repair = SharedRepair {
             project: target.project_id(),
@@ -356,6 +439,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             devices_registered: Vec::new(),
             roster_entries_restored: Vec::new(),
             manifests_restored: Vec::new(),
+            device_cut_manifests_restored: Vec::new(),
             removal_continued: false,
             envelopes_uploaded: Vec::new(),
             ops_sealed: Vec::new(),
@@ -366,7 +450,8 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             waiting: Vec::new(),
         };
         let mut waiting = BTreeMap::new();
-        let result = self.repair_shared_steps(target, info, random, now, &mut repair, &mut waiting);
+        let result =
+            self.repair_shared_steps(target, info, random, now, &mut repair, &mut waiting, lists);
         repair.waiting = waiting.into_values().collect();
         match result {
             Ok(()) => {}
@@ -380,6 +465,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         Ok(repair)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn repair_shared_steps(
         &mut self,
         target: &RosterTarget,
@@ -388,6 +474,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         now: u64,
         repair: &mut SharedRepair,
         waiting: &mut BTreeMap<Account, WaitingAccount>,
+        lists: &mut Vec<AccountListRepair>,
     ) -> Result<(), Halt> {
         let project = target.project;
         // A removed member's repair restores nothing of the project.
@@ -399,6 +486,10 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         if self.is_removed(&project)? {
             return Err(Halt::Removed);
         }
+        // The relay lets this device return the lists of the roster's
+        // accounts only once the roster is back.
+        let accounts = self.roster_accounts(target)?;
+        self.return_account_lists(&accounts, lists)?;
         self.restore_manifests(target, repair)?;
         // A removal with no cut stalls the closed epoch until the owner's
         // device makes the cut, from what the relay now holds of it.
@@ -687,7 +778,33 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         target: &RosterTarget,
         repair: &mut SharedRepair,
     ) -> Result<(), SyncError> {
-        for cut in self.stored_chain(target)?.cuts() {
+        let chain = self.stored_chain(target)?;
+        for cut in chain.device_cuts() {
+            let restored = DeviceCutRef {
+                account: Account::from_bytes(*cut.account_id.as_bytes()),
+                device: tracker_core::DeviceId::from_bytes(*cut.device_id.as_bytes()),
+            };
+            if repair.device_cut_manifests_restored.contains(&restored) {
+                continue;
+            }
+            let path = format!(
+                "{}?after=0&limit=1",
+                device_cut_path(target, cut.account_id, cut.device_id)
+            );
+            match self.authorized(|token| self.relay.get::<DigestPage>(&path, Some(token))) {
+                Ok(_) => {}
+                Err(SyncError::Rejected {
+                    code: ErrorCode::NotFound,
+                    ..
+                }) => {
+                    if self.put_device_cut_manifest(target, cut.account_id, cut.device_id)? {
+                        repair.device_cut_manifests_restored.push(restored);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        for cut in chain.cuts() {
             if repair.manifests_restored.contains(&cut.epoch) {
                 continue;
             }
@@ -706,6 +823,40 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             }
         }
         Ok(())
+    }
+
+    /// Puts the verified manifest of `account`'s `device`'s device cut that
+    /// this device stored, if it holds one. Returns whether it did.
+    fn put_device_cut_manifest(
+        &self,
+        target: &RosterTarget,
+        account: tracker_proto::SyncAccountId,
+        device: DeviceId,
+    ) -> Result<bool, SyncError> {
+        let Some(digests) = self.store.device_cut_manifest(
+            target.core_owner(),
+            target.stream.as_bytes(),
+            Account::from_bytes(*account.as_bytes()),
+            tracker_core::DeviceId::from_bytes(*device.as_bytes()),
+        )?
+        else {
+            return Ok(false);
+        };
+        let manifest = DeviceCutManifest {
+            v: VERSION,
+            owner: target.owner,
+            stream: target.stream,
+            account,
+            device,
+            digests: digests
+                .into_iter()
+                .map(EnvelopeDigest::from_bytes)
+                .collect(),
+        };
+        let path = device_cut_path(target, account, device);
+        let _: serde_json::Value =
+            self.authorized(|token| self.relay.put(&path, &manifest, Some(token)))?;
+        Ok(true)
     }
 
     /// Puts the verified manifest of `epoch` that this device stored, if it
@@ -829,6 +980,23 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                             repair.manifests_restored.push(epoch);
                         }
                     }
+                    // As for a cut: the relay takes a device cut only with
+                    // its manifest, which only the owner puts before it.
+                    RosterRecord::DeviceCut {
+                        account_id,
+                        device_id,
+                        ..
+                    } if repair.is_owner => {
+                        let restored = DeviceCutRef {
+                            account: Account::from_bytes(*account_id.as_bytes()),
+                            device: tracker_core::DeviceId::from_bytes(*device_id.as_bytes()),
+                        };
+                        if self.put_device_cut_manifest(target, account_id, device_id)?
+                            && !repair.device_cut_manifests_restored.contains(&restored)
+                        {
+                            repair.device_cut_manifests_restored.push(restored);
+                        }
+                    }
                     RosterRecord::Remove { new_epoch, .. }
                         if !returned && uncut == new_epoch.checked_sub(1) =>
                     {
@@ -862,7 +1030,10 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                         code: ErrorCode::HeadChanged,
                         ..
                     }) => {
-                        if matches!(record, RosterRecord::Cut { .. }) {
+                        if matches!(
+                            record,
+                            RosterRecord::Cut { .. } | RosterRecord::DeviceCut { .. }
+                        ) {
                             refused_cut = Some(entry.index.get());
                         }
                         continue 'read;
@@ -1117,6 +1288,18 @@ fn sync_error(error: SharingError) -> SyncError {
         SharingError::Sync(error) => error,
         other => SyncError::RelayFault(other.to_string()),
     }
+}
+
+/// The path of the manifest of a device cut of the target's stream.
+fn device_cut_path(
+    target: &RosterTarget,
+    account: tracker_proto::SyncAccountId,
+    device: DeviceId,
+) -> String {
+    format!(
+        "/v1/accounts/{}/streams/{}/device-cuts/{account}/{device}",
+        target.owner, target.stream
+    )
 }
 
 /// The path of the manifest of a cut of the target's stream.

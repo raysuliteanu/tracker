@@ -18,17 +18,19 @@ pub use check::{PROTOCOL_VERSION, RelayInfo, check_sign_in, relay_info};
 pub use daemon::{DaemonSettings, SyncOutcome, run_daemon, run_daemon_with_wake, sync_once};
 #[cfg(feature = "sharing")]
 pub use engine::{
-    AcceptError, Accepted, BundleError, DisplacedOp, InvitationOutcome, InvitationRef,
-    InvitationSummary, KeyUpdateFault, Left, PendingInvitation, ProjectRoster, PublishedBundle,
-    ReceivedInvitation, RegisteredDevice, RemovalOutcome, RepairReport, RosterFault, RosterPerson,
-    SenderCheck, SharedRepair, SharedRepairOutcome, SharingError, SharingReport, UnrecoverableOp,
-    VerifiedBundle, WaitingAccount,
+    AcceptError, Accepted, AccountListOutcome, AccountListRepair, BundleError, DeviceCutRef,
+    DisplacedOp, InvitationOutcome, InvitationRef, InvitationSummary, KeyUpdateFault, Left,
+    PendingInvitation, ProjectRoster, PublishedBundle, ReceivedInvitation, RegisteredDevice,
+    RemovalOutcome, RepairReport, RosterFault, RosterPerson, SenderCheck, SharedRepair,
+    SharedRepairOutcome, SharingError, SharingReport, UnrecoverableOp, VerifiedBundle,
+    WaitingAccount,
 };
 pub use engine::{
-    DeviceChanges, DeviceRemoval, PullReport, PushReport, Retirement, SyncEngine, TooLarge,
+    DeviceChanges, DeviceListRepair, DeviceRemoval, PullReport, PushReport, Retirement, SyncEngine,
+    TooLarge,
 };
 pub use enroll::{Enroll, create_account, join_account};
-pub use error::SyncError;
+pub use error::{DeviceListRepairStop, SyncError};
 pub use http::HttpTransport;
 pub use ipc::{IpcServer, Wake, ask_daemon_to_stop, daemon_version, wake_daemon};
 #[cfg(feature = "sharing")]

@@ -300,12 +300,14 @@ impl Store {
 
     /// As `requeue_log`, for the ops of projects that are not shared. A
     /// shared project's ops go back to the relay as their kept envelopes, or
-    /// through `requeue_ops`, since no device seals another person's op.
+    /// through `requeue_ops`, since no device seals another person's op. An
+    /// op that a removal rejected stays out, as in `requeue_log`.
     pub fn requeue_unshared_log(&self) -> Result<(), Error> {
         self.connection().execute(
             "INSERT OR IGNORE INTO outbox (op_id, created_at)
              SELECT id, received_at FROM ops
-             WHERE project NOT IN (SELECT project FROM sync_shared_projects)",
+             WHERE project NOT IN (SELECT project FROM sync_shared_projects)
+               AND id NOT IN (SELECT op_id FROM sync_cut_rejected)",
             [],
         )?;
         Ok(())

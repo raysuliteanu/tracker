@@ -48,6 +48,7 @@ mod remove;
 mod remove_device;
 #[cfg(feature = "sharing")]
 mod repair;
+mod repair_device_list;
 #[cfg(feature = "sharing")]
 mod roster;
 #[cfg(feature = "sharing")]
@@ -68,9 +69,12 @@ pub use remove::RemovalOutcome;
 pub use remove_device::{DeviceChanges, DeviceRemoval, Retirement};
 #[cfg(feature = "sharing")]
 pub use repair::{
-    DisplacedOp, RegisteredDevice, RepairReport, SharedRepair, SharedRepairOutcome,
+    DeviceCutRef, DisplacedOp, RegisteredDevice, RepairReport, SharedRepair, SharedRepairOutcome,
     UnrecoverableOp, WaitingAccount,
 };
+pub use repair_device_list::DeviceListRepair;
+#[cfg(feature = "sharing")]
+pub use repair_device_list::{AccountListOutcome, AccountListRepair};
 #[cfg(feature = "sharing")]
 pub use roster::RosterFault;
 #[cfg(feature = "sharing")]
@@ -294,6 +298,7 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
         now: u64,
     ) -> Result<(), SyncError> {
         self.ensure_registered(invite)?;
+        self.repair_device_list()?;
         self.repair_keyring(random)?;
         let streams: Vec<[u8; 32]> = self
             .keyring
@@ -416,13 +421,23 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                 .filter(|entry| entry.seq.is_some())
                 .collect();
             entries.sort_by_key(|entry| entry.seq);
-            entries
-                .into_iter()
-                .map(|entry| {
-                    let record = open_keyring_entry(&self.secrets, self.account_id, &entry)?;
-                    Ok((entry, record))
-                })
-                .collect::<Result<_, SyncError>>()?
+            let mut local = Vec::with_capacity(entries.len());
+            for entry in entries {
+                // A record kept as rejected does not go back: sealed again by
+                // this device, it would count everywhere.
+                let envelope = parse_envelope(&entry.envelope)?;
+                if device_list::rejected_by_manifest(
+                    self.store,
+                    self.device_list.as_ref(),
+                    self.account_id,
+                    &envelope,
+                )? {
+                    continue;
+                }
+                let record = open_keyring_entry(&self.secrets, self.account_id, &entry)?;
+                local.push((entry, record));
+            }
+            local
         };
         for _ in 0..KEYRING_ATTEMPTS {
             let (relayed, state, head) = self.read_whole_keyring()?;

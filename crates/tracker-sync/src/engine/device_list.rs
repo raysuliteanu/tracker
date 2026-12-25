@@ -252,7 +252,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             .unwrap_or_else(|| DeviceListChain::new(self.account_key()));
         let below = || {
             SyncError::RelayFault(
-                "the relay's device list is behind the entries this device verified".to_owned(),
+                "the relay's device list is behind the entries this device verified, as after a restore from an older backup; run tracker sync repair".to_owned(),
             )
         };
         let mut stop = None;
@@ -272,7 +272,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                     ..
                 }) => {
                     return Err(SyncError::RelayFault(
-                            "the relay reports the account's device list missing, which this device has verified"
+                            "the relay reports the account's device list missing, which this device has verified, as after a restore from an older backup; run tracker sync repair"
                                 .to_owned(),
                         ));
                 }
