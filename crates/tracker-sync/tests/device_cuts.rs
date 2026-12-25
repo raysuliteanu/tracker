@@ -316,6 +316,7 @@ fn append_list(relay: &InProcess, live: &Device, chain: &DeviceListChain, entry:
     let push = DeviceListPush {
         entry,
         if_head: chain.head(),
+        returned: false,
     };
     let _: serde_json::Value = call(
         relay,

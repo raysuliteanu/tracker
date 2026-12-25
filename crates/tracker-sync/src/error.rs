@@ -217,18 +217,9 @@ pub enum DeviceListRepairStop {
         index: u64,
         device: tracker_core::DeviceId,
     },
-    /// The relay refuses the removal in entry `index` with its manifest put:
-    /// one of the account's streams holds an envelope of the removed device
-    /// that the manifest lacks.
-    #[error(
-        "the relay refuses the removal of device {device} in entry {index}: it holds changes that the device signed and the removal's manifest lacks, as when the removed device synced with the restored relay before repair"
-    )]
-    RemovalRefused {
-        index: u64,
-        device: tracker_core::DeviceId,
-    },
-    /// The relay refuses entry `index`, which this device verified, for
-    /// another reason: a device ID or key that it holds otherwise.
+    /// The relay refuses entry `index`, which this device verified: a device
+    /// ID or key that it holds otherwise, or a removal although this device
+    /// put its manifest just before.
     #[error("the relay refuses entry {index} of the list, which this device verified")]
     Refused { index: u64 },
 }

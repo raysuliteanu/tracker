@@ -1002,14 +1002,13 @@ Repair stops at your device list, with exit code 5 and before anything else,
 when the relay keeps no device lists (whoever runs it must upgrade it), when
 the relay holds an entry other than the one this device verified (as when a new
 device joined the restored relay before an existing one repaired; tell whoever
-runs the relay), when this device lacks what the relay needs for a removal (run
-repair on another device of the account), or when the relay will not take back
-a removal because it holds changes that the removed device sent after the
-relay was restored. Then your other devices keep refusing what that device
-signs; tell whoever runs the relay. Until a device of the account has repaired,
-a relay that lost a removal serves the removed device again, and your devices
-go on refusing what it signs. After a relay restore, run repair on an existing
-device before joining a new one.
+runs the relay), or when this device lacks what the relay needs for a removal
+(run repair on another device of the account). Until a device of the account
+has repaired, a relay that lost a removal serves the removed device again, and
+your devices go on refusing what it signs. What the removed device sent to the
+relay in that time stays there, and your devices keep refusing it after repair.
+After a relay restore, run repair on an existing device before joining a new
+one.
 
 #### Restoring a database from a log export
 

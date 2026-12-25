@@ -62,8 +62,8 @@ pub enum AccountListOutcome {
 enum Returned {
     All,
     /// The relay answered that its head changed at `index`; `removal` if
-    /// the entry is a `02`, which the relay also answers so when it holds an
-    /// envelope that the manifest lacks.
+    /// the entry is a `02`, which the relay also answers so when the manifest
+    /// it holds is not the one the entry names.
     HeadChanged {
         index: u64,
         removal: bool,
@@ -100,12 +100,13 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             let Some(next) = missing.first() else {
                 break;
             };
+            // The verified manifest was put just before, and the removal is
+            // returned, so an honest relay takes it unless its head moved.
             if refused_removal == Some(next.index.get())
-                && let DeviceListRecord::Remove { device_id, .. } = record(next)?
+                && matches!(record(next)?, DeviceListRecord::Remove { .. })
             {
-                return Err(stop(DeviceListRepairStop::RemovalRefused {
+                return Err(stop(DeviceListRepairStop::Refused {
                     index: next.index.get(),
-                    device: core_device(device_id),
                 }));
             }
             // Put first, while this device may: once an entry returns a list
@@ -306,7 +307,9 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         }
     }
 
-    /// Appends `entry` at `path` with the compare-and-append condition.
+    /// Appends `entry` at `path` with the compare-and-append condition. A
+    /// removal goes back `returned`, so that envelopes the removed device
+    /// pushed to a restored relay, which the manifest lacks, do not block it.
     pub(super) fn post_list_entry(
         &self,
         path: &str,
@@ -318,6 +321,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         let push = DeviceListPush {
             entry: entry.clone(),
             if_head,
+            returned: matches!(record(entry)?, DeviceListRecord::Remove { .. }),
         };
         match self.authorized(|token| {
             self.relay

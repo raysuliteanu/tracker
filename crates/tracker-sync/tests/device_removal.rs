@@ -324,10 +324,7 @@ impl<T: Transport> Transport for Forge<T> {
         {
             let push: DeviceListPush =
                 from_json(request.body.as_deref().expect("body")).expect("a list push");
-            let forged = DeviceListPush {
-                entry,
-                if_head: push.if_head,
-            };
+            let forged = DeviceListPush { entry, ..push };
             request.body = Some(serde_json::to_vec(&forged).expect("JSON"));
         }
         self.inner.send(request)

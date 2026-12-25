@@ -638,6 +638,27 @@ fn device_removal_objects_round_trip() {
 }
 
 #[test]
+fn a_device_list_push_is_returned_only_when_it_says_so() {
+    let push = json!({"entry": device_list_entry(), "if_head": "0"});
+    let plain: DeviceListPush = decode(&push).expect("decode");
+    assert!(!plain.returned, "absent means false");
+
+    let returned = with_field(&push, "returned", json!(true));
+    let decoded: DeviceListPush = decode(&returned).expect("decode");
+    assert!(decoded.returned);
+    assert_eq!(serde_json::to_value(&decoded).expect("encode"), returned);
+
+    let not_returned: DeviceListPush =
+        decode(&with_field(&push, "returned", json!(false))).expect("decode");
+    assert_eq!(
+        serde_json::to_value(&not_returned).expect("encode"),
+        push,
+        "false is left out, so frames without the field do not change"
+    );
+    assert!(decode::<DeviceListPush>(&with_field(&push, "returned", json!(1))).is_err());
+}
+
+#[test]
 fn device_removal_requests_reject_and_responses_ignore_unknown_fields() {
     let extra = |value: &Value| with_field(value, "extra", json!(1));
     let entry = device_list_entry();

@@ -38,7 +38,7 @@ use crate::{
     limits::{RateLimits, SharingLimits},
     storage::{
         ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, ListStanding, MailboxQuota,
-        NewAccount, NewSession, Quota, RosterQuota, Storage, StorageError,
+        NewAccount, NewSession, Quota, RemovalCheck, RosterQuota, Storage, StorageError,
     },
 };
 
@@ -2584,7 +2584,25 @@ async fn append_device_list_entry<S: Storage>(
     account: &SyncAccountId,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<DeviceListEntry, ApiError> {
-    let DeviceListPush { entry, if_head } = parse(&bounded(body)?)?;
+    let DeviceListPush {
+        entry,
+        if_head,
+        returned,
+    } = parse(&bounded(body)?)?;
+    // A record that does not decode keeps its own answer below.
+    if returned
+        && matches!(entry.record(), Ok(record) if !matches!(record, DeviceListRecord::Remove { .. }))
+    {
+        crate::logging::record_reason(
+            "device list push is returned with a record that is not a removal",
+        );
+        return Err(invalid_request());
+    }
+    let check = if returned {
+        RemovalCheck::Returned
+    } else {
+        RemovalCheck::EveryEnvelope
+    };
     let storage = &state.storage;
     let stored = storage.account(account).await?.ok_or_else(not_found)?;
     if storage
@@ -2623,7 +2641,7 @@ async fn append_device_list_entry<S: Storage>(
         "device list head is not the one the append expected"
     };
     storage
-        .append_device_list(&entry, state.config.quota)
+        .append_device_list(&entry, check, state.config.quota)
         .await
         .map_err(|error| {
             refused(

@@ -22,8 +22,8 @@ use support::{InProcess, add_project, add_task, phrase, random, secrets, sharing
 use tracker_core::SyncAccountId as CoreAccount;
 use tracker_proto::{DeviceId, DeviceState, RosterRecord, SyncAccountId};
 use tracker_sync::{
-    AccountListOutcome, DeviceListRepairStop, DeviceRemoval, RepairReport, Request, Response,
-    Retirement, SharedRepair, SharedRepairOutcome, SyncError, SyncOutcome, Transport,
+    AccountListOutcome, DeviceListRepairStop, DeviceRemoval, Method, RepairReport, Request,
+    Response, Retirement, SharedRepair, SharedRepairOutcome, SyncError, SyncOutcome, Transport,
     TransportError, join_account, sync_once,
 };
 
@@ -304,12 +304,15 @@ fn the_removed_device_syncs_with_a_relay_that_lost_its_removal_until_a_device_re
 }
 
 #[test]
-fn a_change_the_removed_device_sends_to_a_relay_that_lost_its_removal_is_refused_and_stops_repair()
-{
+fn a_removal_goes_back_although_the_removed_device_sent_changes_to_the_restored_relay() {
     let mut relay = Relay::new(true);
     let (mut first, mut second) = two_devices(&relay);
+    let mut third = second_device(&relay, 1);
+    third.sync(&relay);
+    let account = first.account();
     relay.back_up();
     remove(&mut first, &relay, 1, id(&second));
+    third.sync(&relay);
     relay.restore();
     add_task(&mut second.store, INBOX, "after the removal");
     second.sync(&relay);
@@ -317,19 +320,73 @@ fn a_change_the_removed_device_sends_to_a_relay_that_lost_its_removal_is_refused
     assert_told_to_repair(&mut first, &relay);
     assert_eq!(first.titles(INBOX), vec!["from the second"]);
 
-    let stopped = repair(&mut first, &relay);
+    let report = repaired(&mut first, &relay);
+
+    assert_eq!(report.device_list.entries_restored, vec![4]);
+    assert_eq!(
+        relay.listed(account)[1],
+        (id(&second), DeviceState::Removed)
+    );
+    let removed = try_sync(&mut second, &relay);
+    assert!(
+        matches!(removed, Err(SyncError::DeviceRemoved { .. })),
+        "{removed:?}"
+    );
+    first.sync(&relay);
+    third.sync(&relay);
+    let mut fourth = second_device(&relay, 1);
+    fourth.sync(&relay);
+    for device in [&mut first, &mut third, &mut fourth] {
+        assert_eq!(
+            device.titles(INBOX),
+            vec!["from the second"],
+            "what the removed device sent after the restore stays rejected"
+        );
+    }
+}
+
+/// A faulty relay that refuses every removal sent back `returned`.
+struct RefusesReturnedRemovals<'a>(&'a Relay);
+
+impl Transport for RefusesReturnedRemovals<'_> {
+    fn send(&self, request: Request<'_>) -> Result<Response, TransportError> {
+        let returned = request.method == Method::Post
+            && request.path == "/v1/device-list"
+            && request.body.as_deref().is_some_and(|body| {
+                serde_json::from_slice::<serde_json::Value>(body).expect("JSON")["returned"]
+                    == serde_json::json!(true)
+            });
+        if returned {
+            return Ok(Response {
+                status: 409,
+                body: br#"{"code":"head_changed"}"#.to_vec(),
+                retry_after: None,
+                request_id: None,
+            });
+        }
+        self.0.send(request)
+    }
+}
+
+#[test]
+fn a_relay_that_refuses_a_returned_removal_with_its_manifest_stored_stops_the_repair() {
+    let mut relay = Relay::new(true);
+    let (mut first, second) = two_devices(&relay);
+    relay.back_up();
+    remove(&mut first, &relay, 1, id(&second));
+    relay.restore();
+
+    let stopped = first
+        .engine(&RefusesReturnedRemovals(&relay))
+        .repair_with_report(None, &mut random(), now());
     assert!(
         matches!(
             stopped,
-            Err(SyncError::DeviceListRepair(DeviceListRepairStop::RemovalRefused { index: 3, device }))
-                if device == core_device(id(&second))
+            Err(SyncError::DeviceListRepair(DeviceListRepairStop::Refused {
+                index: 3
+            }))
         ),
         "{stopped:?}"
-    );
-    assert_eq!(
-        first.titles(INBOX),
-        vec!["from the second"],
-        "what the removed device signed stays refused"
     );
 }
 

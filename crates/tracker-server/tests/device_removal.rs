@@ -181,6 +181,17 @@ async fn post_list(
     call(app, "POST", OWN, Some(body), Some(token)).await
 }
 
+/// As [`post_list`], with `returned`, as repair posts a removal.
+async fn post_returned(
+    app: &Router,
+    token: &str,
+    entry: &DeviceListEntry,
+    if_head: u64,
+) -> (StatusCode, Value) {
+    let body = json!({ "entry": entry, "if_head": if_head.to_string(), "returned": true });
+    call(app, "POST", OWN, Some(body), Some(token)).await
+}
+
 async fn push(
     app: &Router,
     token: &str,
@@ -537,6 +548,146 @@ async fn a_removal_needs_its_manifest(mut world: World) {
         ),
         REMOVED
     );
+}
+
+#[tokio::test]
+async fn a_returned_removal_is_stored_although_a_stream_holds_an_envelope_its_manifest_lacks() {
+    a_returned_removal(world().await).await;
+}
+
+/// As after a restore that lost the removal: the device pushed again, and
+/// repair returns the removal with the manifest that lacks what it pushed.
+async fn a_returned_removal(mut world: World) {
+    let full = world.manifest(&[]);
+    let returned = world.next(&removal(&full));
+    assert_eq!(
+        refused(&post_returned(&world.app, &world.lives, &returned, 4).await),
+        HEAD_CHANGED,
+        "no manifest is stored"
+    );
+    let late = world.removed.envelope(SHARED, 40, 1);
+    assert_eq!(
+        push(
+            &world.app,
+            &world.removeds,
+            &own_ops(SHARED),
+            &[&late],
+            None
+        )
+        .await
+        .0,
+        OK
+    );
+    assert_eq!(
+        world.put_manifest(&world.lives, &full).await,
+        (OK, json!({}))
+    );
+    assert_eq!(
+        refused(&post_list(&world.app, &world.lives, &returned, 4).await),
+        HEAD_CHANGED,
+        "without returned, the stream holds an envelope that the manifest lacks"
+    );
+    let sent = &world.sent;
+    let other = device_manifest(
+        &world.live,
+        &world.removed,
+        &[&sent.keyring, &sent.private, &sent.theirs],
+    );
+    for (case, record) in [
+        (
+            "count",
+            DeviceListRecord::Remove {
+                device_id: device_id(&world.removed),
+                time: 3,
+                count: 4,
+                manifest_hash: full.hash().expect("version 1"),
+            },
+        ),
+        ("hash", removal(&other)),
+    ] {
+        assert_eq!(
+            refused(&post_returned(&world.app, &world.lives, &world.next(&record), 4).await),
+            HEAD_CHANGED,
+            "returned, with a stored manifest whose {case} differs from the removal's"
+        );
+    }
+    let addition = world.next(&added(&world.unlisted));
+    let retirement = list_entry(
+        &world.live,
+        &world.list,
+        &DeviceListRecord::Retire {
+            device_id: device_id(&world.live),
+            time: 2,
+        },
+        &world.live.device,
+    );
+    for (case, entry) in [("an addition", &addition), ("a retirement", &retirement)] {
+        assert_eq!(
+            refused(&post_returned(&world.app, &world.lives, entry, 4).await),
+            INVALID,
+            "returned with {case}"
+        );
+    }
+
+    let old_session = world.removeds.clone();
+    assert_eq!(
+        post_returned(&world.app, &world.lives, &returned, 4).await,
+        (OK, json!(returned))
+    );
+    world.list.push(returned);
+    assert_eq!(
+        refused(&call(&world.app, "GET", OWN, None, Some(&old_session)).await),
+        NO_TOKEN,
+        "the removal ends the device's sessions"
+    );
+    world.removeds = world.removed.session(&world.app).await;
+    let (status, body) = call(
+        &world.app,
+        "GET",
+        &format!("/v1/streams/{SHARED}?after=0"),
+        None,
+        Some(&world.lives),
+    )
+    .await;
+    assert_eq!(status, OK, "{body}");
+    assert!(
+        body["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .any(|entry| entry["envelope"] == json!(late)),
+        "the relay keeps what the device pushed: {body}"
+    );
+    let later = world.removed.envelope(SHARED, 41, 1);
+    assert_eq!(
+        refused(
+            &push(
+                &world.app,
+                &world.removeds,
+                &own_ops(SHARED),
+                &[&later],
+                None
+            )
+            .await
+        ),
+        REMOVED
+    );
+    for envelope in [&late, &later] {
+        assert_eq!(
+            refused(
+                &push(
+                    &world.app,
+                    &world.lives,
+                    &own_ops(SHARED),
+                    &[envelope],
+                    None
+                )
+                .await
+            ),
+            INVALID_ENVELOPE,
+            "an envelope of the device that the manifest lacks"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1329,6 +1480,10 @@ async fn a_removal_end_to_end_on_postgres() {
         return;
     };
     a_removal_needs_its_manifest(world).await;
+    let Some(world) = postgres_world().await else {
+        return;
+    };
+    a_returned_removal(world).await;
     let Some(world) = postgres_world().await else {
         return;
     };

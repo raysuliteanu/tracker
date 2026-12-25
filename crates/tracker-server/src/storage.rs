@@ -294,11 +294,13 @@ pub trait Storage: Send + Sync {
     /// removes or retires a device ends its sessions. An entry that removes
     /// a device needs, in the same transaction, a stored device manifest
     /// whose count and hash are the entry's, listing every envelope whose
-    /// `device` is that device in every stream the account owns; otherwise
-    /// it is `HeadChanged`. A missing account is `NotFound`.
+    /// `device` is that device in every stream the account owns, unless
+    /// `check` is [`RemovalCheck::Returned`]; otherwise it is `HeadChanged`.
+    /// A missing account is `NotFound`.
     fn append_device_list(
         &self,
         entry: &DeviceListEntry,
+        check: RemovalCheck,
         quota: Quota,
     ) -> impl Future<Output = Result<DeviceListEntry, StorageError>> + Send;
 
@@ -1316,6 +1318,19 @@ pub struct Charge {
     /// push again, so that no envelope of a device slips in after its
     /// removal without its device manifest listing it.
     pub device_list_head: Option<Sequence>,
+}
+
+/// How a device list entry that removes a device is checked against the
+/// envelopes of the account's streams (docs/sync-wire-protocol.md, "Device
+/// list checks"). Entries of other types ignore it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalCheck {
+    /// The manifest must list every envelope of the device.
+    EveryEnvelope,
+    /// Repair returns the removal (`returned`): only the manifest's count
+    /// and hash are checked, since the removed device may have pushed to a
+    /// restored relay.
+    Returned,
 }
 
 /// Per-account limits, enforced in the append transaction so that every server

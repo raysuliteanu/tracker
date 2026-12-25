@@ -852,10 +852,6 @@ fn device_list_stop_message(
             "the relay's list does not hold this device yet, and the removal of device {}, which comes first, needs the list of its changes that count, which only a device on the list may put back; run tracker sync repair on another device of the account first",
             device(id)
         ),
-        Stop::RemovalRefused { device: id, .. } => format!(
-            "the relay will not take back the removal of device {}: it holds changes that the device sent after the relay was restored. Your other devices keep refusing what it signs; tell whoever runs the relay",
-            device(id)
-        ),
         Stop::Refused { index } => format!(
             "the relay refuses entry {index}, which this device verified; the relay may be at fault, so tell whoever runs it"
         ),
@@ -1668,16 +1664,16 @@ mod tests {
     fn a_repair_that_stops_at_the_device_list_says_why_in_plain_words() {
         let laptop = tracker_core::DeviceId::from_bytes([0xc4; 16]);
         let name = |_| "laptop (c4c4c4c4)".to_owned();
-        let refused = device_list_stop_message(
-            Stop::RemovalRefused {
+        let no_manifest = device_list_stop_message(
+            Stop::NoManifest {
                 index: 3,
                 device: laptop,
             },
             name,
         );
         assert_eq!(
-            refused,
-            "repair stopped at your account's device list: the relay will not take back the removal of device laptop (c4c4c4c4): it holds changes that the device sent after the relay was restored. Your other devices keep refusing what it signs; tell whoever runs the relay"
+            no_manifest,
+            "repair stopped at your account's device list: this device does not hold the list of changes that count from removed device laptop (c4c4c4c4), which the relay needs before its removal; run tracker sync repair on another device of the account"
         );
         for stop in [
             Stop::Conflict { index: 2 },
@@ -1686,10 +1682,6 @@ mod tests {
                 device: laptop,
             },
             Stop::NotListed {
-                index: 3,
-                device: laptop,
-            },
-            Stop::RemovalRefused {
                 index: 3,
                 device: laptop,
             },

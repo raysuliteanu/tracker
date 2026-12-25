@@ -15,15 +15,15 @@ use tracker_proto::{
 use crate::storage::{
     BundlePut, ChallengeUse, Charge, DeviceListPage, IssuedChallenge, KeyUpdateQuota, ListStanding,
     MailboxQuota, ManifestPut, NO_CERTIFICATE, NewAccount, NewSession, Quota, Registered,
-    RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StoredManifest, StreamPage,
-    Usage, action_from, action_name, backend, certified_device, charge_append, charge_bytes,
-    check_listed, check_stream_bytes, check_unique_op_ids, count_from_db, device_list_change,
-    device_list_entry_bytes, digests_from_db, digests_to_db, fixed, from_db, invitation_bytes,
-    key_update_bytes, kind_from, manifest_bytes, manifest_for_cut, manifest_matching, new_bytes,
-    plan_append, plan_bundle_put, plan_manifest_put, recharge_bytes, resumed_device_list,
-    resumed_roster, roster_change, roster_entry_bytes, roster_epoch, signed_by, standing_from,
-    state_name, stored_bundle, stored_device_list_entry, stored_invitation, stored_key_update,
-    stored_roster_entry, time_to_db, to_db,
+    RemovalCheck, RosterPage, RosterQuota, Storage, StorageError, StoredAccount, StoredManifest,
+    StreamPage, Usage, action_from, action_name, backend, certified_device, charge_append,
+    charge_bytes, check_listed, check_stream_bytes, check_unique_op_ids, count_from_db,
+    device_list_change, device_list_entry_bytes, digests_from_db, digests_to_db, fixed, from_db,
+    invitation_bytes, key_update_bytes, kind_from, manifest_bytes, manifest_for_cut,
+    manifest_matching, new_bytes, plan_append, plan_bundle_put, plan_manifest_put, recharge_bytes,
+    resumed_device_list, resumed_roster, roster_change, roster_entry_bytes, roster_epoch,
+    signed_by, standing_from, state_name, stored_bundle, stored_device_list_entry,
+    stored_invitation, stored_key_update, stored_roster_entry, time_to_db, to_db,
 };
 
 /// Held while migrating, so instances that start together migrate once.
@@ -704,6 +704,7 @@ impl Storage for PostgresStorage {
     async fn append_device_list(
         &self,
         entry: &DeviceListEntry,
+        check: RemovalCheck,
         quota: Quota,
     ) -> Result<DeviceListEntry, StorageError> {
         let change = device_list_change(entry)?;
@@ -761,8 +762,15 @@ impl Storage for PostgresStorage {
                 manifest_hash,
                 ..
             } => {
-                check_device_manifest(&transaction, account, &device_id, count, &manifest_hash)
-                    .await?;
+                check_device_manifest(
+                    &transaction,
+                    account,
+                    &device_id,
+                    count,
+                    &manifest_hash,
+                    check,
+                )
+                .await?;
                 (device_id, DeviceState::Removed)
             }
             DeviceListRecord::Retire { device_id, .. } => (device_id, DeviceState::Retired),
@@ -3012,20 +3020,24 @@ async fn device_cut_manifest_from(
 }
 
 /// Refuses a device's removal unless its stored device manifest has the
-/// removal's count and hash and lists every envelope whose `device` is that
-/// device in every stream the account owns.
+/// removal's count and hash and, unless the removal is returned, lists every
+/// envelope whose `device` is that device in every stream the account owns.
 async fn check_device_manifest(
     client: &impl deadpool_postgres::GenericClient,
     account: &SyncAccountId,
     device: &DeviceId,
     count: u64,
     hash: &ManifestHash,
+    check: RemovalCheck,
 ) -> Result<(), StorageError> {
     let digests = manifest_matching(
         device_manifest_from(client, account, device).await?,
         count,
         hash,
     )?;
+    if check == RemovalCheck::Returned {
+        return Ok(());
+    }
     let rows = client
         .query(
             "SELECT seq, op_id, v, key_epoch, device, ciphertext, sig, stream_id FROM entries

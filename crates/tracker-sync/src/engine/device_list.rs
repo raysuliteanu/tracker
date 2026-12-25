@@ -651,6 +651,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
             let push = DeviceListPush {
                 entry: entry.clone(),
                 if_head: chain.head(),
+                returned: false,
             };
             let stored: DeviceListEntry =
                 self.authorized(|token| self.relay.post("/v1/device-list", &push, Some(token)))?;

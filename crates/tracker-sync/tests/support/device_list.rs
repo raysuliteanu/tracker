@@ -108,6 +108,7 @@ impl<T: Transport> DeviceLists<T> {
         let push = DeviceListPush {
             entry,
             if_head: Sequence::new(head).expect("head"),
+            returned: false,
         };
         state
             .append(&push)

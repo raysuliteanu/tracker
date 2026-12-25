@@ -600,9 +600,12 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
         chain.verify_next(entry, &Ed25519).map_err(|error| {
             SyncError::InvalidResponse(format!("a signed device list entry is invalid: {error}"))
         })?;
+        // Never `returned`: the relay's 409 is what makes this device build
+        // the manifest again when the removed device pushed meanwhile.
         let push = DeviceListPush {
             entry: entry.clone(),
             if_head: chain.head(),
+            returned: false,
         };
         let stored: DeviceListEntry =
             self.authorized(|token| self.relay.post("/v1/device-list", &push, Some(token)))?;

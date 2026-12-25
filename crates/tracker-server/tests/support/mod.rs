@@ -16,7 +16,7 @@ use tracker_proto::{
 };
 use tracker_server::{
     ChallengeUse, Charge, IssuedChallenge, KeyUpdateQuota, ListStanding, MailboxQuota, NewAccount,
-    NewSession, Quota, Registered, RosterPage, RosterQuota, Storage, StorageError,
+    NewSession, Quota, Registered, RemovalCheck, RosterPage, RosterQuota, Storage, StorageError,
 };
 
 pub fn account_id(n: u8) -> SyncAccountId {
@@ -1771,7 +1771,7 @@ pub async fn roster_devices_are_found_among_the_rosters_accounts(storage: &impl 
     let second = device_list_entry(3, Some(&first), &retirement);
     for entry in [&first, &second] {
         storage
-            .append_device_list(entry, Quota::UNLIMITED)
+            .append_device_list(entry, RemovalCheck::EveryEnvelope, Quota::UNLIMITED)
             .await
             .expect("list");
     }
@@ -1903,7 +1903,7 @@ async fn a_device_with_envelopes(storage: &impl Storage) -> [Envelope; 2] {
     let second = device_list_entry(1, Some(&first), &add_device(2, 20));
     for entry in [&first, &second] {
         storage
-            .append_device_list(entry, Quota::UNLIMITED)
+            .append_device_list(entry, RemovalCheck::EveryEnvelope, Quota::UNLIMITED)
             .await
             .expect("list");
     }
@@ -1950,20 +1950,26 @@ pub async fn a_removal_needs_a_device_manifest_that_lists_the_devices_envelopes(
         device_list_entry(1, Some(&previous), &device_removal(manifest))
     };
     let both = device_manifest(1, 2, &[&private, &shared]);
-    assert_eq!(
-        storage
-            .append_device_list(&remove(&both), Quota::UNLIMITED)
-            .await,
-        Err(StorageError::HeadChanged),
-        "no device manifest is stored"
-    );
+    for check in [RemovalCheck::EveryEnvelope, RemovalCheck::Returned] {
+        assert_eq!(
+            storage
+                .append_device_list(&remove(&both), check, Quota::UNLIMITED)
+                .await,
+            Err(StorageError::HeadChanged),
+            "no device manifest is stored, {check:?}"
+        );
+    }
     let partial = device_manifest(1, 2, &[&private]);
     put_device_manifest(storage, &partial, Quota::UNLIMITED)
         .await
         .expect("put");
     assert_eq!(
         storage
-            .append_device_list(&remove(&partial), Quota::UNLIMITED)
+            .append_device_list(
+                &remove(&partial),
+                RemovalCheck::EveryEnvelope,
+                Quota::UNLIMITED
+            )
             .await,
         Err(StorageError::HeadChanged),
         "a shared stream of the account holds an envelope that the manifest lacks"
@@ -1995,11 +2001,15 @@ pub async fn a_removal_needs_a_device_manifest_that_lists_the_devices_envelopes(
         .encode();
     }
     for (case, entry) in [("count", wrong_count), ("hash", wrong_hash)] {
-        assert_eq!(
-            storage.append_device_list(&entry, Quota::UNLIMITED).await,
-            Err(StorageError::HeadChanged),
-            "a stored manifest whose {case} differs"
-        );
+        for check in [RemovalCheck::EveryEnvelope, RemovalCheck::Returned] {
+            assert_eq!(
+                storage
+                    .append_device_list(&entry, check, Quota::UNLIMITED)
+                    .await,
+                Err(StorageError::HeadChanged),
+                "a stored manifest whose {case} differs, {check:?}"
+            );
+        }
     }
     assert_eq!(
         storage.session(&[42; 32], NOW).await,
@@ -2009,7 +2019,9 @@ pub async fn a_removal_needs_a_device_manifest_that_lists_the_devices_envelopes(
 
     let removal = remove(&both);
     assert_eq!(
-        storage.append_device_list(&removal, Quota::UNLIMITED).await,
+        storage
+            .append_device_list(&removal, RemovalCheck::EveryEnvelope, Quota::UNLIMITED)
+            .await,
         Ok(removal.clone()),
         "the manifest lists every envelope of the device in the account's streams"
     );
@@ -2070,6 +2082,7 @@ pub async fn a_device_manifest_is_replaced_until_its_removal_and_then_immutable(
     storage
         .append_device_list(
             &device_list_entry(1, Some(&previous), &device_removal(&both)),
+            RemovalCheck::EveryEnvelope,
             Quota::UNLIMITED,
         )
         .await
@@ -2130,7 +2143,7 @@ async fn a_member_device_with_envelopes(
     );
     for entry in [&first, &second] {
         storage
-            .append_device_list(entry, Quota::UNLIMITED)
+            .append_device_list(entry, RemovalCheck::EveryEnvelope, Quota::UNLIMITED)
             .await
             .expect("list");
     }
@@ -2317,6 +2330,7 @@ pub async fn a_push_checked_against_an_old_device_list_stores_nothing(storage: &
     storage
         .append_device_list(
             &device_list_entry(1, None, &add_device(1, 1)),
+            RemovalCheck::EveryEnvelope,
             Quota::UNLIMITED,
         )
         .await
@@ -3199,14 +3213,16 @@ pub async fn a_device_list_is_appended_in_order_and_read_back(storage: &impl Sto
     for entry in [&first, &second] {
         assert_eq!(
             storage
-                .append_device_list(entry, Quota::UNLIMITED)
+                .append_device_list(entry, RemovalCheck::EveryEnvelope, Quota::UNLIMITED)
                 .await
                 .as_ref(),
             Ok(entry)
         );
     }
     assert_eq!(
-        storage.append_device_list(&first, Quota::UNLIMITED).await,
+        storage
+            .append_device_list(&first, RemovalCheck::EveryEnvelope, Quota::UNLIMITED)
+            .await,
         Ok(first.clone()),
         "a replayed entry changes nothing"
     );
@@ -3220,7 +3236,9 @@ pub async fn a_device_list_is_appended_in_order_and_read_back(storage: &impl Sto
             refused.index = seq(4);
         }
         assert_eq!(
-            storage.append_device_list(&refused, Quota::UNLIMITED).await,
+            storage
+                .append_device_list(&refused, RemovalCheck::EveryEnvelope, Quota::UNLIMITED)
+                .await,
             Err(StorageError::HeadChanged),
             "another entry at a stored index, or one past the next"
         );
@@ -3309,7 +3327,7 @@ pub async fn a_device_list_entry_never_rebinds_a_device_or_key(storage: &impl St
     create(storage, &sharing_account(2)).await.expect("create");
     let first = device_list_entry(1, None, &add_device(1, 1));
     storage
-        .append_device_list(&first, Quota::UNLIMITED)
+        .append_device_list(&first, RemovalCheck::EveryEnvelope, Quota::UNLIMITED)
         .await
         .expect("first");
     for record in [
@@ -3320,7 +3338,9 @@ pub async fn a_device_list_entry_never_rebinds_a_device_or_key(storage: &impl St
     ] {
         let entry = device_list_entry(1, Some(&first), &record);
         assert_eq!(
-            storage.append_device_list(&entry, Quota::UNLIMITED).await,
+            storage
+                .append_device_list(&entry, RemovalCheck::EveryEnvelope, Quota::UNLIMITED)
+                .await,
             Err(StorageError::IdentityConflict)
         );
     }
@@ -3345,7 +3365,7 @@ pub async fn a_retirement_ends_sessions_and_a_removal_needs_its_manifest(storage
     let account = sharing_id(1);
     let first = device_list_entry(1, None, &add_device(1, 1));
     storage
-        .append_device_list(&first, Quota::UNLIMITED)
+        .append_device_list(&first, RemovalCheck::EveryEnvelope, Quota::UNLIMITED)
         .await
         .expect("first");
     session_of(storage, account, 1, 40).await;
@@ -3364,6 +3384,7 @@ pub async fn a_retirement_ends_sessions_and_a_removal_needs_its_manifest(storage
         storage
             .append_device_list(
                 &device_list_entry(1, Some(&first), &removal),
+                RemovalCheck::EveryEnvelope,
                 Quota::UNLIMITED
             )
             .await,
@@ -3383,6 +3404,7 @@ pub async fn a_retirement_ends_sessions_and_a_removal_needs_its_manifest(storage
     storage
         .append_device_list(
             &device_list_entry(1, Some(&first), &retirement),
+            RemovalCheck::EveryEnvelope,
             Quota::UNLIMITED,
         )
         .await
@@ -3412,20 +3434,23 @@ pub async fn device_list_entries_count_against_stored_bytes(storage: &impl Stora
         max_ops_per_hour: u64::MAX,
     };
     storage
-        .append_device_list(&first, quota)
+        .append_device_list(&first, RemovalCheck::EveryEnvelope, quota)
         .await
         .expect("the first fits");
     assert_eq!(
         storage
             .append_device_list(
                 &device_list_entry(1, Some(&first), &add_device(2, 7)),
+                RemovalCheck::EveryEnvelope,
                 quota
             )
             .await,
         Err(StorageError::QuotaExceeded)
     );
     assert_eq!(
-        storage.append_device_list(&first, quota).await,
+        storage
+            .append_device_list(&first, RemovalCheck::EveryEnvelope, quota)
+            .await,
         Ok(first),
         "a replay costs nothing"
     );
@@ -3437,8 +3462,8 @@ pub async fn concurrent_device_list_appends_keep_one(storage: &impl Storage) {
     let theirs = device_list_entry(1, None, &add_device(8, 8));
 
     let (a, b) = tokio::join!(
-        storage.append_device_list(&ours, Quota::UNLIMITED),
-        storage.append_device_list(&theirs, Quota::UNLIMITED)
+        storage.append_device_list(&ours, RemovalCheck::EveryEnvelope, Quota::UNLIMITED),
+        storage.append_device_list(&theirs, RemovalCheck::EveryEnvelope, Quota::UNLIMITED)
     );
 
     let winner = match (a, b) {

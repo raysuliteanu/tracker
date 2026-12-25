@@ -28,8 +28,8 @@ pub use settings::{Command, Database, ProxyNetwork, Settings, USAGE, wants_help}
 pub use sqlite::SqliteStorage;
 pub use storage::{
     ChallengeUse, Charge, DeviceListPage, IssuedChallenge, KeyUpdateQuota, ListStanding,
-    MailboxQuota, NewAccount, NewSession, Quota, Registered, RosterPage, RosterQuota, Storage,
-    StorageError, StoredAccount, StreamPage,
+    MailboxQuota, NewAccount, NewSession, Quota, Registered, RemovalCheck, RosterPage, RosterQuota,
+    Storage, StorageError, StoredAccount, StreamPage,
 };
 
 /// The relay's routes, serving `storage` as `config` describes.
