@@ -410,6 +410,21 @@ impl Store {
         Ok(())
     }
 
+    /// Removes ops that the relay held already, under an envelope it stored
+    /// before, as when a device that joins again queues its whole log. In a
+    /// shared project that envelope is kept, not the one sealed here, which
+    /// the relay never stored and so proves nothing; who signed it stays as
+    /// the pull recorded it.
+    pub fn acknowledge_held(&self, held: &[(tracker_core::OpId, String)]) -> Result<(), Error> {
+        let transaction = self.connection().unchecked_transaction()?;
+        for (op, envelope) in held {
+            crate::sharing::keep_held(&transaction, *op, envelope)?;
+            transaction.execute("DELETE FROM outbox WHERE op_id = ?1", [op.to_string()])?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Stops retrying an op that will never be sent: the relay holds its ID
     /// with other contents, or the authorship rules of a shared project
     /// refuse it. It stays in the log; the outbox no longer lists or counts

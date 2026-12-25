@@ -2146,6 +2146,22 @@ pub(crate) fn keep_pushed(
     Ok(())
 }
 
+/// Keeps `envelope`, the relay's own for an op of a shared project that it
+/// held already when this device pushed the op, in place of any kept before
+/// on the same stream.
+pub(crate) fn keep_held(connection: &Connection, op: OpId, envelope: &str) -> Result<(), Error> {
+    connection.execute(
+        "INSERT INTO sync_kept_envelopes (op_id, stream, envelope)
+         SELECT ops.id, shared.stream, ?2
+         FROM ops JOIN sync_shared_projects shared ON shared.project = ops.project
+         WHERE ops.id = ?1
+         ON CONFLICT (op_id) DO UPDATE SET envelope = excluded.envelope
+         WHERE sync_kept_envelopes.stream = excluded.stream",
+        params![op.to_string(), envelope],
+    )?;
+    Ok(())
+}
+
 fn to_u64(value: i64, field: &'static str) -> Result<u64, Error> {
     u64::try_from(value).map_err(|_| Error::ValueOutOfRange(field))
 }

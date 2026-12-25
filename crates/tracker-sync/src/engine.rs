@@ -801,9 +801,14 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     ));
                 }
                 let mut acknowledged = Vec::new();
+                let mut already_held = Vec::new();
                 for ((op, sent), entry) in batch.iter().zip(&result.entries) {
-                    if entry.envelope == *sent || self.holds_same_op(&route, op, &entry.envelope)? {
+                    if entry.envelope == *sent {
                         acknowledged.push(op.id);
+                    } else if self.holds_same_op(&route, op, &entry.envelope)? {
+                        let json = serde_json::to_string(&entry.envelope)
+                            .map_err(|error| SyncError::Keyring(error.to_string()))?;
+                        already_held.push((op.id, json));
                     } else {
                         self.store.mark_outbox_conflict(op.id)?;
                         report.conflicts.push(op.id);
@@ -815,8 +820,9 @@ impl<'a, T: Transport + ?Sized> SyncEngine<'a, T> {
                     batch.iter().map(|(_, envelope)| envelope),
                     &result.entries,
                 )?;
-                report.pushed += acknowledged.len();
+                report.pushed += acknowledged.len() + already_held.len();
                 self.store.acknowledge(&acknowledged)?;
+                self.store.acknowledge_held(&already_held)?;
             }
         }
         Ok(report)

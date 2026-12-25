@@ -868,6 +868,76 @@ fn the_owners_removed_device_is_cut_by_its_device_manifest() {
     }
 }
 
+/// Syncs a removed device, which finds its removal, then joins it again.
+fn join_again(relay: &InProcess, device: &mut Device, seed: u8) {
+    let refused = tracker_sync::sync_once(
+        &mut device.store,
+        relay,
+        &secrets(device.home.path()),
+        &mut random(),
+        now(),
+        None,
+    );
+    assert!(
+        matches!(refused, Err(SyncError::DeviceRemoved { .. })),
+        "{refused:?}"
+    );
+    let file = secrets(device.home.path());
+    tracker_sync::join_account(
+        &mut device.store,
+        relay,
+        &mut random(),
+        enroll(&phrase(seed), &file),
+    )
+    .expect("joined again");
+    device.sync(relay);
+}
+
+/// A device that joins again queues its whole log, and the relay answers
+/// each op it holds already with its own envelope. The envelope this device
+/// sealed for such an op was never stored, so it is no proof of who wrote
+/// the op: kept, it made the device reject the project's first ops once
+/// this new identity was removed in turn.
+#[test]
+fn a_device_that_joins_again_keeps_only_envelopes_the_relay_holds() {
+    let mut party = party();
+    let relay = party.relay.clone();
+    let (owner, stream) = (party.owner(), party.stream());
+    for _ in 0..2 {
+        let removed = device_id(&party.alice2);
+        party
+            .alice
+            .engine(&relay)
+            .remove_device(
+                tracker_core::DeviceId::from_bytes(*removed.as_bytes()),
+                &phrase(1),
+                &mut random(),
+                now(),
+            )
+            .expect("removed");
+        join_again(&relay, &mut party.alice2, 1);
+
+        let held = relay.entries(*owner.as_bytes(), *stream.as_bytes());
+        for (_, json) in party
+            .alice2
+            .store
+            .kept_envelopes(stream.as_bytes())
+            .expect("kept")
+        {
+            let kept: Envelope = from_json(json.as_bytes()).expect("envelope");
+            assert!(
+                held.iter().any(|entry| entry.envelope == kept),
+                "kept an envelope the relay never stored, signed by {}",
+                kept.device
+            );
+        }
+    }
+
+    party.alice.sync(&relay);
+    party.alice2.sync(&relay);
+    assert_eq!(party.alice2.titles(PROJECT), vec!["Write the script"]);
+}
+
 #[test]
 fn a_retired_device_needs_no_device_cut_and_still_signs() {
     let mut party = party();
