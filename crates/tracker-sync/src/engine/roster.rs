@@ -833,6 +833,18 @@ fn resume_stored(
                     manifest_hash: ManifestHash::from_bytes(manifest_hash),
                     index,
                 }),
+                tracker_store::RosterRecord::DeviceCut {
+                    account,
+                    device,
+                    count,
+                    manifest_hash,
+                } => RosterChange::DeviceCut(tracker_proto::RosterDeviceCut {
+                    account_id: SyncAccountId::from_bytes(*account.as_bytes()),
+                    device_id: tracker_proto::DeviceId::from_bytes(*device.as_bytes()),
+                    count,
+                    manifest_hash: ManifestHash::from_bytes(manifest_hash),
+                    index,
+                }),
             })
         })
         .collect::<Result<Vec<_>, SyncError>>()?;

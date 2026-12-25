@@ -1,6 +1,7 @@
 //! SQLite persistence for Tracker.
 
 mod activity;
+mod devices;
 mod identity;
 mod log;
 mod path;
@@ -13,6 +14,9 @@ mod view;
 mod write;
 
 pub use activity::{ActivityChange, ActivityEntity, ActivityRecord};
+pub use devices::{
+    DeviceChange, DeviceChangeIntent, DeviceListEntryRecord, DeviceListRecord, OwnDeviceState,
+};
 pub use log::{Origin, StoredOp};
 pub use path::StorePaths;
 pub use query::ListFilter;
@@ -85,6 +89,26 @@ pub enum Error {
     RemovalStep,
     #[error("another key update is saved for this member and epoch")]
     KeyUpdateConflict,
+    #[error("device list entry {0} differs from the verified entry at that index")]
+    DeviceListConflict(u64),
+    #[error("device list entry {0} does not fit the verified device list")]
+    DeviceListRecord(u64),
+    #[error("device list entry {found} does not follow the verified head; expected {expected}")]
+    DeviceListGap { expected: u64, found: u64 },
+    #[error("the device list is stored under another account key")]
+    DeviceListKey,
+    #[error("the verified device list has not removed this device")]
+    NoDeviceRemoval,
+    #[error("the manifest does not match the device list's removal of the device")]
+    DeviceManifest,
+    #[error("the verified roster holds no device cut for this account and device")]
+    NoDeviceCut,
+    #[error("the manifest does not match the roster's device cut")]
+    DeviceCutManifest,
+    #[error(
+        "a device retires only itself and is removed only by another, and one change at a time"
+    )]
+    DeviceChange,
     #[error("unsupported schema version {found}; latest supported version is {supported}")]
     UnsupportedSchemaVersion { found: u32, supported: u32 },
 }

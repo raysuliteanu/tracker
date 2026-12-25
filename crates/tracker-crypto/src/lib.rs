@@ -2,6 +2,7 @@
 //! on no other workspace crate; see `docs/sync-encryption.md`.
 
 mod aead;
+mod device_records;
 #[cfg(feature = "sharing")]
 mod invitation;
 #[cfg(feature = "sharing")]
@@ -16,6 +17,7 @@ mod random;
 mod sharing_records;
 
 pub use aead::OpenError;
+pub use device_records::DeviceNameRecord;
 #[cfg(feature = "sharing")]
 pub use invitation::{InvitationContent, InvitationError, InvitationHeader, SealedInvitation};
 #[cfg(feature = "sharing")]

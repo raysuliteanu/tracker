@@ -65,15 +65,28 @@ pub enum RosterRecord {
         count: u64,
         manifest_hash: [u8; 32],
     },
+    /// Type `05`: the device cut of `account`'s removed `device`, the owner's
+    /// or a listed account's, whose manifest has `count` digests and hashes
+    /// to `manifest_hash`. One per account and device.
+    DeviceCut {
+        account: SyncAccountId,
+        device: DeviceId,
+        count: u64,
+        manifest_hash: [u8; 32],
+    },
 }
 
 impl RosterRecord {
     /// The epoch kept in the entry's row: a removal's new epoch, and a cut's
-    /// closed epoch, which is below the roster epoch.
-    const fn epoch(&self) -> u32 {
+    /// closed epoch, which is below the roster epoch. A device cut changes no
+    /// epoch, so its row keeps the roster epoch.
+    const fn epoch(&self) -> Option<u32> {
         match self {
-            Self::Owner { epoch, .. } | Self::Add { epoch, .. } | Self::Cut { epoch, .. } => *epoch,
-            Self::Remove { new_epoch, .. } => *new_epoch,
+            Self::Owner { epoch, .. } | Self::Add { epoch, .. } | Self::Cut { epoch, .. } => {
+                Some(*epoch)
+            }
+            Self::Remove { new_epoch, .. } => Some(*new_epoch),
+            Self::DeviceCut { .. } => None,
         }
     }
 }
@@ -344,16 +357,15 @@ impl Store {
                 });
             }
             let index = crate::log::to_i64(entry.index, "roster index")?;
+            let epoch = match entry.record.epoch() {
+                Some(epoch) => epoch,
+                None => roster_epoch_from(&transaction, owner, stream)?
+                    .ok_or(Error::RosterRecord(entry.index))?,
+            };
             transaction.execute(
                 "INSERT INTO sync_roster_entries (owner, stream, idx, epoch, entry)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    owner.as_bytes(),
-                    stream,
-                    index,
-                    entry.record.epoch(),
-                    entry.entry
-                ],
+                params![owner.as_bytes(), stream, index, epoch, entry.entry],
             )?;
             let (account, account_key, person, from_epoch) = match entry.record {
                 RosterRecord::Owner {
@@ -394,6 +406,45 @@ impl Store {
                             stream,
                             index,
                             epoch,
+                            crate::log::to_i64(count, "manifest count")?,
+                            manifest_hash,
+                        ],
+                    )?;
+                    head = entry.index;
+                    continue;
+                }
+                RosterRecord::DeviceCut {
+                    account,
+                    device,
+                    count,
+                    manifest_hash,
+                } => {
+                    let repeated: bool = transaction.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM sync_roster_device_cuts
+                                        WHERE owner = ?1 AND stream = ?2 AND account = ?3
+                                          AND device = ?4)",
+                        params![
+                            owner.as_bytes(),
+                            stream,
+                            account.as_bytes(),
+                            device.as_bytes()
+                        ],
+                        |row| row.get(0),
+                    )?;
+                    if repeated || listed_member_in(&transaction, owner, stream, account)?.is_none()
+                    {
+                        return Err(Error::RosterRecord(entry.index));
+                    }
+                    transaction.execute(
+                        "INSERT INTO sync_roster_device_cuts
+                            (owner, stream, idx, account, device, count, manifest_hash)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![
+                            owner.as_bytes(),
+                            stream,
+                            index,
+                            account.as_bytes(),
+                            device.as_bytes(),
                             crate::log::to_i64(count, "manifest count")?,
                             manifest_hash,
                         ],
@@ -468,14 +519,7 @@ impl Store {
         owner: SyncAccountId,
         stream: &[u8; 32],
     ) -> Result<Option<u32>, Error> {
-        Ok(self.connection().query_row(
-            "SELECT MAX(e.epoch) FROM sync_roster_entries e
-             WHERE e.owner = ?1 AND e.stream = ?2
-               AND NOT EXISTS (SELECT 1 FROM sync_roster_cuts c
-                               WHERE c.owner = e.owner AND c.stream = e.stream AND c.idx = e.idx)",
-            params![owner.as_bytes(), stream],
-            |row| row.get(0),
-        )?)
+        roster_epoch_from(self.connection(), owner, stream)
     }
 
     /// The account's membership of the verified roster, in order: each entry
@@ -1625,6 +1669,21 @@ fn cut_manifest_from(
         .map(Some)
 }
 
+fn roster_epoch_from(
+    connection: &Connection,
+    owner: SyncAccountId,
+    stream: &[u8; 32],
+) -> Result<Option<u32>, Error> {
+    Ok(connection.query_row(
+        "SELECT MAX(e.epoch) FROM sync_roster_entries e
+         WHERE e.owner = ?1 AND e.stream = ?2
+           AND NOT EXISTS (SELECT 1 FROM sync_roster_cuts c
+                           WHERE c.owner = e.owner AND c.stream = e.stream AND c.idx = e.idx)",
+        params![owner.as_bytes(), stream],
+        |row| row.get(0),
+    )?)
+}
+
 fn roster_head_from(
     connection: &Connection,
     owner: SyncAccountId,
@@ -1648,11 +1707,12 @@ fn roster_entries_from(
         .map(|index| crate::log::to_i64(index, "roster index"))
         .transpose()?;
     // An entry adds an account for the first time (members), adds it again,
-    // removes it, or cuts an epoch.
+    // removes it, cuts an epoch, or cuts a device.
     let mut statement = connection.prepare(
         "SELECT e.idx, e.epoch, e.entry,
                 COALESCE(m.account, am.account), COALESCE(m.account_key, am.account_key),
-                COALESCE(m.person, am.person), r.account, c.count, c.manifest_hash
+                COALESCE(m.person, am.person), r.account, c.count, c.manifest_hash,
+                dc.account, dc.device, dc.count, dc.manifest_hash
          FROM sync_roster_entries e
          LEFT JOIN sync_roster_members m
            ON m.owner = e.owner AND m.stream = e.stream AND m.idx = e.idx
@@ -1664,6 +1724,8 @@ fn roster_entries_from(
            ON r.owner = e.owner AND r.stream = e.stream AND r.idx = e.idx
          LEFT JOIN sync_roster_cuts c
            ON c.owner = e.owner AND c.stream = e.stream AND c.idx = e.idx
+         LEFT JOIN sync_roster_device_cuts dc
+           ON dc.owner = e.owner AND dc.stream = e.stream AND dc.idx = e.idx
          WHERE e.owner = ?1 AND e.stream = ?2 AND (?3 IS NULL OR e.idx = ?3)
          ORDER BY e.idx",
     )?;
@@ -1684,11 +1746,29 @@ fn roster_entries_from(
                 row.get::<_, Option<i64>>(7)?,
                 row.get::<_, Option<Vec<u8>>>(8)?,
             ),
+            (
+                row.get::<_, Option<Vec<u8>>>(9)?,
+                row.get::<_, Option<Vec<u8>>>(10)?,
+                row.get::<_, Option<i64>>(11)?,
+                row.get::<_, Option<Vec<u8>>>(12)?,
+            ),
         ))
     })?;
     rows.map(|row| {
-        let ((index, epoch, entry), added, removed, cut) = row?;
+        let ((index, epoch, entry), added, removed, cut, device_cut) = row?;
         let index = to_u64(index, "roster index")?;
+        if let (Some(account), Some(device), Some(count), Some(manifest_hash)) = device_cut {
+            return Ok(RosterEntryRecord {
+                index,
+                record: RosterRecord::DeviceCut {
+                    account: SyncAccountId::from_bytes(fixed(account)?),
+                    device: DeviceId::from_bytes(fixed(device)?),
+                    count: to_u64(count, "manifest count")?,
+                    manifest_hash: fixed(manifest_hash)?,
+                },
+                entry,
+            });
+        }
         let record = match (added, removed, cut) {
             ((Some(account), Some(account_key), Some(person)), None, (None, None)) => {
                 let account_key = fixed(account_key)?;

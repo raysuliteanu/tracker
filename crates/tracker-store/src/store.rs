@@ -17,6 +17,9 @@ use crate::{
     },
 };
 
+// Version 24 adds removing a device: device lists, their proposals and
+// manifests, device cuts on rosters and their manifests, device change
+// intents, the report of this device's removal, and device names.
 // Version 23 refolds for member.remove, and shows removed people.
 // Version 22 adds removing a member: removals, cuts and their manifests,
 // members added again, removal intents, saved key updates, and ops that a
@@ -38,7 +41,7 @@ use crate::{
 // Opening an older store refolds its whole log. Nothing else does, so increase
 // this whenever the fold changes its result for ops that a store may already
 // hold, including when it starts to support a kind or version that it skipped.
-const SCHEMA_VERSION: u32 = 23;
+const SCHEMA_VERSION: u32 = 24;
 
 /// The DDL that brings a store to each version, in order. A store below a
 /// version runs its steps. Versions with no step only refold. Never edit a
@@ -63,6 +66,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (21, crate::sharing::SHARING_SCHEMA),
     (22, crate::sharing::REMOVAL_SCHEMA),
     (23, PEOPLE_REMOVED_SCHEMA),
+    (24, crate::devices::DEVICE_REMOVAL_SCHEMA),
 ];
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -397,6 +401,15 @@ mod tests {
              INSERT INTO sync_kept_envelopes (op_id, stream, envelope)
              VALUES ('05050505-0505-0505-0505-050505050505', zeroblob(32), '{\"key_epoch\":1}');",
         );
+        at_least(
+            22,
+            "INSERT INTO sync_roster_entries (owner, stream, idx, epoch, entry)
+             VALUES (zeroblob(32), x'3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c',
+                     2, 1, '{\"index\":2}');
+             INSERT INTO sync_roster_cuts (owner, stream, idx, epoch, count, manifest_hash)
+             VALUES (zeroblob(32), x'3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c',
+                     2, 1, 0, zeroblob(32));",
+        );
         connection
             .pragma_update(None, "user_version", version)
             .expect("version");
@@ -432,23 +445,35 @@ mod tests {
             for table in [
                 "sync_roster_added_again",
                 "sync_roster_removals",
-                "sync_roster_cuts",
                 "sync_cut_digests",
                 "sync_removal_reports",
                 "sync_outgoing_removals",
                 "sync_outgoing_key_updates",
                 "sync_cut_rejected",
+                "sync_device_lists",
+                "sync_device_list_entries",
+                "sync_device_list_proposals",
+                "sync_device_manifest_digests",
+                "sync_device_removal_reports",
+                "sync_device_change_intents",
+                "sync_device_names",
+                "sync_roster_device_cuts",
+                "sync_device_cut_digests",
             ] {
                 assert_eq!(count(&store, table), 0, "{table} starts empty");
             }
-            for table in [
-                "sync_roster_entries",
-                "sync_roster_members",
-                "sync_kept_envelopes",
+            for (table, rows) in [
+                (
+                    "sync_roster_entries",
+                    i64::from(version >= 21) + i64::from(version >= 22),
+                ),
+                ("sync_roster_members", i64::from(version >= 21)),
+                ("sync_kept_envelopes", i64::from(version >= 21)),
+                ("sync_roster_cuts", i64::from(version >= 22)),
             ] {
                 assert_eq!(
                     count(&store, table),
-                    i64::from(version >= 21),
+                    rows,
                     "{table} after version {version}"
                 );
             }
@@ -456,7 +481,11 @@ mod tests {
                 let entries = store
                     .roster_entries(SyncAccountId::from_bytes([0; 32]), &[60; 32])
                     .expect("entries");
-                assert_eq!(entries.len(), 1, "version {version} keeps its roster");
+                assert_eq!(
+                    entries.len(),
+                    1 + usize::from(version >= 22),
+                    "version {version} keeps its roster"
+                );
                 assert_eq!(
                     store
                         .kept_envelopes_at_epoch(&[0; 32], 1)
@@ -589,7 +618,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 23);
+        assert_eq!(version, 24);
     }
 
     #[test]
