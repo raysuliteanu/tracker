@@ -548,25 +548,32 @@ pub fn sharing(
         let removals = store.outgoing_removals()?;
         let uncut = store.removals_without_cut()?;
         let removed = store.removed_projects()?;
+        let devices = crate::devices::uncut_devices(store)?;
+        let people = store.shared_people()?;
         Ok((
-            shared, incoming, outgoing, view, me, removals, uncut, removed,
+            shared, incoming, outgoing, view, me, removals, uncut, removed, devices, people,
         ))
     };
-    let (shared, incoming, outgoing, view, me, removals, uncut, removed) = match read() {
-        Ok(read) => read,
-        Err(error) => {
-            checks.push(Check::fail(
-                "sharing",
-                format!("cannot read the sharing state: {error:#}"),
-            ));
-            return;
-        }
-    };
+    let (shared, incoming, outgoing, view, me, removals, uncut, removed, devices, people) =
+        match read() {
+            Ok(read) => read,
+            Err(error) => {
+                checks.push(Check::fail(
+                    "sharing",
+                    format!("cannot read the sharing state: {error:#}"),
+                ));
+                return;
+            }
+        };
     let name = |project: tracker_core::ProjectId| {
         view.projects
             .get(&project)
             .map_or_else(|| format!("project {project}"), |found| found.name.clone())
     };
+    let me_account = local
+        .enrollment
+        .as_ref()
+        .map(|enrollment| tracker_core::SyncAccountId::from_bytes(enrollment.account_id));
 
     if !shared.is_empty() {
         match &local.config {
@@ -670,6 +677,34 @@ pub fn sharing(
             .fix("ask the owner to run tracker sync now; this device catches up at its next sync")
         });
     }
+    for device in &devices {
+        attention.push(if device.own {
+            let whose = if me_account == Some(device.account) {
+                "your".to_owned()
+            } else {
+                format!("{}'s", person_of(&people, &view, device.project, device.account))
+            };
+            Check::warn(
+                "shared project",
+                format!(
+                    "{} still accepts changes signed by {whose} removed device {}, until this device has synced",
+                    name(device.project),
+                    device.label
+                ),
+            )
+            .fix("tracker sync now")
+        } else {
+            Check::warn(
+                "shared project",
+                format!(
+                    "{} waits for its owner's device, after you removed {}; until the owner's device has synced, it still accepts changes signed by that device",
+                    name(device.project),
+                    device.label
+                ),
+            )
+            .fix("ask the owner to run tracker sync now; this device catches up at its next sync")
+        });
+    }
     for project in waiting_for_keys {
         attention.push(
             Check::warn(
@@ -722,6 +757,26 @@ pub fn sharing(
         };
         checks.push(Check::warn("invitations", message).fix("tracker share invites"));
     }
+}
+
+/// A person of a shared project as sharing commands name them: the name
+/// they say there, else the start of their share code.
+fn person_of(
+    people: &[tracker_store::SharedPerson],
+    view: &tracker_core::View,
+    project: tracker_core::ProjectId,
+    account: tracker_core::SyncAccountId,
+) -> String {
+    people
+        .iter()
+        .find(|person| person.project == project && person.account == account)
+        .and_then(|person| view.people.get(&(project, person.person)))
+        .and_then(|person| person.name.clone())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| {
+            let letters = account.share_code_letters();
+            format!("tracker-share-1-{}-{}…", &letters[..5], &letters[5..10])
+        })
 }
 
 /// A message on one line: a parser's multi-line error becomes its first

@@ -609,6 +609,53 @@ fn a_removal_a_command_finds_is_not_said_twice() {
 }
 
 #[test]
+fn repair_with_a_relay_that_keeps_no_device_lists_says_it_must_be_upgraded() {
+    let relay = relay();
+    let (_phrase, first, _second, _third) = account(&relay.url);
+    relay.set(Fault::HideDeviceLists);
+
+    let refused = first.fails(&["sync", "repair"], 5);
+
+    assert!(
+        refused.contains(
+            "error: repair failed: the relay does not keep device lists, and this account has one, so repair cannot return it; whoever runs the relay must upgrade it, then run tracker sync repair again"
+        ),
+        "{refused}"
+    );
+}
+
+/// Sharing and repair commands sync too, and so may be the ones that find
+/// the removal.
+#[cfg(feature = "sharing")]
+#[test]
+fn a_removal_a_sharing_or_repair_command_finds_is_not_said_twice() {
+    let relay = relay();
+    let (phrase, first, second, third) = account(&relay.url);
+    for device in [&second, &third] {
+        first.ok_with(
+            &["sync", "devices", "remove", &device.id(), "--phrase-stdin"],
+            Some(&format!("{phrase}\n")),
+        );
+    }
+
+    for (device, args) in [
+        (&third, &["share", "invites"][..]),
+        (&second, &["sync", "repair"][..]),
+    ] {
+        let told = device.fails(args, 5);
+        assert_eq!(
+            told.matches("was removed from your account").count(),
+            1,
+            "{}: the error says it, and the warning line does not repeat it: {told}",
+            args.join(" ")
+        );
+        assert!(told.contains("--join"), "it says how to sync again: {told}");
+        let (_, later) = device.run_in("UTC", &["list"]);
+        assert!(!later.contains("removed"), "said already: {later}");
+    }
+}
+
+#[test]
 fn removal_as_json_and_a_device_already_removed() {
     let relay = relay();
     let (phrase, first, second, third) = account(&relay.url);

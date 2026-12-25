@@ -859,7 +859,11 @@ it reads the phrase from a hidden prompt, or with `--phrase-stdin` from
 standard input, as joining does. Then:
 
 - The removed device can no longer sync: the relay refuses it, and every device
-  of the account rejects anything new it signs. The changes it sent stay.
+  of the account rejects anything new it signs. The changes it sent stay. In a
+  project that someone else owns and shares with you, what it signs still
+  counts until the owner's device has synced; until then your other devices
+  say that the project waits for its owner's device
+  ([§10](#when-sharing-needs-attention)).
 - Changes it had not sent are lost.
 - **It keeps what it already has.** It still holds your tasks and the keys to
   read them. This version of Tracker does not change the keys, so whoever holds
@@ -881,7 +885,9 @@ says so and changes nothing.
 
 On the removed device, the next sync stops with
 `this device was removed from your account on <date>; its tasks stay here and
-no longer sync`. Its tasks stay. To use it again, join the account again with
+no longer sync`. When the daemon is the one that finds it, the next command
+says it once, in its warning line; `sync status`, `sync devices` and `doctor`
+go on saying it. Its tasks stay. To use it again, join the account again with
 the phrase, `tracker sync enable --relay <origin> --join`: it becomes a new
 device, with a new ID. What it had not sent before the removal stays on it
 only. `tracker sync enable` without `--join` is refused there.
@@ -978,6 +984,32 @@ owner has not restored, or not finished, waits for the owner's repair; the
 owner's repair finishes a removal that was in progress. On a device of someone
 who was removed, repair prints `you were removed from it; nothing to restore`
 for the project, keeps its tasks and uploads nothing.
+
+Repair first returns your account's device list, unchanged, and for each
+device you removed, the list of its changes that count; it prints
+`restored <n> entries of your account's device list` and
+`restored the list of changes that count from your removed device <device>`.
+It also returns what this device verified of the device lists of the people
+you share projects with. The part after one of their removals waits for their
+own repair (`the rest of Dana's device list waits for their own repair`), as
+does a list whose account the relay lost (`the relay refuses entry 1 of Dana's
+device list; it waits for their repair or the project owner's`); neither makes
+repair fail. In a shared project, repair also puts back the list of changes
+that count from a removed device of anyone in it
+(`restored the list of changes that count from Dana's removed device <device>`).
+
+Repair stops at your device list, with exit code 5 and before anything else,
+when the relay keeps no device lists (whoever runs it must upgrade it), when
+the relay holds an entry other than the one this device verified (as when a new
+device joined the restored relay before an existing one repaired; tell whoever
+runs the relay), when this device lacks what the relay needs for a removal (run
+repair on another device of the account), or when the relay will not take back
+a removal because it holds changes that the removed device sent after the
+relay was restored. Then your other devices keep refusing what that device
+signs; tell whoever runs the relay. Until a device of the account has repaired,
+a relay that lost a removal serves the removed device again, and your devices
+go on refusing what it signs. After a relay restore, run repair on an existing
+device before joining a new one.
 
 #### Restoring a database from a log export
 
@@ -1324,6 +1356,22 @@ that waits for its owner's new key after a removal, or for the owner's device
 to finish one, is not a failure: the warning says what it waits for,
 `tracker sync status` shows it as `waiting:`, and `tracker doctor` warns; it
 syncs again by itself once the owner's device has synced.
+
+After you [remove one of your devices](#removing-or-retiring-a-device), each
+project that someone else owns and shares with you waits for its owner's
+device: until that device has synced, the project still accepts changes
+signed by the one you removed. This is not a failure either. The warning line
+says `<project> waits for its owner's device, after you removed <device>`,
+`tracker sync status` shows it as `waiting:`, and `tracker doctor` warns, until
+the owner's device has synced. In a project you own, your device does the same
+at its next sync for your removed devices and for those of the people you
+share it with; until then `tracker doctor` warns. If a removed device signed
+more changes in the project than the relay accepts, the warning line shows it
+as `warning: sync is failing` and names `TRACKER_SERVER_MAX_CUT_DIGESTS`, which
+whoever runs the relay can raise. A relay that does not serve the list of
+which changes of a removed device count in a project stops that project:
+`tracker sync now` fails with `sync failed for <project>` and exit code 5, and
+asks you to tell whoever runs the relay.
 
 ## 11. Your data
 

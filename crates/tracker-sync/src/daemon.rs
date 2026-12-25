@@ -162,6 +162,14 @@ fn record(
         }
         Ok(outcome) => match outcome.pull.faults.first() {
             None => {
+                // Nothing stops for it: only what the removed device signs
+                // still counts there, which the person should know.
+                #[cfg(feature = "sharing")]
+                match device_cut_wait(store, &outcome.sharing.waiting_for_device_cuts)? {
+                    Some(message) => store.record_sync_wait(now, &message)?,
+                    None => store.record_sync_success(now)?,
+                }
+                #[cfg(not(feature = "sharing"))]
                 store.record_sync_success(now)?;
                 // The rest synced, but these never will until the relay's
                 // limit is raised, so they stay in the status (TRK-121).
@@ -179,7 +187,7 @@ fn record(
                 }
             }
             Some((stream, error)) => {
-                store.record_sync_failure(&format!("stream {stream}: {error}"))?;
+                store.record_sync_failure(&stream_fault_message(store, stream, error)?)?;
             }
         },
         Err(SyncError::Offline(_) | SyncError::Busy | SyncError::NotEnrolled) => {}
@@ -311,6 +319,24 @@ fn removal_message(
             false,
         )));
     }
+    if let Some((project, error)) = sharing.unfinished_device_cuts.first() {
+        return Ok(Some((
+            unfinished_device_cut(store, *project, error)?,
+            false,
+        )));
+    }
+    if let Some((account, error)) = sharing.device_list_faults.first() {
+        let whose = person(store, *account)?;
+        let message = match error {
+            SyncError::UpgradeNeeded(_) => format!(
+                "the device list of {whose} has a record that this version of Tracker does not know, so it is read only up to there; upgrade tracker"
+            ),
+            error => format!(
+                "the device list of {whose} cannot be read: {error}; their devices count as this device last read them, and the relay may be at fault, so tell whoever runs it"
+            ),
+        };
+        return Ok(Some((message, false)));
+    }
     let mut waiting = sharing.waiting_for_keys.clone();
     let mut stalled = Vec::new();
     for (project, keys) in waiting_streams(store, outcome)? {
@@ -347,6 +373,180 @@ fn removal_message(
         )));
     }
     Ok(None)
+}
+
+/// A project's name as commands say it.
+#[cfg(feature = "sharing")]
+fn project_name(store: &Store, project: tracker_core::ProjectId) -> Result<String, SyncError> {
+    Ok(store
+        .load_summary()?
+        .projects
+        .get(&project)
+        .map_or_else(|| format!("project {project}"), |found| found.name.clone()))
+}
+
+/// A person as sharing commands name them: the name they say in a shared
+/// project, else the start of their share code.
+#[cfg(feature = "sharing")]
+fn person(store: &Store, account: tracker_core::SyncAccountId) -> Result<String, SyncError> {
+    let view = store.load_summary()?;
+    let named = store
+        .shared_people()?
+        .into_iter()
+        .filter(|person| person.account == account)
+        .find_map(|person| {
+            view.people
+                .get(&(person.project, person.person))
+                .and_then(|person| person.name.clone())
+                .filter(|name| !name.is_empty())
+        });
+    Ok(named.unwrap_or_else(|| {
+        let letters = account.share_code_letters();
+        format!("tracker-share-1-{}-{}…", &letters[..5], &letters[5..10])
+    }))
+}
+
+/// A removed device of this account that `project`'s roster holds no
+/// device cut for, as `tracker sync devices` names it.
+#[cfg(feature = "sharing")]
+fn uncut_own_devices(
+    store: &Store,
+    project: tracker_core::ProjectId,
+) -> Result<Vec<String>, SyncError> {
+    let Some(enrollment) = store.enrollment()? else {
+        return Ok(Vec::new());
+    };
+    let me = tracker_core::SyncAccountId::from_bytes(enrollment.account_id);
+    let Some(shared) = store
+        .shared_projects()?
+        .into_iter()
+        .find(|shared| shared.project == project)
+    else {
+        return Ok(Vec::new());
+    };
+    let cut: Vec<_> = store
+        .roster_entries(shared.owner, &shared.stream)?
+        .into_iter()
+        .filter_map(|entry| match entry.record {
+            tracker_store::RosterRecord::DeviceCut {
+                account, device, ..
+            } if account == me => Some(device),
+            _ => None,
+        })
+        .collect();
+    let mut listed = Vec::new();
+    let mut gone = Vec::new();
+    for entry in store.device_list_entries(me)? {
+        match entry.record {
+            tracker_store::DeviceListRecord::Add { device, .. } => listed.push(device),
+            tracker_store::DeviceListRecord::Remove { device, .. } => gone.push(device),
+            _ => {}
+        }
+    }
+    let shorts = tracker_core::DeviceId::short_ids(&listed);
+    let names = store.device_names()?;
+    Ok(gone
+        .into_iter()
+        .filter(|device| !cut.contains(device))
+        .map(|device| {
+            let short = listed
+                .iter()
+                .position(|listed| *listed == device)
+                .map_or_else(|| device.to_simple_string(), |at| shorts[at].clone());
+            names
+                .get(&device)
+                .map_or_else(|| short.clone(), |name| format!("{name} ({short})"))
+        })
+        .collect())
+}
+
+/// Projects of other people that still count what a device this account
+/// removed signs, until their owner's device has synced, or `None`.
+#[cfg(feature = "sharing")]
+fn device_cut_wait(
+    store: &Store,
+    projects: &[tracker_core::ProjectId],
+) -> Result<Option<String>, SyncError> {
+    let Some(first) = projects.first() else {
+        return Ok(None);
+    };
+    let mut names = Vec::new();
+    for project in projects {
+        names.push(project_name(store, *project)?);
+    }
+    let devices = uncut_own_devices(store, *first)?;
+    let removed = match devices.as_slice() {
+        [] => "a device".to_owned(),
+        [device] => device.clone(),
+        devices => devices.join(", "),
+    };
+    let (verb, owner, synced, it) = if projects.len() == 1 {
+        (
+            "waits",
+            "its owner's device",
+            "the owner's device has synced",
+            "it still accepts",
+        )
+    } else {
+        (
+            "wait",
+            "their owners' devices",
+            "their owners' devices have synced",
+            "they still accept",
+        )
+    };
+    let that = if devices.len() > 1 {
+        "those devices"
+    } else {
+        "that device"
+    };
+    Ok(Some(format!(
+        "{} {verb} for {owner}, after you removed {removed}: until {synced}, {it} changes signed by {that}",
+        names.join(", ")
+    )))
+}
+
+/// A device cut that this account's device, as the project's owner, did
+/// not write, in words for the person at this device.
+#[cfg(feature = "sharing")]
+fn unfinished_device_cut(
+    store: &Store,
+    project: tracker_core::ProjectId,
+    error: &crate::SharingError,
+) -> Result<String, SyncError> {
+    let name = project_name(store, project)?;
+    Ok(match error {
+        crate::SharingError::DeviceCutTooLarge { count, limit } => format!(
+            "a device removed from a person's account signed {count} changes in {name}, more than the {limit} the relay accepts, so {name} still accepts changes signed by that device; the relay's operator can raise TRACKER_SERVER_MAX_CUT_DIGESTS, and the next sync tries again"
+        ),
+        error => format!(
+            "making a removed device's changes stop counting in {name} did not finish: {error}; until it does, {name} still accepts changes signed by that device, and the next sync tries again"
+        ),
+    })
+}
+
+/// A stream that stopped, in words for the person at this device. Also
+/// what `tracker sync now` says for one.
+pub fn stream_fault_message(
+    store: &Store,
+    stream: &tracker_proto::StreamId,
+    error: &SyncError,
+) -> Result<String, SyncError> {
+    #[cfg(feature = "sharing")]
+    if matches!(error, SyncError::DeviceCutUnreadable)
+        && let Some(shared) = store
+            .shared_projects()?
+            .into_iter()
+            .find(|shared| shared.stream == *stream.as_bytes())
+    {
+        return Ok(format!(
+            "{}: its changes wait, because the relay does not serve the list of which changes of a removed device count there; the relay may be at fault, so tell whoever runs it",
+            project_name(store, shared.project)?
+        ));
+    }
+    #[cfg(not(feature = "sharing"))]
+    let _ = store;
+    Ok(format!("stream {stream}: {error}"))
 }
 
 /// Keyring records kept and not applied, or `None` if there are none.
@@ -536,5 +736,117 @@ mod tests {
         assert!(error.starts_with("2 changes"), "{error}");
         assert!(error.contains("only the project's owner"), "{error}");
         assert!(error.contains("ask the owner"), "{error}");
+    }
+
+    #[allow(clippy::expect_used)]
+    fn store() -> (tempfile::TempDir, tracker_store::Store) {
+        let home = tempfile::tempdir().expect("home");
+        let store = tracker_store::Store::open(home.path().join("tracker.sqlite3")).expect("store");
+        (home, store)
+    }
+
+    /// Projects of other people that still count what a removed device
+    /// signs are a wait, not a failure: nothing stops for them.
+    #[test]
+    fn projects_waiting_for_their_owners_devices_are_a_wait() {
+        let (_home, mut store) = store();
+        let mut outcome = SyncOutcome::default();
+        outcome.sharing.waiting_for_device_cuts = vec![
+            tracker_core::ProjectId::from_bytes([1; 16]),
+            tracker_core::ProjectId::from_bytes([2; 16]),
+        ];
+
+        record(&mut store, &Ok(outcome), 1_000).expect("record");
+
+        let status = store.sync_status().expect("status");
+        assert_eq!(status.last_success, Some(1_000));
+        assert_eq!(status.last_error, None);
+        let waiting = status.waiting.expect("a wait");
+        assert!(
+            waiting.contains(" wait for their owners' devices, after you removed a device: until their owners' devices have synced, they still accept changes signed by that device"),
+            "{waiting}"
+        );
+        record(&mut store, &Ok(SyncOutcome::default()), 2_000).expect("record");
+        assert_eq!(store.sync_status().expect("status").waiting, None);
+    }
+
+    /// A device cut over the relay's limit names the setting that raises it.
+    #[test]
+    fn a_device_cut_over_the_relay_s_limit_names_the_setting() {
+        let (_home, mut store) = store();
+        let mut outcome = SyncOutcome::default();
+        outcome.sharing.unfinished_device_cuts = vec![(
+            tracker_core::ProjectId::from_bytes([1; 16]),
+            crate::SharingError::DeviceCutTooLarge { count: 4, limit: 3 },
+        )];
+
+        record(&mut store, &Ok(outcome), 1_000).expect("record");
+
+        let error = store
+            .sync_status()
+            .expect("status")
+            .last_error
+            .expect("a failure");
+        assert!(
+            error.starts_with(
+                "a device removed from a person's account signed 4 changes in project "
+            ),
+            "{error}"
+        );
+        assert!(
+            error.contains("more than the 3 the relay accepts"),
+            "{error}"
+        );
+        assert!(error.contains("TRACKER_SERVER_MAX_CUT_DIGESTS"), "{error}");
+    }
+
+    /// Another person's device list that stops reading says whether to
+    /// upgrade or to tell whoever runs the relay.
+    #[test]
+    fn a_device_list_fault_says_what_to_do() {
+        let account = tracker_core::SyncAccountId::from_bytes([7; 32]);
+        for (fault, expected) in [
+            (
+                crate::SyncError::UpgradeNeeded("a new record".to_owned()),
+                "that this version of Tracker does not know, so it is read only up to there; upgrade tracker",
+            ),
+            (
+                crate::SyncError::RelayFault("pages do not fit".to_owned()),
+                "cannot be read: ",
+            ),
+        ] {
+            let (_home, mut store) = store();
+            let mut outcome = SyncOutcome::default();
+            outcome.sharing.device_list_faults = vec![(account, fault)];
+
+            record(&mut store, &Ok(outcome), 1_000).expect("record");
+
+            let error = store
+                .sync_status()
+                .expect("status")
+                .last_error
+                .expect("a failure");
+            assert!(
+                error.starts_with("the device list of tracker-share-1-"),
+                "{error}"
+            );
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+
+    /// A stream that is not a shared project's keeps the engine's words.
+    #[test]
+    fn a_stream_fault_outside_shared_projects_names_the_stream() {
+        let (_home, store) = store();
+        let stream = tracker_proto::StreamId::from_bytes([3; 32]);
+
+        let message =
+            super::stream_fault_message(&store, &stream, &crate::SyncError::DeviceCutUnreadable)
+                .expect("message");
+
+        assert_eq!(
+            message,
+            format!("stream {stream}: {}", crate::SyncError::DeviceCutUnreadable)
+        );
     }
 }

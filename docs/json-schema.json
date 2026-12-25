@@ -1706,6 +1706,111 @@
         "warnings"
       ]
     },
+    "RepairAccountListJson": {
+      "description": "What repair returned of another person's device list.",
+      "type": "object",
+      "properties": {
+        "account": {
+          "description": "The sync account ID, in hexadecimal.",
+          "type": "string"
+        },
+        "entries_restored": {
+          "description": "Indexes of the list's entries returned to the relay, unchanged.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "name": {
+          "description": "Their display name in the project, when they said one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "description": "`complete`, when the relay holds every entry this device verified;\n`waits_for_account`, when the rest, from entry `index`, waits for\nthat person's own repair; `refused`, when the relay refuses entry\n`index`, which waits for that person's or the project owner's\nrepair; or `stopped`, on a relay fault named in `error`.",
+          "type": "string"
+        },
+        "person": {
+          "description": "The person ID, when the roster lists the account.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "share_code": {
+          "description": "In full, when the project's roster lists the account.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "account",
+        "entries_restored",
+        "outcome"
+      ]
+    },
+    "RepairDeviceJson": {
+      "description": "A removed device of a person in a shared project.",
+      "type": "object",
+      "properties": {
+        "device": {
+          "type": "string"
+        },
+        "person": {
+          "$ref": "#/$defs/RepairPersonJson"
+        }
+      },
+      "required": [
+        "person",
+        "device"
+      ]
+    },
+    "RepairDeviceListJson": {
+      "description": "What repair returned of this account's own device list.",
+      "type": "object",
+      "properties": {
+        "entries_restored": {
+          "description": "Indexes of the list's entries returned to the relay, unchanged.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "manifests_restored": {
+          "description": "Removed devices whose list of the changes that count was put back\non the relay.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "entries_restored",
+        "manifests_restored"
+      ]
+    },
     "RepairOpJson": {
       "type": "object",
       "properties": {
@@ -1981,6 +2086,17 @@
               "description": "What `sync repair` did beyond the account's own projects.",
               "type": "object",
               "properties": {
+                "account_lists": {
+                  "description": "The device lists of the people this account shares projects with,\nas far as this device verified them.",
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/RepairAccountListJson"
+                  }
+                },
+                "device_list": {
+                  "description": "What went back of this account's own device list.",
+                  "$ref": "#/$defs/RepairDeviceListJson"
+                },
                 "key_bundle_published": {
                   "description": "The relay held no key bundle for this account, so repair published\nit again.",
                   "type": "boolean"
@@ -2702,6 +2818,13 @@
       "description": "The repair of one shared project.",
       "type": "object",
       "properties": {
+        "device_cut_manifests_restored": {
+          "description": "Removed devices whose list of the changes that still count in the\nproject was put back on the relay.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepairDeviceJson"
+          }
+        },
         "devices_registered": {
           "description": "Devices the relay had forgotten, registered again.",
           "type": "integer",
@@ -2814,6 +2937,7 @@
         "outcome",
         "roster_entries_restored",
         "manifests_restored",
+        "device_cut_manifests_restored",
         "removal_continued",
         "devices_registered",
         "envelopes_uploaded",

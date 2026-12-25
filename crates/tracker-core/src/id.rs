@@ -57,6 +57,28 @@ id_newtype!(DeviceId);
 id_newtype!(AccountId);
 id_newtype!(ActorId);
 
+impl DeviceId {
+    /// The shortest start of each ID, of at least 8 hexadecimal digits, that
+    /// no other of `ids` shares: how front ends name a device. Here so that
+    /// the sync crate's messages name devices as `tracker sync devices` does.
+    pub fn short_ids(ids: &[Self]) -> Vec<String> {
+        let full: Vec<String> = ids.iter().map(|id| id.to_simple_string()).collect();
+        full.iter()
+            .map(|id| {
+                let mut length = 8;
+                while length < id.len()
+                    && full
+                        .iter()
+                        .any(|other| other != id && other.starts_with(&id[..length]))
+                {
+                    length += 1;
+                }
+                id[..length].to_owned()
+            })
+            .collect()
+    }
+}
+
 /// A sync account on a relay: the SHA-256 of its account public key. Not the
 /// person ID that ops call [`AccountId`] (ADR 0004). Core keeps its own type so
 /// it need not depend on the wire crate.

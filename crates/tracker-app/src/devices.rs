@@ -139,23 +139,117 @@ pub fn rows(
     Ok((listed, rows))
 }
 
-/// The shortest start of each ID, of at least 8 hexadecimal digits, that no
-/// other ID shares.
 fn short_ids(ids: &[DeviceId]) -> Vec<String> {
-    let full: Vec<String> = ids.iter().map(|id| id.to_simple_string()).collect();
-    full.iter()
-        .map(|id| {
-            let mut length = 8;
-            while length < id.len()
-                && full
-                    .iter()
-                    .any(|other| other != id && other.starts_with(&id[..length]))
+    DeviceId::short_ids(ids)
+}
+
+/// A removed device that a shared project still counts, as the store last
+/// synced them: the project's roster holds no device cut for it yet
+/// (encryption specification, "Device cuts in shared projects").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uncut {
+    pub project: tracker_core::ProjectId,
+    /// The project is this account's own, whose device writes the cut. In
+    /// another's, the device is this account's and the project waits for
+    /// its owner's device.
+    pub own: bool,
+    pub account: SyncAccountId,
+    /// As messages name it: the name and the start of the ID of one of this
+    /// account's devices, and the start alone of another account's, whose
+    /// names only that account sees.
+    pub label: String,
+}
+
+/// The removed devices that the shared projects here still count: in this
+/// account's own projects, those of this account and of every current
+/// member that this device read; in other people's, this account's. Left
+/// projects, and those whose owner removed this account, no longer sync.
+pub fn uncut_devices(store: &Store) -> anyhow::Result<Vec<Uncut>> {
+    use std::collections::HashSet;
+
+    use tracker_store::{RosterRecord, SharedRole};
+
+    let Some(enrollment) = store.enrollment()? else {
+        return Ok(Vec::new());
+    };
+    let me = SyncAccountId::from_bytes(enrollment.account_id);
+    let removed: Vec<_> = store
+        .removed_projects()?
+        .into_iter()
+        .map(|removed| removed.project)
+        .collect();
+    let names = store.device_names()?;
+    let mut uncut = Vec::new();
+    for shared in store.shared_projects()? {
+        let own = match shared.role {
+            SharedRole::Own => true,
+            SharedRole::Joined { left: false } => false,
+            SharedRole::Joined { left: true } => continue,
+        };
+        if removed.contains(&shared.project) {
+            continue;
+        }
+        let mut cut = HashSet::new();
+        for entry in store.roster_entries(shared.owner, &shared.stream)? {
+            if let RosterRecord::DeviceCut {
+                account, device, ..
+            } = entry.record
             {
-                length += 1;
+                cut.insert((account, device));
             }
-            id[..length].to_owned()
-        })
-        .collect()
+        }
+        let current = |account| -> anyhow::Result<bool> {
+            Ok(store
+                .membership(shared.owner, &shared.stream, account)?
+                .last()
+                .is_some_and(|range| range.last.is_none()))
+        };
+        let accounts = if own {
+            let mut accounts = Vec::new();
+            for member in store.roster_members(shared.owner, &shared.stream)? {
+                if member.account == me || current(member.account)? {
+                    accounts.push(member.account);
+                }
+            }
+            accounts
+        } else if current(me)? {
+            vec![me]
+        } else {
+            Vec::new()
+        };
+        for account in accounts {
+            let mut listed = Vec::new();
+            let mut gone = Vec::new();
+            for entry in store.device_list_entries(account)? {
+                match entry.record {
+                    DeviceListRecord::Add { device, .. } => listed.push(device),
+                    DeviceListRecord::Remove { device, .. } => gone.push(device),
+                    DeviceListRecord::Retire { .. } | DeviceListRecord::Generation { .. } => {}
+                }
+            }
+            let shorts = short_ids(&listed);
+            for device in gone {
+                if cut.contains(&(account, device)) {
+                    continue;
+                }
+                let short = listed
+                    .iter()
+                    .position(|listed| *listed == device)
+                    .map_or_else(|| device.to_simple_string(), |at| shorts[at].clone());
+                let label = match names.get(&device).filter(|_| account == me) {
+                    Some(name) => format!("{name} ({short})"),
+                    None => short,
+                };
+                uncut.push(Uncut {
+                    project: shared.project,
+                    own,
+                    account,
+                    label,
+                });
+            }
+        }
+    }
+    Ok(uncut)
 }
 
 /// The device that `input` names: a name, whatever its letter case, or else

@@ -15,7 +15,9 @@ mod secrets;
 mod transport;
 
 pub use check::{PROTOCOL_VERSION, RelayInfo, check_sign_in, relay_info};
-pub use daemon::{DaemonSettings, SyncOutcome, run_daemon, run_daemon_with_wake, sync_once};
+pub use daemon::{
+    DaemonSettings, SyncOutcome, run_daemon, run_daemon_with_wake, stream_fault_message, sync_once,
+};
 #[cfg(feature = "sharing")]
 pub use engine::{
     AcceptError, Accepted, AccountListOutcome, AccountListRepair, BundleError, DeviceCutRef,

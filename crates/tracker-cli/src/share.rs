@@ -64,6 +64,7 @@ impl Session {
         let enrollment = crate::sync::enrolled(&context)?;
         let (origin, secrets) = crate::sync::recorded(&paths, &enrollment)?;
         let transport = crate::sync::transport(&origin)?;
+        let _ = RELAY.set(enrollment.relay);
         Ok(Self {
             paths,
             context,
@@ -964,8 +965,21 @@ fn shell_word(text: &str) -> String {
     }
 }
 
+/// The recorded relay, set by [`Session::open`], so that a refusal because
+/// the device list keeps this device from syncing says how to sync again
+/// wherever in a command it comes from.
+static RELAY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 fn sync_error(error: SyncError) -> anyhow::Error {
-    AppError::Sync(format!("sharing failed: {error}")).into()
+    match (error, RELAY.get()) {
+        (
+            error @ (SyncError::DeviceRemoved { .. }
+            | SyncError::DeviceRetired { .. }
+            | SyncError::DeviceNotListed),
+            Some(relay),
+        ) => crate::devices::failure(error, relay),
+        (error, _) => AppError::Sync(format!("sharing failed: {error}")).into(),
+    }
 }
 
 /// `leave` and `rejoin` name the project when it is not one they apply to.
@@ -1048,8 +1062,11 @@ fn sharing_error(error: SharingError) -> anyhow::Error {
         | SharingError::NotAMember
         | SharingError::AlreadyRemoved
         | SharingError::RemovalSuperseded
-        | SharingError::ManifestTooLarge { .. }
-        | SharingError::DeviceCutTooLarge { .. } => AppError::conflict(error.to_string()).into(),
+        | SharingError::ManifestTooLarge { .. } => AppError::conflict(error.to_string()).into(),
+        SharingError::DeviceCutTooLarge { count, limit } => AppError::conflict(format!(
+            "a device removed from a person's account signed {count} changes in this project, more than the {limit} the relay accepts, so the project still accepts changes signed by that device; ask whoever runs the relay to raise TRACKER_SERVER_MAX_CUT_DIGESTS"
+        ))
+        .into(),
         SharingError::RemovalInProgress => AppError::conflict(
             "removing someone from this project is not finished yet; run tracker sync now to finish it, then try again",
         )

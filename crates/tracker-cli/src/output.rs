@@ -877,6 +877,11 @@ pub struct RepairJson {
     /// The relay held no key bundle for this account, so repair published
     /// it again.
     pub key_bundle_published: bool,
+    /// What went back of this account's own device list.
+    pub device_list: RepairDeviceListJson,
+    /// The device lists of the people this account shares projects with,
+    /// as far as this device verified them.
+    pub account_lists: Vec<RepairAccountListJson>,
     /// Each shared project this account syncs, own or joined.
     pub shared_projects: Vec<SharedRepairJson>,
 }
@@ -901,6 +906,9 @@ pub struct SharedRepairJson {
     pub roster_entries_restored: Vec<u64>,
     /// Key epochs whose cut manifest was put back on the relay.
     pub manifests_restored: Vec<u32>,
+    /// Removed devices whose list of the changes that still count in the
+    /// project was put back on the relay.
+    pub device_cut_manifests_restored: Vec<RepairDeviceJson>,
     /// Whether this owner's device finished a removal whose cut was
     /// missing, after returning the changes of the epoch it closes.
     pub removal_continued: bool,
@@ -956,6 +964,40 @@ pub struct RepairWaitingJson {
     pub invitations: usize,
     /// Key updates to them, not posted.
     pub key_updates: usize,
+}
+
+/// What repair returned of this account's own device list.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RepairDeviceListJson {
+    /// Indexes of the list's entries returned to the relay, unchanged.
+    pub entries_restored: Vec<u64>,
+    /// Removed devices whose list of the changes that count was put back
+    /// on the relay.
+    pub manifests_restored: Vec<String>,
+}
+
+/// What repair returned of another person's device list.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RepairAccountListJson {
+    #[serde(flatten)]
+    pub person: RepairPersonJson,
+    /// Indexes of the list's entries returned to the relay, unchanged.
+    pub entries_restored: Vec<u64>,
+    /// `complete`, when the relay holds every entry this device verified;
+    /// `waits_for_account`, when the rest, from entry `index`, waits for
+    /// that person's own repair; `refused`, when the relay refuses entry
+    /// `index`, which waits for that person's or the project owner's
+    /// repair; or `stopped`, on a relay fault named in `error`.
+    pub outcome: String,
+    pub index: Option<u64>,
+    pub error: Option<String>,
+}
+
+/// A removed device of a person in a shared project.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RepairDeviceJson {
+    pub person: RepairPersonJson,
+    pub device: String,
 }
 
 pub fn document_schema() -> schemars::Schema {

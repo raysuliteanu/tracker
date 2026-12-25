@@ -771,6 +771,20 @@ pub fn repair(args: crate::cli::SyncRepairArgs, json: bool) -> anyhow::Result<()
             }
             #[cfg(feature = "sharing")]
             Err(SyncError::MoveRefused { .. }) => return refuse_moving_shared(&context),
+            Err(
+                error @ (SyncError::DeviceRemoved { .. }
+                | SyncError::DeviceRetired { .. }
+                | SyncError::DeviceNotListed),
+            ) => return Err(crate::devices::failure(error, &enrollment.relay)),
+            Err(SyncError::DeviceListNotKept) => {
+                return Err(AppError::Sync(
+                    "repair failed: the relay does not keep device lists, and this account has one, so repair cannot return it; whoever runs the relay must upgrade it, then run tracker sync repair again".to_owned(),
+                )
+                .into());
+            }
+            Err(SyncError::DeviceListRepair(stop)) => {
+                return Err(device_list_stop(&context, &enrollment, stop)?);
+            }
             result => {
                 break result.map_err(|error| {
                     AppError::Sync(format!("repair failed: {error}; it is safe to run again"))
@@ -801,6 +815,52 @@ pub fn repair(args: crate::cli::SyncRepairArgs, json: bool) -> anyhow::Result<()
         outln!("{message}")?;
         Ok(())
     }
+}
+
+/// Why repair stopped at the account's device list, before the keyring and
+/// the streams, in words for the person, with exit code 5.
+fn device_list_stop(
+    context: &Context,
+    enrollment: &tracker_store::Enrollment,
+    stop: tracker_sync::DeviceListRepairStop,
+) -> anyhow::Result<anyhow::Error> {
+    let rows = stored_rows(&context.store, enrollment)?;
+    let device = |id: tracker_core::DeviceId| {
+        rows.iter()
+            .find(|row| row.id == id)
+            .map_or_else(|| id.to_simple_string(), device_list::Row::label)
+    };
+    Ok(AppError::Sync(device_list_stop_message(stop, device)).into())
+}
+
+/// The words of [`device_list_stop`], with devices named by `device`.
+fn device_list_stop_message(
+    stop: tracker_sync::DeviceListRepairStop,
+    device: impl Fn(tracker_core::DeviceId) -> String,
+) -> String {
+    use tracker_sync::DeviceListRepairStop as Stop;
+
+    let why = match stop {
+        Stop::Conflict { index } => format!(
+            "the relay holds another entry {index} than the one this device verified, as when a device joins a restored relay before an existing device has repaired; nothing after it was restored, so tell whoever runs the relay"
+        ),
+        Stop::NoManifest { device: id, .. } => format!(
+            "this device does not hold the list of changes that count from removed device {}, which the relay needs before its removal; run tracker sync repair on another device of the account",
+            device(id)
+        ),
+        Stop::NotListed { device: id, .. } => format!(
+            "the relay's list does not hold this device yet, and the removal of device {}, which comes first, needs the list of its changes that count, which only a device on the list may put back; run tracker sync repair on another device of the account first",
+            device(id)
+        ),
+        Stop::RemovalRefused { device: id, .. } => format!(
+            "the relay will not take back the removal of device {}: it holds changes that the device sent after the relay was restored. Your other devices keep refusing what it signs; tell whoever runs the relay",
+            device(id)
+        ),
+        Stop::Refused { index } => format!(
+            "the relay refuses entry {index}, which this device verified; the relay may be at fault, so tell whoever runs it"
+        ),
+    };
+    format!("repair stopped at your account's device list: {why}")
 }
 
 /// Repairs, and with sharing returns the report and the rosters that name
@@ -866,7 +926,8 @@ pub fn now(json: bool) -> anyhow::Result<()> {
         .iter()
         .find(|(stream, _)| !waiting.contains(stream.as_bytes()))
     {
-        return Err(AppError::Sync(format!("sync failed for stream {stream}: {error}")).into());
+        let fault = tracker_sync::stream_fault_message(&context.store, stream, error)?;
+        return Err(AppError::Sync(format!("sync failed for {fault}")).into());
     }
     let (pushed, pulled) = (
         outcome.push.pushed,
@@ -1028,15 +1089,17 @@ fn too_large_items(
 /// What `sync repair` did in each shared project, as text and JSON.
 #[cfg(feature = "sharing")]
 mod shared_repair {
-    use tracker_sync::{ProjectRoster, RepairReport, SharedRepair, SharedRepairOutcome};
+    use tracker_sync::{
+        AccountListOutcome, ProjectRoster, RepairReport, SharedRepair, SharedRepairOutcome,
+    };
 
     use crate::{
         app::print_json,
         context::Context,
         error::AppError,
         output::{
-            RepairJson, RepairOpJson, RepairPersonJson, RepairWaitingJson, ResultData,
-            SharedRepairJson,
+            RepairAccountListJson, RepairDeviceJson, RepairDeviceListJson, RepairJson,
+            RepairOpJson, RepairPersonJson, RepairWaitingJson, ResultData, SharedRepairJson,
         },
     };
 
@@ -1052,6 +1115,7 @@ mod shared_repair {
     ) -> anyhow::Result<()> {
         let skipped = report.skipped();
         let repair = repair_json(context, &report, &rosters)?;
+        let labels = device_labels(context, &report)?;
         let failure = (!skipped.is_empty()).then(|| skipped_error(&repair));
         let message = if skipped.is_empty() {
             message
@@ -1064,13 +1128,63 @@ mod shared_repair {
                 repair: Some(repair),
             })?;
         } else {
-            print_text(&message, &repair)?;
+            print_text(&message, &repair, &labels)?;
         }
         failure.map_or(Ok(()), |error| Err(error.into()))
     }
 
-    fn print_text(message: &str, repair: &RepairJson) -> anyhow::Result<()> {
+    /// Devices as text output names them, by their ID in the JSON: this
+    /// account's as `tracker sync devices` does, with their name; another
+    /// account's by the start of the ID alone, since only that account sees
+    /// its names.
+    type Labels = std::collections::HashMap<String, String>;
+
+    fn device_labels(context: &Context, report: &RepairReport) -> anyhow::Result<Labels> {
+        let mut labels = Labels::new();
+        for device in report.projects.iter().flat_map(|project| {
+            project
+                .device_cut_manifests_restored
+                .iter()
+                .map(|cut| cut.device)
+        }) {
+            let simple = device.to_simple_string();
+            labels.insert(device.to_string(), simple[..8].to_owned());
+        }
+        if let Some(enrollment) = context.store.enrollment()? {
+            for row in super::stored_rows(&context.store, &enrollment)? {
+                labels.insert(row.id.to_string(), row.label());
+            }
+        }
+        Ok(labels)
+    }
+
+    fn label_of(labels: &Labels, device: &str) -> String {
+        labels
+            .get(device)
+            .cloned()
+            .unwrap_or_else(|| device.to_owned())
+    }
+
+    fn print_text(message: &str, repair: &RepairJson, labels: &Labels) -> anyhow::Result<()> {
         outln!("{message}")?;
+        let own = &repair.device_list;
+        if !own.entries_restored.is_empty() {
+            outln!(
+                "restored {} of your account's device list",
+                count(own.entries_restored.len(), "entry", "entries")
+            )?;
+        }
+        for device in &own.manifests_restored {
+            outln!(
+                "restored the list of changes that count from your removed device {}",
+                label_of(labels, device)
+            )?;
+        }
+        for list in &repair.account_lists {
+            if let Some(line) = account_list_line(list) {
+                outln!("{line}")?;
+            }
+        }
         if repair.key_bundle_published {
             outln!("published this account's key bundle again")?;
         }
@@ -1092,7 +1206,7 @@ mod shared_repair {
                 }
                 _ => {}
             }
-            let lines = lines(project);
+            let lines = lines(project, labels);
             if lines.is_empty() {
                 outln!("{label}: nothing to restore")?;
             } else {
@@ -1105,8 +1219,38 @@ mod shared_repair {
         Ok(())
     }
 
+    /// What repair returned of another person's device list, or `None` if
+    /// the relay held all of it already.
+    fn account_list_line(list: &RepairAccountListJson) -> Option<String> {
+        let whose = possessive(&list.person);
+        let restored = (!list.entries_restored.is_empty()).then(|| {
+            format!(
+                "restored {} of {whose} device list",
+                count(list.entries_restored.len(), "entry", "entries")
+            )
+        });
+        let rest = match list.outcome.as_str() {
+            "waits_for_account" => {
+                format!("the rest of {whose} device list waits for their own repair")
+            }
+            "refused" => format!(
+                "the relay refuses entry {} of {whose} device list; it waits for their repair or the project owner's",
+                list.index.unwrap_or_default()
+            ),
+            "stopped" => format!(
+                "{whose} device list stopped: {}; the relay may be at fault, so tell whoever runs it",
+                list.error.as_deref().unwrap_or("a relay fault")
+            ),
+            _ => return restored,
+        };
+        Some(match restored {
+            Some(restored) => format!("{restored}; {rest}"),
+            None => rest,
+        })
+    }
+
     /// One line for each thing done or left in a repaired project.
-    fn lines(project: &SharedRepairJson) -> Vec<String> {
+    fn lines(project: &SharedRepairJson, labels: &Labels) -> Vec<String> {
         let mut lines = Vec::new();
         for (n, one, many, done) in [
             (
@@ -1143,6 +1287,13 @@ mod shared_repair {
                 "restored the cut manifest of key {} {}",
                 if epochs.len() == 1 { "epoch" } else { "epochs" },
                 epochs.join(", ")
+            ));
+        }
+        for cut in &project.device_cut_manifests_restored {
+            lines.push(format!(
+                "restored the list of changes that count from {} removed device {}",
+                possessive(&cut.person),
+                label_of(labels, &cut.device)
             ));
         }
         if project.removal_continued {
@@ -1261,8 +1412,52 @@ mod shared_repair {
                 project_json(repair, found, &aliases, &people)
             })
             .collect();
+        // Another account's list is of a person on one of the rosters.
+        let anyone = |account| {
+            let roster = rosters
+                .iter()
+                .find(|roster| roster.people.iter().any(|person| person.account == account));
+            let mut person = People { roster, me: &me }.get(account);
+            person
+                .share_code
+                .get_or_insert_with(|| tracker_sync::share_code(account).to_string());
+            person
+        };
+        let account_lists = report
+            .account_lists
+            .iter()
+            .map(|list| {
+                let (outcome, index, error) = match &list.outcome {
+                    AccountListOutcome::Complete => ("complete", None, None),
+                    AccountListOutcome::WaitsForAccount { index } => {
+                        ("waits_for_account", Some(*index), None)
+                    }
+                    AccountListOutcome::Refused { index } => ("refused", Some(*index), None),
+                    AccountListOutcome::Stopped(error) => {
+                        ("stopped", None, Some(error.to_string()))
+                    }
+                };
+                RepairAccountListJson {
+                    person: anyone(list.account),
+                    entries_restored: list.entries_restored.clone(),
+                    outcome: outcome.to_owned(),
+                    index,
+                    error,
+                }
+            })
+            .collect();
         Ok(RepairJson {
             key_bundle_published: report.bundle_published,
+            device_list: RepairDeviceListJson {
+                entries_restored: report.device_list.entries_restored.clone(),
+                manifests_restored: report
+                    .device_list
+                    .manifests_restored
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
+            },
+            account_lists,
             shared_projects,
         })
     }
@@ -1290,6 +1485,14 @@ mod shared_repair {
             error,
             roster_entries_restored: repair.roster_entries_restored.clone(),
             manifests_restored: repair.manifests_restored.clone(),
+            device_cut_manifests_restored: repair
+                .device_cut_manifests_restored
+                .iter()
+                .map(|cut| RepairDeviceJson {
+                    person: people.get(cut.account),
+                    device: cut.device.to_string(),
+                })
+                .collect(),
             removal_continued: repair.removal_continued,
             devices_registered: repair.devices_registered.len(),
             envelopes_uploaded: repair.envelopes_uploaded.len(),
@@ -1404,6 +1607,97 @@ mod shared_repair {
             format!("1 {one}")
         } else {
             format!("{n} {many}")
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{RepairAccountListJson, RepairPersonJson, account_list_line};
+
+        fn dana(entries: Vec<u64>, outcome: &str, index: Option<u64>) -> RepairAccountListJson {
+            RepairAccountListJson {
+                person: RepairPersonJson {
+                    account: "ab".repeat(32),
+                    share_code: None,
+                    person: None,
+                    name: Some("Dana".to_owned()),
+                },
+                entries_restored: entries,
+                outcome: outcome.to_owned(),
+                index,
+                error: (outcome == "stopped").then(|| "a fault".to_owned()),
+            }
+        }
+
+        #[test]
+        fn another_person_s_device_list_says_what_went_back_and_what_waits() {
+            assert_eq!(account_list_line(&dana(vec![], "complete", None)), None);
+            assert_eq!(
+                account_list_line(&dana(vec![1, 2], "complete", None)).as_deref(),
+                Some("restored 2 entries of Dana's device list")
+            );
+            assert_eq!(
+                account_list_line(&dana(vec![1, 2], "waits_for_account", Some(3))).as_deref(),
+                Some(
+                    "restored 2 entries of Dana's device list; the rest of Dana's device list waits for their own repair"
+                )
+            );
+            assert_eq!(
+                account_list_line(&dana(vec![], "refused", Some(1))).as_deref(),
+                Some(
+                    "the relay refuses entry 1 of Dana's device list; it waits for their repair or the project owner's"
+                )
+            );
+            assert_eq!(
+                account_list_line(&dana(vec![1], "stopped", None)).as_deref(),
+                Some(
+                    "restored 1 entry of Dana's device list; Dana's device list stopped: a fault; the relay may be at fault, so tell whoever runs it"
+                )
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tracker_sync::DeviceListRepairStop as Stop;
+
+    use super::device_list_stop_message;
+
+    #[test]
+    fn a_repair_that_stops_at_the_device_list_says_why_in_plain_words() {
+        let laptop = tracker_core::DeviceId::from_bytes([0xc4; 16]);
+        let name = |_| "laptop (c4c4c4c4)".to_owned();
+        let refused = device_list_stop_message(
+            Stop::RemovalRefused {
+                index: 3,
+                device: laptop,
+            },
+            name,
+        );
+        assert_eq!(
+            refused,
+            "repair stopped at your account's device list: the relay will not take back the removal of device laptop (c4c4c4c4): it holds changes that the device sent after the relay was restored. Your other devices keep refusing what it signs; tell whoever runs the relay"
+        );
+        for stop in [
+            Stop::Conflict { index: 2 },
+            Stop::NoManifest {
+                index: 3,
+                device: laptop,
+            },
+            Stop::NotListed {
+                index: 3,
+                device: laptop,
+            },
+            Stop::RemovalRefused {
+                index: 3,
+                device: laptop,
+            },
+            Stop::Refused { index: 2 },
+        ] {
+            let message = device_list_stop_message(stop, name);
+            assert!(!message.contains("manifest"), "plain words: {message}");
+            assert!(!message.contains("safe to run again"), "{message}");
         }
     }
 }

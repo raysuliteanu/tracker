@@ -20,8 +20,20 @@ use crate::{
     output::{DeviceJson, DeviceRemovedJson, DeviceRetiredJson, ResultData},
 };
 
+/// What a removed device's holder can still read, in the user guide's
+/// words, which a test holds the guide to.
+macro_rules! read_later {
+    () => {
+        "whoever holds that device could still read changes written from now on, if they also get them from the relay or from a copy of the relay's data"
+    };
+}
+
 /// Said before the phrase is read, and kept in the JSON result.
-const KEEPS_KEYS: &str = "It keeps the tasks and keys it already has: this version of Tracker does not change your keys, so whoever holds that device could still read changes written from now on, if they get them from the relay or a copy of its data.";
+const KEEPS_KEYS: &str = concat!(
+    "It keeps the tasks and keys it already has: this version of Tracker does not change your keys, so ",
+    read_later!(),
+    "."
+);
 const UNSENT_LOST: &str = "Changes it had not sent are lost.";
 const UPGRADE_FIRST: &str = "Every other device of your account must run this version of Tracker or later: an older one keeps accepting changes from a removed device if a relay serves them.";
 
@@ -542,5 +554,18 @@ fn capitalized(text: &str) -> String {
     match chars.next() {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_removal_says_what_the_device_keeps_in_the_guide_s_words() {
+        let guide = include_str!("../../../USER_GUIDE.md")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(guide.contains(read_later!()));
+        assert!(super::KEEPS_KEYS.contains(read_later!()));
     }
 }
