@@ -1036,6 +1036,7 @@ as a project that failed.
 | A remaining member never receives a key update | Its device reports that it waits for a key; the owner's sync and repair post it again |
 | The removed member keeps the project's op-ID key | With the relay's help they can recognise the wire IDs of changes they already knew. They learn nothing new. The key is not changed, since that would change the wire ID of every op |
 | A relay restored from a backup lacks envelopes of a closed epoch | Members return their kept envelopes; the relay takes those the manifest lists and no others |
+| A relay restored from a backup forgets a removal, and the removed member writes before a device repairs | The restored relay takes the member for a current one and accepts what they push. Repair puts the removal and its cut back; what was pushed in between stays on the relay and is rejected on every device, since the manifest lacks it |
 | A member writes a `member.remove`, and a device whose version does not know that kind receives it | Accepted limit. Rule 4 lets a kind the version does not know through, and the upgraded device applies the stored op without judging it by rule 4 again. The effect is how that person is shown, and whether they can be assigned, on that device. Membership comes from the roster and is not affected |
 
 #### Tests for removal

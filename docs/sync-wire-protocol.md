@@ -305,7 +305,7 @@ sends no sharing request.
 | `KeyBundle` | `account_id` (32), `account_key` (32), `person_id` (16), `keys` (array of 1 to 8 `BundleKey`, in ascending order of `alg`, each `alg` once), `device` (`Device`), `sig` (64) |
 | `BundleKey` | `alg` (integer, 1 to 255), `kem_public` (1216 for `alg` 1; 1 to 4096 for another) |
 | `RosterEntry` | `v`, `owner` (32), `stream` (32, the project stream), `index` (positive sequence), `prev` (32), `device` (16), `record` (1 to 256), `sig` (64) |
-| `RosterPush` | `entry` (`RosterEntry`), `if_head` |
+| `RosterPush` | `entry` (`RosterEntry`), `if_head`, `returned` (optional boolean; absent means `false`; see [roster checks for removal](#roster-checks-for-removal)) |
 | `RosterPull` | `head`, `entries` (array of `RosterEntry`) |
 | `Invitation` | `v`, `id` (32), `from` (32), `to` (32), `stream` (32), `alg` (integer), `device` (16), `kem_ct` (1120 for `alg` 1; 1 to 4096 for another), `ciphertext` (at least 40), `sig` (64) |
 | `Mailbox` | `invitations` (array of `Invitation`), `next_after` (32 or `null`) |
@@ -574,6 +574,23 @@ On `POST`, in addition to the checks above:
   `409 head_changed`: the owner's device puts the manifest, or pulls and
   builds it again. The relay checks this in the transaction that appends the
   `04`, so no push or manifest put falls between.
+
+  With `returned` true in the `RosterPush`, the relay does not require that
+  every envelope of that epoch is in the manifest; the manifest must still be
+  stored and equal the record. [Repair](#repair-with-removals) sets it, for
+  a cut that a restored relay lost: the restored relay took the removed
+  member for a current one, who may have pushed at that epoch since, and
+  without this the relay could never take the cut back. The relay keeps
+  those envelopes, as it keeps all history, and every device rejects them,
+  because the manifest lacks them. `returned` is `400 invalid_request` with a
+  record that is not a cut (`04`) or a
+  [device cut](#roster-checks-for-device-removal) (`05`). A device sets it
+  only for a record it has verified in the roster and never when it makes a
+  cut: there, the `409` is what makes it build the manifest again, so that
+  nothing a member sent is left out. The field is not signed and needs no
+  authority of its own. The record and the manifest hash in it are signed by
+  an owner's device, so whoever sets `returned` wrongly can only finish a cut
+  the owner made, with the manifest the owner made.
 - A `02` follows the conditions in the encryption specification, which let a
   removed account be added again.
 
@@ -669,7 +686,9 @@ Repair with shared projects follows what the relay accepts, in this order:
 - **Roster entries** go back in order (step 1). Before each `04`, the owner's
   device puts the manifest it verified for that cut, since the relay takes a
   `04` only with its manifest stored and only the owner may put one before
-  the `04`. A member's device whose `04` the relay refuses waits for the
+  the `04`. Every device posts a `04` that it puts back with `returned`, so
+  that envelopes pushed at the closed epoch after the restore do not block
+  it. A member's device whose `04` the relay refuses waits for the
   owner's repair.
 - **A trailing removal.** A `03` with no cut after it, as when the owner's
   device stopped between steps 4 and 5 of removing, goes back only after the
@@ -700,7 +719,8 @@ Add to the acceptance tests: every new route called by the owner, a current
 member, a removed member, a non-member and without a bearer; `Info` without
 `removal`; a `03` and a `04` with each condition broken, and any other record
 while a cut is missing; a `04` with no manifest, with one whose hash or count
-differs, and while the stream holds an envelope the manifest lacks; a manifest
+differs, and while the stream holds an envelope the manifest lacks, with and
+without `returned`; `returned` with another record type; a manifest
 replaced before the `04` and refused after it; a manifest over the limit; a
 push at a closed epoch with no cut, listed by the cut, and not listed; a push,
 pull, mailbox post and device lookup by a removed account; the roster read by
@@ -892,7 +912,10 @@ On `POST`, in addition to the checks above:
   stream whose `device` is that device, and whose signature verifies under
   the key that the account's list gives it, must be in it. Otherwise the
   answer is `409 head_changed`. The relay checks this in the transaction that
-  appends the record.
+  appends the record. With `returned` true the relay does not require that
+  every such envelope is in the manifest, under the same rules as for a
+  [returned `04`](#roster-checks-for-removal): the removed device may have
+  pushed to a restored relay before the cut was put back.
 - A `06` (Stage 2) names the owner or a current member, a `new_epoch` of the
   roster epoch + 1, and a generation of at least 1 and above that of any
   earlier `06` for the account. The relay raises the roster epoch and closes
@@ -931,7 +954,8 @@ device and the account are registered again:
   manifest that only its account holds, so it waits for that account's own
   repair.
 - **Rosters.** Before each `05`, the owner's device puts the device cut
-  manifest it verified, as it does before a `04`. Once the roster is back,
+  manifest it verified, as it does before a `04`, and posts the `05` with
+  `returned`. Once the roster is back,
   any current member that holds a verified device cut manifest the relay
   lacks puts it, before pushing envelopes.
 
@@ -960,7 +984,8 @@ while a stream holds an envelope it lacks, with and without `returned`;
 `returned` with another record type; a manifest replaced before the
 `02` and refused after it; every other route refused to a removed, a retired
 and an unlisted device; a push of a removed device's envelope into each kind
-of stream, listed and not listed, before and after the `05`; a `05` and a
+of stream, listed and not listed, before and after the `05`; a returned `05` while the stream holds an
+envelope its manifest lacks; a `05` and a
 `06` with each condition broken; a keyring push at a generation that is too
 high and one that goes down; a key bundle of a higher, the same and a lower
 generation, and one with a wrong signature; repair in each order after
