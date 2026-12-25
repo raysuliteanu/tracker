@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use tracker_core::{AccountId, Assignees, ProjectId, SyncAccountId, View};
+use tracker_core::{AccountId, Assignees, ProjectId, SyncAccountId, Task, View};
 
 use crate::{context::Context, error::AppError};
 
@@ -49,6 +49,78 @@ impl Context {
     /// The share codes of the people on the rosters this store keeps.
     pub fn share_codes(&self) -> anyhow::Result<ShareCodes> {
         Ok(ShareCodes::from_roster(&self.store.shared_people()?))
+    }
+
+    /// The projects that have other people now, from the verified rosters
+    /// this store keeps, as this device last synced.
+    pub fn with_others(&self, view: &View, me: &Me) -> anyhow::Result<WithOthers> {
+        let projects = self.store.shared_projects()?;
+        let mut current = Vec::new();
+        for person in self.store.shared_people()? {
+            let Some(shared) = projects
+                .iter()
+                .find(|shared| shared.project == person.project)
+            else {
+                continue;
+            };
+            // The roster keeps a removed account listed; its membership says
+            // whether it is a member now.
+            let member = self
+                .store
+                .membership(shared.owner, &shared.stream, person.account)?
+                .last()
+                .is_some_and(|range| range.last.is_none());
+            if member {
+                current.push((person.project, person.person));
+            }
+        }
+        Ok(WithOthers::new(view, me, current))
+    }
+}
+
+/// The projects whose roster lists a current member other than me who has
+/// not left: where output names who created a task and who it is assigned
+/// to. A project that had other people and has none now is not one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WithOthers(BTreeSet<ProjectId>);
+
+impl WithOthers {
+    /// From the current members of each roster, by project and person ID.
+    pub fn new(
+        view: &View,
+        me: &Me,
+        members: impl IntoIterator<Item = (ProjectId, AccountId)>,
+    ) -> Self {
+        Self(
+            members
+                .into_iter()
+                .filter(|(project, person)| {
+                    !me.is_me(*person)
+                        && view
+                            .people
+                            .get(&(*project, *person))
+                            .is_none_or(|known| !known.left && !known.removed)
+                })
+                .map(|(project, _)| project)
+                .collect(),
+        )
+    }
+
+    pub fn has_others(&self, project: ProjectId) -> bool {
+        self.0.contains(&project)
+    }
+
+    /// Whether output names the task's creator: only where it says
+    /// something, in a project with other people.
+    pub fn shows_creator(&self, task: &Task) -> bool {
+        self.has_others(task.project)
+    }
+
+    /// Whether output names the task's assignee: in a project with other
+    /// people, and elsewhere when it is someone else, such as a person who
+    /// has since left.
+    pub fn shows_assignee(&self, me: &Me, task: &Task) -> bool {
+        self.has_others(task.project) || task.assignee.is_some_and(|id| !me.is_me(id))
     }
 }
 
@@ -446,7 +518,7 @@ mod tests {
     };
 
     use super::{
-        Me, ShareCodes, assignable, assignees, find_person, person_label, person_name,
+        Me, ShareCodes, WithOthers, assignable, assignees, find_person, person_label, person_name,
         share_code_letters,
     };
     use crate::error::AppError;
@@ -761,6 +833,56 @@ mod tests {
                 AccountId::from_bytes([0xab; 16])
             ),
             "unknown person (abababab)"
+        );
+    }
+
+    #[test]
+    fn a_project_has_others_while_its_roster_lists_a_current_member_besides_me() {
+        let mut view = view();
+        // My former ID on the roster is me.
+        let mine = WithOthers::new(&view, &me(), [(SHARED, ME), (SHARED, FORMER)]);
+        assert!(!mine.has_others(SHARED));
+        let others = WithOthers::new(&view, &me(), [(SHARED, ME), (SHARED, DANA)]);
+        assert!(others.has_others(SHARED));
+        assert!(!others.has_others(PERSONAL), "no roster: only me");
+        // Someone who left is listed still, and is not a member now.
+        view.people.get_mut(&(SHARED, DANA)).expect("Dana").left = true;
+        assert!(!WithOthers::new(&view, &me(), [(SHARED, ME), (SHARED, DANA)]).has_others(SHARED));
+    }
+
+    #[test]
+    fn person_fields_show_where_they_say_something() {
+        let task = |project, assignee| tracker_core::Task {
+            number: None,
+            id: tracker_core::TaskId::from_bytes([5; 16]),
+            project,
+            title: "Task".to_owned(),
+            notes: None,
+            status: tracker_core::TaskStatus::Pending,
+            due: None,
+            priority: None,
+            labels: BTreeSet::new(),
+            assignee,
+            created: 1,
+            started: None,
+            completed: None,
+            explicit_position: None,
+            recurrence: None,
+            occurrence_created: None,
+        };
+        let others = WithOthers::new(&view(), &me(), [(SHARED, DANA)]);
+        for assignee in [None, Some(ME), Some(DANA)] {
+            let shared = task(SHARED, assignee);
+            assert!(others.shows_creator(&shared));
+            assert!(others.shows_assignee(&me(), &shared), "{assignee:?}");
+        }
+        let personal = task(PERSONAL, None);
+        assert!(!others.shows_creator(&personal));
+        assert!(!others.shows_assignee(&me(), &personal));
+        assert!(!others.shows_assignee(&me(), &task(PERSONAL, Some(FORMER))));
+        assert!(
+            others.shows_assignee(&me(), &task(PERSONAL, Some(DANA))),
+            "a task left with someone else"
         );
     }
 

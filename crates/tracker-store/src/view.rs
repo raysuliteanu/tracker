@@ -48,6 +48,7 @@ impl Store {
         transaction.execute_batch(ENTITY_SCHEMA)?;
         transaction.execute_batch(PEOPLE_SCHEMA)?;
         transaction.execute_batch(PEOPLE_REMOVED_SCHEMA)?;
+        transaction.execute_batch(TASK_CREATOR_SCHEMA)?;
         reindex_and_refold_all(&transaction)?;
         transaction.commit()?;
         Ok(())
@@ -190,8 +191,9 @@ fn insert_view(connection: &Connection, view: &View) -> Result<(), Error> {
     let mut task_statement = connection.prepare(
         "INSERT INTO tasks (
             id, project, title, notes, status, due, priority, assignee, created,
-            started, completed, explicit_position, recurrence, occurrence_created, number
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            started, completed, explicit_position, recurrence, occurrence_created, number,
+            creator
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
     )?;
     let mut fts_statement =
         connection.prepare("INSERT INTO task_fts (id, title, notes) VALUES (?1, ?2, ?3)")?;
@@ -224,6 +226,7 @@ fn insert_view(connection: &Connection, view: &View) -> Result<(), Error> {
                 .transpose()?,
             task.occurrence_created.map(|id| id.to_string()),
             task.number,
+            view.creator(task.id).map(|id| id.to_string()),
         ])?;
     }
 
@@ -331,9 +334,11 @@ fn insert_people(connection: &Connection, view: &View) -> Result<(), Error> {
 }
 
 pub(crate) fn load_view(connection: &Connection, include_meta: bool) -> Result<View, Error> {
+    let (tasks, creators) = load_tasks(connection)?;
     let mut view = View {
         projects: load_projects(connection)?,
-        tasks: load_tasks(connection)?,
+        tasks,
+        creators,
         people: load_people(connection)?,
         ..View::default()
     };
@@ -498,10 +503,13 @@ fn load_projects(connection: &Connection) -> Result<BTreeMap<ProjectId, Project>
     .collect()
 }
 
-fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> {
+type TasksAndCreators = (BTreeMap<TaskId, Task>, BTreeMap<TaskId, AccountId>);
+
+fn load_tasks(connection: &Connection) -> Result<TasksAndCreators, Error> {
     let mut statement = connection.prepare(
         "SELECT id, project, title, notes, status, due, priority, assignee, created,
-                started, completed, explicit_position, recurrence, occurrence_created, number FROM tasks",
+                started, completed, explicit_position, recurrence, occurrence_created, number,
+                creator FROM tasks",
     )?;
     let rows = statement.query_map([], |row| {
         Ok((
@@ -520,9 +528,10 @@ fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> 
             row.get::<_, Option<String>>(12)?,
             row.get::<_, Option<String>>(13)?,
             row.get::<_, Option<u32>>(14)?,
+            row.get::<_, Option<String>>(15)?,
         ))
     })?;
-    rows.map(|row| {
+    let rows = rows.map(|row| {
         let (
             id,
             project,
@@ -539,6 +548,7 @@ fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> 
             recurrence,
             occurrence_created,
             number,
+            creator,
         ) = row?;
         let id = TaskId::from(Uuid::parse_str(&id)?);
         let status = match status.as_str() {
@@ -581,9 +591,19 @@ fn load_tasks(connection: &Connection) -> Result<BTreeMap<TaskId, Task>, Error> 
                     .transpose()?,
                 labels: Default::default(),
             },
+            creator
+                .map(|id| Uuid::parse_str(&id).map(AccountId::from))
+                .transpose()?,
         ))
-    })
-    .collect()
+    });
+    let mut tasks = BTreeMap::new();
+    let mut creators = BTreeMap::new();
+    for row in rows {
+        let (id, task, creator) = row?;
+        tasks.insert(id, task);
+        creators.extend(creator.map(|creator| (id, creator)));
+    }
+    Ok((tasks, creators))
 }
 
 fn load_meta(connection: &Connection, view: &mut View) -> Result<(), Error> {
@@ -723,6 +743,9 @@ CREATE TABLE person_meta (
 /// Whether a `member.remove` shows the person as removed (version 23).
 pub(super) const PEOPLE_REMOVED_SCHEMA: &str =
     "ALTER TABLE people ADD COLUMN removed INTEGER NOT NULL DEFAULT 0 CHECK (removed IN (0, 1));";
+
+/// Each task's creator (version 27): derived by the fold, so a view column.
+pub(super) const TASK_CREATOR_SCHEMA: &str = "ALTER TABLE tasks ADD COLUMN creator TEXT;";
 
 pub(super) const VIEW_SCHEMA: &str = r#"
 CREATE TABLE projects (

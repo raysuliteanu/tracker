@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use schemars::{JsonSchema, schema_for};
 use serde::Serialize;
-use tracker_core::{AccountId, Project, ProjectId, RankedTask, RecurrenceRule, Task, TaskNames};
+use tracker_core::{
+    AccountId, Project, ProjectId, RankedTask, RecurrenceRule, Task, TaskId, TaskNames,
+};
 
 const SCHEMA_VERSION: u32 = 1;
 
@@ -426,6 +428,14 @@ pub struct TaskJson {
     pub assignee_name: Option<String>,
     /// True when the task is assigned to you, whatever your display name.
     pub assigned_to_me: bool,
+    /// The person ID of who created the task: the actor of its first
+    /// `task.create`. In every project, shared or not. Null only for a task
+    /// whose create this store does not hold, which a task it shows has.
+    pub created_by: Option<String>,
+    /// The creator as lists name people, as `assignee_name`.
+    pub created_by_name: Option<String>,
+    /// True when you created the task, under any ID you have had.
+    pub created_by_me: bool,
     pub created: u64,
     pub started: Option<u64>,
     pub completed: Option<u64>,
@@ -441,6 +451,8 @@ pub type PersonNamer<'a> = dyn Fn(ProjectId, AccountId) -> (String, bool) + 'a;
 pub struct Names<'a> {
     pub tasks: TaskNames,
     pub person: Box<PersonNamer<'a>>,
+    /// The view's creators, by task.
+    pub creators: &'a BTreeMap<TaskId, AccountId>,
 }
 
 impl Names<'_> {
@@ -451,11 +463,22 @@ impl Names<'_> {
             (Some(name), me)
         })
     }
+
+    /// The creator's `created_by`, `created_by_name` and `created_by_me`.
+    fn creator(&self, task: &Task) -> (Option<String>, Option<String>, bool) {
+        self.creators
+            .get(&task.id)
+            .map_or((None, None, false), |id| {
+                let (name, me) = (self.person)(task.project, *id);
+                (Some(id.to_string()), Some(name), me)
+            })
+    }
 }
 
 impl TaskJson {
     pub fn new(task: &Task, names: &Names<'_>) -> Self {
         let (assignee_name, assigned_to_me) = names.assignee(task);
+        let (created_by, created_by_name, created_by_me) = names.creator(task);
         Self {
             id: task.id.to_string(),
             name: names.tasks.name(task.id),
@@ -469,6 +492,9 @@ impl TaskJson {
             assignee: task.assignee.map(|id| id.to_string()),
             assignee_name,
             assigned_to_me,
+            created_by,
+            created_by_name,
+            created_by_me,
             created: task.created,
             started: task.started,
             completed: task.completed,
@@ -524,11 +550,18 @@ pub struct BlockerJson {
     pub assignee_name: Option<String>,
     /// As in a task.
     pub assigned_to_me: bool,
+    /// The person ID of who created the blocker, as in a task.
+    pub created_by: Option<String>,
+    /// As in a task.
+    pub created_by_name: Option<String>,
+    /// As in a task.
+    pub created_by_me: bool,
 }
 
 impl BlockerJson {
     pub fn new(task: &Task, names: &Names<'_>) -> Self {
         let (assignee_name, assigned_to_me) = names.assignee(task);
+        let (created_by, created_by_name, created_by_me) = names.creator(task);
         Self {
             id: task.id.to_string(),
             name: names.tasks.name(task.id),
@@ -536,6 +569,9 @@ impl BlockerJson {
             assignee: task.assignee.map(|id| id.to_string()),
             assignee_name,
             assigned_to_me,
+            created_by,
+            created_by_name,
+            created_by_me,
         }
     }
 }

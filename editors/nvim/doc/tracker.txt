@@ -228,9 +228,13 @@ are not listed, since a task cannot be assigned to them, but lists still name
 them on the tasks they had. When two people have the same name, the plugin
 names the one you chose by their share code.
 
-The view of a task in a shared project also says who made it ("Made by:").
+The task view is `tracker view`'s: in a project with other people, it says
+who created the task ("Created by:") and who has it ("Assigned to:"). In a
+project where you are the only person, it shows neither, unless the task is
+assigned to someone else, such as a person who has left. An older `tracker`
+does not say who created a task.
 
-Lists name people as `tracker` names them, the task view and capture ask
+Lists name people as `tracker` names them, capture asks
 `tracker --json project` whether a project is shared, and `:Tracker assign`
 asks `tracker share members` for the people. They read your store, as of its
 last sync, and never wait for the relay. With an older `tracker`, whose JSON

@@ -64,12 +64,22 @@ pub fn lines(app: &crate::App, row: &Row, names: &DisplayIds, theme: &Theme) -> 
             task.labels.iter().cloned().collect::<Vec<_>>().join(", ")
         },
     ));
-    lines.push(field(
-        "Assigned to",
-        task.assignee.map_or_else(none, |id| {
-            person_label(view, &app.me, &app.codes, task.project, id)
-        }),
-    ));
+    if app.others.shows_creator(task)
+        && let Some(creator) = view.creator(task.id)
+    {
+        lines.push(field(
+            "Created by",
+            person_label(view, &app.me, &app.codes, task.project, creator),
+        ));
+    }
+    if app.others.shows_assignee(&app.me, task) {
+        lines.push(field(
+            "Assigned to",
+            task.assignee.map_or_else(none, |id| {
+                person_label(view, &app.me, &app.codes, task.project, id)
+            }),
+        ));
+    }
     if let Some(position) = &task.explicit_position {
         lines.push(field("Position", position.clone()));
     }

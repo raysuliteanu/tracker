@@ -13,10 +13,12 @@ use crate::{
     log::LOG_SCHEMA,
     view::{
         DEPENDENCY_SCHEMA, ENTITY_SCHEMA, FTS_SCHEMA, NAMES_SCHEMA, OCCURRENCE_SCHEMA,
-        PEOPLE_REMOVED_SCHEMA, PEOPLE_SCHEMA, RECURRENCE_SCHEMA, VIEW_SCHEMA,
+        PEOPLE_REMOVED_SCHEMA, PEOPLE_SCHEMA, RECURRENCE_SCHEMA, TASK_CREATOR_SCHEMA, VIEW_SCHEMA,
     },
 };
 
+// Version 27 refolds to keep each task's creator: the actor of its first
+// task.create.
 // Version 26 keeps the envelope of each op applied in an own stream that is
 // not shared, and reads those streams once again to find them.
 // Version 25 records the signing device and digest of each envelope, and
@@ -45,7 +47,7 @@ use crate::{
 // Opening an older store refolds its whole log. Nothing else does, so increase
 // this whenever the fold changes its result for ops that a store may already
 // hold, including when it starts to support a kind or version that it skipped.
-const SCHEMA_VERSION: u32 = 26;
+const SCHEMA_VERSION: u32 = 27;
 
 /// The DDL that brings a store to each version, in order. A store below a
 /// version runs its steps. Versions with no step only refold. Never edit a
@@ -73,6 +75,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     (24, crate::devices::DEVICE_REMOVAL_SCHEMA),
     (25, crate::envelope_digests::ENVELOPE_DIGEST_SCHEMA),
     (26, crate::envelope_digests::OWN_ENVELOPE_SCHEMA),
+    (27, TASK_CREATOR_SCHEMA),
 ];
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -257,7 +260,7 @@ mod tests {
     /// who was only invited.
     fn history() -> Vec<Op> {
         let person = AccountId::from_bytes([30; 16]);
-        vec![
+        let mut ops = vec![
             op(
                 1,
                 OpKind::ProjectCreate,
@@ -317,7 +320,10 @@ mod tests {
                 })
                 .expect("invite should encode"),
             ),
-        ]
+        ];
+        // Another person created the task, so a refold must keep its creator.
+        ops[1].actor = ActorId::from_bytes([30; 16]);
+        ops
     }
 
     /// Builds a store as `version` left it, with data in every table that
@@ -444,6 +450,10 @@ mod tests {
         let ops = history();
         let expected = fold(&ops).expect("history should fold");
         assert_eq!(expected.people.len(), 2, "the history has two people");
+        assert_eq!(
+            expected.creator(TaskId::from_bytes([20; 16])),
+            Some(AccountId::from_bytes([30; 16]))
+        );
         for version in 0..SCHEMA_VERSION {
             let temp = tempfile::tempdir().expect("temp directory");
             let path = temp.path().join("tracker.sqlite3");
@@ -564,12 +574,21 @@ mod tests {
                 expected_reads,
                 "version {version}"
             );
-            assert!(
-                reads.iter().all(|read| read.seq == 0
-                    && read.op.is_none()
-                    && read.until == if read.stream == [0; 32] { 1 } else { 4 }),
-                "version {version} reads each stream from the start to its cursor: {reads:?}"
-            );
+            if version >= 26 {
+                // No later version reads again: the read version 25 began
+                // goes on where it was.
+                assert!(
+                    reads.iter().all(|read| read.seq == 1 && read.until == 2),
+                    "version {version} keeps its read: {reads:?}"
+                );
+            } else {
+                assert!(
+                    reads.iter().all(|read| read.seq == 0
+                        && read.op.is_none()
+                        && read.until == if read.stream == [0; 32] { 1 } else { 4 }),
+                    "version {version} reads each stream from the start to its cursor: {reads:?}"
+                );
+            }
             if version >= 15 {
                 assert_eq!(
                     store.outbox().expect("outbox")[0].envelope.as_deref(),
@@ -654,7 +673,7 @@ mod tests {
         assert!(path.exists());
         assert_eq!(journal_mode, "wal");
         assert_eq!(timeout, 5_000);
-        assert_eq!(version, 26);
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]

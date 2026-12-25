@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{
 };
 use tracker_app::{
     Context,
-    people::{Me, ShareCodes},
+    people::{Me, ShareCodes, WithOthers},
     projects::ProjectSummary,
 };
 use tracker_core::{
@@ -143,6 +143,9 @@ pub struct App {
     pub me: Me,
     /// The share codes of the people of shared projects, read with the view.
     pub codes: ShareCodes,
+    /// The projects that have other people, read with the view: where the
+    /// detail and rows name who created and who has a task.
+    pub others: WithOthers,
     /// Next shows every task, whoever has it, as `tracker next --everyone`.
     pub everyone: bool,
     pub projects: Vec<ProjectSummary>,
@@ -225,6 +228,7 @@ impl App {
             aliases: tracker_app::ids::Aliases::new(),
             me: Me::default(),
             codes: ShareCodes::default(),
+            others: WithOthers::default(),
             everyone: false,
             projects: Vec::new(),
             left: std::collections::BTreeSet::new(),
@@ -273,6 +277,7 @@ impl App {
         self.aliases = self.context.aliases()?;
         self.me = self.context.identity()?;
         self.codes = self.context.share_codes()?;
+        self.others = self.context.with_others(&self.view, &self.me)?;
         self.projects =
             tracker_app::projects::project_summaries(&self.context, self.show_archived)?;
         self.left = tracker_app::projects::left_projects(&self.context)?;
@@ -1459,6 +1464,53 @@ pub(crate) mod tests {
         }
     }
 
+    /// Shares `project` as mine, with `people` on its roster as a verified
+    /// roster would list them, so the project has other people.
+    pub fn put_on_roster(app: &mut App, project: &str, people: &[(tracker_core::AccountId, u8)]) {
+        use tracker_store::{RosterEntryRecord, RosterRecord, SharedProject, SharedRole};
+        let project = app.context.project(Some(project)).expect("project");
+        let owner = tracker_core::SyncAccountId::from_bytes([0x60; 32]);
+        let stream = [0x61; 32];
+        let entry = |index: u64, record: RosterRecord| RosterEntryRecord {
+            index,
+            record,
+            entry: format!(r#"{{"index":{index}}}"#),
+        };
+        let mut entries = vec![entry(
+            1,
+            RosterRecord::Owner {
+                account_key: [0x62; 32],
+                person: app.me.current.expect("the store has written"),
+                epoch: 1,
+            },
+        )];
+        for &(person, code) in people {
+            entries.push(entry(
+                entries.len() as u64 + 1,
+                RosterRecord::Add {
+                    account: tracker_core::SyncAccountId::from_bytes([code; 32]),
+                    account_key: [code; 32],
+                    person,
+                    epoch: 1,
+                },
+            ));
+        }
+        let store = &app.context.store;
+        store
+            .commit_roster_entries(owner, &stream, &entries)
+            .expect("roster");
+        store
+            .replace_shared_projects(&[SharedProject {
+                project,
+                stream,
+                owner,
+                owner_key: [0x62; 32],
+                role: SharedRole::Own,
+            }])
+            .expect("shared");
+        app.reload().expect("reload");
+    }
+
     fn assign(app: &mut App, tasks: &[&str], person: Option<&str>) {
         let tasks: Vec<String> = tasks.iter().map(|task| (*task).to_owned()).collect();
         tracker_app::tasks::assign_tasks(&mut app.context, &tasks, person).expect("assign");
@@ -1485,6 +1537,7 @@ pub(crate) mod tests {
         add_project(&mut app, "Work", "WK");
         add_person(&mut app, "Work", DANA, 0x00, Some("Dana"));
         add_person(&mut app, "Work", LEE, 0xff, None);
+        put_on_roster(&mut app, "Work", &[(DANA, 0x00), (LEE, 0xff)]);
         for title in ["Mine", "Dana's", "Nobody's", "Waiting mine", "Done mine"] {
             add(&mut app, "Work", title);
         }
@@ -1712,6 +1765,54 @@ pub(crate) mod tests {
         );
         let me = app.me.current;
         assert_eq!(assignee(&app, "WK-1"), me);
+    }
+
+    fn form_has_assignee(app: &App) -> bool {
+        let Some(Modal::Form(form)) = &app.modal else {
+            panic!("a form");
+        };
+        form.fields
+            .iter()
+            .any(|(field, _)| *field == crate::form::Field::Assignee)
+    }
+
+    #[test]
+    fn the_forms_offer_an_assignee_only_where_it_says_something() {
+        let (_dir, mut app) = shared();
+        // The Inbox has only me.
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(
+            app.scope,
+            Scope::Project(app.context.project(Some("Inbox")).expect("Inbox"))
+        );
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('A'));
+        assert!(!form_has_assignee(&app), "adding to the Inbox");
+        press(&mut app, KeyCode::Esc);
+        select(&mut app, "INBOX-1");
+        press(&mut app, KeyCode::Char('e'));
+        assert!(!form_has_assignee(&app), "editing my Inbox task");
+        press(&mut app, KeyCode::Esc);
+
+        // Dana and Lee leave Work: only a task left with Dana offers it.
+        let work = app.context.project(Some("Work")).expect("Work");
+        for person in [DANA, LEE] {
+            commit_as(&mut app, Some(person), |view, meta| {
+                tracker_core::set_member_left(view, work, true, meta).expect("left")
+            });
+        }
+        press(&mut app, KeyCode::Char('1'));
+        press(&mut app, KeyCode::Char('G'));
+        press(&mut app, KeyCode::Char('3'));
+        press(&mut app, KeyCode::Char('E'));
+        select(&mut app, "WK-2");
+        press(&mut app, KeyCode::Char('e'));
+        assert!(form_has_assignee(&app), "Dana still has WK-2");
+        press(&mut app, KeyCode::Esc);
+        select(&mut app, "WK-1");
+        press(&mut app, KeyCode::Char('e'));
+        assert!(!form_has_assignee(&app), "WK-1 is mine");
     }
 
     #[test]

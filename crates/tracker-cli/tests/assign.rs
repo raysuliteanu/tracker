@@ -103,6 +103,135 @@ fn add_people(home: &std::path::Path, project: &str, people: &[(AccountId, u8, O
     }
 }
 
+/// Commits the op `build` makes as written by `actor`, as another person's
+/// device would, after every op in the store.
+fn commit_by(
+    home: &std::path::Path,
+    actor: AccountId,
+    build: impl FnOnce(&tracker_core::View, OpMeta) -> tracker_core::Op,
+) {
+    let mut store =
+        tracker_store::Store::open(home.join("tracker.sqlite3")).expect("store should open");
+    let device = DeviceId::from_bytes([202; 16]);
+    let wall_ms = store
+        .all_ops()
+        .expect("ops")
+        .iter()
+        .map(|op| op.hlc.wall_ms())
+        .max()
+        .expect("ops exist")
+        + 1;
+    let meta = OpMeta {
+        id: OpId::from(uuid::Uuid::new_v4()),
+        device,
+        actor: ActorId::from_bytes(*actor.as_bytes()),
+        hlc: Hlc::new(wall_ms, 0, device),
+    };
+    let op = build(&store.load_view().expect("view should load"), meta);
+    store.commit_local(&op, wall_ms).expect("commit");
+}
+
+fn project_id(home: &std::path::Path, name: &str) -> tracker_core::ProjectId {
+    let store =
+        tracker_store::Store::open(home.join("tracker.sqlite3")).expect("store should open");
+    let view = store.load_view().expect("view should load");
+    view.projects
+        .values()
+        .find(|project| project.name == name)
+        .expect("project should exist")
+        .id
+}
+
+/// Adds a task to `project` as `actor`'s device would.
+fn add_task_by(home: &std::path::Path, project: &str, actor: AccountId, title: &str) {
+    let project = project_id(home, project);
+    commit_by(home, actor, |view, meta| {
+        tracker_core::add_task(
+            view,
+            tracker_core::AddTask {
+                project,
+                task: tracker_core::TaskId::from(uuid::Uuid::new_v4()),
+                title: title.to_owned(),
+                notes: None,
+                due: None,
+                priority: None,
+                labels: std::collections::BTreeSet::new(),
+                assignee: None,
+                created: meta.hlc.wall_ms(),
+                recurrence: None,
+            },
+            meta,
+        )
+        .expect("task")
+    });
+}
+
+fn view_json(home: &std::path::Path, task: &str) -> serde_json::Value {
+    let output = success(home, &["--json", "view", task]);
+    let value: serde_json::Value = serde_json::from_str(&output).expect("JSON");
+    value["result"]["data"].clone()
+}
+
+/// Lists people on each project's roster as verified rosters would, with me
+/// as the owner, so that the projects have other people. Shares only the
+/// projects given.
+fn put_on_rosters(home: &std::path::Path, rosters: &[(&str, &[(AccountId, u8)])]) {
+    use tracker_store::{RosterEntryRecord, RosterRecord, SharedProject, SharedRole};
+    let store =
+        tracker_store::Store::open(home.join("tracker.sqlite3")).expect("roster store should open");
+    let (me, _) = store
+        .local_identity()
+        .expect("identity")
+        .expect("the store has written");
+    let view = store.load_view().expect("view should load");
+    let owner = code(0x99);
+    let mut shared = Vec::new();
+    for (index, (name, people)) in rosters.iter().enumerate() {
+        let project = view
+            .projects
+            .values()
+            .find(|candidate| candidate.name == *name)
+            .expect("project should exist")
+            .id;
+        let stream = [u8::try_from(index).expect("few projects") + 1; 32];
+        let entry = |index: u64, record: RosterRecord| RosterEntryRecord {
+            index,
+            record,
+            entry: format!(r#"{{"index":{index}}}"#),
+        };
+        let mut entries = vec![entry(
+            1,
+            RosterRecord::Owner {
+                account_key: [1; 32],
+                person: me,
+                epoch: 1,
+            },
+        )];
+        for (person, account) in *people {
+            entries.push(entry(
+                entries.len() as u64 + 1,
+                RosterRecord::Add {
+                    account: code(*account),
+                    account_key: [*account; 32],
+                    person: *person,
+                    epoch: 1,
+                },
+            ));
+        }
+        store
+            .commit_roster_entries(owner, &stream, &entries)
+            .expect("roster");
+        shared.push(SharedProject {
+            project,
+            stream,
+            owner,
+            owner_key: [1; 32],
+            role: SharedRole::Own,
+        });
+    }
+    store.replace_shared_projects(&shared).expect("shared");
+}
+
 fn assignee(home: &std::path::Path, task: &str) -> serde_json::Value {
     let output = success(home, &["--json", "view", task]);
     let value: serde_json::Value = serde_json::from_str(&output).expect("JSON");
@@ -123,6 +252,13 @@ fn shared() -> tempfile::TempDir {
         &[(DANA, 0x00, Some("Dana")), (LEE, 0xff, None)],
     );
     add_people(home, "Garden", &[(DANA_TOO, 0x88, Some("dana"))]);
+    put_on_rosters(
+        home,
+        &[
+            ("Work", &[(DANA, 0x00), (LEE, 0xff)]),
+            ("Garden", &[(DANA_TOO, 0x88)]),
+        ],
+    );
     for title in ["Mine", "Dana's", "Nobody's", "Blocked mine"] {
         success(home, &["add", title, "--project", "Work"]);
     }
@@ -341,14 +477,23 @@ fn in_a_personal_project_i_can_assign_to_myself() {
         success(home, &["assign", "INBOX-2", "me"]),
         "assigned INBOX-2 to me\n"
     );
-    assert_eq!(
-        success(home, &["next"]),
-        "INBOX-1 First\nINBOX-2 Second [assigned to me]\n"
+    // With one person, saying who has a task says nothing.
+    assert_eq!(success(home, &["next"]), "INBOX-1 First\nINBOX-2 Second\n");
+    assert_eq!(success(home, &["next", "--for", "me"]), "INBOX-2 Second\n");
+    assert!(
+        !success(home, &["list"]).contains("assigned="),
+        "list names no assignee"
     );
-    assert_eq!(
-        success(home, &["next", "--for", "me"]),
-        "INBOX-2 Second [assigned to me]\n"
-    );
+    let view = success(home, &["view", "INBOX-2"]);
+    assert!(!view.contains("Assigned to:"), "{view}");
+    assert!(!view.contains("Created by:"), "{view}");
+    // JSON says both, in every project.
+    let json = view_json(home, "INBOX-2");
+    assert_eq!(json["assignee_name"], "me");
+    assert_eq!(json["assigned_to_me"], true);
+    assert_eq!(json["created_by"], json["assignee"]);
+    assert_eq!(json["created_by_name"], "me");
+    assert_eq!(json["created_by_me"], true);
     let error = failure(home, &["assign", "INBOX-1", "dana"], 3);
     assert!(error.contains("its only person is me"), "{error}");
     success(home, &["add", "Third", "--for", "ME"]);
@@ -378,14 +523,97 @@ fn tasks_assigned_before_adopting_an_account_stay_mine() {
     assert_eq!(assignee(home, "INBOX-1"), former);
     assert_eq!(assignee(home, "INBOX-2"), person.to_string());
 
-    assert_eq!(
-        success(home, &["next"]),
-        "INBOX-1 Before [assigned to me]\nINBOX-2 Theirs [assigned to me]\n"
-    );
+    // Both are mine, so a project with only me names no assignee.
+    assert_eq!(success(home, &["next"]), "INBOX-1 Before\nINBOX-2 Theirs\n");
     assert_eq!(
         success(home, &["next", "--for", "me"]),
         success(home, &["next"])
     );
     assert_eq!(success(home, &["list", "--for", "me"]).lines().count(), 2);
-    assert!(success(home, &["view", "INBOX-1"]).contains("Assigned to:        me\n"));
+    assert!(!success(home, &["view", "INBOX-1"]).contains("Assigned to:"));
+    let before = view_json(home, "INBOX-1");
+    assert_eq!(before["assigned_to_me"], true);
+    // Created under the former ID, by me all the same.
+    assert_eq!(before["created_by"], former);
+    assert_eq!(before["created_by_name"], "me");
+    assert_eq!(before["created_by_me"], true);
+}
+
+#[test]
+fn view_says_who_created_a_task_in_a_project_with_other_people() {
+    let temp = shared();
+    let home = temp.path();
+    let stranger = AccountId::from_bytes([0xab; 16]);
+    add_task_by(home, "Work", DANA, "Dana's own");
+    add_task_by(home, "Work", stranger, "A stranger's");
+
+    let mine = success(home, &["view", "WOR-1"]);
+    assert!(mine.contains("Created by:         me\n"), "{mine}");
+    assert!(mine.contains("Assigned to:        me\n"), "{mine}");
+    let danas = success(home, &["view", "WOR-5"]);
+    assert!(danas.contains("Created by:         Dana\n"), "{danas}");
+    assert!(danas.contains("Assigned to:        none\n"), "{danas}");
+    assert!(
+        success(home, &["view", "WOR-6"])
+            .contains("Created by:         unknown person (abababab)\n")
+    );
+
+    let json = view_json(home, "WOR-5");
+    assert_eq!(json["created_by"], DANA.to_string());
+    assert_eq!(json["created_by_name"], "Dana");
+    assert_eq!(json["created_by_me"], false);
+    assert_eq!(
+        view_json(home, "WOR-6")["created_by_name"],
+        "unknown person (abababab)"
+    );
+    // A blocker carries its creator too.
+    let blocked = view_json(home, "WOR-4");
+    assert_eq!(blocked["blocked_by"][0]["created_by_me"], true);
+    assert_eq!(blocked["blocked_by"][0]["created_by_name"], "me");
+
+    // Lines in lists do not name the creator.
+    let all = success(home, &["list", "--project", "Work"]);
+    assert!(
+        all.contains("WOR-5 Dana's own [pending] due=none priority=none labels=\n"),
+        "{all}"
+    );
+    assert!(all.contains("WOR-1 Mine [pending] due=none priority=none labels= assigned=me\n"));
+}
+
+/// Garden's only other person, dana, left: the project has one person now,
+/// and a task left with her still says so.
+#[test]
+fn a_project_whose_other_people_left_names_only_someone_else_s_tasks() {
+    let temp = shared();
+    let home = temp.path();
+    for title in ["Hers", "Mine", "Nobody's"] {
+        success(home, &["add", title, "--project", "Garden"]);
+    }
+    success(home, &["assign", "GAR-1", "dana"]);
+    success(home, &["assign", "GAR-2", "me"]);
+    let garden = project_id(home, "Garden");
+    commit_by(home, DANA_TOO, |view, meta| {
+        tracker_core::set_member_left(view, garden, true, meta).expect("left")
+    });
+
+    let hers = success(home, &["view", "GAR-1"]);
+    assert!(hers.contains("Assigned to:        dana\n"), "{hers}");
+    assert!(!hers.contains("Created by:"), "{hers}");
+    for task in ["GAR-2", "GAR-3"] {
+        let view = success(home, &["view", task]);
+        assert!(!view.contains("Assigned to:"), "{view}");
+        assert!(!view.contains("Created by:"), "{view}");
+    }
+    assert_eq!(
+        success(home, &["next", "--project", "Garden", "--everyone"]),
+        "GAR-1 Hers [assigned to dana]\nGAR-2 Mine\nGAR-3 Nobody's\n"
+    );
+    let list = success(home, &["list", "--project", "Garden"]);
+    assert!(list.contains("GAR-1 Hers [pending] due=none priority=none labels= assigned=dana\n"));
+    assert!(list.contains("GAR-2 Mine [pending] due=none priority=none labels=\n"));
+    // Work, where Lee has not left, still names everyone's.
+    assert!(success(home, &["view", "WOR-1"]).contains("Assigned to:        me\n"));
+    let json = view_json(home, "GAR-2");
+    assert_eq!(json["assigned_to_me"], true);
+    assert_eq!(json["created_by_me"], true);
 }

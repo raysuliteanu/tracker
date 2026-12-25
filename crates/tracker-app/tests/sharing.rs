@@ -257,6 +257,79 @@ fn no_task_is_assigned_to_a_removed_person() {
     assert_eq!(op_count(&context), before);
 }
 
+/// A roster entry as a verified one is stored; the entry's text is not read.
+fn entry(index: u64, record: tracker_store::RosterRecord) -> tracker_store::RosterEntryRecord {
+    tracker_store::RosterEntryRecord {
+        index,
+        record,
+        entry: format!(r#"{{"index":{index}}}"#),
+    }
+}
+
+#[test]
+fn a_project_has_others_while_its_roster_lists_a_current_member_besides_me() {
+    use tracker_store::RosterRecord;
+    let (_dir, mut context) = context();
+    let project = shared_project(&mut context, SharedRole::Own);
+    let me = context.identity().expect("me");
+    let others = |context: &Context| {
+        let view = context.view().expect("view");
+        context
+            .with_others(&view, &context.identity().expect("me"))
+            .expect("others")
+            .has_others(project)
+    };
+    let owner = SyncAccountId::from_bytes([2; 32]);
+    let dana = SyncAccountId::from_bytes([8; 32]);
+    context
+        .store
+        .commit_roster_entries(
+            owner,
+            &[1; 32],
+            &[entry(
+                1,
+                RosterRecord::Owner {
+                    account_key: [3; 32],
+                    person: me.current.expect("the project's ops made me"),
+                    epoch: 1,
+                },
+            )],
+        )
+        .expect("roster");
+    assert!(!others(&context), "only me on the roster");
+
+    let add = entry(
+        2,
+        RosterRecord::Add {
+            account: dana,
+            account_key: [4; 32],
+            person: AccountId::from_bytes([9; 16]),
+            epoch: 1,
+        },
+    );
+    context
+        .store
+        .commit_roster_entries(owner, &[1; 32], std::slice::from_ref(&add))
+        .expect("Dana added");
+    assert!(others(&context), "Dana, invited");
+
+    context
+        .store
+        .commit_roster_entries(
+            owner,
+            &[1; 32],
+            &[entry(
+                3,
+                RosterRecord::Remove {
+                    account: dana,
+                    new_epoch: 2,
+                },
+            )],
+        )
+        .expect("Dana removed");
+    assert!(!others(&context), "the roster lists Dana still, removed");
+}
+
 fn shared_project_again(context: &mut Context, project: ProjectId) {
     context
         .store

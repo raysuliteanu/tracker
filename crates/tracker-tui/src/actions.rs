@@ -42,14 +42,17 @@ impl App {
     pub(crate) fn add_form(&mut self) {
         let target = self.target_project();
         // The people of the project the task will go to.
-        let people = match self.context.project(target.as_deref()) {
-            Ok(project) => self.person_choices(project, None),
+        let (people, others) = match self.context.project(target.as_deref()) {
+            Ok(project) => (
+                self.person_choices(project, None),
+                self.others.has_others(project),
+            ),
             Err(error) => {
                 self.message = Some(Message::Error(format!("{error:#}")));
                 return;
             }
         };
-        let form = Form::add(target, people);
+        let form = Form::add(target, people, others);
         self.modal = Some(Modal::Form(Box::new(form)));
     }
 
@@ -61,7 +64,8 @@ impl App {
             return;
         };
         let people = self.person_choices(task.project, task.assignee);
-        self.modal = Some(Modal::Form(Box::new(Form::edit(task, people))));
+        let assignee = self.others.shows_assignee(&self.me, task);
+        self.modal = Some(Modal::Form(Box::new(Form::edit(task, people, assignee))));
     }
 
     /// Who a task in `project` can be assigned to, me first, then nobody.

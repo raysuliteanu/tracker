@@ -553,6 +553,24 @@
             "null"
           ]
         },
+        "created_by": {
+          "description": "The person ID of who created the blocker, as in a task.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_by_me": {
+          "description": "As in a task.",
+          "type": "boolean"
+        },
+        "created_by_name": {
+          "description": "As in a task.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -569,7 +587,8 @@
       "required": [
         "id",
         "title",
-        "assigned_to_me"
+        "assigned_to_me",
+        "created_by_me"
       ]
     },
     "DependencyJson": {
@@ -1114,6 +1133,24 @@
           "format": "uint64",
           "minimum": 0
         },
+        "created_by": {
+          "description": "The person ID of who created the task: the actor of its first\n`task.create`. In every project, shared or not. Null only for a task\nwhose create this store does not hold, which a task it shows has.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_by_me": {
+          "description": "True when you created the task, under any ID you have had.",
+          "type": "boolean"
+        },
+        "created_by_name": {
+          "description": "The creator as lists name people, as `assignee_name`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "due": {
           "type": [
             "string",
@@ -1200,6 +1237,7 @@
         "status",
         "labels",
         "assigned_to_me",
+        "created_by_me",
         "created"
       ]
     },
@@ -1415,6 +1453,24 @@
           "format": "uint64",
           "minimum": 0
         },
+        "created_by": {
+          "description": "The person ID of who created the task: the actor of its first\n`task.create`. In every project, shared or not. Null only for a task\nwhose create this store does not hold, which a task it shows has.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_by_me": {
+          "description": "True when you created the task, under any ID you have had.",
+          "type": "boolean"
+        },
+        "created_by_name": {
+          "description": "The creator as lists name people, as `assignee_name`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "due": {
           "type": [
             "string",
@@ -1509,6 +1565,7 @@
         "status",
         "labels",
         "assigned_to_me",
+        "created_by_me",
         "created"
       ]
     },
@@ -2988,6 +3045,24 @@
           "format": "uint64",
           "minimum": 0
         },
+        "created_by": {
+          "description": "The person ID of who created the task: the actor of its first\n`task.create`. In every project, shared or not. Null only for a task\nwhose create this store does not hold, which a task it shows has.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_by_me": {
+          "description": "True when you created the task, under any ID you have had.",
+          "type": "boolean"
+        },
+        "created_by_name": {
+          "description": "The creator as lists name people, as `assignee_name`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "dependencies": {
           "type": "array",
           "items": {
@@ -3085,6 +3160,7 @@
         "status",
         "labels",
         "assigned_to_me",
+        "created_by_me",
         "created",
         "project_name",
         "dependencies",
@@ -3123,6 +3199,24 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "created_by": {
+          "description": "The person ID of who created the task: the actor of its first\n`task.create`. In every project, shared or not. Null only for a task\nwhose create this store does not hold, which a task it shows has.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_by_me": {
+          "description": "True when you created the task, under any ID you have had.",
+          "type": "boolean"
+        },
+        "created_by_name": {
+          "description": "The creator as lists name people, as `assignee_name`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "due": {
           "type": [
@@ -3205,6 +3299,7 @@
         "status",
         "labels",
         "assigned_to_me",
+        "created_by_me",
         "created"
       ]
     }

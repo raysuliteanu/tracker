@@ -771,6 +771,7 @@ fn as_if_upgraded_from_25(device: &Device) {
     connection
         .execute_batch(
             "DROP TABLE sync_own_envelopes;
+             ALTER TABLE tasks DROP COLUMN creator;
              PRAGMA user_version = 25;",
         )
         .expect("store should look like version 25");

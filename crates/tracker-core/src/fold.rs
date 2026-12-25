@@ -351,6 +351,10 @@ fn apply_task_create(view: &mut View, op: &Op) -> Result<(), Error> {
         recurrence: None,
         occurrence_created: None,
     });
+    // Ops apply in (HLC, op ID) order, so the first create is the creator's.
+    view.creators
+        .entry(body.task)
+        .or_insert_with(|| AccountId::from(op.actor.into_uuid()));
 
     let id = body.task;
     let stamp = stamp(op);
@@ -1012,6 +1016,69 @@ mod tests {
 
     fn value<T: serde::Serialize>(value: &T) -> ciborium::Value {
         ciborium::Value::serialized(value).expect("value should encode")
+    }
+
+    /// A second `task.create` of `TASK` by `actor`, as a move done on two
+    /// devices or an import writes.
+    fn create_by(id: u8, wall_ms: u64, actor: u8) -> Op {
+        let mut create = base_ops().remove(1);
+        create.id = OpId::from_bytes([id; 16]);
+        create.hlc = Hlc::new(wall_ms, 0, create.device);
+        create.actor = ActorId::from_bytes([actor; 16]);
+        create
+    }
+
+    #[test]
+    fn a_task_s_creator_is_the_actor_of_its_create() {
+        let creator = Some(AccountId::from_bytes([3; 16]));
+        let view = fold(&base_ops()).expect("fold should succeed");
+        assert_eq!(view.creator(TASK), creator);
+
+        // A later edit by someone else does not change it.
+        let mut ops = base_ops();
+        let mut set = TaskSet::new(TASK);
+        set.title = Some("Changed".to_owned());
+        let mut edit = op(12, 3, OpKind::TaskSet, &set);
+        edit.actor = ActorId::from_bytes([4; 16]);
+        ops.push(edit);
+        let view = fold(&ops).expect("fold should succeed");
+        assert_eq!(view.creator(TASK), creator);
+        assert_eq!(view.creators.len(), 1, "only tasks have creators");
+    }
+
+    /// A later create of the task in another project's op is ignored, so
+    /// it names no creator either.
+    #[test]
+    fn a_create_from_another_project_does_not_change_the_creator() {
+        let mut ops = base_ops();
+        let mut foreign = create_by(12, 9, 5);
+        foreign.project = OTHER_PROJECT;
+        ops.push(foreign);
+        assert_eq!(
+            fold(&ops).expect("fold").creator(TASK),
+            Some(AccountId::from_bytes([3; 16]))
+        );
+    }
+
+    /// Ops apply in (HLC, op ID) order, so the earliest create decides,
+    /// whatever order the log holds them in.
+    #[test]
+    fn the_first_create_in_fold_order_decides_the_creator() {
+        let mut ops = base_ops();
+        ops.push(create_by(12, 1, 5));
+        ops.push(create_by(13, 9, 6));
+        let earliest = Some(AccountId::from_bytes([5; 16]));
+        assert_eq!(fold(&ops).expect("fold").creator(TASK), earliest);
+        ops.reverse();
+        assert_eq!(fold(&ops).expect("fold").creator(TASK), earliest);
+
+        // At the same HLC, the lower op ID comes first.
+        let mut tie = base_ops();
+        tie.push(create_by(5, 2, 7));
+        assert_eq!(
+            fold(&tie).expect("fold").creator(TASK),
+            Some(AccountId::from_bytes([7; 16]))
+        );
     }
 
     // TRK-185: before version 3 a clear was written as null, like an unchanged

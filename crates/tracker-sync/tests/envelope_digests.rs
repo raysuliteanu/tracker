@@ -327,6 +327,7 @@ fn as_if_upgraded(store: Store) -> Store {
             "DROP TABLE sync_envelope_digests;
              DROP TABLE sync_envelope_digest_reads;
              DROP TABLE sync_own_envelopes;
+             ALTER TABLE tasks DROP COLUMN creator;
              PRAGMA user_version = 24;",
         )
         .expect("store should look like version 24");

@@ -23,7 +23,7 @@ use crate::{
         BlockerJson, DependencyJson, JsonResult, MovedTaskJson, Names, PathsJson, ProjectJson,
         ProjectSharing, RankedTaskJson, ResultData, TaskDetailsJson, TaskJson,
     },
-    people::{self, Me, ShareCodes},
+    people::{self, Me, ShareCodes, WithOthers},
     projects::{self, ProjectChange},
     recurrence::parse_recurrence,
     tasks::{self, project_filter},
@@ -263,19 +263,22 @@ fn assign(tasks: Vec<String>, person: Option<String>, json: bool) -> anyhow::Res
     Ok(())
 }
 
-/// ` [assigned to Dana]` for an assigned task in a list, else nothing.
+/// ` [assigned to Dana]` for an assigned task in a list where `others` says
+/// to name the assignee, else nothing.
 fn assigned_to(
     view: &tracker_core::View,
     me: &Me,
     codes: &ShareCodes,
+    others: &WithOthers,
     task: &tracker_core::Task,
 ) -> String {
-    task.assignee.map_or_else(String::new, |assignee| {
-        format!(
+    match task.assignee {
+        Some(assignee) if others.shows_assignee(me, task) => format!(
             " [assigned to {}]",
             people::person_name(view, me, codes, task.project, assignee)
-        )
-    })
+        ),
+        _ => String::new(),
+    }
 }
 
 fn change(args: IdArgs, status: TaskStatus, json: bool) -> anyhow::Result<()> {
@@ -484,6 +487,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
         ));
     }
     let display_ids = crate::ids::DisplayIds::new(&view, &context.aliases()?);
+    let others = context.with_others(&view, &me)?;
     for task in ranked {
         let id = display_ids.get(task.task.id);
         let blocked_by = if task.open_blockers.is_empty() {
@@ -506,7 +510,7 @@ fn next(args: NextArgs, json: bool) -> anyhow::Result<()> {
                     .join(", ")
             )
         };
-        let assigned = assigned_to(&view, &me, &codes, task.task);
+        let assigned = assigned_to(&view, &me, &codes, &others, task.task);
         if args.explain {
             outln!(
                 "{id} {} score={}{assigned}{blocked_by}",
@@ -561,13 +565,15 @@ fn list(args: ListArgs, json: bool) -> anyhow::Result<()> {
         ));
     }
     let display_ids = crate::ids::DisplayIds::new(&view, &context.aliases()?);
+    let others = context.with_others(&view, &me)?;
     for task in tasks {
-        let assigned = task.assignee.map_or_else(String::new, |assignee| {
-            format!(
+        let assigned = match task.assignee {
+            Some(assignee) if others.shows_assignee(&me, &task) => format!(
                 " assigned={}",
                 people::person_name(&view, &me, &codes, task.project, assignee)
-            )
-        });
+            ),
+            _ => String::new(),
+        };
         outln!(
             "{} {} [{}] due={} priority={} labels={}{assigned}",
             display_ids.get(task.id),
@@ -993,14 +999,26 @@ fn view_task(args: IdArgs, json: bool) -> anyhow::Result<()> {
     )?;
     let me = context.identity()?;
     let codes = context.share_codes()?;
-    outln!(
-        "{:<FIELD_WIDTH$}{}",
-        "Assigned to:",
-        task.assignee.map_or_else(
-            || "none".to_owned(),
-            |id| people::person_label(&view, &me, &codes, task.project, id)
-        )
-    )?;
+    let others = context.with_others(&view, &me)?;
+    if others.shows_creator(task)
+        && let Some(creator) = view.creator(task.id)
+    {
+        outln!(
+            "{:<FIELD_WIDTH$}{}",
+            "Created by:",
+            people::person_label(&view, &me, &codes, task.project, creator)
+        )?;
+    }
+    if others.shows_assignee(&me, task) {
+        outln!(
+            "{:<FIELD_WIDTH$}{}",
+            "Assigned to:",
+            task.assignee.map_or_else(
+                || "none".to_owned(),
+                |id| people::person_label(&view, &me, &codes, task.project, id)
+            )
+        )?;
+    }
     outln!(
         "{:<FIELD_WIDTH$}{}",
         "Position:",
@@ -1461,6 +1479,7 @@ fn json_names<'a>(
                 me.is_me(id),
             )
         }),
+        creators: &view.creators,
     }
 }
 

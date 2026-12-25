@@ -51,6 +51,13 @@ waiting. It is derived, not a status. See [PRD §6.2](prd.md#62-statuses-and-tra
 **Core.** The crate `tracker-core`: task rules with no I/O and no clock. Every
 front end and the sync client call it.
 
+**Creator.** The person who created a task: the actor of its first
+`task.create` op in fold order. Derived; no op names it. The JSON fields are
+`created_by`, `created_by_name` and `created_by_me`; output says "Created
+by", in a project with other people only. In code: `View::creators` in
+`tracker-core`, column `creator` of table `tasks`. Not: author, owner (a
+project has an owner; a task does not).
+
 **Cursor.** The sequence number of the last entry a device has committed from a
 stream. In code: table `sync_streams`.
 

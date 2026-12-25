@@ -292,18 +292,10 @@ return {
     end
   end,
 
-  the_view_says_who_made_a_task_in_a_shared_project = function(h)
-    h.fake({
-      { args = "--json activity -- YT-3", stdout = json("activity", {
-        project = PROJECT,
-        task = "YT-3-id",
-        entries = {
-          { actor = DANA, actor_name = "Dana", op_kind = "task.create", changes = { { change = "task_created", task = "YT-3-id" } } },
-          { actor = ME, actor_name = "me", op_kind = "task.set", changes = { { change = "task_field", task = "YT-3-id" } } },
-        },
-      }) },
-      { args = "share members -- " .. PROJECT, stdout = members() },
-      { args = "view -- YT-3", stdout = "Dana's\nName:               YT-3\nAssigned to:        me\nNotes:              none\n" },
+  the_view_shows_who_created_a_task_as_the_cli_says_it = function(h)
+    local view = "Dana's\nName:               YT-3\nCreated by:         Dana\nAssigned to:        me\nNotes:              none"
+    local calls = h.fake({
+      { args = "view -- YT-3", stdout = view .. "\n" },
     })
     local shown = {}
     require("tracker.float").show = function(title, lines)
@@ -314,12 +306,14 @@ return {
       return #shown == 1
     end)
     package.loaded["tracker.float"] = nil
-    h.eq(table.concat(shown[1], "\n"), "Dana's\nName:               YT-3\nAssigned to:        me\nMade by:            Dana\nNotes:              none")
+    h.eq(table.concat(shown[1], "\n"), view)
+    -- The CLI decides which person lines a project shows; nothing else is asked.
+    h.eq(#calls(), 1, vim.inspect(calls()))
   end,
 
   the_view_of_a_task_in_a_project_that_is_not_shared_is_the_cli_s = function(h)
     h.home()
-    cli().run_sync({ "add", "plain" }, {})
+    cli().run_sync({ "add", "plain", "--for", "me" }, {})
     local shown = {}
     require("tracker.float").show = function(title, lines)
       table.insert(shown, table.concat(lines, "\n"))
@@ -330,6 +324,9 @@ return {
     end)
     package.loaded["tracker.float"] = nil
     h.eq(shown[1], (cli().run_sync({ "view", "INBOX-1" }, {}).stdout:gsub("\n$", "")))
+    -- With only me, the task says neither who created it nor that it is mine.
+    h.eq(shown[1]:find("Created by:", 1, true), nil, shown[1])
+    h.eq(shown[1]:find("Assigned to:", 1, true), nil, shown[1])
   end,
 
   assign_is_a_subcommand_with_help = function(h)
@@ -362,29 +359,6 @@ return {
     h.eq(shown.texts[1], "YT-2 mine [assigned to me]")
     h.eq(shown.texts[2], "YT-3 Dana's [assigned to Dana]")
     h.eq(shown.texts[3], "YT-6 waits [blocked by: Dana's (Dana)]")
-    h.eq(find_call(calls(), "members"), nil, vim.inspect(calls()))
-  end,
-
-  made_by_asks_the_project_whether_it_is_shared = function(h)
-    local calls = h.fake({
-      { args = "--json activity", stdout = json("activity", {
-        project = PROJECT,
-        task = "YT-3-id",
-        entries = { { actor = DANA, actor_name = "Dana", changes = { { change = "task_created" } } } },
-      }) },
-      { args = "project key", stdout = json("project", { id = PROJECT, key = "YT", name = "YouTube channel", shared = true, role = "owner", people = 2 }) },
-      { args = "view", stdout = "Dana's\nAssigned to:        me\n" },
-    })
-    local shown
-    require("tracker.float").show = function(_, lines)
-      shown = lines
-    end
-    tracker().view("YT-3")
-    h.wait(function()
-      return shown ~= nil
-    end)
-    package.loaded["tracker.float"] = nil
-    h.eq(shown[3], "Made by:            Dana")
     h.eq(find_call(calls(), "members"), nil, vim.inspect(calls()))
   end,
 }

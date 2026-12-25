@@ -251,8 +251,9 @@ that is still blocked works, and warns with the names of its open blockers.
 ([§5](#ranking)).
 
 `tracker view <task>` shows everything about a task: its name and ID, project,
-status, fields, who it is assigned to, timestamps, notes, dependencies and
-open blockers. Times are
+status, fields, timestamps, notes, dependencies and open blockers, and, in a
+project with other people, who created it and who it is assigned to
+([§4](#assigning)). Times are
 shown in your local time zone with its offset, such as
 `2026-12-18 16:57:50 -08:00`.
 
@@ -328,12 +329,36 @@ works everywhere. Tasks assigned to `me` before sync was enabled stay mine on
 every device: a device that joins an account assigns them to the account's
 person, which their activity shows as an ordinary change.
 
-`view` shows who has a task, as `Assigned to:`; `list` adds `assigned=<person>`
-to an assigned task, and `next` adds `[assigned to <person>]`. With
-`--json`, `assignee` is the person's ID, `assignee_name` names them as lists
-do, and `assigned_to_me` is true for your own tasks, whatever your display
-name; blockers have the same three. `assign` and `unassign` print one line
-per task, or with `--json` return `kind: "tasks"`.
+Who created a task and who has it are shown where they say something: in a
+project with other people, that is, one whose roster, as this device last
+synced, lists someone besides you who has not left or been removed. There,
+`view` shows who created a task, as `Created by:`, and who has it, as
+`Assigned to:` (`none` when no one does); `list` adds `assigned=<person>` to
+an assigned task, and `next` adds `[assigned to <person>]`. The creator is
+the person whose change created the task. In a project where you are the
+only person, as in one you have not shared, or one whose other people have
+all left, these are left out, except an assignee who is someone else, such
+as a person who left with the task still assigned to them:
+
+```text
+$ tracker view YT-3          # a project shared with Dana
+Cut the trailer
+Name:               YT-3
+...
+Created by:         Dana
+Assigned to:        Ray (me)
+...
+```
+
+`list` and `next` never name the creator. `--for` works the same in every
+project.
+
+With `--json`, every task has these fields, in every project: `assignee` is
+the person's ID, `assignee_name` names them as lists do, and `assigned_to_me`
+is true for your own tasks, whatever your display name; `created_by`,
+`created_by_name` and `created_by_me` say the same of who created the task.
+Blockers have all six. `assign` and `unassign` print one line per task, or
+with `--json` return `kind: "tasks"`.
 
 ### Finding work
 
@@ -1517,10 +1542,10 @@ a add  s start  d done  w wait  c cancel  o reopen  @ assign  h/l column  + zoom
   it shows without colour too: `●` active, `○` waiting, `!` blocked, `✓`
   done, `×` cancelled, and nothing for pending. Under All projects it shows
   each task's project. An assigned task ends with its person, as `@me` or
-  `@Dana`.
-- **Detail** (pane 4): what `tracker view` shows, including `Assigned to:`,
-  and in Next why the task ranks where it does. A blocker someone has names
-  them, as `next` does.
+  `@Dana`, where `next` would name them ([§4](#assigning)).
+- **Detail** (pane 4): what `tracker view` shows, including `Created by:`
+  and `Assigned to:` where `view` shows them, and in Next why the task ranks
+  where it does. A blocker someone has names them, as `next` does.
 
 It opens on the project `tracker add` would use in that directory (a
 `.tracker.toml`, then `default_project`), or on All projects when neither is
@@ -1566,7 +1591,8 @@ ranking mode, `X` archive (asks first), `.` show archived projects, and `m`
 moves every open task in the project. In forms, `Tab` moves between fields,
 `Enter` saves, and `Enter` on *Notes* opens `$EDITOR`. The last field,
 *Assigned to*, offers the same people as `@`: change it with `←` `→` or
-`Space`. People are named as the commands name them ([§4](#assigning)). The
+`Space`. A project with only you has no such field, unless the task is
+assigned to someone else; `@` still assigns. People are named as the commands name them ([§4](#assigning)). The
 mouse selects and scrolls too.
 
 **Capture and finish** takes 3 keystrokes plus the title: `a`, the title,

@@ -263,6 +263,18 @@ pub struct View {
     pub former_numbers: BTreeMap<TaskId, BTreeSet<u32>>,
     pub people: BTreeMap<(ProjectId, AccountId), Person>,
     pub person_meta: BTreeMap<(ProjectId, AccountId, PersonField), FieldMeta>,
+    /// Who created each task: the actor of its first `task.create` in fold
+    /// order. Derived, since no op names a creator, and kept beside the task
+    /// rather than in it, so a task's state stays what its ops set and the
+    /// state export does not change.
+    pub creators: BTreeMap<TaskId, AccountId>,
+}
+
+impl View {
+    /// Who created `task`; `None` only for a task the view does not hold.
+    pub fn creator(&self, task: TaskId) -> Option<AccountId> {
+        self.creators.get(&task).copied()
+    }
 }
 
 #[cfg(test)]

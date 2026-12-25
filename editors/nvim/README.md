@@ -103,7 +103,8 @@ only, without changing either; see `:help tracker-project`.
 A person is `me`, a display name or a share code prefix, as for `tracker
 assign`. In a project you have not shared, the only person is you. In a
 shared project, lists name who each task is assigned to, `:Tracker assign`
-offers the project's people, and the task view says who made the task. Lists
+offers the project's people, and the task view, as `tracker view` shows it,
+says who created the task and who has it while the project has other people. Lists
 name people as `tracker` does, and whether a project is shared comes from
 `tracker --json project`; `:Tracker assign` asks `tracker share members`.
 All of them read what your store has, as of its last sync. With an older

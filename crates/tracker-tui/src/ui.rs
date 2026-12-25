@@ -309,7 +309,9 @@ fn render_tasks(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
                 spans.push(Span::styled(format!("{} ", fit(project, 10)), theme.dim()));
             }
             spans.push(Span::raw(task.title.clone()));
-            if let Some(assignee) = task.assignee {
+            if let Some(assignee) = task.assignee
+                && app.others.shows_assignee(&app.me, task)
+            {
                 let person = person_name(&app.view, &app.me, &app.codes, task.project, assignee);
                 spans.push(Span::styled(format!("  @{person}"), theme.dim()));
             }
@@ -559,7 +561,9 @@ mod tests {
         assert!(text.contains("No tasks here."), "{text}");
     }
 
-    use crate::app::tests::{add_person, assign_unknown, commit_as, press, shared as shared_app};
+    use crate::app::tests::{
+        DANA, LEE, add_person, assign_unknown, commit_as, press, shared as shared_app,
+    };
     use ratatui::crossterm::event::KeyCode;
 
     /// The whole screen at a size where the detail column shows full lines.
@@ -586,6 +590,9 @@ mod tests {
         ] {
             assert!(text.contains(row), "{row}: {text}");
         }
+        // The Inbox has only me: its row does not say the task is mine.
+        assert!(text.contains("Mine in the Inbox"), "{text}");
+        assert!(!text.contains("Mine in the Inbox  @"), "{text}");
         press(&mut app, KeyCode::Char('E'));
         assert!(draw_wide(&app).contains("[3] Next: mine and unassigned"));
     }
@@ -619,6 +626,7 @@ mod tests {
         };
         let text = detail(&mut app, "WK-1");
         assert!(text.contains("Assigned to: me"), "{text}");
+        assert!(text.contains("Created by: me"), "{text}");
         assert!(text.contains("Project: Work [shared]"), "{text}");
         assert!(
             text.contains("WK-2 Dana's (Dana)"),
@@ -650,7 +658,61 @@ mod tests {
         });
         let text = detail(&mut app, "WK-1");
         assert!(text.contains("Assigned to: Ray (me)"), "{text}");
+        assert!(text.contains("Created by: Ray (me)"), "{text}");
         assert!(text.contains("Mine  @me"), "rows say me: {text}");
+
+        // A task Dana's device created names her.
+        let work = app.context.project(Some("Work")).expect("Work");
+        commit_as(&mut app, Some(DANA), |view, meta| {
+            tracker_core::add_task(
+                view,
+                tracker_core::AddTask {
+                    project: work,
+                    task: tracker_core::TaskId::from_bytes([0x70; 16]),
+                    title: "Dana made it".to_owned(),
+                    notes: None,
+                    due: None,
+                    priority: None,
+                    labels: std::collections::BTreeSet::new(),
+                    assignee: None,
+                    created: meta.hlc.wall_ms(),
+                    recurrence: None,
+                },
+                meta,
+            )
+            .expect("task")
+        });
+        assert!(detail(&mut app, "WK-6").contains("Created by: Dana"));
+    }
+
+    #[test]
+    fn detail_in_a_project_with_only_me_names_no_one_but_someone_else() {
+        let (_dir, mut app) = shared_app();
+        let text = {
+            select(&mut app, "INBOX-1");
+            draw_wide(&app)
+        };
+        assert!(text.contains("Mine in the Inbox"), "{text}");
+        assert!(!text.contains("Assigned to:"), "{text}");
+        assert!(!text.contains("Created by:"), "{text}");
+
+        // Dana and Lee leave Work: a task left with Dana still says so.
+        let work = app.context.project(Some("Work")).expect("Work");
+        for person in [DANA, LEE] {
+            commit_as(&mut app, Some(person), |view, meta| {
+                tracker_core::set_member_left(view, work, true, meta).expect("left")
+            });
+        }
+        press(&mut app, KeyCode::Char('E'));
+        select(&mut app, "WK-2");
+        let text = draw_wide(&app);
+        assert!(text.contains("Assigned to: Dana"), "{text}");
+        assert!(!text.contains("Created by:"), "{text}");
+        assert!(text.contains("Dana's  @Dana"), "{text}");
+        select(&mut app, "WK-1");
+        let text = draw_wide(&app);
+        assert!(!text.contains("Assigned to:"), "{text}");
+        assert!(!text.contains("Mine  @me"), "{text}");
     }
 
     #[test]

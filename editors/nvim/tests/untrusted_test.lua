@@ -186,25 +186,23 @@ return {
     h.eq(vim.g.pwned, nil)
   end,
 
-  made_by_is_escaped = function(h)
+  the_creator_in_the_view_is_escaped = function(h)
+    -- One line of text output: no newline, and no NUL, which a file of the
+    -- fake's output cannot hold.
+    local name = (HOSTILE:gsub("[%z\n]", ""))
+    local shown = (SHOWN:gsub("\\u{a}", ""):gsub("\\u{0}", ""))
     h.fake({
-      { args = "--json activity -- YT-3", stdout = json("activity", {
-        project = PROJECT,
-        entries = { { actor = EVE, actor_name = HOSTILE, changes = { { change = "task_created" } } } },
-      }) },
-      { args = "share members", stdout = members() },
-      { args = "view -- YT-3", stdout = "x\nAssigned to:        none\n" },
+      { args = "view -- YT-3", stdout = "x\nCreated by:         " .. name .. "\nAssigned to:        none\n" },
     })
-    local shown
-    require("tracker.float").show = function(_, lines)
-      shown = lines
-    end
+    local win = vim.api.nvim_get_current_win()
     tracker().view("YT-3")
     h.wait(function()
-      return shown ~= nil
+      return vim.api.nvim_get_current_win() ~= win
     end)
-    package.loaded["tracker.float"] = nil
-    h.eq(shown[3], "Made by:            " .. SHOWN)
+    local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    vim.api.nvim_win_close(0, true)
+    h.eq(lines[2], "Created by:         " .. shown)
+    h.eq(vim.g.pwned, nil)
   end,
 
   the_capture_float_ignores_modelines = function(h)
@@ -319,41 +317,35 @@ return {
   -- tracker says some warnings once, such as that this device was removed:
   -- whichever run of an action gets one, it is shown.
   a_warning_said_once_to_a_lookup_is_shown = function(h)
-    h.home()
-    cli().run_sync({ "add", "plain" }, {})
     local once = "warning: this device was removed from your account on 2026-12-24; its tasks stay here and no longer sync"
-    h.fake({ { args = "activity", stderr = once .. "\nerror: nothing\n", code = 3 } })
-    local shown = {}
-    require("tracker.float").show = function(title, lines)
-      table.insert(shown, title)
-    end
-    tracker().view("INBOX-1")
+    -- Choosing whom to assign looks the task and its project's people up.
+    h.fake({
+      { args = "--json view -- YT-3", stdout = json("task_details", { id = "3", name = "YT-3", project = PROJECT, title = "x" }) },
+      { args = "share members", stdout = members(), stderr = once .. "\n" },
+    })
+    local shown = stub_select()
+    tracker().assign("YT-3")
+    wait_shown(h, shown)
     h.wait(function()
-      return #shown == 1
-    end)
-    package.loaded["tracker.float"] = nil
-    h.eq(#h.notifications, 1, vim.inspect(h.notifications))
+      return #h.notifications == 1
+    end, vim.inspect(h.notifications))
     h.eq(h.notifications[1].msg, once)
     h.eq(h.notifications[1].level, vim.log.levels.WARN)
   end,
 
   a_warning_every_run_of_an_action_repeats_is_shown_once = function(h)
-    h.home()
-    cli().run_sync({ "add", "plain" }, {})
     local failing = "warning: sync is failing: offline; run tracker sync status"
     h.fake({
-      { args = "activity", stderr = failing .. "\nerror: nothing\n", code = 3 },
-      { args = "view", stdout = "INBOX-1 plain\n", stderr = failing .. "\n" },
+      {
+        args = "--json view -- YT-3",
+        stdout = json("task_details", { id = "3", name = "YT-3", project = PROJECT, title = "x" }),
+        stderr = failing .. "\n",
+      },
+      { args = "share members", stdout = members(), stderr = failing .. "\n" },
     })
-    local shown = {}
-    require("tracker.float").show = function(title, lines)
-      table.insert(shown, title)
-    end
-    tracker().view("INBOX-1")
-    h.wait(function()
-      return #shown == 1
-    end)
-    package.loaded["tracker.float"] = nil
+    local shown = stub_select()
+    tracker().assign("YT-3")
+    wait_shown(h, shown)
     h.eq(#h.notifications, 1, vim.inspect(h.notifications))
     h.eq(h.notifications[1].msg, failing)
   end,
@@ -490,7 +482,6 @@ return {
   task_names_are_passed_after_a_double_dash = function(h)
     h.home()
     local calls = h.fake({
-      { args = "activity", stdout = json("activity", { project = PROJECT, entries = {} }) },
       { args = "start", stdout = "active YT-3\n" },
       { args = "done", stdout = "done YT-3\n" },
       { args = "view", stdout = "x\n" },

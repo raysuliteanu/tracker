@@ -105,8 +105,10 @@ pub enum Outcome {
 }
 
 impl Form {
-    /// `people` ends with the choice of nobody, which is chosen.
-    pub fn add(project: Option<String>, people: Vec<PersonChoice>) -> Self {
+    /// `people` ends with the choice of nobody, which is chosen. Without
+    /// `assignee`, as in a project with only me, the form has no assignee
+    /// field and adds the task unassigned.
+    pub fn add(project: Option<String>, people: Vec<PersonChoice>, assignee: bool) -> Self {
         let fields = [
             Field::Title,
             Field::Due,
@@ -118,6 +120,7 @@ impl Form {
             Field::Assignee,
         ]
         .into_iter()
+        .filter(|field| assignee || *field != Field::Assignee)
         .map(|field| (field, Input::default()))
         .collect();
         Self {
@@ -131,9 +134,10 @@ impl Form {
         }
     }
 
-    /// `people` includes the task's assignee, who is chosen.
-    pub fn edit(task: &Task, people: Vec<PersonChoice>) -> Self {
-        let fields = vec![
+    /// `people` includes the task's assignee, who is chosen. Without
+    /// `assignee` the form has no assignee field and leaves it as it is.
+    pub fn edit(task: &Task, people: Vec<PersonChoice>, assignee: bool) -> Self {
+        let mut fields = vec![
             (Field::Title, Input::new(task.title.clone())),
             (
                 Field::Due,
@@ -157,8 +161,10 @@ impl Form {
                 ),
             ),
             (Field::Notes, Input::default()),
-            (Field::Assignee, Input::default()),
         ];
+        if assignee {
+            fields.push((Field::Assignee, Input::default()));
+        }
         Self {
             mode: Mode::Edit {
                 task: task.id,

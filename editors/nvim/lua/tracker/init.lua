@@ -225,30 +225,8 @@ function M.add_selection()
   end)
 end
 
---- Calls `callback` with who made task `name` when its project is shared,
---- from the activity log, since task JSON does not say; else with nil.
-local function made_by(name, callback)
-  cli.run({ "activity", "--", name }, { json = true }, function(r)
-    if not r.ok then
-      return callback(nil)
-    end
-    local log = r.data.result.data
-    require("tracker.people").sharing(log.project, function(sharing)
-      if not (sharing and sharing.shared) then
-        return callback(nil)
-      end
-      for _, entry in ipairs(log.entries) do
-        for _, change in ipairs(entry.changes or {}) do
-          if change.change == "task_created" then
-            return callback(entry.actor_name)
-          end
-        end
-      end
-      callback(nil)
-    end)
-  end)
-end
-
+--- Shows `tracker view` as it is: it says who created and who has the task
+--- where the project has other people, and the float escapes every line.
 ---@param task string|nil
 function M.view(task)
   with_task(task, "view", function(name)
@@ -256,19 +234,7 @@ function M.view(task)
       if not r.ok then
         return notify_error(r.error)
       end
-      local text = lines(r.stdout)
-      made_by(name, function(who)
-        if who then
-          local at = #text + 1
-          for i, line in ipairs(text) do
-            if line:find("^Assigned to:") then
-              at = i + 1
-            end
-          end
-          table.insert(text, at, string.format("%-20s%s", "Made by:", escape(who)))
-        end
-        require("tracker.float").show("Tracker: " .. name, text)
-      end)
+      require("tracker.float").show("Tracker: " .. name, lines(r.stdout))
     end)
   end)
 end
