@@ -793,8 +793,8 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
     /// proposal before it is sent. If the relay answers that the head
     /// changed, which it also does when the stream holds an envelope the
     /// manifest lacks, the roster and the stream are read and the manifest
-    /// built again. `false` if another device of the owner wrote it first,
-    /// or if it cannot be built yet.
+    /// built again, up to `KEYRING_ATTEMPTS` times. `false` if another
+    /// device of the owner wrote it first, or if it cannot be built yet.
     fn append_device_cut(
         &mut self,
         target: &RosterTarget,
@@ -847,7 +847,7 @@ impl<T: Transport + ?Sized> SyncEngine<'_, T> {
                 return Ok(true);
             }
         }
-        Err(SyncError::Busy.into())
+        Err(SharingError::DeviceCutRaced)
     }
 
     /// The digests of every envelope of `device` in the target's stream,

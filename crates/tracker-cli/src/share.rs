@@ -1067,6 +1067,10 @@ fn sharing_error(error: SharingError) -> anyhow::Error {
             "a device removed from a person's account signed {count} changes in this project, more than the {limit} the relay accepts, so the project still accepts changes signed by that device; ask whoever runs the relay to raise TRACKER_SERVER_MAX_CUT_DIGESTS"
         ))
         .into(),
+        SharingError::DeviceCutRaced => AppError::conflict(
+            "the project's changes kept arriving while a removed device's changes were being made to stop counting, so the project still accepts changes signed by that device; run tracker sync now to try again",
+        )
+        .into(),
         SharingError::RemovalInProgress => AppError::conflict(
             "removing someone from this project is not finished yet; run tracker sync now to finish it, then try again",
         )
@@ -1148,7 +1152,26 @@ fn accept_error(error: AcceptError, number: usize) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{shell_word, short_text_code};
+    use super::{SharingError, sharing_error, shell_word, short_text_code};
+
+    /// A device cut that the relay kept asking to build again is not worded
+    /// as another sync running.
+    #[test]
+    fn a_device_cut_that_kept_racing_says_what_happened() {
+        let message = sharing_error(SharingError::DeviceCutRaced).to_string();
+        assert!(
+            message.starts_with("the project's changes kept arriving"),
+            "{message}"
+        );
+        assert!(
+            message.contains("still accepts changes signed by that device"),
+            "{message}"
+        );
+        assert!(
+            message.ends_with("run tracker sync now to try again"),
+            "{message}"
+        );
+    }
 
     #[test]
     fn codes_are_shortened_and_words_quoted() {

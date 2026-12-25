@@ -39,8 +39,8 @@ use tracker_proto::{
     from_json,
 };
 use tracker_sync::{
-    Method, Request, Response, SecretStore as _, SyncError, SyncOutcome, Transport, TransportError,
-    join_account, sync_once,
+    Method, Request, Response, SecretStore as _, SharingError, SyncError, SyncOutcome, Transport,
+    TransportError, join_account, sync_once,
 };
 
 struct Ed25519;
@@ -635,6 +635,44 @@ fn the_owner_writes_a_device_cut_for_a_members_removed_device() {
     let late = retitle(&party.bob, &party.bob2, "Too late");
     let envelope = party.seal(&late, as_device(&party.bob2));
     assert_ne!(party.push_with(&party.bob, vec![envelope]), 200);
+}
+
+/// A relay that keeps serving the project stream without its last envelope,
+/// one of the removed device, makes the owner's device build a manifest that
+/// lacks it, and the relay keep asking for it to be built again. The cut is
+/// reported unfinished, the sync goes on, and the next sync writes it.
+#[test]
+fn a_device_cut_built_from_a_stream_served_late_is_reported_unfinished() {
+    let mut party = party();
+    let relay = party.relay.clone();
+    renamed_by_bob2(&mut party);
+    let op = retitle(&party.bob2, &party.bob2, "Not delivered yet");
+    let envelope = party.seal(&op, as_device(&party.bob2));
+    assert_eq!(party.push_with(&party.bob2, vec![envelope]), 200);
+    remove_device(&relay, 2, &mut party.bob, &party.bob2, &[]);
+
+    let lagging = Lagging {
+        inner: &relay,
+        stream: party.stream(),
+        lag: 1,
+    };
+    let outcome = party.alice.sync(&lagging);
+    assert_eq!(outcome.sharing.device_cuts_written, 0);
+    match outcome.sharing.unfinished_device_cuts.as_slice() {
+        [(project, SharingError::DeviceCutRaced)] => {
+            assert_eq!(*project, tracker_core::ProjectId::from_bytes(PROJECT));
+        }
+        unfinished => panic!("{unfinished:?}"),
+    }
+    assert!(party.device_cuts().is_empty());
+
+    let outcome = party.alice.sync(&relay);
+    assert_eq!(
+        outcome.sharing.device_cuts_written, 1,
+        "{:?}",
+        outcome.sharing.unfinished_device_cuts
+    );
+    assert_eq!(party.device_cuts().len(), 1);
 }
 
 /// Alice removes her second device and Bob his before she shares the
@@ -1635,13 +1673,8 @@ impl World {
                     stream: self.stream,
                     lag,
                 };
-                match self.try_sync(slot, &lagging) {
-                    Ok(_) => {}
-                    // An owner's device that builds a device cut from a
-                    // stream served short keeps finding it changed, and
-                    // gives up for this sync.
-                    Err(SyncError::Busy) if lag > 0 && slot < 3 => {}
-                    Err(error) => panic!("slot {slot}, live, failed to sync: {error}"),
+                if let Err(error) = self.try_sync(slot, &lagging) {
+                    panic!("slot {slot}, live, failed to sync: {error}");
                 }
             }
             Standing::Removed { told: false } => {

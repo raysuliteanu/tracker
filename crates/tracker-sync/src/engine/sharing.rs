@@ -127,6 +127,13 @@ pub enum SharingError {
         "a removed device signed {count} changes in the project, more than the {limit} the relay accepts in one device cut"
     )]
     DeviceCutTooLarge { count: u64, limit: u64 },
+    /// The relay kept answering that the roster or the project's stream
+    /// changed while a device cut was built: a stream served late keeps
+    /// lacking an envelope that the relay holds.
+    #[error(
+        "the project's stream kept changing while a removed device's cut was built, and the relay kept asking for its manifest to be built again"
+    )]
+    DeviceCutRaced,
     #[error(transparent)]
     Roster(#[from] crate::RosterFault),
     #[error("the invitation cannot be sealed: {0}")]

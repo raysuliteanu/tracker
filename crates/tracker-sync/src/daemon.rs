@@ -800,6 +800,37 @@ mod tests {
         assert!(error.contains("TRACKER_SERVER_MAX_CUT_DIGESTS"), "{error}");
     }
 
+    /// A device cut that the relay kept asking to build again says so, not
+    /// that another sync is running, and that the next sync tries again.
+    #[test]
+    fn a_device_cut_that_kept_racing_says_what_happened() {
+        let (_home, mut store) = store();
+        let mut outcome = SyncOutcome::default();
+        outcome.sharing.unfinished_device_cuts = vec![(
+            tracker_core::ProjectId::from_bytes([1; 16]),
+            crate::SharingError::DeviceCutRaced,
+        )];
+
+        record(&mut store, &Ok(outcome), 1_000).expect("record");
+
+        let error = store
+            .sync_status()
+            .expect("status")
+            .last_error
+            .expect("a failure");
+        assert!(
+            error.starts_with("making a removed device's changes stop counting in project "),
+            "{error}"
+        );
+        assert!(
+            error.contains(
+                "did not finish: the project's stream kept changing while a removed device's cut was built, and the relay kept asking for its manifest to be built again;"
+            ),
+            "{error}"
+        );
+        assert!(error.ends_with("the next sync tries again"), "{error}");
+    }
+
     /// Another person's device list that stops reading says whether to
     /// upgrade or to tell whoever runs the relay.
     #[test]

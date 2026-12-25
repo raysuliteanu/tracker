@@ -1368,7 +1368,10 @@ at its next sync for your removed devices and for those of the people you
 share it with; until then `tracker doctor` warns. If a removed device signed
 more changes in the project than the relay accepts, the warning line shows it
 as `warning: sync is failing` and names `TRACKER_SERVER_MAX_CUT_DIGESTS`, which
-whoever runs the relay can raise. A relay that does not serve the list of
+whoever runs the relay can raise. If the project's changes kept arriving
+while your device did this, as when the relay is slow to deliver them, the
+warning line says that it did not finish, and the next sync tries again; the
+rest of the sync is not affected. A relay that does not serve the list of
 which changes of a removed device count in a project stops that project:
 `tracker sync now` fails with `sync failed for <project>` and exit code 5, and
 asks you to tell whoever runs the relay.
