@@ -35,6 +35,12 @@ Dave. share-old-client and share-remove-old-client also use alice-old, a
 device with the released 0.2.0 client, which the run builds from the v0.2.0
 tag, so that tag must be fetched; alice-upgraded is that device after an
 upgrade.
+
+The device-* scenarios remove a device or retire one: device-remove,
+device-retire and device-remove-repair use Alice's three devices,
+device-remove-shared has Bob remove bob-2 from a project Alice shares with
+him and Carol, and device-list-old-client has alice-old join an account that
+has a device list.
 """
 
 import argparse
@@ -496,6 +502,41 @@ def told_removed(device, project, owner, unsent=0):
     check("removed" not in again, f"{device.name}: said again: {again.strip()}")
     marked = [item for item in device.json("project", "list") if item["name"] == project]
     check(marked and marked[0].get("removed"), f"{device.name}: project list shows {marked}")
+
+
+# Device lists
+
+
+def own_device(device):
+    """The ID of the device itself, from `sync devices`."""
+    ids = [listed["id"] for listed in device.json("sync", "devices")["devices"] if listed["current"]]
+    check(len(ids) == 1, f"{device.name}: sync devices marks {len(ids)} devices as this one")
+    return ids[0]
+
+
+def device_states(device):
+    """Each device of the account and its state on the list, as `device` sees them."""
+    return {listed["id"]: listed["state"] for listed in device.json("sync", "devices")["devices"]}
+
+
+def remove_device(device, target, phrase):
+    """`sync devices remove` with the phrase on standard input, which must finish."""
+    step(f"{device.name} removes device {target[:8]} with the phrase on standard input")
+    removed = device.json("sync", "devices", "remove", target, "--phrase-stdin", stdin=phrase + "\n")
+    check(removed["outcome"] == "removed" and removed["device"] == target,
+          f"{device.name}: sync devices remove: {removed}")
+    return removed
+
+
+def told_off_the_list(device, words):
+    """The device's sync is refused with exit 5 and says why: `words` is
+    "was removed" or "retired"."""
+    step(f"{device.name} syncs, is refused and says it {words}")
+    said = device.sync_now(expect=5).stderr
+    check(f"{words} from your account" in said, f"{device.name}: sync now said: {said.strip()}")
+    state = device.status()["device_state"]
+    expected = "removed" if words == "was removed" else "retired"
+    check(state == expected, f"{device.name}: sync status says this device is {state}")
 
 
 # Scenarios
@@ -1296,6 +1337,195 @@ def share_remove_repair(stack):
     check("after the repair" not in project_titles(c1, project), "carol-1 got a change after the repair")
     marked = [item for item in c1.json("project", "list") if item["id"] == project]
     check(marked and marked[0].get("removed"), f"carol-1: project list shows {marked}")
+
+
+def three_devices(stack):
+    """Alice's account on alice-1, alice-2 and alice-3, and its phrase."""
+    a1, a2, a3 = (stack.device(name) for name in ("alice-1", "alice-2", "alice-3"))
+    phrase = stack.enroll(a1)
+    for device in (a2, a3):
+        stack.join(device, phrase)
+    return (a1, a2, a3), phrase
+
+
+@scenario("device-remove")
+def device_remove(stack):
+    """One of three devices is removed: it is refused and says so, the others agree, and it joins again as a new one."""
+    (a1, a2, a3), phrase = three_devices(stack)
+    a3.add("sent by alice-3")
+    a3.sync_now()
+    sync_round(a1, a2)
+    target = own_device(a3)
+    step("alice-3 leaves the network and writes a task that is not sent")
+    stack.disconnect(a3)
+    a3.add("written offline on alice-3")
+    remove_device(a1, target, phrase)
+    a1.add("after the removal")
+    sync_round(a1, a2)
+    step("alice-2 lists alice-3 as removed")
+    check(device_states(a2).get(target) == "removed", f"alice-2 lists {device_states(a2)}")
+    stack.connect(a3)
+    told_off_the_list(a3, "was removed")
+    step("alice-3 keeps its tasks, and gets nothing written after the removal")
+    titles = task_titles(a3)
+    check({"sent by alice-3", "written offline on alice-3"} <= titles and "after the removal" not in titles,
+          f"alice-3 has {titles}")
+    step("alice-1 and alice-2 agree: alice-3's task sent before the removal counts, the offline one never arrives")
+    for device in (a1, a2):
+        titles = task_titles(device)
+        check("sent by alice-3" in titles and "written offline on alice-3" not in titles,
+              f"{device.name} has {titles}")
+    assert_same_state(a1, a2)
+    step("alice-3 joins again with the phrase, as a new device")
+    stack.join(a3, phrase)
+    rejoined = own_device(a3)
+    check(rejoined != target, "alice-3 kept the removed device's ID")
+    a3.add("written after joining again")
+    a3.sync_now()
+    sync_round(a1, a2)
+    states = device_states(a1)
+    check(states.get(target) == "removed" and states.get(rejoined) == "live", f"alice-1 lists {states}")
+    step("alice-3 syncs both ways; its change from before joining again stays on it alone")
+    check("after the removal" in task_titles(a3), f"alice-3 has {task_titles(a3)}")
+    for device in (a1, a2):
+        titles = task_titles(device)
+        check("written after joining again" in titles and "written offline on alice-3" not in titles,
+              f"{device.name} has {titles}")
+    assert_same_state(a1, a2)
+
+
+@scenario("device-remove-shared")
+def device_remove_shared(stack):
+    """A member removes a device; the project waits until the owner's device syncs, and a third person agrees."""
+    a1, a2, b1, b2, c1 = (stack.device(name) for name in ("alice-1", "alice-2", "bob-1", "bob-2", "carol-1"))
+    stack.join(a2, stack.enroll(a1))
+    bob = stack.enroll(b1)
+    stack.join(b2, bob)
+    for devices, name in (((a1, a2), "Alice"), ((b1, b2), "Bob")):
+        for device in devices:
+            device.tracker("config", "set", "name", name)
+    person(stack, c1, "Carol")
+    project = share(a1, b1, "Garden", "water the roses")
+    invite(a1, "Garden", c1)
+    accept(c1, a1)
+    b2.add("sent by bob-2", "--project", "Garden")
+    everyone = (a1, a2, b1, b2, c1)
+    sync_round(*everyone)
+    assert_same_project(project, *everyone)
+    target = own_device(b2)
+    step("bob-2 leaves the network and writes a task that is not sent")
+    stack.disconnect(b2)
+    b2.add("written offline on bob-2", "--project", "Garden")
+    remove_device(b1, target, bob)
+    step("bob-1 says Garden waits for its owner's device")
+    b1.sync_now()
+    waiting = b1.status().get("waiting") or ""
+    check("Garden waits for its owner's device" in waiting, f"bob-1: sync status waiting: {waiting!r}")
+    step("alice-1 syncs, and her device cuts Bob's removed device from Garden")
+    a1.sync_now()
+    step("bob-1 no longer waits")
+    b1.sync_now()
+    status = b1.status()
+    check(not status.get("waiting") and status["last_error"] is None, f"bob-1 status: {status}")
+    step("Carol, Alice and Bob hold the same project, with bob-2's task from before the removal")
+    sync_round(a1, a2, b1, c1)
+    assert_same_project(project, a1, a2, b1, c1)
+    check("sent by bob-2" in project_titles(c1, project), f"carol-1 has {project_titles(c1, project)}")
+    stack.connect(b2)
+    told_off_the_list(b2, "was removed")
+    step("bob-2's offline task reaches nobody")
+    sync_round(a1, a2, b1, c1)
+    for device in (a1, a2, b1, c1):
+        titles = project_titles(device, project)
+        check("written offline on bob-2" not in titles, f"{device.name} has {titles}")
+    assert_same_project(project, a1, a2, b1, c1)
+
+
+@scenario("device-retire")
+def device_retire(stack):
+    """A device retires after sending its changes; they still count, also on a device that joins later."""
+    a1, a2, a3 = (stack.device(name) for name in ("alice-1", "alice-2", "alice-3"))
+    phrase = stack.enroll(a1)
+    stack.join(a2, phrase)
+    target = own_device(a2)
+    stack.disconnect(a2)
+    a2.add("written on alice-2 before retiring")
+    stack.connect(a2)
+    step("alice-2 retires: it sends what it had not sent, then stops")
+    retired = a2.json("sync", "devices", "retire", "--yes")
+    check(retired["outcome"] == "retired" and retired["unsent"] == 0, f"alice-2: sync devices retire: {retired}")
+    told_off_the_list(a2, "retired")
+    check("written on alice-2 before retiring" in task_titles(a2), "alice-2 lost its task")
+    step("alice-1 lists alice-2 as retired and has its task")
+    a1.sync_now()
+    check(device_states(a1).get(target) == "retired", f"alice-1 lists {device_states(a1)}")
+    check("written on alice-2 before retiring" in task_titles(a1), f"alice-1 has {task_titles(a1)}")
+    step("alice-3 joins after the retirement and accepts what alice-2 signed")
+    stack.join(a3, phrase)
+    check("written on alice-2 before retiring" in task_titles(a3), f"alice-3 has {task_titles(a3)}")
+    sync_round(a1, a3)
+    assert_same_state(a1, a3)
+
+
+@scenario("device-remove-repair")
+def device_remove_repair(stack):
+    """The relay is restored from before a removal: a device's repair returns it, and the removed device is refused again."""
+    (a1, a2, a3), phrase = three_devices(stack)
+    a1.add("before the snapshot")
+    sync_round(a1, a2, a3)
+    target = own_device(a3)
+    step("snapshot the relay, with all three devices live")
+    stack.snapshot_relay("three-devices")
+    step("alice-3 leaves the network before it learns of its removal")
+    stack.disconnect(a3)
+    remove_device(a1, target, phrase)
+    a1.add("after the removal")
+    sync_round(a1, a2)
+    step("restore the relay from before the removal")
+    stack.restore_relay("three-devices")
+    step("alice-1 repairs: the removal and its device manifest go back")
+    report = a1.json("sync", "repair")
+    returned = report["device_list"]
+    check(returned["entries_restored"] and returned["manifests_restored"] == [target],
+          f"alice-1 repair: {returned}")
+    step("alice-2 repairs, and both agree")
+    a2.json("sync", "repair")
+    sync_round(a1, a2)
+    assert_same_state(a1, a2)
+    check("after the removal" in task_titles(a2), f"alice-2 has {task_titles(a2)}")
+    check(device_states(a2).get(target) == "removed", f"alice-2 lists {device_states(a2)}")
+    stack.connect(a3)
+    told_off_the_list(a3, "was removed")
+    check("after the removal" not in task_titles(a3), "alice-3 got a change written after its removal")
+
+
+@scenario("device-list-old-client")
+def device_list_old_client(stack):
+    """A 0.2.0 device that joins an account with a device list is served nothing; upgraded, it finishes joining."""
+    a1, old, upgraded = (stack.device(name) for name in ("alice-1", "alice-old", "alice-upgraded"))
+    version = old.tracker("--version").stdout.strip()
+    check(version.startswith("tracker 0.2."), f"alice-old runs {version!r}")
+    phrase = stack.enroll(a1)
+    a1.add("before alice-old joins")
+    a1.sync_now()
+    old.tracker("add", "written on alice-old")
+    step("alice-old joins with the released client: the relay serves the unlisted device nothing")
+    joined = old.tracker("sync", "enable", "--relay", RELAY, "--join", "--phrase-stdin", "--secret-store", "file",
+                         stdin=phrase + "\n", expect=None, timeout=120)
+    check(joined.returncode != 0, "alice-old: joining an account with a device list succeeded")
+    check(old.sync_now(expect=None, timeout=120).returncode != 0, "alice-old: sync now succeeded")
+    titles = task_titles(old)
+    check("written on alice-old" in titles and "before alice-old joins" not in titles, f"alice-old has {titles}")
+    step("the same device, upgraded, does not sync until it joins again")
+    check(upgraded.sync_now(expect=None).returncode != 0, "alice-upgraded synced without joining again")
+    stack.join(upgraded, phrase)
+    step("it is on the list and syncs both ways, with the task written before the upgrade")
+    upgraded.sync_now()
+    a1.sync_now()
+    check(device_states(a1).get(own_device(upgraded)) == "live", f"alice-1 lists {device_states(a1)}")
+    check("before alice-old joins" in task_titles(upgraded), f"alice-upgraded has {task_titles(upgraded)}")
+    check("written on alice-old" in task_titles(a1), f"alice-1 has {task_titles(a1)}")
+    assert_same_state(a1, upgraded)
 
 
 def main():

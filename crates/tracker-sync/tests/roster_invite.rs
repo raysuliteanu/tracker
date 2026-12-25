@@ -856,6 +856,31 @@ fn an_entry_of_an_unknown_type_needs_an_upgrade() {
     );
 }
 
+/// A raise, roster record `06` of the second stage of device removal, stops
+/// this version as any type it lacks does ("Older clients": a Stage 1
+/// client stops at `06`).
+#[test]
+fn a_raise_of_the_epoch_needs_an_upgrade() {
+    let (outcome, entries) = serve_owner_signed_third_entry(|member| match member.record() {
+        Ok(tracker_proto::RosterRecord::Member {
+            account_id, epoch, ..
+        }) => [
+            &[6][..],
+            &(epoch + 1).to_be_bytes(),
+            account_id.as_bytes(),
+            &1_u32.to_be_bytes(),
+        ]
+        .concat(),
+        other => panic!("entry 2 adds the member: {other:?}"),
+    });
+
+    assert_eq!(
+        outcome.sharing.faults,
+        vec![(project(), RosterFault::UpgradeNeeded { index: 3 })]
+    );
+    assert_eq!(entries, 2, "the raise is not stored");
+}
+
 /// A valid removal entry is verified and stored like any other.
 #[test]
 fn a_removal_entry_is_verified_and_stored() {

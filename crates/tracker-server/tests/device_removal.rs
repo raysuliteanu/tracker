@@ -6,11 +6,15 @@
 //! and refused after it; every other route refused to a removed device; a
 //! push of a removed device's envelope into each kind of stream, listed and
 //! not listed, before and after the roster's device cut; and a device cut
-//! with each condition broken.
+//! with each condition broken. The removal, the pushes, the device cuts and
+//! the refused routes run again on Postgres when `TRACKER_TEST_POSTGRES_URL`
+//! is set, as by `just test-postgres`.
 
 #![allow(clippy::expect_used)]
 
 mod support;
+
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use axum::{Router, http::StatusCode};
 use ed25519_dalek::{Signer, SigningKey};
@@ -23,7 +27,7 @@ use tracker_proto::{
     DeviceListSignature, DeviceManifest, Envelope, EnvelopeDigest, RosterEntry, RosterRecord,
     Sequence, StreamId, SyncAccountId,
 };
-use tracker_server::{Config, SharingLimits};
+use tracker_server::{Config, PostgresStorage, SharingLimits, router};
 
 /// The account's project that it shares with no one.
 const PRIVATE: StreamId = StreamId::from_bytes([190; 32]);
@@ -354,7 +358,10 @@ async fn roster_append(
 }
 
 async fn world_with(config: Config) -> World {
-    let (app, _) = app_with(config).await;
+    world_in(app_with(config).await.0).await
+}
+
+async fn world_in(app: Router) -> World {
     let live = Client::new(1, 11);
     let removed = Client::new(1, 12);
     let retired = Client::new(1, 13);
@@ -436,7 +443,10 @@ async fn world() -> World {
 
 #[tokio::test]
 async fn a_removal_needs_a_device_manifest_that_lists_every_envelope_of_the_device() {
-    let mut world = world().await;
+    a_removal_needs_its_manifest(world().await).await;
+}
+
+async fn a_removal_needs_its_manifest(mut world: World) {
     let full = world.manifest(&[]);
     let sent = &world.sent;
     assert_eq!(
@@ -782,7 +792,10 @@ async fn manifest_puts_are_limited_in_rate() {
 
 #[tokio::test]
 async fn pushes_of_a_removed_devices_envelopes_into_each_kind_of_stream() {
-    let mut world = world().await;
+    pushes_of_a_removed_devices_envelopes(world().await).await;
+}
+
+async fn pushes_of_a_removed_devices_envelopes(mut world: World) {
     let unsent = world.removed.envelope(SHARED, 50, 1);
     let manifest = world.manifest(&[&unsent]);
     world.remove(&manifest).await;
@@ -927,7 +940,10 @@ async fn pushes_of_a_removed_devices_envelopes_into_each_kind_of_stream() {
 
 #[tokio::test]
 async fn a_device_cut_in_the_owners_project_and_in_another_accounts() {
-    let mut world = world().await;
+    device_cuts(world().await).await;
+}
+
+async fn device_cuts(mut world: World) {
     let unsent = world.removed.envelope(SHARED, 50, 1);
     let manifest = world.manifest(&[&unsent]);
     world.remove(&manifest).await;
@@ -1250,7 +1266,10 @@ fn other_routes(world: &World) -> Vec<(&'static str, String, Option<Value>)> {
 
 #[tokio::test]
 async fn every_other_route_refuses_a_removed_device() {
-    let mut world = world().await;
+    every_other_route_refuses(world().await).await;
+}
+
+async fn every_other_route_refuses(mut world: World) {
     let manifest = world.manifest(&[]);
     world.remove(&manifest).await;
     for (method, uri, body) in other_routes(&world) {
@@ -1263,4 +1282,63 @@ async fn every_other_route_refuses_a_removed_device() {
             "{method} {uri}: {response:?}"
         );
     }
+}
+
+static NEXT_DATABASE: AtomicU32 = AtomicU32::new(0);
+
+/// A relay on an empty Postgres database, or `None` when no Postgres is
+/// configured outside CI; `just test-postgres` provides one.
+async fn postgres_world() -> Option<World> {
+    let admin: tokio_postgres::Config = match std::env::var("TRACKER_TEST_POSTGRES_URL") {
+        Ok(url) => url
+            .parse()
+            .expect("TRACKER_TEST_POSTGRES_URL should be valid"),
+        Err(_) if std::env::var_os("CI").is_some() => {
+            panic!("TRACKER_TEST_POSTGRES_URL must be set in CI")
+        }
+        Err(_) => return None,
+    };
+    let name = format!(
+        "tracker_device_removal_{}_{}",
+        std::process::id(),
+        NEXT_DATABASE.fetch_add(1, Ordering::Relaxed)
+    );
+    let (client, connection) = admin
+        .connect(tokio_postgres::NoTls)
+        .await
+        .expect("test Postgres should accept connections");
+    tokio::spawn(connection);
+    for statement in [
+        format!("DROP DATABASE IF EXISTS {name}"),
+        format!("CREATE DATABASE {name}"),
+    ] {
+        client.batch_execute(&statement).await.expect("database");
+    }
+    let mut config = admin;
+    config.dbname(&name);
+    let storage = PostgresStorage::connect(config).await.expect("connect");
+    Some(world_in(router(storage, self::config())).await)
+}
+
+/// The removal end to end on a relay that stores in Postgres: the manifest
+/// and the removal, the removed device refused on every route, its pushes
+/// judged by the manifest and the device cuts.
+#[tokio::test]
+async fn a_removal_end_to_end_on_postgres() {
+    let Some(world) = postgres_world().await else {
+        return;
+    };
+    a_removal_needs_its_manifest(world).await;
+    let Some(world) = postgres_world().await else {
+        return;
+    };
+    pushes_of_a_removed_devices_envelopes(world).await;
+    let Some(world) = postgres_world().await else {
+        return;
+    };
+    device_cuts(world).await;
+    let Some(world) = postgres_world().await else {
+        return;
+    };
+    every_other_route_refuses(world).await;
 }
