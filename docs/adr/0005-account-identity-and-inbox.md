@@ -3,6 +3,7 @@
 - Status: accepted
 - Date: 2026-12-15
 - Deciders: Tracker owner
+- Amended by: [0022](0022-restamp-the-actor-when-a-store-joins-an-account.md), for the actor of the ops a joining device already holds
 
 ## Context
 

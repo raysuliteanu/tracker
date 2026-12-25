@@ -1,6 +1,6 @@
 # 0022. Restamp a store's own ops with the account's person when it joins an account
 
-- Status: proposed
+- Status: accepted (owner, 2026-12-25)
 - Date: 2026-12-25
 - Deciders: Tracker owner and implementation agent
 - Supersedes: the sentence "Existing ops are never rewritten" of [0005](0005-account-identity-and-inbox.md), as far as it covers the actor of an op. The rest of 0005 stands.
