@@ -120,7 +120,7 @@ fn project_summaries_follow_changes() {
 fn state_imports_only_into_an_empty_store() {
     let (_dir, mut source) = context();
     add(&mut source, "Carried over", &[]);
-    let document = ExportDocument::state(&source.view().expect("view"));
+    let document = ExportDocument::state(&source.store).expect("export");
 
     let dir = tempfile::tempdir().expect("temporary directory");
     let mut target =

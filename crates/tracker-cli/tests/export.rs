@@ -125,6 +125,7 @@ fn the_export_schema_describes_every_item() {
         &["edit", "INBOX-2", "--position", "m"][..],
         &["done", "INBOX-1"][..],
         &["cancel", "INBOX-3"][..],
+        &["project", "key", "INBOX", "IB"][..],
     ] {
         let output = run(temp.path(), args);
         assert!(

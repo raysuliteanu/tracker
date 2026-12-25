@@ -76,6 +76,15 @@ impl Context {
         &mut self,
         change: impl FnOnce(&mut Writer<'_>) -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
+        self.write_as(AccountId::from(Uuid::new_v4()), change)
+    }
+
+    /// Like `write_without_naming`; a store with no person yet gets `person`.
+    pub(crate) fn write_as<T>(
+        &mut self,
+        person: AccountId,
+        change: impl FnOnce(&mut Writer<'_>) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
         let after_write = AFTER_WRITE.get().copied();
         let database = self.store.path().to_owned();
         // Read before the write locks the store; only the daemon needs it.
@@ -90,10 +99,7 @@ impl Context {
                 });
         let transaction = self.store.begin_write().context("lock Tracker store")?;
         let (account, device) = transaction
-            .ensure_identity(
-                AccountId::from(Uuid::new_v4()),
-                DeviceId::from(Uuid::new_v4()),
-            )
+            .ensure_identity(person, DeviceId::from(Uuid::new_v4()))
             .context("load local identity")?;
         let clock = transaction.last_hlc()?.map_or_else(
             || HlcClock::new(device),

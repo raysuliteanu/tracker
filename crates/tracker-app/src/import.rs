@@ -1,14 +1,15 @@
 //! Importing an export document into an empty store (`tracker import`), and
 //! writing an export to a file for front ends that cannot use stdout.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Context as _;
+use tracker_core::{AccountId, OpKind, ProjectId};
 
 use crate::{
     context::{Context, Writer},
     error::AppError,
-    export::{ExportDocument, LogOp, StateDependency},
+    export::{ExportDocument, Exporter, LogOp, StateExport, state_dependencies},
 };
 
 #[derive(Debug, Clone)]
@@ -34,38 +35,53 @@ pub fn read_export(path: &std::path::Path) -> anyhow::Result<ExportDocument> {
 pub fn import(context: &mut Context, document: ExportDocument) -> anyhow::Result<Imported> {
     let mut warnings = Vec::new();
     let operations = match document {
-        ExportDocument::Log { ops, .. } => import_log(&mut context.store, ops, &mut warnings)?,
-        ExportDocument::State {
-            projects,
-            tasks,
-            dependencies,
-            ..
-        } => context.write_without_naming(|writer| {
-            import_state_to(writer, projects, tasks, dependencies)
-        })?,
+        ExportDocument::Log { ops, .. } => {
+            let operations = import_log(&mut context.store, ops, &mut warnings)?;
+            if operations > 0 {
+                continue_as_owner(&mut context.store)?;
+            }
+            operations
+        }
+        ExportDocument::State(state) => {
+            let exporter = state.exported_by.clone().or_else(|| {
+                sole_owner(state.projects.iter().map(|project| project.owner)).map(|person| {
+                    Exporter {
+                        person,
+                        former_ids: BTreeSet::new(),
+                    }
+                })
+            });
+            // A store with no person yet continues as the exporting person
+            // (TRK-187), so the import's ops name them, not a new ID.
+            let person = exporter
+                .as_ref()
+                .map_or_else(|| AccountId::from(uuid::Uuid::new_v4()), |e| e.person);
+            context.write_as(person, |writer| {
+                import_state_to(writer, state, exporter.as_ref(), &mut warnings)
+            })?
+        }
     };
-    if operations > 0 {
-        continue_as_owner(&mut context.store)?;
-    }
     Ok(Imported {
         operations,
         warnings,
     })
 }
 
-/// Makes the person who owns every imported project this store's local
-/// account, so later changes, and the person ID of an account enabled from
-/// this store, are theirs (TRK-187). Projects with several owners leave the
-/// local account alone: adopting an account settles them (ADR 0005).
+/// The one person who owns every project, if there is one.
+fn sole_owner(mut owners: impl Iterator<Item = AccountId>) -> Option<AccountId> {
+    let owner = owners.next()?;
+    owners.all(|other| other == owner).then_some(owner)
+}
+
+/// Makes the person who owns every project of an imported log this store's
+/// local account, so later changes, and the person ID of an account enabled
+/// from this store, are theirs (TRK-187). Projects with several owners leave
+/// the local account alone: adopting an account settles them (ADR 0005).
 fn continue_as_owner(store: &mut tracker_store::Store) -> anyhow::Result<()> {
     let view = store.load_summary().context("load imported view")?;
-    let mut owners = view.projects.values().map(|project| project.owner);
-    let Some(owner) = owners.next() else {
+    let Some(owner) = sole_owner(view.projects.values().map(|project| project.owner)) else {
         return Ok(());
     };
-    if owners.any(|other| other != owner) {
-        return Ok(());
-    }
     let write = store.begin_write().context("lock Tracker store")?;
     let (account, _) = write
         .ensure_identity(owner, tracker_core::DeviceId::from(uuid::Uuid::new_v4()))
@@ -88,7 +104,7 @@ pub fn export_to_file(context: &Context, log: bool, path: &std::path::Path) -> a
     let document = if log {
         ExportDocument::log(&context.store.all_stored_ops()?)
     } else {
-        ExportDocument::state(&context.store.load_summary()?)
+        ExportDocument::state(&context.store)?
     };
     let mut file = match std::fs::OpenOptions::new()
         .write(true)
@@ -181,23 +197,35 @@ fn normalize_state(
     Ok(())
 }
 
+/// Writes new ops that give the state's projects and tasks their IDs, names,
+/// times and order as exported: an empty store has no names to collide
+/// with. The ops are the importing person's; who made each change before is
+/// not kept.
 fn import_state_to(
     writer: &mut Writer<'_>,
-    mut projects: Vec<tracker_core::Project>,
-    mut tasks: Vec<tracker_core::Task>,
-    dependencies: Vec<StateDependency>,
+    mut state: StateExport,
+    exporter: Option<&Exporter>,
+    warnings: &mut Vec<String>,
 ) -> anyhow::Result<usize> {
-    normalize_state(&mut projects, &mut tasks)?;
+    normalize_state(&mut state.projects, &mut state.tasks)?;
+    let people = as_importer(&mut state, exporter, writer.owner());
     let current = writer.view();
-    let expected_projects = projects
+    let expected_projects: BTreeMap<_, _> = state
+        .projects
         .iter()
         .map(|project| (project.id, project.clone()))
         .collect();
-    let expected_tasks = tasks.iter().map(|task| (task.id, task.clone())).collect();
-    let expected_dependencies: BTreeSet<_> = dependencies.iter().cloned().collect();
+    let expected_tasks: BTreeMap<_, _> = state
+        .tasks
+        .iter()
+        .map(|task| (task.id, task.clone()))
+        .collect();
+    let expected_dependencies: BTreeSet<_> = state.dependencies.iter().cloned().collect();
     if current.projects == expected_projects
         && current.tasks == expected_tasks
-        && dependency_states(current) == expected_dependencies
+        && state_dependencies(current) == expected_dependencies
+        && current.former_keys == state.former_keys
+        && current.former_numbers == state.former_numbers
     {
         return Ok(0);
     }
@@ -206,137 +234,209 @@ fn import_state_to(
             AppError::conflict("cannot import state into a different nonempty store").into(),
         );
     }
+    warnings.extend(people);
 
-    let occurrence_links: Vec<_> = tasks
-        .iter()
-        .filter_map(|task| {
-            task.occurrence_created
-                .map(|occurrence| (task.project, task.id, occurrence))
-        })
-        .collect();
-    let task_projects: std::collections::BTreeMap<_, _> =
-        tasks.iter().map(|task| (task.id, task.project)).collect();
     let mut count = 0;
-    for project in projects {
-        let meta = writer.next_meta()?;
-        let create = tracker_core::Op {
-            id: meta.id,
-            device: meta.device,
-            actor: meta.actor,
-            hlc: meta.hlc,
-            project: project.id,
-            kind: tracker_core::OpKind::ProjectCreate,
-            kind_ver: if project.key.is_some() { 2 } else { 1 },
-            body: tracker_core::encode_body(&tracker_core::ProjectCreate {
-                key: project.key,
-                name: project.name,
+    for project in &state.projects {
+        // Each key that the next one replaces becomes a former key, as when
+        // the key was changed, so names with it still work.
+        let mut keys = state
+            .former_keys
+            .get(&project.id)
+            .into_iter()
+            .flatten()
+            .chain(&project.key)
+            .cloned();
+        let key = keys.next();
+        count += append(
+            writer,
+            project.id,
+            OpKind::ProjectCreate,
+            if key.is_some() { 2 } else { 1 },
+            &tracker_core::ProjectCreate {
+                key,
+                name: project.name.clone(),
                 owner: project.owner,
-            })?,
-        };
-        writer.append(&create)?;
-        count += 1;
-        if project.ranking != tracker_core::RankingMode::Computed || project.archived {
-            let meta = writer.next_meta()?;
-            let set = tracker_core::Op {
-                id: meta.id,
-                device: meta.device,
-                actor: meta.actor,
-                hlc: meta.hlc,
-                project: project.id,
-                kind: tracker_core::OpKind::ProjectSet,
-                kind_ver: 1,
-                body: tracker_core::encode_body(&tracker_core::ProjectSet {
-                    name: None,
-                    owner: None,
-                    ranking: Some(project.ranking),
-                    archived: Some(project.archived),
-                    key: None,
-                })?,
+            },
+        )?;
+        for key in keys {
+            let set = tracker_core::ProjectSet {
+                key: Some(key),
+                ..tracker_core::ProjectSet::default()
             };
-            writer.append(&set)?;
-            count += 1;
+            count += append(writer, project.id, OpKind::ProjectSet, 2, &set)?;
+        }
+        if project.ranking != tracker_core::RankingMode::Computed || project.archived {
+            let set = tracker_core::ProjectSet {
+                ranking: Some(project.ranking),
+                archived: Some(project.archived),
+                ..tracker_core::ProjectSet::default()
+            };
+            count += append(writer, project.id, OpKind::ProjectSet, 1, &set)?;
         }
     }
-    for task in tasks {
-        let meta = writer.next_meta()?;
-        let op = tracker_core::Op {
-            id: meta.id,
-            device: meta.device,
-            actor: meta.actor,
-            hlc: meta.hlc,
-            project: task.project,
-            kind: tracker_core::OpKind::TaskCreate,
-            kind_ver: if task.number.is_some() { 2 } else { 1 },
-            body: tracker_core::encode_body(&tracker_core::TaskCreate {
-                number: task.number,
+    for task in &state.tasks {
+        // As with keys: former numbers still find the task, and the next
+        // task in the project gets a number above them.
+        let mut numbers = state
+            .former_numbers
+            .get(&task.id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(task.number);
+        let number = numbers.next();
+        count += append(
+            writer,
+            task.project,
+            OpKind::TaskCreate,
+            if number.is_some() { 2 } else { 1 },
+            &tracker_core::TaskCreate {
+                number,
                 task: task.id,
-                title: task.title,
-                notes: task.notes,
+                title: task.title.clone(),
+                notes: task.notes.clone(),
                 status: task.status,
                 due: task.due,
                 priority: task.priority,
-                labels: task.labels,
+                labels: task.labels.clone(),
                 assignee: task.assignee,
                 created: task.created,
                 started: task.started,
                 completed: task.completed,
-                explicit_position: task.explicit_position,
-                recurrence: task.recurrence,
-            })?,
-        };
-        writer.append(&op)?;
-        count += 1;
+                explicit_position: task.explicit_position.clone(),
+                recurrence: task.recurrence.clone(),
+            },
+        )?;
+        for number in numbers {
+            let mut set = tracker_core::TaskSet::new(task.id);
+            set.number = Some(number);
+            count += append(writer, task.project, OpKind::TaskSet, 2, &set)?;
+        }
     }
-    for (project, parent, occurrence) in occurrence_links {
-        let meta = writer.next_meta()?;
-        let mut set = tracker_core::TaskSet::new(parent);
-        set.occurrence_created = Some(occurrence);
-        let op = tracker_core::Op {
-            id: meta.id,
-            device: meta.device,
-            actor: meta.actor,
-            hlc: meta.hlc,
-            project,
-            kind: tracker_core::OpKind::TaskSet,
-            kind_ver: 1,
-            body: tracker_core::encode_body(&set)?,
-        };
-        writer.append(&op)?;
-        count += 1;
+    for task in &state.tasks {
+        if let Some(occurrence) = task.occurrence_created {
+            let mut set = tracker_core::TaskSet::new(task.id);
+            set.occurrence_created = Some(occurrence);
+            count += append(writer, task.project, OpKind::TaskSet, 1, &set)?;
+        }
     }
-    for dependency in dependencies
+    let task_projects: BTreeMap<_, _> = state
+        .tasks
+        .iter()
+        .map(|task| (task.id, task.project))
+        .collect();
+    // Dropped ones last, so that each closes a cycle and is dropped again.
+    for dependency in state
+        .dependencies
         .iter()
         .filter(|dependency| !dependency.dropped)
-        .chain(dependencies.iter().filter(|dependency| dependency.dropped))
+        .chain(
+            state
+                .dependencies
+                .iter()
+                .filter(|dependency| dependency.dropped),
+        )
     {
-        let meta = writer.next_meta()?;
-        let op = tracker_core::Op {
-            id: meta.id,
-            device: meta.device,
-            actor: meta.actor,
-            hlc: meta.hlc,
-            project: task_projects[&dependency.task],
-            kind: tracker_core::OpKind::DepAdd,
-            kind_ver: 1,
-            body: tracker_core::encode_body(&tracker_core::Dependency {
+        count += append(
+            writer,
+            task_projects[&dependency.task],
+            OpKind::DepAdd,
+            1,
+            &tracker_core::Dependency {
                 task: dependency.task,
                 blocker: dependency.blocker,
-            })?,
-        };
-        writer.append(&op)?;
-        count += 1;
+            },
+        )?;
     }
+    warnings.extend(inbox_warning(writer, &state)?);
     Ok(count)
 }
 
-fn dependency_states(view: &tracker_core::View) -> BTreeSet<StateDependency> {
-    view.dependencies
-        .iter()
-        .filter(|(_, register)| register.is_present() || register.is_dropped())
-        .map(|((task, blocker), register)| StateDependency {
-            task: *task,
-            blocker: *blocker,
-            dropped: register.is_dropped(),
-        })
-        .collect()
+/// Appends one new op and counts it.
+fn append(
+    writer: &mut Writer<'_>,
+    project: ProjectId,
+    kind: OpKind,
+    kind_ver: u16,
+    body: &impl serde::Serialize,
+) -> anyhow::Result<usize> {
+    let meta = writer.next_meta()?;
+    writer.append(&tracker_core::Op {
+        id: meta.id,
+        device: meta.device,
+        actor: meta.actor,
+        hlc: meta.hlc,
+        project,
+        kind,
+        kind_ver,
+        body: tracker_core::encode_body(body)?,
+    })?;
+    Ok(1)
+}
+
+/// Makes owners and assignees that were the exporting person this store's
+/// person, so "assigned to me" survives a new person ID. A state export has
+/// no rosters, so anyone else is a person this store cannot know: they are
+/// kept, with a warning.
+fn as_importer(state: &mut StateExport, exporter: Option<&Exporter>, me: AccountId) -> Vec<String> {
+    let theirs: BTreeSet<AccountId> = exporter.into_iter().flat_map(Exporter::ids).collect();
+    let mine = |person: &mut AccountId| {
+        if theirs.contains(person) {
+            *person = me;
+        }
+        *person == me
+    };
+    let mut warnings = Vec::new();
+    for project in &mut state.projects {
+        if !mine(&mut project.owner) {
+            warnings.push(format!(
+                "the project \"{}\" is owned by a person this store does not know, and keeps that owner",
+                project.name
+            ));
+        }
+    }
+    let mut strangers = 0;
+    for assignee in state
+        .tasks
+        .iter_mut()
+        .filter_map(|task| task.assignee.as_mut())
+    {
+        if !mine(assignee) {
+            strangers += 1;
+        }
+    }
+    match strangers {
+        0 => {}
+        1 => warnings.push(
+            "1 task is assigned to a person this store does not know; it keeps that assignee, and next shows it only with --everyone".to_owned(),
+        ),
+        _ => warnings.push(format!(
+            "{strangers} tasks are assigned to people this store does not know; they keep those assignees, and next shows them only with --everyone"
+        )),
+    }
+    warnings
+}
+
+/// A store without sync finds its Inbox by name; say so if that is not the
+/// project the exporting store used, as when its account's Inbox was renamed.
+fn inbox_warning(writer: &Writer<'_>, state: &StateExport) -> anyhow::Result<Option<String>> {
+    let Some(inbox) = state.inbox else {
+        return Ok(None);
+    };
+    let found = writer
+        .account_inbox()?
+        .or_else(|| tracker_core::default_project(writer.view()));
+    if found == Some(inbox) {
+        return Ok(None);
+    }
+    let name = writer
+        .view()
+        .projects
+        .get(&inbox)
+        .map_or_else(|| inbox.to_string(), |project| project.name.clone());
+    Ok(Some(format!(
+        "\"{name}\" was the exporting store's Inbox; this store's Inbox is the project named {} that is not archived, made when first needed",
+        tracker_core::INBOX_NAME
+    )))
 }

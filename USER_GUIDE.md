@@ -1386,11 +1386,32 @@ tracker import tracker-log.json                   # into an empty store only
 ```
 
 A **state** export holds every project, task and dependency as they are now,
-including recurrence links and dropped dependencies. A **log** export holds
-every change ever made, so importing it rebuilds the store exactly, history
-included. Both formats are documented by JSON schemas
+including recurrence links, dropped dependencies, the keys and numbers that
+projects and tasks had before, which project is the Inbox, and your person ID.
+A **log** export holds every change ever made, so importing it rebuilds the
+store exactly, history included. Both formats are documented by JSON schemas
 ([JSON schemas](docs/json-schema.md)). `import` refuses a store that already has
 data, though repeating the same import changes nothing; point `TRACKER_HOME` at a new directory to import into a separate store.
+
+Importing a state export records new changes, made by the importing store's
+person, that give every project and task what it had: its ID, its name (`TRK-12`
+names the same task, and names with an earlier key or number still work), its
+status, order and links, and its original created, started and completed
+times. The next task added to a project gets the next number that no task has
+had. Projects you owned and tasks assigned to you stay yours, even when the
+importing store's person ID is not the one you exported with; a store with no
+person yet continues as the person who exported. A task assigned to someone
+else keeps that person, with a warning, since a state export does not hold the
+people of shared projects. It also leaves out the history of changes, so
+`tracker activity` starts at the import and shows you as the one who made
+everything, and sharing, local project aliases, sync and devices.
+
+To check a state import before you rely on it, import into a new directory and
+compare: a state export of the new store is the same as the first, except for
+`exported_by`, and for owners and assignees, which name the new store's person
+where they named yours. In a checkout of the repository,
+`just compare-stores <directory> <new directory>` compares the stores in two
+`TRACKER_HOME` directories this way, and changes neither.
 
 `import` and `admin rebuild` warn about changes that were kept but skipped,
 because their kind, version or contents are not usable by this version.

@@ -23,6 +23,29 @@
       ],
       "type": "object"
     },
+    "exporter": {
+      "additionalProperties": false,
+      "properties": {
+        "former_ids": {
+          "description": "Person IDs the store wrote as before it adopted an account's",
+          "items": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "person": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "person",
+        "former_ids"
+      ],
+      "type": "object"
+    },
     "op": {
       "additionalProperties": false,
       "properties": {
@@ -385,6 +408,10 @@
         "occurrence_created"
       ],
       "type": "object"
+    },
+    "uuid": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -404,6 +431,57 @@
               "$ref": "#/$defs/dependency"
             },
             "type": "array"
+          },
+          "exported_by": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/exporter"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exporting store's person; null before its first change. An import makes owners and assignees that were this person the importing store's person"
+          },
+          "former_keys": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "description": "By project ID, keys the project had before; task names with them still work",
+            "propertyNames": {
+              "$ref": "#/$defs/uuid"
+            },
+            "type": "object"
+          },
+          "former_numbers": {
+            "additionalProperties": {
+              "items": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "description": "By task ID, numbers the task had before; names with them still work, and no other task gets them",
+            "propertyNames": {
+              "$ref": "#/$defs/uuid"
+            },
+            "type": "object"
+          },
+          "inbox": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project the exporting store used as its Inbox, or null if it had none"
           },
           "projects": {
             "items": {

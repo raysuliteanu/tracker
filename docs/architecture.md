@@ -448,7 +448,7 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 - `tracker export` emits a versioned JSON document. The user chooses the content when exporting:
   - `--format state` (default): current projects, tasks, labels, dependencies, recurrence, and the activity summary. Readable, small, and portable.
   - `--format log`: the full operation log, lossless, including superseded values and actor and clock data.
-- `tracker import` of a state export into an empty store creates ops attributed to the importing device, preserving IDs, so a second import of the same file is idempotent. Importing a log export replays the original ops. The round-trip test (AC-19) compares the view tables for both formats.
+- `tracker import` of a state export into an empty store creates ops attributed to the importing device and its person, preserving IDs, task names (former keys and numbers included) and the created, started and completed times, which the op bodies carry, so a second import of the same file is idempotent. Owners and assignees that were the exporting person (`exported_by`) become the importing person; a store with no person yet takes the exporting one. Importing a log export replays the original ops. The round-trip test (AC-19) compares the view tables for both formats.
 - Export format has its own version, separate from SQL, JSON output, and sync protocol.
 
 ## 12. TUI and web readiness

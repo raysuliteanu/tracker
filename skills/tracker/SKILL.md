@@ -15,7 +15,7 @@ Tracker is an offline-first, non-interactive personal task CLI. Use it to record
 - Notes open `$EDITOR` only when `--edit-notes` is explicitly requested. `config edit` opens it only on request. `add` and `edit` accept `--notes` values that start with a hyphen, such as `--notes "- first item"`.
 - Put `--json` before a data command when automation needs structured output, for example `tracker --json next`.
 - Text output, warnings and errors show control characters (except tabs) and text-direction characters as escapes such as `\u{1b}`; `--json` values are exact. Read titles, notes and names from `--json`.
-- Data is written to stdout. Warnings go to stderr; JSON stdout remains valid when warnings exist. Completing a blocked task succeeds and warns with the names of its open blockers. `import` and `admin rebuild` warn when they keep but skip operations they cannot use.
+- Data is written to stdout. Warnings go to stderr; JSON stdout remains valid when warnings exist. Completing a blocked task succeeds and warns with the names of its open blockers. `import` and `admin rebuild` warn when they keep but skip operations they cannot use. A state import also warns of owners and assignees who are not the exporting person, which it keeps, and when the exported Inbox is not the importing store's Inbox.
 - Tasks are shown by name, such as `TRK-12`: a project key and a number. Use names when talking to people and in commit messages. Commands accept a name in any letter case, or an unambiguous prefix (at least 4 characters) of the hexadecimal task ID.
 - A name never silently changes meaning. If it is ambiguous, the command exits with 4, changes nothing, and lists longer names such as `TRK-12.5c`; use one of those.
 - JSON contains the `name` and the full UUID as `id`. Names can be null in data from older versions.
@@ -64,7 +64,7 @@ tracker project archive <name-or-id>
 tracker project ranking <name-or-id> computed|explicit
 tracker admin rebuild
 tracker export [--format state|log]
-tracker import <path>
+tracker import <path>      # into an empty store; a state import keeps IDs, names, times, and the user's tasks as theirs
 tracker config show|get|set|edit|path
 tracker doctor [--offline] [--redact]   # check the installation; changes nothing
 tracker sync enable --relay <https-origin> [--invite <code>] [--secret-store os|file]

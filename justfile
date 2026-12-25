@@ -155,6 +155,26 @@ sync-compare host:
     ssh "{{host}}" 'PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH" tracker export --format state' > "$dir/there.json"
     python3 scripts/compare-state.py "$dir/here.json" "$dir/there.json" --labels "$(hostname -s)" "{{host}}"
 
+# Compare the state of two stores, given as TRACKER_HOME directories, such as
+# a store and a new store that its state export was imported into (TRK-348).
+# Owners and assignees that are each store's own person count as the same.
+# Only exports: a store of this tracker's schema is not changed, and a
+# directory without a store is refused, not given a new one.
+compare-stores old new tracker="tracker":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for home in "{{old}}" "{{new}}"; do
+        if [[ ! -f "$home/tracker.sqlite3" ]]; then
+            echo "no Tracker store in $home" >&2
+            exit 2
+        fi
+    done
+    dir="$(mktemp -d)"
+    trap 'rm -f "$dir/old.json" "$dir/new.json"; rmdir "$dir"' EXIT
+    TRACKER_HOME="{{old}}" "{{tracker}}" export --format state > "$dir/old.json"
+    TRACKER_HOME="{{new}}" "{{tracker}}" export --format state > "$dir/new.json"
+    python3 scripts/compare-state.py "$dir/old.json" "$dir/new.json" --labels "{{old}}" "{{new}}"
+
 # Run the M0 latency check on the host using a synthetic dataset.
 test-scale:
     cargo test --release --locked -p tracker-cli --test scale -- --ignored --nocapture

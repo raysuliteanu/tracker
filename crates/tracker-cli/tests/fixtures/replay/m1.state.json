@@ -1,6 +1,11 @@
 {
   "format": "state",
   "schema_version": 1,
+  "exported_by": {
+    "person": "e344133d-b4e6-4605-bb6b-2e1e2b342eb4",
+    "former_ids": []
+  },
+  "inbox": "f728ddaf-19d3-4b85-a27b-d15d9b047a83",
   "projects": [
     {
       "id": "44098f30-ef4a-4156-888b-1a60bf93fd73",
@@ -107,5 +112,7 @@
       "blocker": "106d240f-3a5d-47a5-b295-58c73402c706",
       "dropped": false
     }
-  ]
+  ],
+  "former_keys": {},
+  "former_numbers": {}
 }

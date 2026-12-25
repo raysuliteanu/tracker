@@ -417,6 +417,14 @@ fn import_continues_as_the_person_who_owns_the_projects() {
             .expect("identity should load")
             .expect("target should have an identity");
         assert_eq!(account, owner, "{format} import");
+        assert!(
+            store
+                .all_ops()
+                .expect("ops should load")
+                .iter()
+                .all(|op| op.actor.into_uuid() == owner.into_uuid()),
+            "{format} import: every op is the owner's, none a person nobody knows"
+        );
         let view = store.load_view().expect("view should load");
         assert!(
             view.projects.values().all(|project| project.owner == owner),
@@ -427,6 +435,347 @@ fn import_continues_as_the_person_who_owns_the_projects() {
                 .collect::<Vec<_>>()
         );
     }
+}
+
+fn store(home: &std::path::Path) -> Store {
+    Store::open(home.join("tracker.sqlite3")).expect("store should open")
+}
+
+fn data(home: &std::path::Path, args: &[&str]) -> serde_json::Value {
+    let mut all = vec!["--json"];
+    all.extend_from_slice(args);
+    let document: serde_json::Value =
+        serde_json::from_slice(&success(home, &all)).expect("JSON output");
+    document["result"]["data"].clone()
+}
+
+fn person(home: &std::path::Path) -> tracker_core::AccountId {
+    store(home)
+        .local_identity()
+        .expect("identity should load")
+        .expect("store should have a person")
+        .0
+}
+
+fn task_id(home: &std::path::Path, title: &str) -> tracker_core::TaskId {
+    let view = store(home).load_view().expect("view should load");
+    let mut found = view.tasks.values().filter(|task| task.title == title);
+    let task = found.next().expect("fixture task");
+    assert!(found.next().is_none(), "one task is titled {title}");
+    task.id
+}
+
+/// Appends an op that no command writes, as a change from another device
+/// would arrive.
+fn append(
+    home: &std::path::Path,
+    project: tracker_core::ProjectId,
+    kind: tracker_core::OpKind,
+    kind_ver: u16,
+    body: Vec<u8>,
+) {
+    let mut store = store(home);
+    let wall_ms = store
+        .all_ops()
+        .expect("ops should load")
+        .iter()
+        .map(|op| op.hlc.wall_ms())
+        .max()
+        .expect("fixture ops")
+        + 1;
+    let device = tracker_core::DeviceId::from(uuid::Uuid::new_v4());
+    let actor = tracker_core::ActorId::from(person(home).into_uuid());
+    let op = tracker_core::Op {
+        id: tracker_core::OpId::from(uuid::Uuid::new_v4()),
+        device,
+        actor,
+        hlc: tracker_core::Hlc::new(wall_ms, 0, device),
+        project,
+        kind,
+        kind_ver,
+        body,
+    };
+    store.commit_local(&op, wall_ms).expect("op should commit");
+}
+
+fn renumber(home: &std::path::Path, task: tracker_core::TaskId, number: u32) {
+    let project = store(home).load_view().expect("view").tasks[&task].project;
+    let mut set = tracker_core::TaskSet::new(task);
+    set.number = Some(number);
+    append(
+        home,
+        project,
+        tracker_core::OpKind::TaskSet,
+        2,
+        tracker_core::encode_body(&set).expect("task.set should encode"),
+    );
+}
+
+/// Replaces a person ID wherever it appears, so that the output of two
+/// stores whose person differs can be compared.
+fn without_person(value: serde_json::Value, person: tracker_core::AccountId) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) if text == person.to_string() => "<me>".into(),
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .map(|item| without_person(item, person))
+            .collect(),
+        serde_json::Value::Object(fields) => fields
+            .into_iter()
+            .map(|(name, value)| (name, without_person(value, person)))
+            .collect(),
+        other => other,
+    }
+}
+
+/// A store with every feature in use: projects with different keys, one
+/// archived and one whose key changed, the Inbox, tasks in every status,
+/// labels, priorities, due dates, notes of several lines, a manual order,
+/// recurrence, dependencies and a dropped one, an assignment, a moved task
+/// and a task numbered again.
+fn everything(home: &std::path::Path) {
+    success(
+        home,
+        &[
+            "add",
+            "Inbox task",
+            "--notes",
+            "Line one\nZweite Zeile: Grüße aus 東京 ✓\n\n— the end",
+        ],
+    );
+    for (name, key) in [("Work", "WRK"), ("Home", "HOM"), ("Old", "OLD")] {
+        success(home, &["project", "add", name, "--key", key]);
+    }
+    let work = |title: &str, extra: &[&str]| {
+        let mut args = vec!["add", title, "--project", "WRK"];
+        args.extend_from_slice(extra);
+        success(home, &args);
+    };
+    work(
+        "Pending",
+        &[
+            "--priority",
+            "high",
+            "--label",
+            "alpha",
+            "--label",
+            "beta",
+            "--due",
+            "2027-01-15",
+        ],
+    );
+    work("Active", &["--priority", "low"]);
+    success(home, &["start", "WRK-2"]);
+    work("Waiting", &["--label", "alpha"]);
+    success(home, &["wait", "WRK-3"]);
+    work("Done", &[]);
+    success(home, &["done", "WRK-4"]);
+    work("Cancelled", &[]);
+    success(home, &["cancel", "WRK-5"]);
+    work("Mine", &["--for", "me"]);
+    work("Blocker", &[]);
+    work("Dependent", &["--deps", "WRK-7"]);
+    let (blocker, dependent) = (task_id(home, "Blocker"), task_id(home, "Dependent"));
+    let project = store(home).load_view().expect("view").tasks[&blocker].project;
+    append(
+        home,
+        project,
+        tracker_core::OpKind::DepAdd,
+        1,
+        tracker_core::encode_body(&tracker_core::Dependency {
+            task: blocker,
+            blocker: dependent,
+        })
+        .expect("dependency should encode"),
+    );
+    work("Recurring", &["--recur", "daily", "--due", "2027-01-01"]);
+    let mut occurrence = task_id(home, "Recurring");
+    for _ in 0..3 {
+        success(home, &["done", &occurrence.to_string()]);
+        occurrence = store(home).load_view().expect("view").tasks[&occurrence]
+            .occurrence_created
+            .expect("a successor");
+    }
+
+    success(home, &["project", "ranking", "HOM", "explicit"]);
+    for (title, position) in [("First", "b"), ("Second", "a"), ("Third", "c")] {
+        success(home, &["add", title, "--project", "HOM", "--label", "home"]);
+        success(
+            home,
+            &[
+                "edit",
+                &task_id(home, title).to_string(),
+                "--position",
+                position,
+            ],
+        );
+    }
+    success(home, &["move", "HOM-3", "--project", "WRK"]);
+    success(home, &["project", "key", "HOM", "HM"]);
+
+    success(home, &["add", "Archived task", "--project", "OLD"]);
+    success(home, &["project", "archive", "OLD"]);
+
+    // Numbered again twice, so it answers to WRK-1 and WRK-1000 as well as
+    // WRK-999, and the next task in the project is WRK-1001.
+    let pending = task_id(home, "Pending");
+    renumber(home, pending, 1000);
+    renumber(home, pending, 999);
+}
+
+#[test]
+fn a_state_import_by_another_person_shows_what_the_exporting_store_shows() {
+    let source = tempfile::tempdir().expect("source directory");
+    let destination = tempfile::tempdir().expect("destination directory");
+    let (source, destination) = (source.path(), destination.path());
+    everything(source);
+    let export = success(source, &["export"]);
+    let path = source.join("state.json");
+    std::fs::write(&path, &export).expect("state export should be written");
+
+    let importer = tracker_core::AccountId::from(uuid::Uuid::new_v4());
+    {
+        let mut store = store(destination);
+        let write = store.begin_write().expect("lock store");
+        write
+            .ensure_identity(importer, tracker_core::DeviceId::from(uuid::Uuid::new_v4()))
+            .expect("register the importing person");
+        write.commit().expect("commit identity");
+    }
+    let output = run(destination, &["import", path.to_str().expect("UTF-8 path")]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "", "no warnings");
+    assert_eq!(person(destination), importer, "the importer stays itself");
+    assert!(
+        store(destination)
+            .all_ops()
+            .expect("ops")
+            .iter()
+            .all(|op| op.actor.into_uuid() == importer.into_uuid()),
+        "the import's ops are the importing person's"
+    );
+
+    let (exporter, importer) = (person(source), person(destination));
+    let same = |args: &[&str]| {
+        assert_eq!(
+            without_person(data(source, args), exporter),
+            without_person(data(destination, args), importer),
+            "{args:?}"
+        );
+    };
+    same(&["list", "--all-projects"]);
+    for status in ["pending", "active", "waiting", "done", "cancelled"] {
+        same(&["list", "--all-projects", "--status", status]);
+    }
+    same(&["list", "--all-projects", "--for", "me"]);
+    same(&["next", "--all-projects"]);
+    same(&["next", "--project", "HM", "--explain"]);
+    same(&["find", "Zeile", "--all-projects"]);
+    same(&["labels", "--all-projects"]);
+    same(&["project", "list", "--all"]);
+    same(&["project"]);
+    let tasks: Vec<_> = store(source)
+        .load_view()
+        .expect("view")
+        .tasks
+        .keys()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(tasks.len(), 18);
+    for task in &tasks {
+        same(&["view", task]);
+    }
+    for name in ["HOM-1", "HM-2", "WRK-1", "WRK-1000", "WRK-999", "INBOX-1"] {
+        same(&["view", name]);
+    }
+
+    // Everything but the person, who is in `exported_by`, owns the projects
+    // and is assigned a task.
+    let second = success(destination, &["export"]);
+    let document = |bytes: &[u8], person| {
+        without_person(
+            serde_json::from_slice(bytes).expect("state export should parse"),
+            person,
+        )
+    };
+    assert_eq!(document(&export, exporter), document(&second, importer));
+
+    for key in ["INBOX", "WRK", "HM"] {
+        let args = ["add", "After the import", "--project", key];
+        assert_eq!(
+            data(source, &args)["name"],
+            data(destination, &args)["name"],
+            "{key}"
+        );
+    }
+    assert_eq!(
+        data(destination, &["view", "WRK-1001"])["title"],
+        "After the import"
+    );
+    let archived = ["add", "After the import", "--project", "OLD"];
+    assert_eq!(
+        run(source, &archived).status.code(),
+        run(destination, &archived).status.code()
+    );
+    assert!(!run(destination, &archived).status.success());
+}
+
+#[test]
+fn a_state_import_warns_of_people_it_cannot_know_and_keeps_them() {
+    let source = tempfile::tempdir().expect("source directory");
+    let destination = tempfile::tempdir().expect("destination directory");
+    success(source.path(), &["add", "Theirs"]);
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&success(source.path(), &["export"])).expect("state export");
+    let stranger = uuid::Uuid::new_v4().to_string();
+    document["tasks"][0]["assignee"] = stranger.clone().into();
+    document["projects"][0]["owner"] = stranger.clone().into();
+    // As an account's Inbox that was renamed, which a store without sync
+    // does not find by name.
+    document["projects"][0]["name"] = "Eingang".into();
+    let path = source.path().join("state.json");
+    std::fs::write(&path, document.to_string()).expect("export should be written");
+
+    let output = run(
+        destination.path(),
+        &["import", path.to_str().expect("UTF-8 path")],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for warning in [
+        "1 task is assigned to a person this store does not know",
+        "the project \"Eingang\" is owned by a person this store does not know",
+        "\"Eingang\" was the exporting store's Inbox",
+    ] {
+        assert!(stderr.contains(warning), "{warning}: {stderr}");
+    }
+    let task = data(destination.path(), &["view", "INBOX-1"]);
+    assert_eq!(task["assignee"], stranger.as_str());
+}
+
+#[test]
+fn a_state_export_from_before_people_were_exported_still_continues_as_its_owner() {
+    let source = tempfile::tempdir().expect("source directory");
+    let destination = tempfile::tempdir().expect("destination directory");
+    success(source.path(), &["add", "Mine", "--for", "me"]);
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&success(source.path(), &["export"])).expect("state export");
+    let fields = document.as_object_mut().expect("an object");
+    for field in ["exported_by", "inbox", "former_keys", "former_numbers"] {
+        assert!(fields.remove(field).is_some(), "{field} is exported");
+    }
+    let path = source.path().join("state.json");
+    std::fs::write(&path, document.to_string()).expect("export should be written");
+
+    success(
+        destination.path(),
+        &["import", path.to_str().expect("UTF-8 path")],
+    );
+    assert_eq!(person(destination.path()), person(source.path()));
+    assert_eq!(
+        data(destination.path(), &["view", "INBOX-1"])["assigned_to_me"],
+        true
+    );
 }
 
 #[test]

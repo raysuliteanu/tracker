@@ -1192,7 +1192,7 @@ fn import(path: &std::path::Path, json: bool) -> anyhow::Result<()> {
 fn export(format: ExportFormat) -> anyhow::Result<()> {
     let store = tracker_store::Store::open_default().context("open Tracker store")?;
     let document = match format {
-        ExportFormat::State => crate::export::ExportDocument::state(&store.load_summary()?),
+        ExportFormat::State => crate::export::ExportDocument::state(&store)?,
         ExportFormat::Log => crate::export::ExportDocument::log(&store.all_stored_ops()?),
     };
     let stdout = std::io::stdout();
