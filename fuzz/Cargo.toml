@@ -13,13 +13,32 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
+jiff = { version = "1.1.1", default-features = false }
 libfuzzer-sys = "0.4.13"
+serde = "1.0.230"
+serde_json = "1.0.157"
+tracker-core = { path = "../crates/tracker-core" }
 tracker-crypto = { path = "../crates/tracker-crypto", features = ["sharing"] }
 tracker-proto = { path = "../crates/tracker-proto" }
+
+# Writes the seeds of the targets that read ops, key updates, relay messages
+# and text: `cargo +<nightly> run --example write_seeds` in this directory.
+[[example]]
+name = "write_seeds"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "envelope"
 path = "fuzz_targets/envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fold"
+path = "fuzz_targets/fold.rs"
 test = false
 doc = false
 bench = false
@@ -32,8 +51,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "key_update"
+path = "fuzz_targets/key_update.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "keyring_record"
 path = "fuzz_targets/keyring_record.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "op"
+path = "fuzz_targets/op.rs"
 test = false
 doc = false
 bench = false
@@ -46,8 +79,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "relay_request"
+path = "fuzz_targets/relay_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "relay_response"
+path = "fuzz_targets/relay_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "sharing"
 path = "fuzz_targets/sharing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text"
+path = "fuzz_targets/text.rs"
 test = false
 doc = false
 bench = false

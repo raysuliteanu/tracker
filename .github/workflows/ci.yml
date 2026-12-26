@@ -99,4 +99,12 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: just@1.59.0,cargo-fuzz@0.13.2
+      # The weekly run's corpus (fuzz.yml), so each push replays it. Reading
+      # it also keeps the cache from expiring, which happens after 7 days
+      # without use.
+      - uses: actions/cache/restore@v6
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-
+          restore-keys: fuzz-corpus-
       - run: just fuzz 30

@@ -477,17 +477,17 @@ M2 does not ship until the independent review is complete (PRD §14). Who review
 | Layer | Method | Covers |
 | --- | --- | --- |
 | Core rules | Unit + table tests per transition; golden fixtures for ranking and explanations | §6.2, §7, AC-7, AC-9–AC-12 |
-| Merge | `proptest`: shuffle and duplicate ops across simulated replicas → identical view; incremental ≡ rebuild | D2, AC-25 |
+| Merge | `proptest`: shuffle and duplicate ops across simulated replicas → identical view; incremental ≡ rebuild. Fuzzing: any set of ops folds, in any order, and the ops of a linked group give its entities the same state as the whole log | D2, AC-25 |
 | Named merge cases | Cycle from concurrent deps; double completion of a recurring task; concurrent same-field edit with losing value kept; unknown op kinds | §6.3–§6.4, S-5 |
 | Store | Transactional atomicity (change + op + outbox), crash tests, migration tests | §5.3 |
 | CLI | `assert_cmd` + `insta` snapshots for text and `--json`; schema validation of every JSON output; exit-code table test | AC-1–AC-23, AC-33–34 |
 | Sync | In-process server with N simulated clients, fault injection (drop, duplicate, reorder, partition); offline-then-reconnect | AC-24–AC-32 |
 | Network silence | Test with sync disabled that no socket opens | AC-24, AC-31 |
-| Crypto | Known-answer tests; negative tests (tamper, replay, wrong key, wrong epoch); fuzz of envelope parsing | PRD §14.1 |
+| Crypto | Known-answer tests; negative tests (tamper, replay, wrong key, wrong epoch); fuzz of envelopes, keyring records, key updates and relay messages | PRD §14.1 |
 | AC-27 | Test that dumps the server's whole DB after a scenario and asserts no seeded plaintext (titles, notes, labels, project names) appears | AC-27 |
 | WASM | `cargo check --target wasm32-unknown-unknown` for core/crypto; browser tests at M5 | §12 |
 | Sharing | Hostile-member cases for each authorship rule; roster tampering; invitation negative tests; system tests in containers with several devices and people | §9.5, sharing design §8 |
-| CI | `just ci`: `fmt --check`, `clippy -D warnings`, `nextest`, `deny` (bans, licences, sources), the crate dependency rules, the WebAssembly check, and the build without `sync`. The advisory checks (`cargo audit`, `cargo deny check advisories`) run daily. GitHub Actions also runs coverage and fuzzing. | |
+| CI | `just ci`: `fmt --check`, `clippy -D warnings`, `nextest`, `deny` (bans, licences, sources), the crate dependency rules, the WebAssembly check, and the build without `sync`. The advisory checks (`cargo audit`, `cargo deny check advisories`) run daily. GitHub Actions also runs coverage and fuzzing, and a longer weekly fuzz run whose corpus lives in the Actions cache. | |
 
 ## 15. Milestone mapping
 

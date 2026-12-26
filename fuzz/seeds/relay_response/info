@@ -1,0 +1,1 @@
+{"versions":[1],"invite_required":false,"max_ciphertext_bytes":65536,"max_batch_envelopes":100,"max_batch_bytes":1048576,"sharing":true,"removal":true,"max_cut_digests":10000,"device_list":true}

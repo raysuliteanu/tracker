@@ -4,7 +4,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use tracker_crypto::{KeyringKey, KeyringRecord, SharingRecord};
+use tracker_crypto::{DeviceNameRecord, KeyringKey, KeyringRecord, SharingRecord};
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(record) = KeyringRecord::decode(data) {
@@ -12,6 +12,11 @@ fuzz_target!(|data: &[u8]| {
     }
     if let Some((&record_type, body)) = data.split_first()
         && let Ok(Some(record)) = SharingRecord::decode(record_type, body)
+    {
+        assert_eq!(record.encode().as_slice(), data);
+    }
+    if let Some((&record_type, body)) = data.split_first()
+        && let Ok(Some(record)) = DeviceNameRecord::decode(record_type, body)
     {
         assert_eq!(record.encode().as_slice(), data);
     }

@@ -269,8 +269,10 @@ a client from before its first sync).
 | Tracker's own code has no `unsafe` | | `unsafe_code = "forbid"` in the workspace lints (`Cargo.toml`), which every crate inherits; dependencies such as SQLite and `ring` do contain unsafe or C code | CI (`just ci`): the build fails otherwise |
 | Secrets are not logged, and logs carry no content | [Local secret handling](docs/sync-encryption.md#local-secret-handling-and-recovery); [relay issues](docs/relay-issues.md) | Secret types with redacted `Debug`; relay logging in `tracker-server/src/logging.rs` | `crates/tracker-server/tests/logging.rs`, `crates/tracker-cli/tests/logging.rs` |
 
-Input parsing of envelopes, keyring records and phrases is fuzzed
-(`fuzz/fuzz_targets/`). The whole path runs against real binaries, a real relay
+Input parsing is fuzzed (`fuzz/fuzz_targets/`): envelopes, keyring records,
+phrases, relay requests and responses, ops from other devices and members, the
+fold of any set of such ops, and typed dates, names and keys. CI runs each
+target for 30 seconds, and a weekly run for longer. The whole path runs against real binaries, a real relay
 and real HTTPS in containers with `just system-test` (`tests/system/`).
 
 ### Keys
@@ -518,8 +520,8 @@ Removing a member adds these:
 | An interrupted removal is finished by any device of the owner, and two devices removing at once double nothing | [Removing](docs/sync-encryption.md#removing) | `crates/tracker-sync/src/engine/remove.rs` | `crates/tracker-sync/tests/removal.rs` (`an_interrupted_removal_is_finished_by_any_device_of_the_owner`, `two_devices_removing_one_member_at_once_both_proceed_and_nothing_is_doubled`); `crates/tracker-cli/tests/share_remove.rs` (`an_interrupted_removal_is_reported_and_finished_by_the_next_sync`) |
 | Repair restores a project with removals, and a removed member restores nothing | [Repair with removals](docs/sync-wire-protocol.md#repair-with-removals) | `crates/tracker-sync/src/engine/repair.rs` | `crates/tracker-sync/tests/removal_repair.rs` (`a_total_loss_after_a_removal_is_repaired_by_the_owner_a_member_and_the_removed_member`, `a_member_repairing_first_waits_for_the_owner_then_finishes`, `a_restore_taken_between_the_removal_and_its_cut_is_repaired`, `an_interrupted_removal_the_relay_lost_is_finished_after_the_closed_epoch_returns`, `a_removed_member_cannot_put_back_a_manifest`); `crates/tracker-cli/tests/share_repair.rs` (`a_removed_members_repair_says_so_restores_nothing_and_succeeds`) |
 
-Invitations, keyring records and sharing frames are fuzzed too
-(`fuzz/fuzz_targets/`). The container system tests run sharing scenarios, but
+Invitations, key updates, keyring records, rosters, device lists and the
+other sharing frames are fuzzed too (`fuzz/fuzz_targets/`). The container system tests run sharing scenarios, but
 none with a removal yet; the tests above run the client against an in-process
 relay.
 

@@ -117,10 +117,20 @@ fuzz seconds="30":
     # cargo-fuzz defaults to the target it was built for, which is musl for
     # prebuilt Linux binaries; the sanitizers need the toolchain's own host.
     host="$(rustc +nightly-2026-11-15 -vV | sed -n 's/^host: //p')"
-    for target in envelope invitation keyring_record phrase sharing; do
+    # Every [[bin]] in fuzz/Cargo.toml, so a new target cannot be left out.
+    # Assigned first, so that set -e stops on a failure.
+    targets="$(cargo +nightly-2026-11-15 fuzz list)"
+    # A crash stops only its own target, so it cannot hide one in another.
+    failed=()
+    for target in $targets; do
         mkdir -p "corpus/$target"
-        cargo +nightly-2026-11-15 fuzz run --target "$host" "$target" "corpus/$target" "seeds/$target" -- -max_total_time={{seconds}}
+        cargo +nightly-2026-11-15 fuzz run --target "$host" "$target" "corpus/$target" "seeds/$target" -- -max_total_time={{seconds}} \
+            || failed+=("$target")
     done
+    if (( ${#failed[@]} > 0 )); then
+        echo "fuzz targets that failed: ${failed[*]}; inputs are in fuzz/artifacts" >&2
+        exit 1
+    fi
 
 # Back up the log, then empty the store; the next command creates a new Inbox.
 dogfood-reset:
