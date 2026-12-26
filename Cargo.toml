@@ -20,6 +20,11 @@ publish = false
 repository = "https://github.com/raysuliteanu/tracker"
 license = "MIT OR Apache-2.0"
 
+# Tracker's own code has no unsafe; SECURITY.md says so. The fuzz crate is not
+# a workspace member: libfuzzer's entry point needs unsafe.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
 [workspace.lints.clippy]
 expect_used = "warn"
 unwrap_used = "warn"

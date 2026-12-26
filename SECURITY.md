@@ -266,6 +266,7 @@ a client from before its first sync).
 | The keyring cannot be forked by two devices, and a conflicting mapping stops sync | [Project keys and epochs](docs/sync-encryption.md#project-keys-and-epochs) | Compare-and-append on the relay; `tracker-sync/src/keyring.rs` | `crates/tracker-sync/tests/keyring.rs`, `crates/tracker-crypto/tests/keyring.rs` |
 | A relay restored from an old backup is noticed, and repair loses nothing | [Repair](docs/sync-wire-protocol.md#relay-restore-and-repair) | Head and `after_op` checks in `tracker-sync/src/engine.rs` | `crates/tracker-sync/tests/repair.rs`, `recovery.rs`; system scenario `relay-restore` |
 | Any merge order gives the same result | [Architecture §6.7](docs/architecture.md#67-convergence-property) | The fold in `tracker-core/src/fold.rs` | `crates/tracker-core/tests/convergence.rs` (property test), `crates/tracker-sync/tests/merge.rs` |
+| Tracker's own code has no `unsafe` | | `unsafe_code = "forbid"` in the workspace lints (`Cargo.toml`), which every crate inherits; dependencies such as SQLite and `ring` do contain unsafe or C code | CI (`just ci`): the build fails otherwise |
 | Secrets are not logged, and logs carry no content | [Local secret handling](docs/sync-encryption.md#local-secret-handling-and-recovery); [relay issues](docs/relay-issues.md) | Secret types with redacted `Debug`; relay logging in `tracker-server/src/logging.rs` | `crates/tracker-server/tests/logging.rs`, `crates/tracker-cli/tests/logging.rs` |
 
 Input parsing of envelopes, keyring records and phrases is fuzzed
