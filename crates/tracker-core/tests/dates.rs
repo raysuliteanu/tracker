@@ -91,6 +91,8 @@ fn anything_else_is_refused_with_the_accepted_forms() {
         "3",
         "-3d",
         "3x",
+        // A count with a unit of several bytes, which once panicked.
+        "2ò",
         "someday",
         "",
     ] {

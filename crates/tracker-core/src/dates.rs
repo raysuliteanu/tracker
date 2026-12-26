@@ -113,17 +113,11 @@ pub fn parse_date_input(value: &str, today: Date, format: DateFormat) -> Result<
 
 fn relative(text: &str, today: Date) -> Option<Date> {
     let unit = text.chars().last()?;
-    let count: i64 = text
-        .strip_suffix(unit)?
-        .parse()
-        .ok()
-        .filter(|count| *count >= 0)?;
-    if !text[..text.len() - 1]
-        .bytes()
-        .all(|byte| byte.is_ascii_digit())
-    {
+    let digits = text.strip_suffix(unit)?;
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
+    let count: i64 = digits.parse().ok()?;
     let span = match unit {
         'd' => Span::new().try_days(count).ok()?,
         'w' => Span::new().try_weeks(count).ok()?,
