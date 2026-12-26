@@ -19,6 +19,13 @@ use crate::{Method, Request, Response, Transport, TransportError};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// A whole request, including a page of up to the relay's byte limit.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the relay may leave a request waiting: to take the request, to
+/// start answering, or between reads and writes of a body. A connection that
+/// died without a reset, as when the network drops, ends after this instead
+/// of `REQUEST_TIMEOUT`, so the sync lock is not held for a whole minute.
+/// The relay answers at once (it has no long polling), and a slow link that
+/// still moves bytes never waits this long between them.
+const STALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// Larger than any page the relay sends (1 MiB of envelopes plus framing).
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -40,6 +47,12 @@ impl HttpTransport {
     /// As `new`, with each request, connecting included, limited to
     /// `timeout`: for checks that must not wait long, as `tracker doctor`'s.
     pub fn with_timeout(base: &str, timeout: Duration) -> Result<Self, TransportError> {
+        Self::with_limits(base, timeout, STALL_TIMEOUT.min(timeout))
+    }
+
+    /// As `with_timeout`, with `stall` limiting each wait on the relay, so
+    /// tests can use a short one.
+    fn with_limits(base: &str, timeout: Duration, stall: Duration) -> Result<Self, TransportError> {
         check_base(base)?;
         // ring has no post-quantum key exchange, which is why rustls deprecates
         // its default provider. TLS here carries only end-to-end-encrypted
@@ -56,6 +69,12 @@ impl HttpTransport {
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_connect(Some(CONNECT_TIMEOUT.min(timeout)))
+            .timeout_send_request(Some(stall))
+            .timeout_recv_response(Some(stall))
+            // Each read or write, so a large page on a slow link that keeps
+            // moving is bounded only by `timeout`.
+            .timeout_per_read(Some(stall))
+            .timeout_per_write(Some(stall))
             .timeout_global(Some(timeout))
             .user_agent(concat!("tracker/", env!("CARGO_PKG_VERSION")))
             .build();
@@ -192,4 +211,68 @@ fn is_loopback(authority: &str) -> bool {
     };
     host.eq_ignore_ascii_case("localhost")
         || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::Write as _,
+        net::{TcpListener, TcpStream},
+        time::{Duration, Instant},
+    };
+
+    use super::HttpTransport;
+    use crate::{Method, Request, Transport as _, TransportError};
+
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    const STALL: Duration = Duration::from_millis(300);
+
+    /// Accepts one connection, writes `reply`, then holds the connection
+    /// open without a word more, as a connection that died without a reset.
+    fn silent_relay(reply: &'static [u8]) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        std::thread::spawn(move || {
+            let (mut socket, _): (TcpStream, _) = listener.accept().expect("accept");
+            socket.write_all(reply).expect("reply");
+            std::thread::sleep(TIMEOUT * 2);
+        });
+        format!("http://{address}")
+    }
+
+    fn time_request(base: &str) -> (Result<crate::Response, TransportError>, Duration) {
+        let transport = HttpTransport::with_limits(base, TIMEOUT, STALL).expect("transport");
+        let started = Instant::now();
+        let result = transport.send(Request {
+            method: Method::Get,
+            path: "/v1/info".to_owned(),
+            body: None,
+            token: None,
+        });
+        (result, started.elapsed())
+    }
+
+    #[test]
+    fn a_relay_that_never_answers_is_offline_before_the_request_timeout() {
+        let (result, elapsed) = time_request(&silent_relay(b""));
+
+        assert!(
+            matches!(result, Err(TransportError::Offline(_))),
+            "{result:?}"
+        );
+        assert!(elapsed < TIMEOUT / 2, "gave up after {elapsed:?}");
+    }
+
+    #[test]
+    fn a_response_that_stalls_in_its_body_is_offline_before_the_request_timeout() {
+        let (result, elapsed) = time_request(&silent_relay(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial",
+        ));
+
+        assert!(
+            matches!(result, Err(TransportError::Offline(_))),
+            "{result:?}"
+        );
+        assert!(elapsed < TIMEOUT / 2, "gave up after {elapsed:?}");
+    }
 }
