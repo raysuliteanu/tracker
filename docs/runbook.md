@@ -29,6 +29,8 @@ needs real machines, a reboot, or a person's judgement.
 
 [Part 4](#part-4-starting-the-data-again), starting the data again with a new
 account (TRK-349), is written and not run.
+[Part 5](#part-5-the-relay-without-docker), running the relay on the Mac
+without Docker (a first trial for TRK-358), is written and not run either.
 
 Write down anything confusing, slow or wrong as you go.
 [Recording results](#recording-results) turns it into tasks.
@@ -661,6 +663,266 @@ Then, on both machines, `tracker sync enable --relay https://relay.internal`,
 which turns sync back on without the phrase after the `disable` of 4.4, and
 `tracker daemon start`. The old recovery phrase is the account's again.
 
+## Part 5: The relay without Docker
+
+Written and not run. It moves the relay on the Mac from Docker Compose to two
+plain programs that launchd keeps running: `tracker-server`, and Caddy from
+Homebrew for HTTPS. The relay keeps its name, its certificate authority and
+its data, so neither device has to change anything. It is a first trial of the
+"no Docker" setup that the self-hosting guide should describe (TRK-358);
+write down what was unclear or wrong, for that guide.
+
+Do Part 4 first if both are planned, each on its own day: two changes at once
+make a fault hard to place.
+
+Everything lives in one directory, `~/tracker-relay`:
+
+| Path | Holds |
+| --- | --- |
+| `relay` | A script with the relay's settings; it starts `tracker-server` |
+| `data/relay.sqlite3` | The relay's data |
+| `Caddyfile` | Caddy's configuration |
+| `caddy-data/` | Caddy's certificate authority, the one both machines already trust |
+| `relay.log`, `caddy.log` | What the two programs print |
+
+Steps marked **check** rest on something not yet tried on this Mac.
+
+### 5.1 Before
+
+- Both devices are in sync: `tracker sync now` on each, then
+  `just sync-compare kidoni`.
+- `caddy version` prints a version (`/opt/homebrew/bin/caddy`; if not,
+  `brew install caddy`).
+- Nothing else listens on port 8080: `lsof -nP -iTCP:8080 -sTCP:LISTEN`
+  prints nothing.
+
+### 5.2 Install the relay's program
+
+`just install` installs only `tracker`. In `~/src/tracker`:
+
+```sh
+cargo install --path crates/tracker-server --locked
+~/.cargo/bin/tracker-server help      # the settings and the commands
+```
+
+Build it from the same commit as the relay that is running, or a newer one:
+an older relay cannot open the database.
+
+### 5.3 Stop the Compose relay and take its data
+
+Back up the volume, as for an upgrade in [2.1](#21-the-relay-on-the-mac), then
+stop the stack. `stop`, not `down`: the containers and both volumes stay, for
+[going back](#57-going-back).
+
+```sh
+cd ~/src/tracker
+docker run --rm -v tracker-relay_relay-data:/data -v "$HOME":/backup alpine \
+  tar czf /backup/tracker-relay-backup-$(date +%F).tgz -C /data .
+docker compose stop
+mkdir -p ~/tracker-relay/data ~/tracker-relay/caddy-data/caddy
+chmod 700 ~/tracker-relay
+docker compose cp relay:/data/. ~/tracker-relay/data/
+docker compose cp caddy:/data/caddy/pki ~/tracker-relay/caddy-data/caddy/pki
+ls -l ~/tracker-relay/data            # relay.sqlite3; perhaps -wal and -shm beside it
+```
+
+From here until 5.5 passes, the devices cannot sync. They carry on working
+and catch up afterwards.
+
+The `pki` directory holds the private key of the certificate authority. Keep
+it inside `~/tracker-relay` and out of any backup that leaves the machine
+unencrypted.
+
+**Check** that the authority came across: these two print the same
+fingerprint.
+
+```sh
+openssl x509 -in ~/relay-root.crt -noout -fingerprint -sha256
+openssl x509 -in ~/tracker-relay/caddy-data/caddy/pki/authorities/local/root.crt -noout -fingerprint -sha256
+```
+
+### 5.4 The relay
+
+Create `~/tracker-relay/relay` in an editor, with this content, then
+`chmod 700 ~/tracker-relay/relay`:
+
+```sh
+#!/usr/bin/env bash
+set -euo pipefail
+export TRACKER_SERVER_ORIGIN=https://relay.internal
+export TRACKER_SERVER_ADDRESS=127.0.0.1:8080
+export TRACKER_SERVER_DATABASE="$HOME/tracker-relay/data/relay.sqlite3"
+export TRACKER_SERVER_INVITE_REQUIRED=1
+export TRACKER_SERVER_TRUSTED_PROXIES=127.0.0.1
+exec "$HOME/.cargo/bin/tracker-server" "$@"
+```
+
+The origin must stay `https://relay.internal`: the devices' proofs are bound
+to it. If `~/src/tracker/.env` sets any other `TRACKER_SERVER_` variable, add
+it here with the same value; never a lower `TRACKER_SERVER_MAX_OP_BYTES` or
+`TRACKER_SERVER_MAX_CUT_DIGESTS` than the relay had.
+
+Try it in the foreground. In one terminal:
+
+```sh
+~/tracker-relay/relay
+```
+
+In another:
+
+```sh
+curl http://127.0.0.1:8080/v1/info    # JSON, with "device_list":true
+```
+
+Stop it with Ctrl-C.
+
+### 5.5 Caddy
+
+Create `~/tracker-relay/Caddyfile`:
+
+```text
+{
+	skip_install_trust
+}
+
+relay.internal {
+	tls internal
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+`tls internal` is what `--internal-certs` was in Compose.
+`skip_install_trust` stops Caddy asking for a password to trust its
+authority: both machines trust it already.
+
+Try both in the foreground. The relay in one terminal, as in 5.4; in another:
+
+```sh
+XDG_DATA_HOME="$HOME/tracker-relay/caddy-data" XDG_CONFIG_HOME="$HOME/tracker-relay/caddy-config" \
+  caddy run --config ~/tracker-relay/Caddyfile
+```
+
+**Check:** Caddy listens on ports 80 and 443 without `sudo`. macOS allows
+that for an ordinary program; if Caddy reports `permission denied`, stop here
+and note it. If macOS asks whether `caddy` may accept incoming connections,
+allow it, or kidoni cannot reach the relay.
+
+Then, on the Mac and on kidoni:
+
+```sh
+curl https://relay.internal/v1/info   # JSON, and no certificate error
+tracker sync now
+```
+
+A certificate error means Caddy made a new authority and did not use the
+copied one: look at the fingerprints of 5.3 again, and at where
+`caddy-data/caddy/pki` ended up. Do not trust a new certificate to get past
+it.
+
+Stop both with Ctrl-C.
+
+### 5.6 Keep both running with launchd
+
+Create two files in `~/Library/LaunchAgents`. A property list takes no `~`,
+hence the whole paths.
+
+`dev.tracker.relay.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.tracker.relay</string>
+  <key>ProgramArguments</key>
+  <array><string>/Users/raysuliteanu/tracker-relay/relay</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/raysuliteanu/tracker-relay/relay.log</string>
+  <key>StandardErrorPath</key><string>/Users/raysuliteanu/tracker-relay/relay.log</string>
+</dict>
+</plist>
+```
+
+`dev.tracker.relay-caddy.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.tracker.relay-caddy</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/caddy</string>
+    <string>run</string>
+    <string>--config</string>
+    <string>/Users/raysuliteanu/tracker-relay/Caddyfile</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>XDG_DATA_HOME</key><string>/Users/raysuliteanu/tracker-relay/caddy-data</string>
+    <key>XDG_CONFIG_HOME</key><string>/Users/raysuliteanu/tracker-relay/caddy-config</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/raysuliteanu/tracker-relay/caddy.log</string>
+  <key>StandardErrorPath</key><string>/Users/raysuliteanu/tracker-relay/caddy.log</string>
+</dict>
+</plist>
+```
+
+Start them, and look:
+
+```sh
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.tracker.relay.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.tracker.relay-caddy.plist
+launchctl print gui/$(id -u)/dev.tracker.relay | rg 'state|last exit'
+launchctl print gui/$(id -u)/dev.tracker.relay-caddy | rg 'state|last exit'
+curl https://relay.internal/v1/info
+```
+
+Then, to finish:
+
+1. `tracker sync now` on both machines, a change made on each, and
+   `just sync-compare kidoni`.
+2. A code to create an account still comes from the relay's own program, now
+   through the script: `~/tracker-relay/relay add-invite`. Try it once.
+3. Restart the Mac and log in. **Check:** both programs are running again,
+   without Docker Desktop open, and kidoni syncs. They run only while this
+   login is active, as Docker Desktop did.
+4. Change the Relay row of [The setup](#the-setup) at the top of this file.
+
+**Backing up and upgrading**, from now on. The relay upgrades its database
+when it starts, as before:
+
+```sh
+launchctl bootout gui/$(id -u)/dev.tracker.relay
+cp -a ~/tracker-relay/data ~/tracker-relay-data-backup-$(date +%F)
+cargo install --path ~/src/tracker/crates/tracker-server --locked
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.tracker.relay.plist
+curl https://relay.internal/v1/info
+```
+
+### 5.7 Going back
+
+The Compose stack is as it was when 5.3 stopped it.
+
+```sh
+launchctl bootout gui/$(id -u)/dev.tracker.relay
+launchctl bootout gui/$(id -u)/dev.tracker.relay-caddy
+cd ~/src/tracker && docker compose start
+curl https://relay.internal/v1/info
+```
+
+That relay has nothing the devices synced after 5.3. If they synced in
+between, each tells you on its next sync that the relay lost data; run
+`tracker sync repair` on each, as after any restored relay.
+
+When the new setup has run for a while, the Compose stack can go:
+`docker compose down` removes the containers and keeps the volumes. Removing
+the volumes too is for you to decide, later.
+
 ## Recording results
 
 For each problem, on the Mac (add `m4` if it blocks sharing):
@@ -682,6 +944,7 @@ user guide, and an independent security review (TRK-113).
 | `curl` from the other machine gets `Connection reset by peer` | With Docker Desktop on a Mac as the relay host, see the Mac note in the guide's [Without a public domain](self-hosting.md#without-a-public-domain) section |
 | `sync enable` fails | Its message; `curl https://relay.internal/v1/info`; `docker compose logs relay`; the `/etc/hosts` entry and the trusted certificate |
 | `sync enable` failed after showing the phrase | Run it again with `--resume` and the phrase it showed |
+| The relay without Docker ([Part 5](#part-5-the-relay-without-docker)) does not answer | `~/tracker-relay/relay.log` and `caddy.log`; `launchctl print gui/$(id -u)/dev.tracker.relay`; `curl http://127.0.0.1:8080/v1/info` tells the relay from Caddy |
 | A change does not arrive | `tracker sync status` on both; `tracker sync now` on both |
 | The daemon is not running | `daemon.log` in the Tracker home (`tracker config path` shows the directory); `launchctl print gui/$(id -u)/dev.tracker.daemon` or `systemctl --user status tracker-daemon` |
 | A `warning: sync` line names a lost relay | `tracker sync repair` on each machine |
